@@ -25,13 +25,14 @@ The home is a **Dashboard / Session list** (entry model confirmed: enter a sessi
 
 | Surface | Reached from | Purpose |
 |---|---|---|
-| Dashboard / Session list | App open / `g h` | Home. All sessions, each with section progress, ratified count, cost fact, "awaiting you" state. Convergence is opt-in, never forced. |
+| Dashboard / Session list | App open / `g h` | Home. All sessions, each with section progress, ratified count, cost fact, "awaiting you" state, and a `⏸ Paused` marker when convergence automation is clock-frozen. Convergence is opt-in, never forced. |
 | Session workspace | Session row / `Enter` | Container for the 3 views + global chrome. Default view = Document. |
 | · Document editor | Workspace default / `g e` | The artifact as a typeset document (FR-1). Select span → comment; multi-cursor presence; applied changes fold in with epistemic tier. The hero plane. |
 | · Convergence panel | Right dock / `v` | Open Round, included `clarified` comments, Change Proposal + Variant cards, dual consensus bar, vote budget, mediation panel, DAG mini-map (FR-7..16). |
 | · Provenance DAG canvas | Mini-map `↗` / `g d` | First-class third view. Lucidchart-grade decision-archaeology graph with pan/zoom/time-scrub (FR-20/21). |
 | Notifications inbox | Top bar `3 awaiting you` / `g i` | Per-member "items awaiting *your* response"; delivered/seen Delivery Receipt distinct from online presence (FR-33), surfaced as two separate columns. Hosts the "While You Slept" recap — see `mockups/while-you-slept.html`. |
-| Session Config / Constitution | Gear `⚙` / `g ,` | Consensus threshold, lazy-consensus window, vote budget; Constitution = first Session Config, changes recorded as DAG amendments (FR-15/16/18, D33). |
+| Session Control & Config | Gear `⚙` / `g ,` | Per-session control surface: **convergence rules** (threshold, lazy-consensus window, vote budget — edits apply next Round), **convergence-automation pause/resume** (clock-freeze), **Inputs & Sources** management, and **cost/model** visibility (FR-35/36/37; FR-15/16/18/27/28; D6/D33/D36/D37). Rule edits recorded as DAG amendments. An operations console, not a governance console — see § Session Control & Config. |
+| Onboarding / Setup & Health | First launch / `g s` | One-off operator wizard — instance basics · LLM providers + non-billable checks · git auth/PAT · read-only host mounts · MCP/skills registry — re-runnable as a live Setup & Health view (FR-38–42; D38–D41). **Infrastructure-only — confers no governance authority** (D33.f); secrets → Secret Store, never the DAG. See § Onboarding & Setup. |
 | Provenance export | DAG canvas / Config | Export the append-only, hash-chained DAG (FR-31). |
 | Orphan tray | Document banner when anchors fail to rebase | Comments whose span anchors could not re-anchor surface here — re-anchor or resolve, **never silently dropped** (D4, FR-2). |
 | Command palette | `⌘K` everywhere | Surface, navigate, act — the keyboard center of gravity. |
@@ -54,6 +55,15 @@ Microcopy is **calm, honest, evidence-first — no hype.** The product sells tru
 | "Passed without objection · delivered 03:14" | "Approved by the team" |
 | "3 awaiting you" | "You have 3 notifications" |
 | "What the model said, not what is true" | "The AI determined that…" |
+| "Auto-convergence paused — nothing will lazy-pass until you resume" | "Paused" / "Convergence stopped" |
+| "Applies next round — this round is locked" | "Settings saved" |
+| "$2.41 this session · 18 calls" | "Estimated cost" |
+| "Access inherited from source" | "Set permissions" |
+| "Stored in the secret store · never shown again" | "Your key: sk-abc…" / echoing a stored secret |
+| "✓ reachable · checked 12:04" / "✗ couldn't reach — check the key" | "Connected!" / bare "Error 401" |
+| "Registered · available for later" | "Active" / "Enabled" for an unused MCP server or skill |
+| "Read-only · /team/docs" | "Full disk access" |
+| "Setup doesn't make you an admin — the team governs the rules" | "You are the owner/admin" |
 | Report the epistemic *tier*; state the cost as a fact | Imply truth, certainty, or success the system hasn't earned |
 
 ## Component Patterns
@@ -86,6 +96,12 @@ All loading / empty / error states **render from server projections only** — n
 | Cold load | Workspace | Projection-driven skeletons matching the 3-view layout; resolve on first delta. |
 | SSI conflict (transient) | Any write | A Postgres serialization conflict → server re-decides → UI shows a **transient retry**, not data loss (D7/NFR-2). |
 | Graceful degradation | Top bar banner | When a model provider is down, a calm banner states the degraded capability; **the system stays silent rather than fabricating proposals** (NFR-5). Reading, comments, and votes continue. |
+| Automation paused (clock-freeze) | Top bar / Session Control / session row / inbox | When convergence automation is paused, a calm persistent indicator (`⏸ Paused · resumes 1h 23m`) shows on the workspace chrome and the session row; **lazy-pass and backstop Round-close are suspended**; manual comment/vote/round actions continue. Never an error, never a block; a *held* state, not an alarm (FR-36, D36). |
+| Config applies-next-round | Session Control | A rule edit (threshold / window / budget) confirms with **"applies next round — this round is locked,"** not a generic "saved" — the pinned-Round semantics are made honest (FR-15/16/18, D6). The change is visible in the DAG as an amendment. |
+| Cost ceiling reached | Top bar / Session Control | When an open Round's projected cost crosses the per-Round ceiling, **automation pauses** and a calm flag explains why; the system **never fabricates a proposal to stay under budget** (FR-35, NFR-5, D28). |
+| Health check | Onboarding / Setup & Health | Each probe reports an honest **`✓ reachable` / `✗ unreachable` / `○ skipped`** (icon-led, never color-only); checks are **non-billable** and re-runnable; a failure explains the fix, never blocks (FR-39, D39). |
+| Secret set (write-only) | Onboarding | A stored credential shows only *"set · stored in the secret store"* with a replace affordance — it **never echoes the value**; secrets never reach the projection or DAG (FR-39/40, D14/D24). |
+| Registered, not active | Onboarding / agents | A registered MCP server or skill reads as **"available for later,"** not "on" — Agent invocation is a deferred seam; the UI never implies a capability is in use when it isn't (FR-42, D41). |
 | Awaiting you | Dashboard / inbox / rail | `◷` + count in `{colors.pending}` (now blue, off the presence axis); tied to a **confirmed Delivery Receipt**, distinct from online presence (FR-33, D9). |
 | Connection loss (WebSocket drop) | Top bar banner / workspace | The browser renders projection deltas over WebSocket (D5/D25); a dropped socket shows a calm **"Reconnecting — showing last synced state"** banner and marks the view **read-only until resync** (no local domain compute, no fabricated deltas). On reconnect it replays from the ledger and clears the banner. Never a silent stale view, never a hard error. |
 | Permission-denied / ACL-hidden | Document / panel / thread | Content outside a member's ACL (FR-26) is **simply absent** — not rendered as a blocked/locked screen that advertises hidden material. No "you don't have access" wall; the surface composes from only what the projection authorizes. Direct navigation to an unauthorized item resolves to the honest empty/not-found state, never a teaser. |
@@ -119,6 +135,8 @@ Behavioral floor. Visual **contrast targets are specified in `DESIGN.md` → Col
 - **`prefers-reduced-motion` honored.** Dark-mode glow does not pulse, the DAG time-scrub replay steps discretely rather than auto-animating, and non-essential transitions are gated (WCAG 2.3.3). Nothing is communicated by motion alone.
 - **ARIA live regions** announce: incoming comments and proposals (`aria-live="polite"`), the "applying" → applied transition, vote-budget changes, silence/degradation states, and — as `assertive` (recoverable failures) — the **orphan-tray banner appearing** and **optimistic-comment/SSI retry**. **Presence** (cursors, online dots) is announced as decorative/ephemeral and explicitly *not* as judgment-bearing (D21).
 - **Delivery Receipt vs presence** is conveyed in text for screen readers, never by color/position alone (FR-33).
+- **Session control states are non-color, keyboard-reachable, and announced.** The automation-paused state carries `⏸` + the words "Paused · resumes …" (never hue alone); the config "applies next round" confirmation and the cost-ceiling pause are conveyed in text. The whole Session Control surface is operable from `g ,` / the command palette, and the automation-pause and cost-ceiling-pause transitions announce via an `aria-live="polite"` region.
+- **Onboarding is keyboard-complete and honestly labeled.** The wizard / Setup & Health is reachable via `g s` / the palette; secret fields are properly labeled **write-only** inputs (the value is never rendered, not even a masked echo of a stored secret); health status is conveyed by **icon + text** (`✓`/`✗`/`○`), never color alone; check transitions announce via `aria-live="polite"`.
 - DAG canvas carries an accessible text alternative (the decision-archaeology trail as a navigable list), **each entry stating its epistemic tier in text**, so provenance and tier are not vision-gated.
 
 ## Epistemic & Trust Patterns
@@ -160,6 +178,29 @@ The on-demand "visualize the discussion" innovation, kept ergonomic.
   - **Provenance** — color by grounding strength and causal lineage.
   - **Activity** — color by recency and who-touched-what.
 - **Consensus Rail.** A thin peripheral strip of {components.consensus-rail-segment}s, one per section, that lets a reader find unresolved energy **without reading a word** — directly serving the confirmed goal "users understand where to focus to resolve all." Markers escalate to clay/amber for fragile/disputed; `◷` for awaiting-you. It is a focus-finder, not a control surface; clicking jumps to the section.
+
+## Session Control & Config
+
+The per-session operations surface (`⚙` / `g ,`). Calm and honest like everything else — a session is **configured and steered here, never governed** here. The view is keyboard-complete and groups four concerns; it is deliberately **not** a governance console (constitution amendment history, section reopen, and relevance/weighting live in the DAG and section headers, not here). See `mockups/session-control.html` (light register, shown in the paused / clock-frozen state).
+
+- **Convergence rules.** The Session Config knobs — consensus threshold (default 75%), Vote Budget (default 5), Lazy-Consensus backstop window (default 2h) — edited inline with {components.config-control}. Each control states honestly that a change **"applies next round — this round is locked"** (the open Round is pinned at `RoundOpened`; FR-15/16/18, D6). Edits are recorded as **DAG amendments** — the rules are versioned data, not buried settings (D33). The window control restates its own role: the 2h is a **backstop**, not the trigger (FR-18).
+- **Convergence automation (pause / resume — clock-freeze).** One honest {components.automation-toggle}. Paused copy: **"Auto-convergence paused — nothing will lazy-pass until you resume"** with a `⏸ resumes in 1h 23m` countdown (default 2h freeze; resume earlier or extend). While paused, **lazy-consensus timers and backstop Round-close are suspended; manual comment / vote / round actions continue** (FR-36). The pause is a **recorded fact** — it appears in the DAG and in the "While You Slept" recap as *"held — automation paused by Daniel,"* never as a silent stall. The load-bearing guarantee, surfaced in the control itself: **a frozen window never lets silence become approval** (FR-18/36, D36).
+- **Inputs & Sources.** The session's **Artifact + version history** (re-import creates a new version, never a silent overwrite; FR-1) and the **context-acquisition source set** — the git repos / URLs / bash capabilities the Local Daemon may read (FR-27). Each source shows its **inherited ACL read-only** — *"access inherited from source"* — because IdeaPot never redefines access (FR-26). Adding or removing a source is a recorded change; an empty source set is a calm state, not an error. A source the daemon could not be permitted to read (outside the capability manifest) is shown disabled with an honest reason, never silently accepted (D5/D37).
+- **Cost & Models.** The per-session **cost ledger as a fact**, never a guess — *"$2.41 this session · 18 calls"* (FR-28, D28) — and the cheap-acquisition / frontier-digestion tier split shown as information. An **optional per-Round cost ceiling**: when an open Round's projected cost crosses it, **automation pauses and a flag is raised — the system never fabricates a proposal to stay under budget** (FR-35, NFR-5).
+
+## Onboarding & Setup
+
+The one-off operator surface (`g s`, and the first thing a fresh instance shows). A calm guided wizard that **sets up infrastructure and nothing else** — it never makes the operator an admin, and it says so. Re-runnable any time as a live **Setup & Health** view. Honest throughout: secrets are write-only, checks report what they actually found, and a registered-but-unused capability reads as *available*, not *active*. See `mockups/onboarding-setup.html`.
+
+- **No authority, stated plainly.** The wizard opens by saying setup configures the instance but **does not grant governance power** — the rules are team-converged, not operator-set (D33.f). There is no "admin" badge to earn here.
+- **Instance basics.** Identity / OIDC, database, signing-key custody — surfaced for completeness; in a self-host deploy these are mostly confirmed, not authored.
+- **LLM providers + checks.** Add providers, paste API keys into a **write-only secret field** (*"stored in the secret store · never shown again · never in the record"*), assign cheap/frontier tiers. Each provider runs a **non-billable connectivity check** with an honest result: `✓ reachable · checked 12:04` / `✗ couldn't reach — check the key` / `○ skipped`. A failed provider degrades gracefully — it never fabricates (NFR-5).
+- **Acquisition credentials (git / PAT).** Configure the git auth / PAT the Local Daemon uses to read repos — write-only, stored in the Secret Store. An auth check reports reachable / unreachable / skipped. Credentials enable acquisition; they **do not widen anyone's access** (access stays source-inherited, FR-26).
+- **Host volume mounts (read-only).** Grant the daemon **read-only** access to local doc paths — *"read-only · /team/docs"*. Each mount is an explicit allowlist entry, fail-closed, later selectable into a session's Inputs & Sources (FR-37). The UI makes read-only and the path boundary visible; a path outside the allowlist simply cannot be read.
+- **MCP servers & skills.** Register MCP servers and skills the application makes available to Agents. v1 **registers and surfaces availability** — each reads honestly as *"registered · available for later,"* not active, because Agent invocation is a deferred seam. Any server credentials are write-only secrets.
+- **Health summary (re-runnable).** The final step — and the standalone Setup & Health view — is a live checklist of every probe (providers, git, mounts, MCP) with reachable / unreachable / skipped, re-runnable on demand. Honest, never a fake green.
+
+Distinct from the deferred member-facing onboarding *tutor* (PRD §6.2): this is the operator's setup, not a member's first-use walkthrough.
 
 ## Responsive & Platform
 
@@ -208,3 +249,19 @@ The product works on phones for read + comment + vote, but the primary surface i
 3. She spends her **Vote Budget** to signal which points she cares about most (FR-15).
 4. She logs off; the team converges; lazy consensus waits on her **confirmed Delivery Receipt**, not the wall clock (FR-18/33).
 5. **Climax:** Mina **wakes to find her comments became concrete Change Proposals with her name on the causal chain** ("Mina's comment caused this") — surfaced first in her **"While You Slept"** recap. Her contribution is visible, attributed, and weighted on its merits.
+
+### Flow 4 — Daniel freezes the clock so Mina isn't lazy-passed (convergence automation; UJ-3 adjacent)
+
+1. It's late for **Daniel**; a Round is open with two proposals **awaiting Mina**, who is asleep in another time zone.
+2. The backstop window would elapse in ~40 minutes — risking a lazy-pass **before Mina's confirmed Delivery Receipt**. Daniel opens **Session Control** (`g ,`).
+3. He **pauses convergence automation** (clock-freeze); the chrome shows *"Auto-convergence paused — nothing will lazy-pass until you resume · resumes in 2h,"* and the pause is **recorded in the DAG** with his name (FR-36).
+4. The Opportunity-Exhaustion window **stops elapsing**; manual votes still land. Mina wakes, her **Delivery Receipt confirms**, she spends her budget and votes.
+5. **Climax:** **nothing passed behind Mina's back** — silence never became approval because the clock was *honestly frozen, not faked*, and the record shows exactly who paused it and why (FR-36, D36). Daniel resumes; the Round closes on real signal.
+
+### Flow 5 — Sam sets up the instance, and gains no power by doing so (operator onboarding)
+
+1. **Sam** (devops) deploys IdeaPot for the team and opens the **Onboarding** wizard on first launch.
+2. The wizard states up front that setup configures infrastructure but **does not grant governance authority** (D33.f). Sam adds two LLM providers — keys go to the **Secret Store**, never echoed — assigns cheap/frontier tiers, and runs the **non-billable** checks: `✓ reachable`.
+3. Sam sets a **git PAT** for the daemon's repo acquisition and mounts `/team/docs` **read-only**; both pass their checks. Sam registers an MCP server — it reads *"available for later."*
+4. The **Health summary** is green-by-honest-probe; the instance is ready, and Daniel can now import an Artifact (Flow 1).
+5. **Climax:** the instance is live and auditable — **and Sam holds no special vote, no admin override, no power over any decision.** Setup gave Sam plumbing, not authority; the team still governs the rules. Re-running Setup & Health later re-checks every probe.

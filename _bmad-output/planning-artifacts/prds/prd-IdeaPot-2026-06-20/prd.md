@@ -24,6 +24,10 @@ Scope is the **MVP**: the minimal end-to-end convergence loop. The full agent pa
 
 **UX reconciliation (2026-06-21).** A focused pass following the `bmad-ux` workflow added **FR-34** (rich-markdown & diagram rendering across the document body and Comments via a single Shared Renderer) and **NFR-6** (accessibility — regulated-bones), with matching Glossary terms and light notes on FR-33 (the "While You Slept" recap) and FR-20/FR-21 (the first-class Provenance DAG canvas). FR IDs now run FR-1…FR-34; NFRs NFR-1…NFR-6. Technology choices (Tailwind/styling, the shared rendering port) live in the architecture, not this PRD. `status` remains `final`.
 
+**Session control reconciliation (2026-06-21).** A second focused pass surfaced the per-session control surface that the FRs implied but never named. It added a new feature **§4.11 Session Control & Configuration** with **FR-35** (view/manage the Session Config and related controls), **FR-36** (pause/resume convergence automation — a *Clock-Freeze* that suspends time-driven advancement without blocking manual actions; default 2-hour freeze), and **FR-37** (manage the input & source set the Local Daemon may read), plus Glossary terms (*Convergence Automation*, *Clock-Freeze*, *Input & Source Set*) and an extension of the **Session Config** definition (automation pause state + optional per-Round cost ceiling). The cost-ceiling assumption is resolved into that surface. Mechanics (the pause as event-sourced state, the session-scoped source allowlist, cost-ceiling enforcement) live in the architecture (D36/D37, D28). FR IDs now run FR-1…FR-37. `status` remains `final`.
+
+**Onboarding reconciliation (2026-06-21).** A third focused pass added the one-off **Onboarding & Instance Setup** wizard (re-runnable as a Setup & Health view) needed to initialize the instance before convergence can run. New feature **§4.12** with **FR-38** (the wizard + instance basics + health, **infrastructure-only / confers no governance authority** per architecture D33.f), **FR-39** (LLM providers + API keys + **non-billable** connectivity checks + secret custody), **FR-40** (git auth / PAT acquisition credentials), **FR-41** (**read-only** host volume mounts for local document access), **FR-42** (MCP servers & skills registry — registration ships v1, Agent invocation is a deferred forward-compat seam). Glossary +*Onboarding (Setup & Health)*, *Secret Store*, *Host Volume Mount*, *MCP Server*, *Skill*; a Secret-custody guardrail; §6.1 / §6.2 updated. Mechanics (secret custody, non-billable health probe, filesystem acquisition, MCP/skill seam) live in the architecture (D38–D41). **A hard invariant throughout: secrets — API keys, PATs, signing keys — live in the secret store and never enter the Provenance DAG** (D14/D24). FR IDs now run FR-1…FR-42. `status` remains `final`.
+
 ## 1. Vision
 
 IdeaPot is a **team convergence engine for AI-generated artifacts**. As AI drafts PRDs, ADRs, design docs, and RFCs faster than teams can agree on them, the bottleneck moves from *generating* an artifact to *converging a team on it* — turning many people's comments into an agreed-upon, accountable, version-controlled result. Today that work is manual and lossy: run a workflow locally, paste into Confluence, hold a meeting, hand-collect comments, re-feed an AI, repeat — with no record of which comment caused which change, or why.
@@ -90,12 +94,14 @@ Two principles govern every requirement: *trust is the scarce resource* (a bad s
 - **Conflict** — two or more Comments or Change Proposals that cannot all be satisfied simultaneously.
 - **Vote** — a Member's allocation of Vote Budget for or against a Change Proposal or Variant.
 - **Vote Budget** — the finite number of votes a Member may allocate per Convergence Round (configurable, default 5), reset each Round; concentration expresses preference intensity.
-- **Session Config** — the per-session configurable parameters governing convergence: consensus threshold (default 75%), Lazy-Consensus backstop window (default 2 hours), and Vote Budget (default 5 per Round). Settable, including dynamically during a session.
+- **Session Config** — the per-session configurable parameters governing convergence: consensus threshold (default 75%), Lazy-Consensus backstop window (default 2 hours), Vote Budget (default 5 per Round), the convergence-automation pause state (Clock-Freeze, default 2-hour time-box), and an optional per-Round cost ceiling. Settable, including dynamically during a session, from the Session Control & Configuration surface (FR-35); rule changes take effect from the next Round (architecture D6).
 - **Constitution** — the team's governing policy parameters (consensus threshold, Vote Budget, weighting, grounding, and lazy-consensus rules) treated as versioned **data**, not hardcoded logic. In the MVP the Constitution is the **Session Config** (its first, manually-set instance), and changes are recorded as amendments in the Provenance DAG; the self-amending, team-converged Constitution and its Guardian are deferred (§6.2). The data-as-policy seam ships in v1 (architecture D33).
 - **Weighted Consensus** — agreement level computed as Σ(approval × weight) / Σ(weight), where weight is a function of evidence quality, vote intensity, and Member relevance to the affected section.
 - **Lazy Consensus** — the rule that a Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** (a confirmed Delivery Receipt plus an elapsed active-window). Silence without a confirmed opportunity is never approval; the wall-clock window (default 2h) is a backstop, not the primary trigger (FR-18; architecture D9).
 - **Opportunity Exhaustion** — the per-Member precondition for Lazy Consensus: the item was delivered to the Member with a confirmed Delivery Receipt and an active-window elapsed without objection.
 - **Delivery Receipt** — an append-only fact that a pending item was delivered to a Member and acknowledged. Distinct from presence (being online); Lazy Consensus reads Delivery Receipts, not presence (FR-33).
+- **Convergence Automation** — the session's automatic, time-driven advancement: the Lazy-Consensus opportunity timers and the lifecycle driver's backstop Round-close. A Member can pause it (Clock-Freeze) and resume it; pauses are recorded facts and never let silence become approval (FR-36).
+- **Clock-Freeze** — the paused state of Convergence Automation: time-driven progression (lazy-pass, backstop Round-close, Opportunity-Exhaustion window elapse) is suspended while manual actions continue (FR-36).
 - **Carry-Over** — a disputed item deferred, unapplied, to the next Convergence Round.
 - **Section Ratification** — the state of an Artifact section once all its Change Proposals are agreed/applied and no disputes remain open for it.
 - **Document Milestone** — the state in which all sections of an Artifact are ratified; the Artifact is **Ratified** at this milestone.
@@ -108,6 +114,12 @@ Two principles govern every requirement: *trust is the scarce resource* (a bad s
 - **Provenance Tracker** — the Agent that records the Provenance DAG; the only Agent that is never silent.
 - **Adapter** — a module that imports a given artifact type into an Artifact (MVP ships the BMAD Adapter).
 - **Local Daemon** — the local-side process that performs context acquisition and model routing within the team's trust boundary.
+- **Input & Source Set** — the session's Artifact (and its versions) plus the context-acquisition sources the Local Daemon may read, managed from the Session Control & Configuration surface (FR-37).
+- **Onboarding (Setup & Health)** — the one-off first-run wizard, re-runnable as a Setup & Health view, that initializes instance infrastructure (LLM providers, acquisition credentials, host volume mounts, MCP/skills, instance basics) and runs connectivity/init checks. It configures infrastructure only and **confers no governance authority** (FR-38; architecture D33.f).
+- **Secret Store** — the credential-custody mechanism (OS-keyring / age-encrypted file / KMS) that holds LLM provider API keys, git PATs, and signing keys. **Secrets in the Secret Store never enter the Provenance DAG** (FR-39/40; architecture D14/D24).
+- **Host Volume Mount** — a **read-only** host path the Local Daemon is permitted to read for local-document acquisition; an entry in the daemon's capability manifest, selectable into a session's Input & Source Set (FR-41).
+- **MCP Server** — an external Model Context Protocol server registered with the application to make tools/resources available to Agents. v1 registers and surfaces availability; Agent invocation is a forward-compat seam (FR-42).
+- **Skill** — a registered, reusable Agent capability available to the application. v1 registers and surfaces availability; invocation is a forward-compat seam (FR-42).
 
 ## 4. Features
 
@@ -398,6 +410,78 @@ The system can collect information surfaced during discussion (in Comments) and 
 - Information introduced in a Comment can be promoted to a grounding trace with attribution to its originating Comment/Member.
 - New grounding traces are linked to the Change Proposals/Artifact spans they support and recorded in the Provenance DAG.
 
+### 4.11 Session Control & Configuration
+
+**Description:** A per-session control surface where a Member views and manages the session's operating parameters in one place: the convergence rules (consensus threshold, Vote Budget, Lazy-Consensus backstop window), convergence-automation pause/resume, the input & source set, and cost/model visibility. The convergence rules are the **Session Config** — the Constitution's first instance (D33) — so rule edits are recorded as amendments. This surface is an **operations console, not a governance console**: Constitution amendment history, section reopen controls, and relevance/weighting are surfaced where they live (the Provenance DAG and section headers), not here. Realizes UJ-1, UJ-3.
+
+**Functional Requirements:**
+
+#### FR-35: View and manage session configuration
+A Member can view and edit the Session Config and related session controls from a dedicated per-session control surface.
+**Consequences (testable):**
+- The surface presents the active Session Config — consensus threshold (default 75%), Vote Budget (default 5), Lazy-Consensus backstop window (default 2h) — read from the **same** configuration the convergence math uses (no parallel copy).
+- Edits to the threshold, Vote Budget, or window take effect from the **next** Convergence Round; the currently-open Round is pinned and unaffected (FR-15/16/18; architecture D6).
+- Configuration changes are recorded as amendments in the Provenance DAG (Constitution-as-data; FR-16, architecture D33).
+- The surface exposes convergence-automation control (FR-36), the input & source set (FR-37), and per-session cost as a recorded fact (FR-28).
+
+#### FR-36: Pause and resume convergence automation
+A Member can pause and resume the session's automatic, time-driven convergence advancement — a **Clock-Freeze** that suspends time-driven progression without blocking manual actions.
+**Consequences (testable):**
+- While paused, no item is lazy-approved by elapsed time and no Round auto-closes on the backstop timer; Members can still comment, vote, and open/close/apply Rounds manually.
+- A Member's Opportunity Exhaustion active-window (FR-18) does **not** elapse while automation is paused — silence during a pause never becomes approval.
+- A pause defaults to a time-boxed freeze (default 2 hours) after which automation auto-resumes; a Member may resume earlier or extend.
+- Pause and resume are recorded as append-only facts in the Provenance DAG; lazy-approve transitions remain reproducible from the recorded events (supports NFR-4).
+
+#### FR-37: Manage the session input & source set
+A Member can manage the session's inputs and acquisition sources from one surface: the Artifact and its versions, and the context-acquisition sources the Local Daemon is permitted to read.
+**Consequences (testable):**
+- The configured source set bounds what the Local Daemon may acquire for the session (FR-27); a source absent from the set is not acquired.
+- Re-importing the Artifact's source creates a new Artifact version, not a silent overwrite (FR-1, FR-25).
+- Source-inherited access control (FR-26) is shown per input and is **not** editable in IdeaPot — access is inherited from the source, never redefined here.
+- Changes to the input/source set are recorded in the Provenance DAG.
+
+### 4.12 Onboarding & Instance Setup
+
+**Description:** A one-off, first-run **Onboarding** wizard — re-runnable as a **Setup & Health** view — that initializes the IdeaPot instance (and its first Local Daemon) so the convergence engine can run: instance basics, LLM providers, acquisition credentials, host document access, and available MCP servers/skills, each with connectivity/init checks. It configures **infrastructure only and confers no governance authority** — the operator who runs it gains no admin/owner role; the rules remain team-converged (architecture D33.f, no implicit owner). Secrets entered here live in the **Secret Store**, never the Provenance DAG. This is distinct from the deferred member-facing onboarding tutor (§6.2). Supports UJ-1 (Daniel can import only once the instance is set up).
+
+**Functional Requirements:**
+
+#### FR-38: First-run onboarding and re-runnable Setup & Health view
+An operator can initialize the instance through a guided one-off wizard that is re-runnable as a Setup & Health view; it sets up infrastructure and confers no governance authority.
+**Consequences (testable):**
+- The wizard covers instance basics (identity/OIDC, database, signing-key custody), LLM providers, acquisition credentials, host volume mounts, and MCP/skills, then a health summary.
+- Re-running it shows the current configuration and live init-check status, and **never grants the runner an admin/owner role or any governance privilege** (architecture D33.f; no implicit owner).
+- Non-secret configuration (which providers/servers/mounts are configured) is recorded as auditable instance-config facts; **secrets are never recorded in the Provenance DAG**.
+- Additional Local Daemons enroll via a per-machine flow, not the full wizard.
+
+#### FR-39: LLM provider configuration and connectivity checks
+An operator can configure LLM providers (API keys, cheap/frontier tier assignment) and run init/connectivity checks.
+**Consequences (testable):**
+- Provider API keys are stored in the Secret Store and are **never** written to the Provenance DAG (architecture D14/D24); a key field is write-only (never echoed back).
+- Each provider has a **non-billable** connectivity check (e.g., a model-list/health endpoint, not a billed completion) reporting an honest **reachable / unreachable / skipped** status.
+- Tier assignment feeds intelligence-tiered routing (FR-28); an unreachable/misconfigured provider degrades gracefully (NFR-5) — it does not fabricate.
+
+#### FR-40: Acquisition credentials (git auth / PAT)
+An operator can configure the git authentication / personal access tokens the Local Daemon uses for context acquisition.
+**Consequences (testable):**
+- Git credentials / PATs are stored in the Secret Store, never the Provenance DAG.
+- A credential has an auth check (e.g., an authenticated `ls-remote`) reporting reachable / unreachable / skipped.
+- Access to acquired content remains **source-inherited** (FR-26) — credentials enable acquisition; they do not widen any Member's access.
+
+#### FR-41: Host volume mounts for local document access
+An operator can grant the Local Daemon **read-only** access to host paths so it can read local documents as context.
+**Consequences (testable):**
+- Mounted paths form an explicit **read-only allowlist**; the daemon cannot read outside them (fail-closed; path-escape guarded).
+- A mounted path is bounded by the daemon's capability manifest and is selectable into a session's Input & Source Set (FR-37); content is acquirable only on the intersection of both.
+- A mount check reports whether each path is accessible (reachable / unreachable / skipped).
+
+#### FR-42: MCP servers and skills registry
+An operator can register MCP servers and skills that the application makes available to Agents.
+**Consequences (testable):**
+- The wizard registers/configures MCP servers and skills as versioned instance configuration; registration is recorded (non-secret); any credentials go to the Secret Store.
+- **v1 registers and surfaces availability; Agent invocation of MCP tools/skills during convergence is a forward-compat seam (deferred).** A registered-but-unused server/skill is shown honestly as available, not active.
+- When invocation is later activated, a tool/skill result is treated as a **machine-asserted** utterance (no manufactured certainty), capability-gated and sanitized like other untrusted input (architecture D2/D8/D14/D35/D41).
+
 ## 5. Non-Goals (Explicit)
 
 - **No AI delegate / representation.** The system never decides on a Member's behalf. `[NON-GOAL]` Auto-approving or auto-voting as a proxy for a human.
@@ -423,6 +507,8 @@ The system can collect information surfaced during discussion (in Comments) and 
 - BMAD Adapter + Local Daemon: import, source-inherited access, context acquisition, tiered model routing (FR-25–FR-28).
 - Grounding verification & lifecycle: member verification, deprecation→replacement consensus, comment-sourced grounding traces (FR-29–FR-30).
 - Session Config: configurable consensus threshold (75%), Lazy-Consensus window (2h), Vote Budget (5/Round).
+- Session Control & Configuration surface: unified per-session control for the convergence rules, convergence-automation pause/resume (Clock-Freeze), the input & source set, and cost/model visibility (FR-35–FR-37).
+- Onboarding & Instance Setup: a first-run wizard (re-runnable as Setup & Health) for instance basics, LLM providers + non-billable connectivity checks, acquisition credentials (git/PAT), read-only host volume mounts, and MCP/skills registration — infrastructure-only, no governance authority; secrets in the Secret Store only (FR-38–FR-42). MCP/skill **registration** ships v1; Agent **invocation** is a deferred seam.
 
 ### 6.2 Out of Scope for MVP
 
@@ -432,7 +518,8 @@ The system can collect information surfaced during discussion (in Comments) and 
 - **Autonomous Session Master** (at-will mode-switching with time circuit-breaker) — v2; MVP uses Member-opened Rounds plus a **minimal lifecycle driver** for backstop timers (architecture session_director). Full autonomy is deferred.
 - **Decision-quality analytics over time** — v2+; requires accumulated provenance.
 - **Non-BMAD adapters** (RFC/ADR/policy/design docs) — v2+; engine is artifact-agnostic but BMAD ships first.
-- **Onboarding tutor**, rich individual-context modeling, advanced governance configurability — later.
+- **Member-facing onboarding tutor**, rich individual-context modeling, advanced governance configurability — later. (Distinct from the operator-facing **Onboarding & Instance Setup** wizard, which ships v1 — §4.12, FR-38–FR-42.)
+- **Agent invocation of MCP tools / skills during convergence** — v2; v1 **registers and surfaces availability** (the `McpClientPort` + skills-registry seam, with machine-asserted/redaction/sanitization treatment, ship now), but Agents do not yet execute MCP tools/skills in the convergence loop (architecture D41). Additive when activated.
 - **Heterogeneous-model MoE panels** beyond the acquisition/digestion split — v2 (pairs with Refuter).
 
 ## 7. Success Metrics
@@ -472,9 +559,10 @@ The industry signal in 2025–2026 is a measurable shift "from generating to dec
 ### Privacy
 - **Source-inherited access.** Access control is inherited from the input source's ACLs; the system does not widen exposure (FR-26, FR-24).
 - **Trust-boundary processing.** In self-hosted deployments, sensitive context acquired by the Local Daemon stays within the team boundary (FR-27).
+- **Secret custody.** LLM provider API keys, git PATs, and signing keys live in the Secret Store (OS-keyring / age-encrypted file / KMS); **secrets are never written to the Provenance DAG** (FR-39/40; architecture D14/D24). Host volume mounts are **read-only** and fail-closed (FR-41).
 
 ### Cost
-- **Intelligence-tiered routing.** Cheap models for acquisition, frontier for digestion (FR-28). `[ASSUMPTION: per-round cost ceiling configurable; economics validated against real usage.]`
+- **Intelligence-tiered routing.** Cheap models for acquisition, frontier for digestion (FR-28). The per-Round cost ceiling is a Session Config knob surfaced in the Session Control & Configuration view (FR-35); when an open Round's projected cost crosses it, convergence automation pauses and a flag is raised rather than fabricating or silently overspending (NFR-5; architecture D28). `[ASSUMPTION: economics validated against real usage.]`
 - **Cost as a recorded fact.** Per-invocation model cost/usage is recorded in the Provenance DAG and drives cost-aware routing (FR-28; architecture D28).
 - **Batching over per-keystroke.** Convergence runs in batches to bound model invocations (FR-7).
 
@@ -526,7 +614,7 @@ Hybrid. A **web multiplayer convergence UI** (where Members comment, see proposa
 - §4.3 FR-8 — "Intent-faithful" means no scope expansion beyond the clarified comment and confirmed Blast Radius.
 - §4.8 FR-23 — MVP relevance signal may be coarse (section/topic match), refined post-MVP.
 - §7 SM-1/SM-3 — Quantitative targets set after a measured manual baseline.
-- Cost guardrail — Per-round cost ceiling configurable; economics validated against real usage.
+- Cost guardrail — Per-Round cost ceiling is a Session Config knob (FR-35; architecture D28); economics validated against real usage.
 - Integration — Provider-agnostic routing layer; specific LLM providers chosen in architecture.
 - Integration/Platform — Web↔daemon transport/auth **resolved in architecture** (server-authoritative + daemon capability worker over a versioned WebSocket, per-device credential, OIDC — architecture D5); deployment topology defined in architecture. Self-hosted runs both inside the trust boundary.
 - Data Governance — Provenance retained for the life of the Artifact; export format defined in architecture.

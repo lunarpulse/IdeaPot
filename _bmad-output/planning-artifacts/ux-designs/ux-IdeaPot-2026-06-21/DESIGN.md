@@ -244,6 +244,65 @@ components:
     tier-stamp: '{components.epistemic-badge}'
     focus-ring: '{colors.focus-ring}'
     focus-ring-dark: '{colors.focus-ring-dark}'
+  automation-toggle:
+    # convergence-automation pause/resume + paused indicator.
+    # PAUSED is a HELD state, not a judgment: NO semantic hue — signaled by icon + label,
+    # never by color alone (never trust-teal = "good", never conflict-red = "error").
+    background: '{colors.surface-raised}'
+    background-dark: '{colors.surface-raised-dark}'
+    border: '{colors.rule}'
+    border-dark: '{colors.rule-dark}'
+    radius: '{rounded.md}'
+    paused-label: '{colors.ink-soft}'
+    paused-label-dark: '{colors.ink-soft-dark}'
+    paused-fill: '{colors.surface-inset}'
+    paused-fill-dark: '{colors.surface-inset-dark}'
+    icon-paused: '⏸'
+    icon-running: '▶'
+    countdown-font: '{typography.mono}'
+    font: '{typography.ui}'
+  config-control:
+    # inline editable Session Config knobs (threshold / window / vote budget).
+    background: '{colors.surface-card}'
+    background-dark: '{colors.surface-card-dark}'
+    border: '{colors.rule}'
+    border-dark: '{colors.rule-dark}'
+    radius: '{rounded.DEFAULT}'
+    value-font: '{typography.mono}'
+    label: '{typography.ui-label}'
+    # "applies next round" helper is LOAD-BEARING → ink-soft, never ink-faint (tertiary/disabled only)
+    helper: '{colors.ink-soft}'
+    helper-dark: '{colors.ink-soft-dark}'
+  setup-stepper:
+    # onboarding wizard progress. Step state by WEIGHT, no semantic hue.
+    background: '{colors.surface-raised}'
+    border: '{colors.rule}'
+    radius: '{rounded.md}'
+    done: '{colors.ink-soft}'
+    current: '{colors.ink}'
+    upcoming: '{colors.ink-faint}'
+    font: '{typography.ui-label}'
+  health-check-row:
+    # INFRA status, NOT epistemic trust: reachable is a neutral ✓, NEVER trust-teal.
+    background: '{colors.surface-card}'
+    border: '{colors.rule}'
+    radius: '{rounded.DEFAULT}'
+    ok-icon: '✓'
+    ok-color: '{colors.ink-soft}'
+    fail-icon: '✗'
+    fail-color: '{colors.conflict}'
+    fail-color-dark: '{colors.conflict-dark}'
+    skipped-icon: '○'
+    skipped-color: '{colors.ink-faint}'
+    meta-font: '{typography.mono}'
+  secret-field:
+    # WRITE-ONLY: the stored value is NEVER rendered (not even a masked echo).
+    background: '{colors.surface-card}'
+    border: '{colors.rule-strong}'
+    radius: '{rounded.DEFAULT}'
+    set-label: '{colors.ink-soft}'
+    font: '{typography.ui}'
+    value-rendered: 'never'
 ---
 
 ## Brand & Style
@@ -276,7 +335,7 @@ The palette is two-temperature: **warm, low-saturation paper-and-ink for the rea
 
 **The consensus-rail color ramp** runs the full tier vocabulary as stacked segments (see Components): `{colors.trust}` (agreed) → `{colors.caution}` (disputed) → `{colors.weight-untrusted}` (`#CFC4B0`, present but low-weight) → `{colors.trust}` at reduced opacity (partial) → `{colors.pending}` (awaiting *you*) → `{colors.surface-inset}` (untouched). Adjacent segments need not mutually clear 3:1; they are separated by a **1px `{colors.rule}` hairline divider** so segment boundaries are always perceptible (WCAG 1.4.11), and every escalation also carries a marker (`!`/`▲`/`◷`) — color is never the only cue. In dark the ramp gains a faint glow per segment so the rail reads peripherally without demanding attention.
 
-**Presence** uses `{colors.presence}` (violet `#7A4FB5` light, `#BC8CFF` dark) for live cursors — chosen *off* the semantic axis on purpose: presence carries zero judgment weight (D21), so it must never share a hue with consensus or epistemic state. **`{colors.pending}` — "awaiting *your* response" — is an *actionable* state, not presence, so it is now a distinct blue (`#2F6699` light, `#7AA2F7` dark), moved off the violet/presence axis entirely** (it previously collided with presence, byte-identical in dark). Presence (violet) and pending (blue) are hue-distinct in both registers, and pending is always paired with its `◷` marker. **`{colors.focus-ring}`** (`#1A56DB` light, `#4D8DFF` dark) is likewise off the semantic axis — a keyboard-focus interaction cue with no epistemic meaning, distinguished from pending by role and by its 2px offset-outline *shape* (never a fill). `{colors.highlight-wash}` (`#FBEFC9`) is the soft comment-span highlight.
+**Presence** uses `{colors.presence}` (violet `#7A4FB5` light, `#BC8CFF` dark) for live cursors — chosen *off* the semantic axis on purpose: presence carries zero judgment weight (D21), so it must never share a hue with consensus or epistemic state. **`{colors.pending}` — "awaiting *your* response" — is an *actionable* state, not presence, so it is now a distinct blue (`#2F6699` light, `#7AA2F7` dark), moved off the violet/presence axis entirely** (it previously collided with presence, byte-identical in dark). Presence (violet) and pending (blue) are hue-distinct in both registers, and pending is always paired with its `◷` marker. **`{colors.focus-ring}`** (`#1A56DB` light, `#4D8DFF` dark) is likewise off the semantic axis — a keyboard-focus interaction cue with no epistemic meaning, distinguished from pending by role and by its 2px offset-outline *shape* (never a fill). The **automation-paused** state goes one step further: it carries *no* hue at all — pausing convergence is a *held* state, not a judgment (not "good," not "error"), so it is signaled by the `⏸` icon + label on a neutral inset (`{colors.ink-soft}` on `{colors.surface-inset}`), never by color. **Health / connectivity status** (Onboarding) follows the same discipline so the trust palette stays pure: a *reachable* check is a **neutral `✓` (`{colors.ink-soft}`), never the earned-trust teal** — service-reachable is infra status, not epistemic trust; *unreachable* is a warm-brick `✗` (`{colors.conflict}`, a real problem the operator must fix); *skipped* is a faint `○` (`{colors.ink-faint}`) — all icon-led and color-redundant. `{colors.highlight-wash}` (`#FBEFC9`) is the soft comment-span highlight.
 
 **Code syntax** is a low-contrast warm set in light (`code-kw` brick, `code-type` teal, `code-str` olive, `code-fn` violet) so code blocks belong to the page rather than puncturing it; in dark it becomes a standard GitHub-dark / Tokyo-night register for readability over long sessions.
 
@@ -349,6 +408,16 @@ Visual specs for the components that carry IdeaPot's identity. Behavior lives in
 
 - **`dag-node`** — a node in the Provenance DAG canvas (the first-class third view). `{colors.surface-card}` ground, `{colors.rule}` border, `{rounded.md}`, mono label. Edges in `{colors.ink-faint}`. **Every node that represents AI-derived content carries its `epistemic-badge` tier as an always-on stamp** (`tier-stamp`) — the tier is *not* gated behind the Trust lens; the lens only changes emphasis (see EXPERIENCE → Convergence Lenses). The time-scrubber is a native focusable slider (see EXPERIENCE → Interaction Primitives). On dark, nodes carry the subtle SVG glow.
 
+- **`automation-toggle`** — the convergence-automation pause/resume control + paused indicator in Session Control (and a compact echo in the workspace chrome and session row). It is the rare case where a state is **deliberately hueless**: pausing convergence is a *held* state, never a judgment, so the paused indicator uses a neutral `{colors.ink-soft}` label on a recessed `{colors.surface-inset}` fill (`paused-fill`) with a `⏸` glyph and a `{typography.mono}` "resumes in 1h 23m" countdown — **never** `{colors.trust}` (which would read as "good") and **never** `{colors.conflict}` (which would read as "error"). `{rounded.md}` corner, `{colors.rule}` border. The resume control is a quiet outline button (a `▶` glyph); resuming is not a primary/commit action. Color is never the only cue — the icon + label always carry the state (NFR-6).
+
+- **`config-control`** — the inline editable Session Config knobs (consensus threshold, Lazy-Consensus window, Vote Budget) in Session Control. Quiet outline inputs/steppers on a `{colors.surface-card}` ground, `{rounded.DEFAULT}`, numeric values in `{typography.mono}`, field labels in `{typography.ui-label}`. Each control carries a **load-bearing helper** — "applies next round — this round is locked" — set in `{colors.ink-soft}` (the `helper` token; **never `{colors.ink-faint}`**, which is tertiary/disabled-only and would fail AA for real content). The control commits quietly; the honest "applies next round" copy replaces any generic "saved" affordance, making the D6 pinned-Round semantics visible at the point of edit.
+
+- **`setup-stepper`** — the Onboarding wizard's progress spine (instance basics → providers → credentials → mounts → MCP/skills → health). Step state is carried by **weight, not hue**: done steps show a neutral `✓` in `{colors.ink-soft}`, the current step in full-weight `{colors.ink}`, upcoming steps in `{colors.ink-faint}` — set in `{typography.ui-label}`. No teal/green "success" coloring; the stepper is plumbing, not an achievement.
+
+- **`health-check-row`** — a single connectivity/init result in Onboarding / Setup & Health. **Infra status, deliberately off the epistemic palette:** `✓ reachable` is a **neutral `{colors.ink-soft}` mark — never `{colors.trust}` teal** (a reachable service has not *earned epistemic trust*; conflating them would cheapen teal). `✗ unreachable` uses `{colors.conflict}` warm-brick (a genuine problem to fix, icon-redundant), `○ skipped` uses `{colors.ink-faint}`. The `checked 12:04` timestamp is `{typography.mono}`. Every state pairs an icon with a word — never color alone.
+
+- **`secret-field`** — the write-only credential input (provider API key, git PAT, MCP server token). It **never renders a stored secret** — not even a masked echo; once set it shows only *"set · stored in the secret store"* in `{colors.ink-soft}` with a quiet replace affordance. `{colors.rule-strong}` border, `{rounded.DEFAULT}`. The contract `value-rendered: never` is load-bearing: secrets never reach the projection or the Provenance DAG (D14/D24).
+
 - **Focus (component state).** Every interactive element — buttons, vote tokens, rail segments, lens toggles, DAG nodes, palette rows, links — renders a **`{colors.focus-ring}` 2px solid outline with a 2px offset** when focus-visible (the offset gap shows the surface, guaranteeing ≥3:1 separation). The default browser outline is *never* relied upon (near-invisible on warm cream). Focus is a first-class state, not inherited — this is a keyboard-first product and the focus ring is the single most important pixel for that audience.
 
 ## Do's and Don'ts
@@ -366,5 +435,10 @@ Visual specs for the components that carry IdeaPot's identity. Behavior lives in
 | Keep prose within the **64ch reading measure** | Let the reading column run edge-to-edge |
 | Use `{colors.presence}` violet for live cursors only — off the semantic axis | Let presence share a hue with consensus or epistemic state (presence carries zero weight) |
 | Let **color be a redundant cue**, always paired with an icon/label/text | Make color the *only* signal for epistemic tier or consensus state |
+| Render **automation-paused** as a calm hueless *held* state — neutral inset + `⏸` icon + "nothing will lazy-pass until you resume" | Style pause as an alarm (conflict-red) or as "good" (teal), or signal it by color alone |
+| Show a config edit as **"applies next round — this round is locked"** (D6 pinned-Round honesty), helper in `{colors.ink-soft}` | Show a generic "Saved" that hides the pinned-Round semantics, or set the helper in `{colors.ink-faint}` |
+| Render a **health-OK** check as a neutral `✓` (`{colors.ink-soft}`) — infra status, icon-redundant | Use `{colors.trust}` teal for a reachable service (teal = *earned epistemic trust*, not connectivity) |
+| Keep **secret fields write-only** — show only "set · stored in the secret store," offer replace | **Ever** echo a stored API key / PAT (even masked), or let a secret reach a projection / the DAG |
+| State plainly that **onboarding confers no admin/owner role** (D33.f) | Give the operator an "admin" badge, role styling, or any governance affordance from setup |
 | Carry trust via the epistemic badge/color system | Imply trust through elevation, size, or shadow |
 | Keep light and dark as **one identity, two registers** | Let dark drift into a different personality than editorial-after-dark |

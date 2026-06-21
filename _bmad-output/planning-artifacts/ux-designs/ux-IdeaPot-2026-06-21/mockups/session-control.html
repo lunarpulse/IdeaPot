@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<!--
+  IdeaPot — Session Control & Config (key-screen mockup, light register)
+  Built from DESIGN.md tokens + EXPERIENCE.md "Session Control & Config" section.
+  The spines (DESIGN.md / EXPERIENCE.md) win on conflict with this mock.
+  Shows the PAUSED (clock-freeze) state to demonstrate FR-36 / D36.
+  Constraints honored: inline CSS, system fonts, no JS, no network, inline SVG.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Session Control &amp; Config</title>
+<style>
+  :root {
+    /* surfaces */
+    --surface-page:#EDE6D9; --surface-base:#FAF8F3; --surface-raised:#F3EEE4;
+    --surface-card:#FAF8F3; --surface-inset:#ECE4D6;
+    /* ink */
+    --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A; --doc-ink:#33312D;
+    /* rules */
+    --rule:#E4DCCE; --rule-strong:#D9D0BF;
+    /* semantic / epistemic */
+    --trust:#3F6F66; --accent:#B5654A; --caution:#B0822C; --conflict:#9B4A2F;
+    --presence:#7A4FB5; --pending:#2F6699; --focus-ring:#1A56DB;
+    --caution-on-badge:#7E5B0F; --machine-on-badge:#565249;
+    --dual-bar-naive:#6E7E8A; --highlight-wash:#FBEFC9;
+    /* radii */
+    --r-sm:4px; --r:7px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-full:9999px;
+    /* fonts */
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,"Times New Roman",serif;
+    --ui:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; }
+  body {
+    background:var(--surface-page);
+    color:var(--ink);
+    font-family:var(--ui);
+    font-size:13px; line-height:1.45;
+    padding:40px 20px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .frame {
+    max-width:760px; margin:0 auto;
+    background:var(--surface-base);
+    border:1px solid var(--rule);
+    border-radius:var(--r-xl);
+    box-shadow:0 24px 60px -28px rgba(60,48,30,0.28);
+    overflow:hidden;
+  }
+
+  /* ---- top chrome ---- */
+  .chrome {
+    display:flex; align-items:flex-start; justify-content:space-between; gap:16px;
+    padding:20px 24px 16px;
+    border-bottom:1px solid var(--rule);
+    background:var(--surface-base);
+  }
+  .crumb { font-size:12px; color:var(--ink-soft); letter-spacing:.2px; }
+  .crumb .gear { color:var(--ink-faint); }
+  h1 { font-family:var(--serif); font-size:30px; font-weight:600; line-height:1.07;
+       letter-spacing:-0.2px; margin:6px 0 2px; color:var(--ink); }
+  .subtitle { font-size:12px; color:var(--ink-soft); }
+
+  /* paused chip in chrome — HUELESS held state: icon + label, never color-only */
+  .paused-chip {
+    display:inline-flex; align-items:center; gap:7px; white-space:nowrap;
+    background:var(--surface-inset); color:var(--ink-soft);
+    border:1px solid var(--rule-strong); border-radius:var(--r-full);
+    padding:6px 12px; font-size:12px; font-weight:600;
+  }
+  .paused-chip .dot { font-size:11px; }
+  .paused-chip .cd { font-family:var(--mono); font-weight:400; color:var(--ink-soft); }
+
+  /* ---- sections ---- */
+  section { padding:20px 24px; border-top:1px solid var(--rule); }
+  section:first-of-type { border-top:none; }
+  .kicker {
+    font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.9px;
+    color:var(--ink-soft); margin:0 0 4px;
+  }
+  .kdesc { font-size:12px; color:var(--ink-soft); margin:0 0 16px; max-width:62ch; }
+
+  /* config-control rows */
+  .row { display:flex; align-items:flex-start; justify-content:space-between;
+         gap:16px; padding:12px 0; border-bottom:1px solid var(--rule); }
+  .row:last-child { border-bottom:none; }
+  .row .label { font-size:13px; font-weight:600; color:var(--ink); }
+  .row .helper { font-size:12px; color:var(--ink-soft); margin-top:3px; max-width:46ch; }
+  .row .right { flex:0 0 auto; }
+
+  /* stepper */
+  .stepper { display:inline-flex; align-items:stretch; border:1px solid var(--rule-strong);
+             border-radius:var(--r); background:var(--surface-card); overflow:hidden; }
+  .stepper button { font-family:var(--ui); font-size:14px; color:var(--ink-soft);
+             background:transparent; border:none; width:30px; cursor:default; }
+  .stepper .val { font-family:var(--mono); font-size:13px; color:var(--ink);
+             min-width:62px; text-align:center; padding:7px 6px;
+             border-left:1px solid var(--rule); border-right:1px solid var(--rule);
+             display:flex; align-items:center; justify-content:center; }
+  /* focus-ring demo (keyboard-first): 2px outline + 2px offset, off the semantic axis */
+  .focused { outline:2px solid var(--focus-ring); outline-offset:2px; border-radius:var(--r); }
+
+  /* ---- automation toggle (paused) ---- */
+  .automation {
+    display:flex; align-items:center; gap:16px;
+    background:var(--surface-inset); border:1px solid var(--rule-strong);
+    border-radius:var(--r-md); padding:16px;
+  }
+  .automation .icon {
+    flex:0 0 auto; width:38px; height:38px; border-radius:var(--r-full);
+    background:var(--surface-base); border:1px solid var(--rule-strong);
+    display:flex; align-items:center; justify-content:center;
+    color:var(--ink-soft); font-size:15px;
+  }
+  .automation .body { flex:1 1 auto; }
+  .automation .state { font-size:13px; font-weight:600; color:var(--ink); }
+  .automation .sub { font-size:12px; color:var(--ink-soft); margin-top:2px; }
+  .automation .cd { font-family:var(--mono); color:var(--ink-soft); }
+  .automation .actions { flex:0 0 auto; display:flex; gap:8px; }
+
+  .btn-ghost { font-family:var(--ui); font-size:12px; font-weight:600;
+    color:var(--ink); background:var(--surface-base);
+    border:1px solid var(--rule-strong); border-radius:var(--r);
+    padding:7px 13px; cursor:default; display:inline-flex; align-items:center; gap:6px; }
+  .btn-quiet { font-family:var(--ui); font-size:12px; color:var(--ink-soft);
+    background:transparent; border:1px solid var(--rule); border-radius:var(--r);
+    padding:6px 11px; cursor:default; }
+
+  .note { font-size:12px; color:var(--ink-soft); margin-top:10px; }
+  .note .glyph { color:var(--ink-faint); }
+
+  /* ---- inputs & sources ---- */
+  .artifact { display:flex; align-items:center; justify-content:space-between; gap:14px;
+    background:var(--surface-card); border:1px solid var(--rule); border-radius:var(--r-lg);
+    padding:14px 16px; margin-bottom:12px; }
+  .artifact .title { font-family:var(--serif); font-size:18px; font-weight:600; color:var(--ink); }
+  .artifact .meta { font-family:var(--mono); font-size:12px; color:var(--ink-soft); margin-top:3px; }
+
+  .srclist { border:1px solid var(--rule); border-radius:var(--r-lg); overflow:hidden; }
+  .src { display:flex; align-items:center; gap:12px; padding:11px 14px;
+         border-bottom:1px solid var(--rule); background:var(--surface-card); }
+  .src:last-child { border-bottom:none; }
+  .src .si { flex:0 0 auto; font-family:var(--mono); font-size:13px; color:var(--ink-soft); width:18px; text-align:center; }
+  .src .path { flex:1 1 auto; font-family:var(--mono); font-size:12.5px; color:var(--ink); }
+  .src.disabled .path { color:var(--ink-soft); }
+  .acl { flex:0 0 auto; font-size:11px; color:var(--ink-soft);
+         background:var(--surface-inset); border:1px solid var(--rule);
+         border-radius:var(--r-sm); padding:3px 8px; white-space:nowrap; }
+  .reason { flex:0 0 auto; font-size:11px; color:var(--caution-on-badge);
+         background:var(--surface-base); border:1px solid var(--caution);
+         border-radius:var(--r-sm); padding:3px 8px; white-space:nowrap; }
+  .rm { flex:0 0 auto; color:var(--ink-faint); font-size:14px; width:18px; text-align:center; }
+
+  /* ---- cost & models ---- */
+  .costgrid { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+  .costfact { flex:1 1 200px; }
+  .costfact .big { font-family:var(--mono); font-size:26px; color:var(--ink); line-height:1.1; }
+  .costfact .lbl { font-size:12px; color:var(--ink-soft); margin-top:4px; }
+  .tiers { flex:1 1 260px; }
+  .tier { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink); padding:4px 0; }
+  .tier .k { font-family:var(--mono); font-size:11px; color:var(--ink-soft);
+             background:var(--surface-inset); border:1px solid var(--rule);
+             border-radius:var(--r-sm); padding:2px 7px; }
+  .ceiling { margin-top:16px; padding-top:14px; border-top:1px solid var(--rule);
+             display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+
+  /* ---- footer ---- */
+  footer { padding:16px 24px 20px; border-top:1px solid var(--rule);
+           background:var(--surface-raised); }
+  footer .f {
+    font-size:12px; color:var(--ink-soft); max-width:64ch;
+    border-left:2px solid var(--rule-strong); padding-left:12px;
+  }
+  .legend { display:flex; gap:18px; flex-wrap:wrap; margin-top:12px;
+            font-size:11px; color:var(--ink-faint); }
+  code.kbd { font-family:var(--mono); font-size:11px; color:var(--ink-soft);
+             background:var(--surface-inset); border:1px solid var(--rule);
+             border-radius:var(--r-sm); padding:1px 5px; }
+</style>
+</head>
+<body>
+  <div class="frame">
+
+    <!-- top chrome -->
+    <div class="chrome">
+      <div>
+        <div class="crumb"><span class="gear">⚙</span> &nbsp;Sessions / <strong>PRD: Billing v2</strong> / Control &amp; Config</div>
+        <h1>Session Control &amp; Config</h1>
+        <div class="subtitle">Configured and steered here — never governed here.</div>
+      </div>
+      <span class="paused-chip" title="Convergence automation is clock-frozen">
+        <span class="dot">⏸</span> Paused <span class="cd">· resumes 1h 23m</span>
+      </span>
+    </div>
+
+    <!-- GROUP 1 — convergence rules -->
+    <section>
+      <p class="kicker">Convergence rules</p>
+      <p class="kdesc">The Session Config. Edits are recorded as amendments in the Provenance DAG — the rules are versioned data, not buried settings.</p>
+
+      <div class="row">
+        <div>
+          <div class="label">Consensus threshold</div>
+          <div class="helper">Applies next round — this round is locked.</div>
+        </div>
+        <div class="right">
+          <span class="stepper focused"><button>−</button><span class="val">75 %</span><button>+</button></span>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="label">Vote budget <span style="font-weight:400;color:var(--ink-soft)">/ member / round</span></div>
+          <div class="helper">Resets each round · applies next round.</div>
+        </div>
+        <div class="right">
+          <span class="stepper"><button>−</button><span class="val">5</span><button>+</button></span>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="label">Lazy-consensus backstop window</div>
+          <div class="helper">A <em>backstop</em>, not the trigger — silence passes only after a confirmed Delivery Receipt.</div>
+        </div>
+        <div class="right">
+          <span class="stepper"><button>−</button><span class="val">2 h</span><button>+</button></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- GROUP 2 — convergence automation (clock-freeze) -->
+    <section>
+      <p class="kicker">Convergence automation</p>
+      <p class="kdesc">Pause the time-driven advancement without blocking anyone. A held state, not an alarm.</p>
+
+      <div class="automation">
+        <div class="icon">⏸</div>
+        <div class="body">
+          <div class="state">Auto-convergence paused — nothing will lazy-pass until you resume</div>
+          <div class="sub">Manual comments, votes, and rounds continue. Resumes automatically in <span class="cd">1h 23m</span>.</div>
+        </div>
+        <div class="actions">
+          <button class="btn-ghost">▶ Resume now</button>
+          <button class="btn-quiet">Extend</button>
+        </div>
+      </div>
+      <p class="note"><span class="glyph">◆</span> Recorded in the DAG — <em>paused by Daniel · 08:41</em>. A frozen window never lets silence become approval.</p>
+    </section>
+
+    <!-- GROUP 3 — inputs & sources -->
+    <section>
+      <p class="kicker">Inputs &amp; Sources</p>
+      <p class="kdesc">The Artifact under convergence and the context sources the Local Daemon may read. Re-import creates a new version — never a silent overwrite.</p>
+
+      <div class="artifact">
+        <div>
+          <div class="title">Billing v2 — PRD</div>
+          <div class="meta">v3 · imported from git@core:docs/billing/prd.md</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-quiet">Version history</button>
+          <button class="btn-ghost">Re-import</button>
+        </div>
+      </div>
+
+      <div class="srclist">
+        <div class="src">
+          <span class="si">⎇</span>
+          <span class="path">git@core:services/billing</span>
+          <span class="acl">access inherited from source</span>
+          <span class="rm">×</span>
+        </div>
+        <div class="src">
+          <span class="si">⎇</span>
+          <span class="path">git@core:docs/adr</span>
+          <span class="acl">access inherited from source</span>
+          <span class="rm">×</span>
+        </div>
+        <div class="src">
+          <span class="si">🔗</span>
+          <span class="path">https://wiki.internal/pricing-policy</span>
+          <span class="acl">access inherited from source</span>
+          <span class="rm">×</span>
+        </div>
+        <div class="src disabled">
+          <span class="si">$</span>
+          <span class="path">bash: kubectl get pods -A</span>
+          <span class="reason">outside capability manifest</span>
+          <span class="rm">×</span>
+        </div>
+      </div>
+      <p class="note">A source is acquired only if it is in <em>both</em> this set and the daemon's capability manifest — fail-closed.</p>
+    </section>
+
+    <!-- GROUP 4 — cost & models -->
+    <section>
+      <p class="kicker">Cost &amp; Models</p>
+      <p class="kdesc">Cost is a recorded fact, never a guess. Routing splits by task type, not by phase.</p>
+
+      <div class="costgrid">
+        <div class="costfact">
+          <div class="big">$2.41</div>
+          <div class="lbl">this session · 18 calls</div>
+        </div>
+        <div class="tiers">
+          <div class="tier"><span class="k">cheap</span> Acquisition — repo / URL / bash reading</div>
+          <div class="tier"><span class="k">frontier</span> Digestion — synthesis, mediation, judgment</div>
+        </div>
+      </div>
+
+      <div class="ceiling">
+        <div>
+          <div class="label">Per-round cost ceiling <span style="font-weight:400;color:var(--ink-soft)">(optional)</span></div>
+          <div class="helper">On breach, automation pauses and a flag is raised — the system never fabricates a proposal to stay under budget.</div>
+        </div>
+        <div class="right">
+          <span class="stepper"><button>−</button><span class="val">$5.00</span><button>+</button></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- footer -->
+    <footer>
+      <div class="f">
+        An <strong>operations console, not a governance console</strong>. Constitution amendment history, section reopen, and relevance / weighting live in the Provenance DAG and section headers — not here.
+      </div>
+      <div class="legend">
+        <span>Keyboard: <code class="kbd">g ,</code> open · <code class="kbd">⌘K</code> palette</span>
+        <span>Paused state = icon + label, never color alone</span>
+        <span>FR-35 / FR-36 / FR-37 · D6 / D28 / D33 / D36 / D37</span>
+      </div>
+    </footer>
+
+  </div>
+</body>
+</html>

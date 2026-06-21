@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<!--
+  IdeaPot — Onboarding / Setup & Health (key-screen mockup, light register)
+  Built from DESIGN.md tokens + EXPERIENCE.md "Onboarding & Setup" section.
+  The spines (DESIGN.md / EXPERIENCE.md) win on conflict with this mock.
+  Shown in the re-runnable "Setup & Health" mode to surface every state at once:
+  write-only secrets, health ✓/✗/○ (OK is NEUTRAL, never teal), read-only mounts,
+  MCP "available for later" (invocation deferred), and the no-authority banner.
+  Constraints honored: inline CSS, system fonts, no JS, no network, inline glyphs.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Onboarding / Setup &amp; Health</title>
+<style>
+  :root {
+    --surface-page:#EDE6D9; --surface-base:#FAF8F3; --surface-raised:#F3EEE4;
+    --surface-card:#FAF8F3; --surface-inset:#ECE4D6;
+    --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A; --doc-ink:#33312D;
+    --rule:#E4DCCE; --rule-strong:#D9D0BF;
+    --trust:#3F6F66; --accent:#B5654A; --caution:#B0822C; --conflict:#9B4A2F;
+    --caution-on-badge:#7E5B0F;
+    --r-sm:4px; --r:7px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-full:9999px;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,"Times New Roman",serif;
+    --ui:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; }
+  body { background:var(--surface-page); color:var(--ink); font-family:var(--ui);
+         font-size:13px; line-height:1.45; padding:40px 20px; -webkit-font-smoothing:antialiased; }
+  .frame { max-width:880px; margin:0 auto; background:var(--surface-base);
+           border:1px solid var(--rule); border-radius:var(--r-xl);
+           box-shadow:0 24px 60px -28px rgba(60,48,30,0.28); overflow:hidden; }
+
+  /* chrome */
+  .chrome { padding:20px 24px 16px; border-bottom:1px solid var(--rule); }
+  .crumb { font-size:12px; color:var(--ink-soft); }
+  .crumb .gear { color:var(--ink-faint); }
+  h1 { font-family:var(--serif); font-size:30px; font-weight:600; line-height:1.07;
+       letter-spacing:-0.2px; margin:6px 0 2px; }
+  .subtitle { font-size:12px; color:var(--ink-soft); }
+
+  /* no-authority banner */
+  .banner { display:flex; align-items:flex-start; gap:10px; margin:14px 24px 0;
+            background:var(--surface-inset); border:1px solid var(--rule-strong);
+            border-radius:var(--r-md); padding:11px 14px; font-size:12px; color:var(--ink-soft); }
+  .banner .g { color:var(--ink-faint); font-size:14px; line-height:1.2; }
+  .banner strong { color:var(--ink); }
+
+  /* body grid: stepper rail + content */
+  .grid { display:flex; gap:0; }
+  .rail { flex:0 0 208px; border-right:1px solid var(--rule); padding:18px 16px; background:var(--surface-raised); }
+  .content { flex:1 1 auto; padding:18px 24px 8px; }
+
+  /* setup-stepper — state by WEIGHT, no semantic hue */
+  .step { display:flex; align-items:center; gap:9px; padding:7px 0; font-size:12.5px; }
+  .step .mk { width:18px; text-align:center; font-size:12px; }
+  .step.done   { color:var(--ink-soft); }
+  .step.done .mk { color:var(--ink-soft); }
+  .step.current { color:var(--ink); font-weight:600; }
+  .step.current .mk { color:var(--ink); }
+  .step.up     { color:var(--ink-faint); }
+
+  section { padding:16px 0; border-top:1px solid var(--rule); }
+  section:first-child { border-top:none; padding-top:4px; }
+  .kicker { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.9px;
+            color:var(--ink-soft); margin:0 0 12px; }
+
+  /* health-check-row — infra status, NOT epistemic trust */
+  .hc { display:flex; align-items:center; gap:11px; padding:10px 12px;
+        border:1px solid var(--rule); border-radius:var(--r); background:var(--surface-card);
+        margin-bottom:8px; }
+  .hc .st { flex:0 0 auto; width:18px; text-align:center; font-size:14px; }
+  .hc.ok  .st { color:var(--ink-soft); }      /* reachable = NEUTRAL ✓, never teal */
+  .hc.fail .st { color:var(--conflict); }      /* unreachable = warm brick ✗ */
+  .hc.skip .st { color:var(--ink-faint); }     /* skipped = faint ○ */
+  .hc .name { flex:1 1 auto; }
+  .hc .name b { font-weight:600; color:var(--ink); }
+  .hc .name .meta { font-family:var(--mono); font-size:11px; color:var(--ink-soft); }
+  .hc .name .fail-hint { font-size:11px; color:var(--caution-on-badge); }
+  .tier { flex:0 0 auto; font-family:var(--mono); font-size:11px; color:var(--ink-soft);
+          background:var(--surface-inset); border:1px solid var(--rule);
+          border-radius:var(--r-sm); padding:2px 7px; }
+
+  /* secret-field — WRITE-ONLY, never echoes */
+  .secret { display:flex; align-items:center; gap:10px; padding:9px 12px;
+            border:1px solid var(--rule-strong); border-radius:var(--r);
+            background:var(--surface-card); margin-top:8px; }
+  .secret .lbl { flex:0 0 auto; font-size:12px; color:var(--ink); width:128px; }
+  .secret .set { flex:1 1 auto; font-size:12px; color:var(--ink-soft); }
+  .secret .set .lock { color:var(--ink-faint); }
+  .secret .replace { flex:0 0 auto; font-size:11px; color:var(--ink-soft);
+            background:transparent; border:1px solid var(--rule); border-radius:var(--r-sm); padding:4px 9px; }
+
+  /* mounts */
+  .mount { display:flex; align-items:center; gap:11px; padding:9px 12px;
+           border:1px solid var(--rule); border-radius:var(--r); background:var(--surface-card); margin-bottom:8px; }
+  .mount .p { flex:1 1 auto; font-family:var(--mono); font-size:12.5px; color:var(--ink); }
+  .ro { flex:0 0 auto; font-size:11px; color:var(--ink-soft); background:var(--surface-inset);
+        border:1px solid var(--rule); border-radius:var(--r-sm); padding:2px 8px; }
+
+  /* mcp/skill rows */
+  .reg { display:flex; align-items:center; gap:11px; padding:9px 12px;
+         border:1px solid var(--rule); border-radius:var(--r); background:var(--surface-card); margin-bottom:8px; }
+  .reg .nm { flex:1 1 auto; }
+  .reg .nm b { color:var(--ink); }
+  .reg .nm .k { font-family:var(--mono); font-size:11px; color:var(--ink-soft); }
+  .avail { flex:0 0 auto; font-size:11px; color:var(--ink-soft); background:var(--surface-inset);
+           border:1px solid var(--rule); border-radius:var(--r-sm); padding:2px 8px; }
+
+  .hint { font-size:12px; color:var(--ink-soft); margin:6px 0 2px; }
+  .hint .g { color:var(--ink-faint); }
+
+  /* footer */
+  footer { display:flex; align-items:center; justify-content:space-between; gap:16px;
+           padding:14px 24px 18px; border-top:1px solid var(--rule); background:var(--surface-raised); }
+  .recheck { font-size:12px; font-weight:600; color:var(--ink); background:var(--surface-base);
+             border:1px solid var(--rule-strong); border-radius:var(--r); padding:8px 14px; }
+  .legend { font-size:11px; color:var(--ink-faint); }
+  code.kbd { font-family:var(--mono); font-size:11px; color:var(--ink-soft);
+             background:var(--surface-inset); border:1px solid var(--rule);
+             border-radius:var(--r-sm); padding:1px 5px; }
+</style>
+</head>
+<body>
+  <div class="frame">
+
+    <div class="chrome">
+      <div class="crumb"><span class="gear">⚙</span> &nbsp;Setup &amp; Health</div>
+      <h1>Setup &amp; Health</h1>
+      <div class="subtitle">First-run wizard, re-runnable any time. Configures infrastructure — nothing more.</div>
+    </div>
+
+    <div class="banner">
+      <span class="g">ⓘ</span>
+      <div><strong>Setup doesn't make you an admin.</strong> This configures providers, credentials, mounts, and tools for the instance. It grants <strong>no governance authority</strong> — the team converges the rules, not the operator.</div>
+    </div>
+
+    <div class="grid">
+      <!-- stepper rail -->
+      <div class="rail">
+        <div class="step done"><span class="mk">✓</span> Instance basics</div>
+        <div class="step done"><span class="mk">✓</span> LLM providers</div>
+        <div class="step done"><span class="mk">✓</span> Acquisition creds</div>
+        <div class="step done"><span class="mk">✓</span> Host volume mounts</div>
+        <div class="step done"><span class="mk">✓</span> MCP &amp; skills</div>
+        <div class="step current"><span class="mk">●</span> Health summary</div>
+      </div>
+
+      <!-- content -->
+      <div class="content">
+
+        <!-- LLM providers + checks + write-only secret -->
+        <section>
+          <p class="kicker">LLM providers · connectivity</p>
+          <div class="hc ok"><span class="st">✓</span><span class="name"><b>Anthropic</b> &nbsp;<span class="meta">reachable · checked 12:04</span></span><span class="tier">frontier</span></div>
+          <div class="hc ok"><span class="st">✓</span><span class="name"><b>OpenAI-compatible (local)</b> &nbsp;<span class="meta">reachable · checked 12:04</span></span><span class="tier">cheap</span></div>
+          <div class="hc fail"><span class="st">✗</span><span class="name"><b>Groq</b> &nbsp;<span class="fail-hint">couldn't reach — check the key</span></span><span class="tier">cheap</span></div>
+          <div class="secret">
+            <span class="lbl">Anthropic API key</span>
+            <span class="set"><span class="lock">🔒</span> set · stored in the secret store · never shown again</span>
+            <button class="replace">Replace</button>
+          </div>
+          <p class="hint"><span class="g">ⓘ</span> Checks are non-billable (model-list endpoint, not a billed completion). An unreachable provider degrades gracefully — it never fabricates.</p>
+        </section>
+
+        <!-- git / PAT -->
+        <section>
+          <p class="kicker">Acquisition credentials · git / PAT</p>
+          <div class="hc ok"><span class="st">✓</span><span class="name"><b>git@core</b> &nbsp;<span class="meta">authenticated ls-remote · 12:04</span></span></div>
+          <div class="secret">
+            <span class="lbl">Git PAT</span>
+            <span class="set"><span class="lock">🔒</span> set · stored in the secret store</span>
+            <button class="replace">Replace</button>
+          </div>
+          <p class="hint"><span class="g">ⓘ</span> Credentials enable acquisition; they don't widen any member's access — access stays inherited from the source.</p>
+        </section>
+
+        <!-- host mounts -->
+        <section>
+          <p class="kicker">Host volume mounts · read-only</p>
+          <div class="mount"><span class="p">/team/docs</span><span class="ro">read-only</span><span class="hc ok" style="border:none;background:none;margin:0;padding:0"><span class="st">✓</span></span></div>
+          <div class="mount"><span class="p">/team/specs</span><span class="ro">read-only</span><span class="hc skip" style="border:none;background:none;margin:0;padding:0"><span class="st">○</span></span></div>
+          <p class="hint"><span class="g">ⓘ</span> Read-only, fail-closed, path-confined. Selectable into a session's Inputs &amp; Sources — acquired only on the intersection.</p>
+        </section>
+
+        <!-- mcp & skills -->
+        <section>
+          <p class="kicker">MCP servers &amp; skills</p>
+          <div class="reg"><span class="nm"><b>github-mcp</b> &nbsp;<span class="k">stdio</span></span><span class="avail">registered · available for later</span></div>
+          <div class="reg"><span class="nm"><b>skill: summarize-thread</b></span><span class="avail">registered · available for later</span></div>
+          <p class="hint"><span class="g">ⓘ</span> v1 registers and surfaces availability; Agent invocation during convergence is a deferred seam — a registered tool is <em>available</em>, not active.</p>
+        </section>
+
+      </div>
+    </div>
+
+    <footer>
+      <button class="recheck">↻ Re-run all checks</button>
+      <span class="legend">✓ reachable (neutral, not teal) · ✗ unreachable · ○ skipped &nbsp;·&nbsp; <code class="kbd">g s</code> open &nbsp;·&nbsp; FR-38..42 · D38–D41 · D33.f</span>
+    </footer>
+
+  </div>
+</body>
+</html>
