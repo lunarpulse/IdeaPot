@@ -1,0 +1,19 @@
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*~
+*.swp
+.idea/
+.vscode/
+
+# Transient / local
+*.tmp
+*.bak
+*.log
+.cache/
+node_modules/
+
+# Keep empty artifact dirs tracked via .gitkeep
+_bmad
+.agents/
+.claude/

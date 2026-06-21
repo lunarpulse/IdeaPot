@@ -1,0 +1,518 @@
+---
+title: IdeaPot
+status: final
+created: 2026-06-20
+updated: 2026-06-21
+inputs:
+  - ../../briefs/brief-IdeaPot-2026-06-20/brief.md
+  - ../../briefs/brief-IdeaPot-2026-06-20/addendum.md
+  - ../../../brainstorming/brainstorming-session-2026-06-20-001.md
+---
+
+# PRD: IdeaPot
+*Working title — confirm.*
+
+## 0. Document Purpose
+
+This PRD is for the builder (a personal build blueprint), and for the downstream UX, architecture, and epics workflows that consume it. It is structured around a Glossary-anchored vocabulary, features with globally-numbered Functional Requirements (FRs) nested beneath them, cross-cutting NFRs and guardrails in their own sections, and assumptions tagged inline (`[ASSUMPTION: ...]`) and indexed in §9. **FR IDs are global and stable**: an FR keeps its number even when placed in an earlier feature section, so IDs may be non-contiguous within a section (e.g., FR-31 appears under §4.7). Downstream artifacts should reference FRs by ID, not by position.
+
+It builds on, and does not duplicate, the finalized **Product Brief** (`briefs/brief-IdeaPot-2026-06-20/brief.md`) and its **addendum** (full 10-agent architecture, convergence data model & state machine §C, rejected alternatives §D, sources §E, design philosophy §F). Deep technical "how" — agent internals, model-routing mechanics, transport between web and daemon — lives in `addendum.md` and in the forthcoming architecture document, not in this PRD.
+
+Scope is the **MVP**: the minimal end-to-end convergence loop. The full agent panel and decision-quality analytics are explicitly deferred (§5, §6.2).
+
+**Architecture reconciliation (2026-06-21).** This PRD has been reconciled with the finalized architecture (`architecture.md`). Substantive changes: the Lazy Consensus redesign (FR-18, architecture D9), delivery-confirmed notification (new FR-33, D9), model cost recorded as provenance facts (FR-28, D28), and the constitution-as-data forward-compat seam (§6.2, D33). Open Questions 5/8/9/10 are now resolved with pointers to their governing architecture decisions. FR IDs now run FR-1…FR-33.
+
+## 1. Vision
+
+IdeaPot is a **team convergence engine for AI-generated artifacts**. As AI drafts PRDs, ADRs, design docs, and RFCs faster than teams can agree on them, the bottleneck moves from *generating* an artifact to *converging a team on it* — turning many people's comments into an agreed-upon, accountable, version-controlled result. Today that work is manual and lossy: run a workflow locally, paste into Confluence, hold a meeting, hand-collect comments, re-feed an AI, repeat — with no record of which comment caused which change, or why.
+
+IdeaPot closes that loop. Comments attach to an AI-drafted **Artifact**; the system **clarifies intent, batches input, and proposes evidence-backed changes**; the team **votes on concrete Change Proposals and Variant comparisons**; agreed changes apply while disputed ones carry over; and every step is recorded in an immutable **Provenance DAG** — `git blame` for decisions.
+
+Two principles govern every requirement: *trust is the scarce resource* (a bad suggestion is worse than none — when uncertain, the system stays silent) and *organizational power is neutralized by structure, not policy* (Weighted Consensus applies the same evidence standard to a junior engineer and a senior architect). The MVP wedge is **BMAD-method workflow outputs**; the engine is artifact-agnostic by design, so BMAD is the first adapter, not the ceiling.
+
+## 2. Target User
+
+### 2.1 Jobs To Be Done
+
+- **Converge a team on an AI-drafted artifact** without manual comment-collection or a mandatory meeting for every iteration.
+- **Know why each decision was made** — trace any ratified change back to the comment, objection, and evidence that drove it.
+- **Stop the loudest/highest-ranked voice from winning by default** — let evidence, not volume or title, carry weight.
+- **Move forward on what's agreed** without being blocked by one unresponsive or dissenting member.
+- **Keep sensitive context inside the team's trust boundary** while still letting AI assemble useful, source-grounded suggestions.
+- *(Builder's own JTBD)* Replace my personal BMAD → Confluence → Teams → re-feed loop with one integrated, accountable system.
+
+### 2.2 Non-Users (v1)
+
+- Teams wanting an **AI delegate** that decides on a member's behalf. IdeaPot deliberately does **not** do representation — it augments human decisions, never replaces them.
+- Large-population public deliberation (Pol.is/Remesh territory) — IdeaPot converges a *bounded team* on a *single iterating Artifact*, not crowds on opinions.
+- Pure real-time co-authoring with no convergence/decision needs (Google Docs already serves that).
+
+### 2.3 Key User Journeys
+
+- **UJ-1. Daniel, a tech lead, takes an AI-drafted PRD from draft to ratified without a meeting.**
+  - **Persona + context:** Daniel runs a BMAD workflow and gets a first-draft PRD; his 5-person team spans two time zones.
+  - **Entry state:** authenticated; he imports the BMAD output as an **Artifact** into a new convergence session.
+  - **Path:** teammates leave **Comments** asynchronously overnight → the **Async Clarification Loop** resolves ambiguous ones → Daniel opens a **Convergence Round** → the **Synthesizer** presents Source-Grounded **Change Proposals** and, where comments conflict, **Variants** → the team **votes** → agreed changes apply, disputes **carry over**.
+  - **Climax:** the Artifact reaches a ratified state with a visible **Weighted Consensus** level per section; Daniel never scheduled a meeting.
+  - **Resolution:** a ratified document plus a complete **Provenance DAG**; the next round handles only carried-over disputes.
+
+- **UJ-2. Priya, a senior architect, is overruled by evidence — and the system records it fairly.**
+  - **Persona + context:** Priya outranks most of the team and tends to win by repetition.
+  - **Path:** she disputes a Change Proposal three times without new evidence; a junior engineer attaches a benchmark link as **Source Grounding**. Weighted Consensus weights the grounded position higher; the Proposal is adopted.
+  - **Climax:** the outcome reflects evidence, not rank — and the Provenance DAG shows exactly why, with no human having to confront her directly.
+  - **Edge case:** if Priya later adds genuinely new evidence, the section can be reopened (localized re-divergence) rather than relitigated wholesale.
+
+- **UJ-3. Mina, a junior engineer in another time zone, contributes overnight and is heard.**
+  - **Persona + context:** Mina works while the rest of the team sleeps and often feels her async input gets lost.
+  - **Path:** she comments on three sections; the Clarification Loop confirms her intent and blast radius while she's still online; her clarified comments enter the next batch with full attribution.
+  - **Climax:** she wakes to find her comments became concrete Change Proposals with her name on the causal chain — not buried in a meeting she couldn't attend.
+  - **Resolution:** her **Vote Budget** lets her signal which of her points she cares about most.
+
+## 3. Glossary
+
+*Downstream workflows and readers must use these terms exactly. FRs, UJs, and SMs use Glossary terms verbatim.*
+
+- **Artifact** — the AI-generated document under convergence (e.g., a BMAD-drafted PRD). The single object a session converges on.
+- **Convergence Session** — a bounded engagement in which a team converges on one Artifact; governed by a Session Config and recorded in one Provenance DAG.
+- **Member** — a human participant in a convergence session.
+- **Agent** — an AI participant performing a defined role (e.g., Synthesizer).
+- **Comment** — feedback from a Member anchored to a span of the Artifact.
+- **Comment Thread** — a Comment plus its replies and Clarifications. Signal, not a ballot.
+- **Clarification** — an Agent-initiated reply on a Comment Thread that resolves the Comment's intent and Blast Radius before it enters convergence.
+- **Blast Radius** — the scope of the Artifact a Comment (or resulting change) would affect.
+- **Convergence Round** — one cycle that collects clarified Comments, generates proposals, collects votes, and applies or carries over results. Also "Batch."
+- **Change Proposal** — a concrete, Source-Grounded edit to the Artifact. A votable object.
+- **Variant** — one of several alternative Change Proposals that resolve the same Conflict. Compared pairwise. A votable object.
+- **Conflict** — two or more Comments or Change Proposals that cannot all be satisfied simultaneously.
+- **Vote** — a Member's allocation of Vote Budget for or against a Change Proposal or Variant.
+- **Vote Budget** — the finite number of votes a Member may allocate per Convergence Round (configurable, default 5), reset each Round; concentration expresses preference intensity.
+- **Session Config** — the per-session configurable parameters governing convergence: consensus threshold (default 75%), Lazy-Consensus backstop window (default 2 hours), and Vote Budget (default 5 per Round). Settable, including dynamically during a session.
+- **Constitution** — the team's governing policy parameters (consensus threshold, Vote Budget, weighting, grounding, and lazy-consensus rules) treated as versioned **data**, not hardcoded logic. In the MVP the Constitution is the **Session Config** (its first, manually-set instance), and changes are recorded as amendments in the Provenance DAG; the self-amending, team-converged Constitution and its Guardian are deferred (§6.2). The data-as-policy seam ships in v1 (architecture D33).
+- **Weighted Consensus** — agreement level computed as Σ(approval × weight) / Σ(weight), where weight is a function of evidence quality, vote intensity, and Member relevance to the affected section.
+- **Lazy Consensus** — the rule that a Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** (a confirmed Delivery Receipt plus an elapsed active-window). Silence without a confirmed opportunity is never approval; the wall-clock window (default 2h) is a backstop, not the primary trigger (FR-18; architecture D9).
+- **Opportunity Exhaustion** — the per-Member precondition for Lazy Consensus: the item was delivered to the Member with a confirmed Delivery Receipt and an active-window elapsed without objection.
+- **Delivery Receipt** — an append-only fact that a pending item was delivered to a Member and acknowledged. Distinct from presence (being online); Lazy Consensus reads Delivery Receipts, not presence (FR-33).
+- **Carry-Over** — a disputed item deferred, unapplied, to the next Convergence Round.
+- **Section Ratification** — the state of an Artifact section once all its Change Proposals are agreed/applied and no disputes remain open for it.
+- **Document Milestone** — the state in which all sections of an Artifact are ratified; the Artifact is **Ratified** at this milestone.
+- **Ratified** — the terminal converged state of an Artifact (all sections ratified); what UJs and SM-2 mean by "ratified."
+- **Source Grounding** — the requirement that every Change Proposal link to verifiable references (code, docs, prior decisions, data). No grounding → no proposal.
+- **Provenance DAG** — the immutable, append-only graph recording every Comment, Clarification, Change Proposal, Variant, Vote, application, Carry-Over, and Ignored Warning.
+- **Ignored Warning** — a recorded instance of a Member proceeding past a system-flagged concern.
+- **Synthesizer** — the Agent that digests clarified Comments into Change Proposals and Variants.
+- **Context Curator** — the Agent that assembles the per-Member, shared, and relevance-scoped context other Agents consume.
+- **Provenance Tracker** — the Agent that records the Provenance DAG; the only Agent that is never silent.
+- **Adapter** — a module that imports a given artifact type into an Artifact (MVP ships the BMAD Adapter).
+- **Local Daemon** — the local-side process that performs context acquisition and model routing within the team's trust boundary.
+
+## 4. Features
+
+### 4.1 Document & Comment Canvas
+
+**Description:** The web surface where a Member reads the Artifact, anchors Comments to spans, and watches convergence state. Real-time multiplayer so multiple Members can comment concurrently. Comment Threads are visible to all Members (transparency-as-defense). Realizes UJ-1, UJ-3.
+
+**Functional Requirements:**
+
+#### FR-1: Import an artifact into a convergence session
+A Member can import a BMAD workflow output (via the Adapter) as an **Artifact** to start a session.
+**Consequences (testable):**
+- A supported BMAD output renders as an Artifact with stable span anchors.
+- The original source reference is retained for Source Grounding and access inheritance.
+- Re-importing an updated source creates a new Artifact version, not a silent overwrite.
+
+#### FR-2: Anchor comments to artifact spans
+A Member can attach a **Comment** to any span of the Artifact.
+**Consequences (testable):**
+- A Comment stores its anchored span, author, and timestamp.
+- Anchors survive subsequent applied Change Proposals (re-anchor or mark stale, never silently drop).
+- All Members can see all Comment Threads on the Artifact.
+
+#### FR-3: Real-time multiplayer presence
+Multiple Members can view and comment on the same Artifact concurrently.
+**Consequences (testable):**
+- Concurrent Comments from different Members do not collide or overwrite.
+- A Member sees others' new Comments without manual refresh. `[ASSUMPTION: soft-real-time, sub-second–few-second propagation acceptable for MVP.]`
+
+### 4.2 Async Clarification Loop
+
+**Description:** The moment a Comment appears, the system evaluates whether its intent and Blast Radius are clear. Ambiguous Comments get an Agent **Clarification** reply, iterating until clear. Clarification is a *precondition* for entering a Convergence Round — nothing ambiguous reaches batch synthesis. Runs asynchronously per Member (a member clarifies on their own time). Realizes UJ-3.
+
+**Functional Requirements:**
+
+#### FR-4: Detect ambiguous comments
+The system can assess whether a Comment's intent and Blast Radius are sufficiently clear to act on.
+**Consequences (testable):**
+- A Comment lacking clear intent or scope is marked `clarifying`, not `clarified`.
+- A Comment judged clear is marked `clarified` and is eligible for the next Convergence Round without a Clarification.
+- `[ASSUMPTION: the clarity judgment in FR-4 is model-based and inherently heuristic; the bar is refined over time rather than fixed numerically.]`
+
+#### FR-5: Iteratively clarify with the author
+The system can reply on the Comment Thread to elicit the author's true intent and Blast Radius, repeating until clear.
+**Consequences (testable):**
+- Each Clarification is posted as a reply attributed to the Agent and recorded in the Provenance DAG.
+- A Comment leaves `clarifying` state only when the author confirms intent (or explicitly declines, which is recorded).
+- Clarification happens asynchronously and does not block other Members.
+
+#### FR-6: Infer and present blast radius before any change
+For a clarified Comment, the system computes its Blast Radius before generating any Change Proposal.
+**Consequences (testable):**
+- Blast Radius is computed and shown prior to proposal generation, not after.
+- The author can confirm or correct the inferred Blast Radius.
+
+### 4.3 Batch Convergence & Change Proposals
+
+**Description:** A Convergence Round collects clarified Comments and the Synthesizer digests them into **Source-Grounded Change Proposals**. The system reacts in batches, not per-keystroke, to prevent document churn. Each Proposal is intent-faithful (it reflects confirmed author intent, not unilateral AI improvement) and attributes its causal chain to the originating Member. Realizes UJ-1, UJ-2.
+
+**Functional Requirements:**
+
+#### FR-7: Open and collect a convergence round
+A Member can open a Convergence Round that collects all currently-clarified Comments for batch processing.
+**Consequences (testable):**
+- Only Comments in `clarified` state are included.
+- Comments still `clarifying` are excluded and remain for a later Round.
+
+#### FR-8: Generate source-grounded change proposals
+The Synthesizer can produce a **Change Proposal** for each actionable clarified Comment, each linked to verifiable references.
+**Consequences (testable):**
+- Every Change Proposal carries at least one Source Grounding reference; a proposal that cannot be grounded is **not emitted** (silence over hallucination).
+- Each Change Proposal records the originating Comment(s) and Member(s) as its causal chain.
+- A Change Proposal expresses confirmed author intent; it does not bundle unrequested adjacent edits. `[ASSUMPTION: "intent-faithful" = no scope expansion beyond the clarified comment and its confirmed Blast Radius.]`
+
+#### FR-9: Lock in an approved change to author intent
+When the originating Member confirms a Change Proposal reflects their intent, the system locks that intent so downstream voting concerns adoption, not re-interpretation.
+**Consequences (testable):**
+- A locked Change Proposal records the approving Member and the approved context in the Provenance DAG.
+- Editing a locked Proposal's intent requires a new Proposal (the lock is not silently mutated).
+
+### 4.4 Variant Comparison & Conflict Resolution
+
+**Description:** When clarified Comments conflict, the Synthesizer does not pick a winner — it generates **Variants** (alternative Change Proposals) and the system mediates with fact-grounded references. Variants are resolved by pairwise comparison (higher reliability than absolute scoring). Realizes UJ-1.
+
+**Functional Requirements:**
+
+#### FR-10: Detect conflicts among comments and proposals
+The system can detect when two or more clarified Comments or Change Proposals cannot all be satisfied.
+**Consequences (testable):**
+- A detected Conflict is surfaced to Members with the conflicting items identified.
+- Conflicting Comments do not silently produce a single merged Proposal.
+
+#### FR-11: Generate variants for a conflict
+The Synthesizer can produce competing **Variants** that each resolve a Conflict differently.
+**Consequences (testable):**
+- Each Variant is independently Source-Grounded.
+- Each Variant records which Conflict it addresses.
+
+#### FR-12: Fact-grounded mediation
+The system can present verifiable references relevant to a Conflict to help Members converge.
+**Consequences (testable):**
+- Mediation material is rooted in input resources/references; fabricated context is never presented.
+- Mediation content is recorded in the Provenance DAG.
+
+### 4.5 Voting & Weighted Consensus
+
+**Description:** Members vote on the two votable objects — **Change Proposals** (adopt?) and **Variants** (pairwise compare) — allocating a finite **Vote Budget** to express intensity. The system computes **Weighted Consensus** (evidence × intensity × relevance), distinguishing robust agreement from pseudo-consensus. Realizes UJ-1, UJ-2, UJ-3.
+
+**Functional Requirements:**
+
+#### FR-13: Vote on change proposals
+A Member can vote for or against a Change Proposal using their Vote Budget.
+**Consequences (testable):**
+- A Member's allocation cannot exceed their remaining Vote Budget for the session.
+- Each Vote is attributed and recorded in the Provenance DAG.
+
+#### FR-14: Pairwise vote on variants
+A Member can express a pairwise preference among Variants of a Conflict.
+**Consequences (testable):**
+- Variant preferences resolve to a ranked/selected Variant per Conflict.
+- The selected Variant becomes the Change Proposal carried into apply/carry-over.
+
+#### FR-15: Finite vote budget with intensity
+Each Member has a finite Vote Budget per Convergence Round (configurable via Session Config, default 5) which they may concentrate to signal intensity. The budget resets each Round.
+**Consequences (testable):**
+- Concentrating budget on one item increases its weight contribution from that Member.
+- Budget remaining is visible to the Member and enforced; allocation cannot exceed the per-Round budget.
+- The budget resets at the start of each Convergence Round.
+- The per-Round budget value is set in Session Config (default 5).
+
+#### FR-16: Compute weighted consensus against a configurable threshold
+The system computes a **Weighted Consensus** level per Change Proposal/section as Σ(approval × weight) / Σ(weight), and compares it against the Session Config threshold (default 75%).
+**Consequences (testable):**
+- Weight reflects evidence quality, vote intensity, and Member relevance to the affected section.
+- An item at or above the threshold is `agreed`; below it is `disputed`.
+- The threshold is set in Session Config (default 75%) and can be changed dynamically during the session; threshold changes are recorded in the Provenance DAG.
+- A high naive-approval / low Weighted-Consensus item is flagged as fragile (pseudo-consensus).
+- Weighted Consensus level and the active threshold are displayed per section.
+
+### 4.6 Convergence State Machine
+
+**Description:** The lifecycle of each Comment/Proposal through a Round: agreed items apply, disputed items carry over, and silence becomes approval **only after a confirmed opportunity to respond** (Lazy Consensus + delivery-confirmed notification). Convergence is partial — agreed work advances without waiting for unanimity. Realizes UJ-1, UJ-2.
+
+**Functional Requirements:**
+
+#### FR-17: Partial convergence — apply agreed, carry over disputed
+At the close of a Convergence Round, the system applies agreed Change Proposals and carries over disputed ones.
+**Consequences (testable):**
+- An agreed Change Proposal (Weighted Consensus at or above the Session Config threshold, default 75%) is applied to the Artifact.
+- A disputed item (below threshold) is not applied and is queued as Carry-Over to the next Round.
+- The system reports, at all times, what is agreed, what is disputed, and what will apply this Round.
+
+#### FR-18: Lazy consensus (opportunity-based)
+A Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** — the item was delivered to them with a confirmed Delivery Receipt (FR-33) and an active-window elapsed with no objection. The wall-clock window (Session Config, default 2 hours) is a **backstop**, not the primary trigger.
+**Consequences (testable):**
+- An item is lazy-approved on behalf of a Member only when (a) at least one Member has actively approved it (positive quorum) and (b) that Member's Opportunity Exhaustion holds: a confirmed Delivery Receipt plus an elapsed active-window with no objection.
+- If the backstop window fires while delivery to a Member is **unconfirmed**, the item is **deferred / escalated for human attention — never lazy-passed** for that Member (silence without a confirmed opportunity is not approval).
+- Only an active dispute/reject blocks an item from the agreed set; a dispute recorded before the lazy-approval is finalized cancels it.
+- The backstop window is set in Session Config (default 2 hours) and can be changed during the session; the active configuration is recorded in the Provenance DAG.
+
+#### FR-19: Reopen for localized re-divergence
+A Member can reopen an applied or agreed section when new information arrives, scoped to that section.
+**Consequences (testable):**
+- Reopening creates a new Round scoped to the reopened section, not the whole Artifact.
+- The reopen event and its trigger are recorded in the Provenance DAG.
+
+#### FR-32: Section ratification and document milestone
+The system marks a section as **Section Ratification** when all its Change Proposals are agreed/applied with no open disputes, and marks the Artifact **Ratified** at the **Document Milestone** when all sections are ratified.
+**Consequences (testable):**
+- A section reaches Section Ratification only when it has no `disputed` or `carry-over` items outstanding.
+- Reopening a ratified section (FR-19) returns it to an unratified state and removes the Document Milestone until re-ratified.
+- The Artifact's Ratified state (Document Milestone) is the condition SM-2 measures, and ratification/un-ratification events are recorded in the Provenance DAG.
+
+#### FR-33: Delivery-confirmed notification of pending items
+The system notifies each Member of items awaiting their response and records a confirmed **Delivery Receipt** when an item has been delivered and the Member is aware of it. This is the substrate Lazy Consensus (FR-18) depends on for Opportunity Exhaustion.
+**Consequences (testable):**
+- A pending item (e.g., a Change Proposal a Member has not yet voted on) generates a notification to the affected Member.
+- A Delivery Receipt is recorded as an append-only fact when delivery is confirmed (delivered + seen/acknowledged), distinct from mere presence/online status.
+- Lazy Consensus (FR-18) consumes confirmed Delivery Receipts to determine Opportunity Exhaustion; absence of a confirmed receipt prevents lazy-approval for that Member (the item defers/escalates instead).
+- Delivery Receipts and notification events are recorded in the Provenance DAG.
+
+### 4.7 Provenance DAG
+
+**Description:** Every event is recorded in an immutable, append-only **Provenance DAG** — enabling decision archaeology ("why is this the way it is?"). Includes **Ignored Warnings**: when a Member proceeds past a flagged concern, the record notes it without coercion ("the AI does not judge; the record speaks"). The Provenance Tracker is always on. Realizes UJ-1, UJ-2.
+
+**Functional Requirements:**
+
+#### FR-20: Record all convergence events immutably
+The system records every Comment, Clarification, Change Proposal, Variant, Vote, application, Carry-Over, and reopen as immutable nodes/edges in the Provenance DAG.
+**Consequences (testable):**
+- Recorded events are append-only; no event can be edited or deleted in place.
+- Each event links to its causal predecessors (e.g., applied change → proposal → comment).
+
+#### FR-21: Decision archaeology traversal
+A Member can trace any ratified change back through its full causal chain.
+**Consequences (testable):**
+- From any applied change, a Member can reach the originating Comments, Variants, evidence, and Votes.
+- Traversal works for any historical decision in the session.
+
+#### FR-22: Record ignored warnings
+When a Member proceeds past a system-flagged concern, the system records an **Ignored Warning**.
+**Consequences (testable):**
+- The flagged concern, the proceeding Member, and the timestamp are recorded.
+- The Ignored Warning does not block the Member's action (record, not gate).
+
+#### FR-31: Preserve and export the Provenance DAG
+The system can preserve and export the Provenance DAG for audit and post-analysis.
+**Consequences (testable):**
+- The full DAG for an Artifact can be exported in a machine-readable form without loss of causal links.
+- An export reproduces the apply/carry-over/lazy-approve transitions (supports NFR-4).
+- Export preserves attribution (Members, Agents, evidence references) for audit.
+
+### 4.8 Context Curator (minimal)
+
+**Description:** The Agent that assembles the right context — per-Member expertise, shared project knowledge, and relevance to the change at hand — so suggestions land on target (suggestion quality = context quality; this gates the product's viability). MVP ships a minimal Curator focused on relevance scoping and Source Grounding; richer individual-context modeling is deferred. Realizes UJ-2 (relevance signal for Weighted Consensus).
+
+**Functional Requirements:**
+
+#### FR-23: Assemble relevance-scoped context for proposals
+The Context Curator can assemble the shared and relevance-scoped context the Synthesizer needs to generate on-target proposals.
+**Consequences (testable):**
+- Context provided to the Synthesizer is rooted in the Artifact's source references; fabricated context is excluded.
+- The Curator supplies a relevance signal usable by Weighted Consensus (FR-16). `[ASSUMPTION: MVP relevance signal may be coarse (e.g., section/topic match), refined post-MVP.]`
+
+#### FR-24: Maintain the individual/shared boundary as a permission boundary
+The Context Curator respects the access boundary inherited from the Artifact's source (FR-26) when assembling context.
+**Consequences (testable):**
+- Context a Member is not entitled to (per source ACLs) is never surfaced to them via suggestions.
+
+### 4.9 BMAD Adapter & Local Daemon
+
+**Description:** The MVP **Adapter** imports BMAD workflow outputs as Artifacts. The **Local Daemon** performs context acquisition (reading bash output, URLs, git repositories) and model routing within the team's trust boundary — cheap models for acquisition, frontier models for digestion. The split follows task type, not phase. Realizes UJ-1.
+
+**Functional Requirements:**
+
+#### FR-25: Import BMAD outputs via the adapter
+The BMAD Adapter can convert a BMAD workflow output into an Artifact.
+**Consequences (testable):**
+- Supported BMAD output formats import without manual reformatting.
+- The Adapter preserves the source reference for Source Grounding and access inheritance.
+
+#### FR-26: Source-inherited access boundaries
+The system inherits access control from the configured input source (URL / git repository) rather than defining its own.
+**Consequences (testable):**
+- A Member without access to the source (per its ACL) cannot view the corresponding Artifact content or Comments.
+- Access decisions are recorded with the relevant events.
+
+#### FR-27: Context acquisition via the local daemon
+The Local Daemon can acquire context from bash output, URLs, and git repositories.
+**Consequences (testable):**
+- Acquired context is attributable to a source for Source Grounding.
+- Acquisition runs within the team's trust boundary (does not export sensitive context externally in self-hosted deployments).
+
+#### FR-28: Intelligence-tiered model routing
+The system routes acquisition tasks to cheap models and digestion tasks to frontier models.
+**Consequences (testable):**
+- Mechanical acquisition (e.g., reading a repo) uses a cheap model/path.
+- Synthesis/judgment (proposal generation, conflict mediation) uses a frontier model.
+- Routing is by task type, independent of diverge/converge phase.
+- Each model invocation's cost/usage (tokens, model id, price) is recorded as an append-only provenance fact; cost-aware routing reads recorded cost, and per-session cost is auditable (architecture D28).
+
+### 4.10 Grounding Verification & Lifecycle
+
+**Description:** Source Grounding is not a one-time AI claim — it is kept honest by the team. Members verify the input resources behind proposals; a Member can flag a resource as deprecated, which triggers a replacement-and-consensus flow; and new information surfaced in discussion (via Comments) is captured as additional grounding traces. This keeps the evidence base trustworthy over time and is the human-in-the-loop backbone of the trust philosophy. Realizes UJ-2.
+
+**Functional Requirements:**
+
+#### FR-29: Member verification and deprecation of grounding resources
+A Member can verify or flag-as-deprecated an input resource used as Source Grounding; flagging deprecation requires proposing a replacement, which the team is notified of and must agree to, with the consensus recorded.
+**Consequences (testable):**
+- A Member can mark a grounding resource as verified or deprecated.
+- Flagging a resource deprecated requires the flagging Member to point to a replacement resource.
+- The rest of the team is notified of the proposed replacement and the replacement is adopted only on agreement (reusing the consensus mechanism).
+- The deprecation, the replacement, and the resulting consensus are recorded in the Provenance DAG.
+- Proposals depending on a deprecated, not-yet-replaced resource are flagged until the replacement is agreed.
+
+#### FR-30: Capture new information surfaced in comments as grounding traces
+The system can collect information surfaced during discussion (in Comments) and record it as new grounding traces linked to the relevant proposals.
+**Consequences (testable):**
+- Information introduced in a Comment can be promoted to a grounding trace with attribution to its originating Comment/Member.
+- New grounding traces are linked to the Change Proposals/Artifact spans they support and recorded in the Provenance DAG.
+
+## 5. Non-Goals (Explicit)
+
+- **No AI delegate / representation.** The system never decides on a Member's behalf. `[NON-GOAL]` Auto-approving or auto-voting as a proxy for a human.
+- **No hyper-reactive editing.** The Artifact does not change on every comment; collect → clarify → batch only.
+- **No mandatory section owners / approval gates by rank.** Avoids becoming a team-politics vector; relevance and evidence-weighting replace hard owner gates.
+- **No unanimity gate.** Convergence is partial; the product is not a PR that blocks until everyone approves.
+- **Not a general real-time co-authoring tool.** IdeaPot is for convergence/decision, not freeform document writing.
+- **Not large-population public deliberation.** Bounded teams on a single Artifact, not crowds on opinions.
+
+## 6. MVP Scope
+
+### 6.1 In Scope
+
+- Document & Comment Canvas with real-time multiplayer commenting (FR-1–FR-3).
+- Async Clarification Loop with blast-radius inference (FR-4–FR-6).
+- Batch Convergence with Source-Grounded, intent-faithful Change Proposals (FR-7–FR-9).
+- Variant comparison and fact-grounded conflict mediation (FR-10–FR-12).
+- Voting on Change Proposals and Variants with finite Vote Budget and Weighted Consensus (FR-13–FR-16).
+- Convergence state machine: partial convergence, opportunity-based Lazy Consensus with delivery-confirmed notification, localized reopen, section ratification + document milestone (FR-17–FR-19, FR-32, FR-33).
+- Immutable Provenance DAG with decision archaeology, Ignored Warnings, and audit/post-analysis export (FR-20–FR-22, FR-31).
+- Minimal Context Curator: relevance scoping + Source Grounding + access boundary (FR-23–FR-24).
+- BMAD Adapter + Local Daemon: import, source-inherited access, context acquisition, tiered model routing (FR-25–FR-28).
+- Grounding verification & lifecycle: member verification, deprecation→replacement consensus, comment-sourced grounding traces (FR-29–FR-30).
+- Session Config: configurable consensus threshold (75%), Lazy-Consensus window (2h), Vote Budget (5/Round).
+
+### 6.2 Out of Scope for MVP
+
+- **Devil's Advocate Agent** (divergence stimulation) — v2; core loop must earn trust first.
+- **Refuter Agent pre-presentation gate** (adversarial review before humans see proposals) — v2. `[NOTE FOR PM: high quality-leverage; revisit early in v2.]`
+- **Self-amending Constitution & Constitution Guardian** (team-converged, self-governing guardrails) — v2. **The v1 forward-compat seam ships now**: policy is data (the Session Config is the Constitution's first instance) and Session Config changes are recorded as amendments in the Provenance DAG (FR-16), so the self-amending governance is additive later, not a rewrite (architecture D33).
+- **Autonomous Session Master** (at-will mode-switching with time circuit-breaker) — v2; MVP uses Member-opened Rounds plus a **minimal lifecycle driver** for backstop timers (architecture session_director). Full autonomy is deferred.
+- **Decision-quality analytics over time** — v2+; requires accumulated provenance.
+- **Non-BMAD adapters** (RFC/ADR/policy/design docs) — v2+; engine is artifact-agnostic but BMAD ships first.
+- **Onboarding tutor**, rich individual-context modeling, advanced governance configurability — later.
+- **Heterogeneous-model MoE panels** beyond the acquisition/digestion split — v2 (pairs with Refuter).
+
+## 7. Success Metrics
+
+**Primary**
+- **SM-1 — Trust retention (existential).** Share of sessions where the team keeps AI suggestions enabled (does not mute/disable and revert to manual) through ratification. Validates FR-8, FR-12, FR-23. `[ASSUMPTION: target set after a baseline; directionally, near-zero disable rate.]`
+- **SM-2 — End-to-end convergence inside IdeaPot.** A real team takes ≥1 Artifact from import → **Ratified** (Document Milestone, FR-32) with zero Confluence/Teams round-trips. Validates FR-1, FR-7, FR-17, FR-32.
+
+**Secondary**
+- **SM-3 — Time-to-consensus reduction** vs. the manual baseline (fewer/shorter rounds). Validates FR-4–FR-9, FR-17. `[ASSUMPTION: target vs. measured manual baseline.]`
+- **SM-4 — Provenance completeness.** Every ratified change is traceable to its originating comments, evidence, and votes. Validates FR-20–FR-21.
+- **SM-5 — Anti-capture in practice.** ≥1 recorded case where evidence-weighting changes an outcome a headcount/rank process would have decided differently. Validates FR-16.
+
+**Counter-metrics (do not optimize)**
+- **SM-C1 — Suggestion volume.** Do not maximize number of Change Proposals; high volume at the cost of grounding/trust is failure. Counterbalances SM-3 (speed must not be bought with churn).
+- **SM-C2 — Apply rate.** Do not maximize the share of proposals applied; auto-applying to look productive erodes trust. Counterbalances SM-2.
+
+## Why Now
+
+The industry signal in 2025–2026 is a measurable shift "from generating to deciding": AI-assisted teams merge dramatically more changes but spend far longer reviewing them (e.g., reported ~98% more merged PRs with review time up ~91%). As generation gets cheap, *convergence* becomes the bottleneck. No incumbent owns AI-artifact convergence: doc suites summarize comments rather than closing a regeneration loop; agentic IDEs orchestrate multi-agent work but only over code; deliberation tools converge opinions, not iterating artifacts; ADR tooling logs decisions statically. The timing for a convergence engine — wedged on BMAD outputs — is now. (Sources: addendum §E.)
+
+## Cross-Cutting NFRs
+
+- **NFR-1 — Real-time responsiveness.** Multiplayer comment propagation is soft-real-time. `[ASSUMPTION: sub-second to few-second acceptable for MVP.]`
+- **NFR-2 — Provenance integrity.** The Provenance DAG is append-only and tamper-evident; no in-place edits or deletes (supports FR-20). Tamper-evidence is cryptographic: a hash-chain plus signed checkpoints with periodic external anchoring (architecture D7).
+- **NFR-3 — Observability.** Convergence state (agreed/disputed/clarifying counts, Weighted Consensus per section) is inspectable at any time (supports FR-17, FR-16).
+- **NFR-4 — Determinism of state transitions.** Apply/carry-over/lazy-approve transitions are reproducible from the recorded events. Replay from the recorded fact ledger is byte-identical and CI-gated (architecture D1/D3/D11/D13); model outputs are replayed from their recorded values, never re-invoked.
+- **NFR-5 — Graceful degradation.** If a model/provider is unavailable, the system degrades to recording comments/votes without fabricating proposals (trust > availability).
+
+## Constraints and Guardrails
+
+### Safety
+- **No hallucinated proposals.** A Change Proposal or mediation without Source Grounding is not emitted (FR-8, FR-12). Silence over hallucination.
+- **Intent fidelity.** Proposals reflect confirmed Member intent; no unilateral scope expansion (FR-8, FR-9).
+
+### Privacy
+- **Source-inherited access.** Access control is inherited from the input source's ACLs; the system does not widen exposure (FR-26, FR-24).
+- **Trust-boundary processing.** In self-hosted deployments, sensitive context acquired by the Local Daemon stays within the team boundary (FR-27).
+
+### Cost
+- **Intelligence-tiered routing.** Cheap models for acquisition, frontier for digestion (FR-28). `[ASSUMPTION: per-round cost ceiling configurable; economics validated against real usage.]`
+- **Cost as a recorded fact.** Per-invocation model cost/usage is recorded in the Provenance DAG and drives cost-aware routing (FR-28; architecture D28).
+- **Batching over per-keystroke.** Convergence runs in batches to bound model invocations (FR-7).
+
+### Evidence, Fairness & Transparency
+- **Symmetric evidence standard.** The same Source Grounding standard applies to Member claims and Agent proposals alike; unfounded repetition is attenuated regardless of rank (FR-16, FR-29). Power is neutralized by structure, not policy.
+- **Quant + qual dual track.** Qualitative signal (tone, rationale, context) is preserved as narrative and never forced into a score; the system does not collapse irreducibly qualitative input into numbers just to vote on it.
+- **Transparency-as-defense.** All Comment Threads are visible to all Members (within source ACLs); observability, not secrecy, is the integrity mechanism against gaming (FR-2, FR-20).
+
+## Integration and Dependencies
+
+- **BMAD-method outputs** — the MVP Adapter's input (FR-25).
+- **Git repositories / URLs / wikis** — context sources and the basis for source-inherited access (FR-26, FR-27).
+- **LLM providers** — cheap (acquisition) and frontier (digestion) model tiers (FR-28). `[ASSUMPTION: provider-agnostic via a routing layer; specific providers chosen in architecture.]`
+- **Web client ↔ Local Daemon bridge** — authenticated channel between the multiplayer UI and the local-side daemon. `[ASSUMPTION: transport/auth specified in architecture; self-hosted runs both inside the trust boundary.]`
+
+## Platform
+
+Hybrid. A **web multiplayer convergence UI** (where Members comment, see proposals/variants, vote, and watch consensus) backed by a **Local Daemon** (context acquisition, model routing, BMAD execution) running inside the team's trust boundary. Deployment targets an open-source core with a commercial hosted tier and a self-hosted option. `[ASSUMPTION: detailed deployment topology in architecture.]`
+
+## Data Governance (light)
+
+- **Residency via self-hosting.** Sensitive Artifacts and acquired context can remain within the team's infrastructure (self-hosted).
+- **Retention and export of provenance.** The Provenance DAG is the system of record for decisions and **must be preservable and exportable** for audit and post-analysis (FR-31). `[ASSUMPTION: retained for the life of the Artifact; export format defined in architecture.]`
+
+## 8. Open Questions
+
+*Resolved during discovery (2026-06-20), retained for traceability:*
+
+1. ~~Lazy Consensus window~~ → **default 2 hours**, Session Config (FR-18). RESOLVED.
+2. ~~agreed/disputed threshold~~ → **default 75%**, dynamically settable in Session Config (FR-16, FR-17). RESOLVED.
+3. ~~Vote Budget sizing/reset~~ → **default 5 votes per Round, reset each Round**, configurable (FR-15). RESOLVED.
+4. ~~Source Grounding sufficiency~~ → **human-in-the-loop grounding lifecycle**: member verification, deprecation→replacement consensus, comment-sourced grounding traces (FR-29, FR-30). RESOLVED (expanded scope).
+6. ~~Provenance retention/export~~ → **must preserve and export** for audit/post-analysis (FR-31). RESOLVED.
+7. ~~SM-1/SM-3 targets~~ → set **after baseline** measurement. RESOLVED-as-deferred.
+
+*Resolved in architecture (2026-06-21):*
+
+5. ~~Web↔daemon transport and auth model~~ → server-authoritative state; the daemon is an outbound capability worker over a versioned WebSocket envelope (typed capability-id, no bash-on-wire), per-device credential, OIDC for the browser (architecture D5). RESOLVED.
+8. ~~Source Grounding *sufficiency bar* for FR-8~~ → two-tier grounding: a machine **verifiability floor** (the cited source resolves and actually contains the claim) plus the human lifecycle of FR-29; required grounding strength is a function of Blast Radius and trust decays on staleness (architecture D10). RESOLVED.
+9. ~~Lazy-Consensus window vs. timezones~~ → redesigned as opportunity-based (delivery-confirmed Opportunity Exhaustion + positive quorum); wall-clock demoted to a backstop; unconfirmed delivery defers rather than auto-approves (FR-18, FR-33; architecture D9). RESOLVED.
+10. ~~Vote Budget dynamic-change semantics~~ → Session Config is pinned at Round open (the RoundOpened event); a mid-Round change takes effect from the next Round, so already-cast votes are unaffected (architecture D6). RESOLVED.
+
+## 9. Assumptions Index
+
+*Remaining assumptions (resolved decisions moved to §8 and Session Config):*
+
+- §4.1 FR-3 — Soft-real-time multiplayer propagation (sub-second to few-second) acceptable for MVP.
+- §4.2 FR-4 — The comment-clarity judgment is model-based/heuristic; the bar is refined over time, not fixed numerically.
+- §4.3 FR-8 — "Intent-faithful" means no scope expansion beyond the clarified comment and confirmed Blast Radius.
+- §4.8 FR-23 — MVP relevance signal may be coarse (section/topic match), refined post-MVP.
+- §7 SM-1/SM-3 — Quantitative targets set after a measured manual baseline.
+- Cost guardrail — Per-round cost ceiling configurable; economics validated against real usage.
+- Integration — Provider-agnostic routing layer; specific LLM providers chosen in architecture.
+- Integration/Platform — Web↔daemon transport/auth **resolved in architecture** (server-authoritative + daemon capability worker over a versioned WebSocket, per-device credential, OIDC — architecture D5); deployment topology defined in architecture. Self-hosted runs both inside the trust boundary.
+- Data Governance — Provenance retained for the life of the Artifact; export format defined in architecture.
