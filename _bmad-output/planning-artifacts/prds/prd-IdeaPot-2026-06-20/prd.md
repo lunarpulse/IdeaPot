@@ -28,6 +28,8 @@ Scope is the **MVP**: the minimal end-to-end convergence loop. The full agent pa
 
 **Onboarding reconciliation (2026-06-21).** A third focused pass added the one-off **Onboarding & Instance Setup** wizard (re-runnable as a Setup & Health view) needed to initialize the instance before convergence can run. New feature **§4.12** with **FR-38** (the wizard + instance basics + health, **infrastructure-only / confers no governance authority** per architecture D33.f), **FR-39** (LLM providers + API keys + **non-billable** connectivity checks + secret custody), **FR-40** (git auth / PAT acquisition credentials), **FR-41** (**read-only** host volume mounts for local document access), **FR-42** (MCP servers & skills registry — registration ships v1, Agent invocation is a deferred forward-compat seam). Glossary +*Onboarding (Setup & Health)*, *Secret Store*, *Host Volume Mount*, *MCP Server*, *Skill*; a Secret-custody guardrail; §6.1 / §6.2 updated. Mechanics (secret custody, non-billable health probe, filesystem acquisition, MCP/skill seam) live in the architecture (D38–D41). **A hard invariant throughout: secrets — API keys, PATs, signing keys — live in the secret store and never enter the Provenance DAG** (D14/D24). FR IDs now run FR-1…FR-42. `status` remains `final`.
 
+**Convergence-decision & real-time-collaboration reconciliation (2026-06-21).** A fourth focused pass (a party-mode readiness session) hardened the convergence decision rule and the multiplayer surface. It added **FR-43** (Comment-as-Prompt generation — `@ai`/`/draft` in a Comment populates the target region, rendered as a distinct Prompt card with a hueless "✦ AI draft" provenance marker and a distinct generation event; §4.1), **FR-44** (Region Maturity & Ratification — `cold | settled`; a region becomes settled only via an explicit `RegionRatified` act, after which any change routes to a change-proposal → vote; §4.6, refining FR-32), **FR-45** (the **Consent / reasoned-objection decision rule** — authority is the outcome not a person's permission; source-inherited fail-closed eligibility; one-person-one-vote in v1 with role/explicit weighting deferred; settle on no-unresolved-reasoned-objection with dissent preserved even when overruled; 2/3-supermajority deadlock fallback; lazy-consensus on change-proposals suppressed during clock-freeze; quorum and rule-parameters pinned at round-open — reconciling §4.5/FR-16), and **FR-46** (Real-Time Collaboration & Presence — honest, decaying region-level presence that never enters the durable record, plus non-destructive optimistic conflict resolution; new **§4.13**). It added **NFR-7** (real-time propagation performance with correctness counter-metrics), made **NFR-5** a dependency-by-dependency degradation matrix, and made **NFR-6** measurable (WCAG 2.1 AA, zero-violation a11y gate, generative/async and presence-announcement obligations). Glossary +*Comment-as-Prompt*, *Consent / Reasoned Objection*, *Eligibility (source-inherited)*, *Lazy-Consensus (change-proposal)*, *Presence (ephemeral)*, *Region Maturity*, *Ratification*. FR IDs now run FR-1…FR-46; NFRs NFR-1…NFR-7. Mechanisms live in the architecture. `status` remains `final`.
+
 ## 1. Vision
 
 IdeaPot is a **team convergence engine for AI-generated artifacts**. As AI drafts PRDs, ADRs, design docs, and RFCs faster than teams can agree on them, the bottleneck moves from *generating* an artifact to *converging a team on it* — turning many people's comments into an agreed-upon, accountable, version-controlled result. Today that work is manual and lossy: run a workflow locally, paste into Confluence, hold a meeting, hand-collect comments, re-feed an AI, repeat — with no record of which comment caused which change, or why.
@@ -86,6 +88,7 @@ Two principles govern every requirement: *trust is the scarce resource* (a bad s
 - **Comment Thread** — a Comment plus its replies and Clarifications. Signal, not a ballot.
 - **Rich-Markdown Comment** — a Comment authored and rendered as first-class rich markdown (headings, tables, code, math, mermaid-class diagrams) via the Shared Renderer, not plain text; composed with a markdown toolbar and Write/Preview (FR-34).
 - **Shared Renderer** — the single rendering component that turns markdown and diagram sources into sanitized, non-executable output, used identically across the document body, Change Proposals, Variants, and Comments to guarantee consistent fidelity (FR-34).
+- **Comment-as-Prompt** — a generation request authored inside a Comment by addressing the AI (`@ai` or `/draft`); the AI populates the Comment's target region and the result renders as a distinct **Prompt card** carrying a hueless "✦ AI draft · from {author}'s prompt" provenance marker (never the trust-signal color) and a distinct generation event in the Provenance DAG, traceable to the originating prompt-Comment. One of the two authoring paths (the other is direct edit). Distinct from a *Rich-Markdown Comment* (human-authored) (FR-43).
 - **Clarification** — an Agent-initiated reply on a Comment Thread that resolves the Comment's intent and Blast Radius before it enters convergence.
 - **Blast Radius** — the scope of the Artifact a Comment (or resulting change) would affect.
 - **Convergence Round** — one cycle that collects clarified Comments, generates proposals, collects votes, and applies or carries over results. Also "Batch."
@@ -94,16 +97,22 @@ Two principles govern every requirement: *trust is the scarce resource* (a bad s
 - **Conflict** — two or more Comments or Change Proposals that cannot all be satisfied simultaneously.
 - **Vote** — a Member's allocation of Vote Budget for or against a Change Proposal or Variant.
 - **Vote Budget** — the finite number of votes a Member may allocate per Convergence Round (configurable, default 5), reset each Round; concentration expresses preference intensity.
-- **Session Config** — the per-session configurable parameters governing convergence: consensus threshold (default 75%), Lazy-Consensus backstop window (default 2 hours), Vote Budget (default 5 per Round), the convergence-automation pause state (Clock-Freeze, default 2-hour time-box), and an optional per-Round cost ceiling. Settable, including dynamically during a session, from the Session Control & Configuration surface (FR-35); rule changes take effect from the next Round (architecture D6).
+- **Session Config** — the per-session configurable parameters governing convergence: consensus threshold (default 75%), Lazy-Consensus backstop window (default 12 hours), Vote Budget (default 5 per Round), the convergence-automation pause state (Clock-Freeze, default 2-hour time-box), and an optional per-Round cost ceiling. Settable, including dynamically during a session, from the Session Control & Configuration surface (FR-35); rule changes take effect from the next Round (architecture D6).
 - **Constitution** — the team's governing policy parameters (consensus threshold, Vote Budget, weighting, grounding, and lazy-consensus rules) treated as versioned **data**, not hardcoded logic. In the MVP the Constitution is the **Session Config** (its first, manually-set instance), and changes are recorded as amendments in the Provenance DAG; the self-amending, team-converged Constitution and its Guardian are deferred (§6.2). The data-as-policy seam ships in v1 (architecture D33).
-- **Weighted Consensus** — agreement level computed as Σ(approval × weight) / Σ(weight), where weight is a function of evidence quality, vote intensity, and Member relevance to the affected section.
-- **Lazy Consensus** — the rule that a Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** (a confirmed Delivery Receipt plus an elapsed active-window). Silence without a confirmed opportunity is never approval; the wall-clock window (default 2h) is a backstop, not the primary trigger (FR-18; architecture D9).
+- **Weighted Consensus** — agreement level computed as Σ(approval × weight) / Σ(weight), where weight is a function of evidence quality, vote intensity, and Member relevance to the affected section. In v1 the *decision rule* is **Consent / Reasoned Objection** with one-person-one-vote (FR-45); this computation is retained as a fragility / pseudo-consensus signal and as the **deferred explicit-weighting seam** (evidence-quality and relevance weighting are post-v1), not the v1 pass/fail gate.
+- **Consent / Reasoned Objection** — the v1 convergence decision rule: a region settles when there is **no unresolved reasoned objection**, not when a bare numeric threshold is crossed. A reasoned objection is a first-class, recorded act that blocks until addressed or overruled through a defined escalation, and is **preserved in the Provenance DAG as dissent even when overruled**. Deadlock fallback = a **2/3 supermajority within quorum** (FR-45).
+- **Eligibility (source-inherited)** — who may vote on a region, inherited from the contributed source's access (the source-inherited ACL, FR-26), never granted by whoever installed the instance (FR-38). An empty or unknown roster **fails closed** — nothing passes (FR-45).
+- **Lazy Consensus** — the rule that a Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** (a confirmed Delivery Receipt plus an elapsed active-window). Silence without a confirmed opportunity is never approval; the wall-clock window (default 12h, Session Config) is a backstop, not the primary trigger (FR-18; architecture D9).
+- **Lazy-Consensus (change-proposal)** — the consent-model application of Lazy Consensus to **change-proposals only**: a Member's silence counts toward approval only after the lazy-consensus window (Session Config; default 12h) and is **suppressed during a Clock-Freeze** (FR-36); it can never produce a region's **first** Ratification, which always requires at least one affirmative act (FR-45). See *Lazy Consensus* (the opportunity-based, delivery-confirmed mechanism, FR-18) — the **same single backstop window** (default 12h, Session Config). The Clock-Freeze *pause* time-box (default 2h, FR-36) is a separate, unrelated knob.
 - **Opportunity Exhaustion** — the per-Member precondition for Lazy Consensus: the item was delivered to the Member with a confirmed Delivery Receipt and an active-window elapsed without objection.
 - **Delivery Receipt** — an append-only fact that a pending item was delivered to a Member and acknowledged. Distinct from presence (being online); Lazy Consensus reads Delivery Receipts, not presence (FR-33).
+- **Presence (ephemeral)** — live co-presence on the shared Artifact — who is present and where (region-level in v1) — with honest, decaying states: viewing, active (editing/drafting), AI-generating-on-behalf-of a Member, away, and stale/gone. Presence and cursor data are **ephemeral and never part of the durable Provenance DAG** (FR-46; NFR-7). Distinct from a *Delivery Receipt* (a durable acknowledgement fact) and from real-time comment propagation (FR-3).
 - **Convergence Automation** — the session's automatic, time-driven advancement: the Lazy-Consensus opportunity timers and the lifecycle driver's backstop Round-close. A Member can pause it (Clock-Freeze) and resume it; pauses are recorded facts and never let silence become approval (FR-36).
 - **Clock-Freeze** — the paused state of Convergence Automation: time-driven progression (lazy-pass, backstop Round-close, Opportunity-Exhaustion window elapse) is suspended while manual actions continue (FR-36).
 - **Carry-Over** — a disputed item deferred, unapplied, to the next Convergence Round.
 - **Section Ratification** — the state of an Artifact section once all its Change Proposals are agreed/applied and no disputes remain open for it.
+- **Region Maturity** — a region's (a span/section of the Artifact) editability state, **derived from recorded events** (not a hidden setting): `cold` (a.k.a. provisional — accepts direct edits and AI generation) or `settled` (reached only by an explicit Ratification; any later change routes to a change-proposal → vote) (FR-44).
+- **Ratification** — the deliberate convergence "lock-in" act (`RegionRatified`) that moves a region from `cold` to `settled`; the **first** Ratification of a region requires at least one affirmative action and is never reached by pure silence (FR-44, FR-45). The region-level refinement of *Section Ratification* (FR-32): no-open-disputes is a precondition, the explicit act is the trigger.
 - **Document Milestone** — the state in which all sections of an Artifact are ratified; the Artifact is **Ratified** at this milestone.
 - **Ratified** — the terminal converged state of an Artifact (all sections ratified); what UJs and SM-2 mean by "ratified."
 - **Source Grounding** — the requirement that every Change Proposal link to verifiable references (code, docs, prior decisions, data). No grounding → no proposal.
@@ -156,6 +165,14 @@ The Artifact body **and** Comment Threads render rich markdown — headings, pro
 - A Comment (a **Rich-Markdown Comment**) is authored and rendered with the same renderer and feature set as the document body, including diagrams and math inside the Comment Thread.
 - Rendering produces **sanitized output with no script execution**; untrusted comment markdown and diagrams are sandboxed so no active content reaches another Member.
 - A diagram or math source that fails to render degrades to a legible placeholder/error, never to executed or raw unsafe output.
+
+#### FR-43: Comment-as-prompt generation
+A Member has two authoring paths into the Artifact: (a) **direct edit** in the document window, and (b) **comment-as-prompt** — writing `@ai` or `/draft` in a Comment is interpreted as a generation request that populates the target region. Addressing the AI flips the composer mode; the result renders as a distinct **Prompt card**. Distinct from FR-34 (human-authored Rich-Markdown Comments).
+**Consequences (testable):**
+- Addressing a Comment to the AI (`@ai` / `/draft`) switches the composer into generation mode and produces content into the Comment's target region, not a plain reply, rendered as a distinct Prompt card.
+- Generated content carries a **hueless "✦ AI draft · from {author}'s prompt" provenance marker** — the trust-signal color is never used for it — with a non-color accessible name (NFR-6).
+- The generation is recorded as a **distinct generation event** in the Provenance DAG (FR-20), traceable to the originating prompt-Comment and its author.
+- A comment-as-prompt into a `cold`/provisional region populates that region directly; into a `settled` region it is routed as a change-proposal → vote, never applied silently (FR-44).
 
 ### 4.2 Async Clarification Loop
 
@@ -267,6 +284,25 @@ The system computes a **Weighted Consensus** level per Change Proposal/section a
 - A high naive-approval / low Weighted-Consensus item is flagged as fragile (pseudo-consensus).
 - Weighted Consensus level and the active threshold are displayed per section.
 
+**Reconciliation (FR-45):** In v1 the **pass/fail decision rule is consent / reasoned-objection with one-person-one-vote** (FR-45), not a bare threshold. The Σ(approval × weight)/Σ(weight) computation and the configurable threshold above are retained as a **pseudo-consensus / fragility signal** and as the **deferred explicit-weighting seam** (evidence-quality and relevance weighting are post-v1); they do not by themselves ratify a region. The same reconciliation applies to FR-17's "apply at/above threshold" wording.
+
+#### FR-45: Convergence decision rule (consent model)
+The rule that decides when a change is ratified/applied is a **consent / reasoned-objection** model, reconciling the Weighted Consensus text of FR-16:
+1. **Authority is the outcome, not a person's permission.** The system ratifies/applies a change when the decision rule passes; no individual holds unilateral "lock-in" authority to ratify or block (distinct from FR-9's intent-lock, which fixes a proposal's *meaning*, not its adoption). Any owner override is itself a **recorded, vote-equivalent act**, never a silent bypass.
+2. **Eligibility is source-inherited and fail-closed.** Who may vote on a region is inherited from the contributed source's access (the source-inherited ACL, FR-26), not granted by whoever installed the instance (FR-38). An empty/unknown roster fails closed — nothing passes.
+3. **Weight is one-person-one-vote (1p1v) by default.** No vote outweighs another by role, rank, or seniority. Role/explicit weighting is deferred to a later version (the door stays open via FR-16's Σ(approval × weight) seam; not enabled in v1). Preference *intensity* via Vote Budget (FR-15) is retained.
+4. **The decision is consent, not a bare majority.** A region settles when there is **no unresolved reasoned objection** — not when a numeric threshold is crossed. A reasoned objection is first-class and blocks until addressed or overruled through a defined escalation, and is **preserved in the Provenance DAG as dissent even when overruled**. Deadlock fallback = a **2/3 supermajority within quorum**.
+5. **Lazy-consensus applies to change-proposals only.** Silence counts as approval only after the lazy-consensus window (Session Config; default 12h) and is **suppressed during a Clock-Freeze** (FR-36; consistent with "silence during freeze ≠ approval"). A region's **first** Ratification (FR-44) always requires at least one affirmative action — never pure silence.
+6. **Quorum and rule parameters are pinned at round-open.** A minimum participation floor (quorum) and the decision-rule parameters are pinned when a vote round opens, for auditability and reproducibility (architecture D6).
+**Consequences (testable):**
+- A change is ratified/applied only when the decision rule passes; no single Member can unilaterally force or block ratification, and any override is recorded as a vote-equivalent act in the Provenance DAG.
+- Vote eligibility for a region is computed from the source-inherited ACL (FR-26); an empty/unknown roster passes nothing (fail-closed).
+- In v1 every eligible Member's vote carries equal weight (1p1v); no role/rank weighting is applied.
+- A region cannot settle while an unresolved reasoned objection stands; an overruled objection remains recorded as dissent and is reachable via decision archaeology (FR-21).
+- On deadlock, a 2/3 supermajority within quorum resolves the region.
+- Lazy-consensus lapses to approval only for change-proposals, only after the window, and never during a Clock-Freeze; the first Ratification of a region is never reached by silence alone.
+- Quorum and the decision-rule parameters in effect for a round are pinned at round-open and recorded, so the outcome is reproducible (NFR-4).
+
 ### 4.6 Convergence State Machine
 
 **Description:** The lifecycle of each Comment/Proposal through a Round: agreed items apply, disputed items carry over, and silence becomes approval **only after a confirmed opportunity to respond** (Lazy Consensus + delivery-confirmed notification). Convergence is partial — agreed work advances without waiting for unanimity. Realizes UJ-1, UJ-2.
@@ -281,12 +317,12 @@ At the close of a Convergence Round, the system applies agreed Change Proposals 
 - The system reports, at all times, what is agreed, what is disputed, and what will apply this Round.
 
 #### FR-18: Lazy consensus (opportunity-based)
-A Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** — the item was delivered to them with a confirmed Delivery Receipt (FR-33) and an active-window elapsed with no objection. The wall-clock window (Session Config, default 2 hours) is a **backstop**, not the primary trigger.
+A Member's silence on an item counts as approval **only after that Member's opportunity to respond is exhausted** — the item was delivered to them with a confirmed Delivery Receipt (FR-33) and an active-window elapsed with no objection. The wall-clock window (Session Config, default 12 hours) is a **backstop**, not the primary trigger.
 **Consequences (testable):**
 - An item is lazy-approved on behalf of a Member only when (a) at least one Member has actively approved it (positive quorum) and (b) that Member's Opportunity Exhaustion holds: a confirmed Delivery Receipt plus an elapsed active-window with no objection.
 - If the backstop window fires while delivery to a Member is **unconfirmed**, the item is **deferred / escalated for human attention — never lazy-passed** for that Member (silence without a confirmed opportunity is not approval).
 - Only an active dispute/reject blocks an item from the agreed set; a dispute recorded before the lazy-approval is finalized cancels it.
-- The backstop window is set in Session Config (default 2 hours) and can be changed during the session; the active configuration is recorded in the Provenance DAG.
+- The backstop window is set in Session Config (default 12 hours) and can be changed during the session; the active configuration is recorded in the Provenance DAG.
 
 #### FR-19: Reopen for localized re-divergence
 A Member can reopen an applied or agreed section when new information arrives, scoped to that section.
@@ -308,6 +344,15 @@ The system notifies each Member of items awaiting their response and records a c
 - A Delivery Receipt is recorded as an append-only fact when delivery is confirmed (delivered + seen/acknowledged), distinct from mere presence/online status.
 - Lazy Consensus (FR-18) consumes confirmed Delivery Receipts to determine Opportunity Exhaustion; absence of a confirmed receipt prevents lazy-approval for that Member (the item defers/escalates instead).
 - Delivery Receipts and notification events are recorded in the Provenance DAG.
+
+#### FR-44: Region maturity and ratification
+Each region (a span/section of the Artifact) has a **maturity**: `cold` (provisional) or `settled`. A `cold`/provisional region accepts direct edits and AI generation; a region becomes `settled` only through an explicit **Ratification** act (`RegionRatified`). Once `settled`, any change — hand-edit or generation — is routed to a change-proposal → vote rather than applied in place. Ratification is the deliberate convergence "lock-in" act; maturity is **derived from recorded events**, not a hidden setting. Refines FR-32: the ratification *trigger* becomes an explicit act, and no-open-disputes becomes a precondition rather than the trigger.
+**Consequences (testable):**
+- A region's maturity (`cold` | `settled`) is computed from the recorded event history, not stored as a mutable hidden flag.
+- While `cold`/provisional, edits and AI generation (FR-43) apply directly to the region.
+- A region becomes `settled` only on a recorded `RegionRatified` act; the absence of open disputes is a precondition but does not by itself settle the region.
+- After a region is `settled`, any subsequent hand-edit or generation is routed to a change-proposal → vote (FR-13/FR-16/FR-45), never applied silently.
+- Reopening a settled region (FR-19) returns it to `cold` and is recorded in the Provenance DAG.
 
 ### 4.7 Provenance DAG
 
@@ -419,7 +464,7 @@ The system can collect information surfaced during discussion (in Comments) and 
 #### FR-35: View and manage session configuration
 A Member can view and edit the Session Config and related session controls from a dedicated per-session control surface.
 **Consequences (testable):**
-- The surface presents the active Session Config — consensus threshold (default 75%), Vote Budget (default 5), Lazy-Consensus backstop window (default 2h) — read from the **same** configuration the convergence math uses (no parallel copy).
+- The surface presents the active Session Config — consensus threshold (default 75%), Vote Budget (default 5), Lazy-Consensus backstop window (default 12h) — read from the **same** configuration the convergence math uses (no parallel copy).
 - Edits to the threshold, Vote Budget, or window take effect from the **next** Convergence Round; the currently-open Round is pinned and unaffected (FR-15/16/18; architecture D6).
 - Configuration changes are recorded as amendments in the Provenance DAG (Constitution-as-data; FR-16, architecture D33).
 - The surface exposes convergence-automation control (FR-36), the input & source set (FR-37), and per-session cost as a recorded fact (FR-28).
@@ -482,6 +527,22 @@ An operator can register MCP servers and skills that the application makes avail
 - **v1 registers and surfaces availability; Agent invocation of MCP tools/skills during convergence is a forward-compat seam (deferred).** A registered-but-unused server/skill is shown honestly as available, not active.
 - When invocation is later activated, a tool/skill result is treated as a **machine-asserted** utterance (no manufactured certainty), capability-gated and sanitized like other untrusted input (architecture D2/D8/D14/D35/D41).
 
+### 4.13 Real-Time Collaboration & Presence
+
+**Description:** Multiplayer co-presence on the shared Artifact: Members see who is present and where, and concurrent edits to the same region are reconciled without data loss. Presence is shown honestly — it decays — and is never part of the durable record. Extends the real-time multiplayer of FR-3 with presence states and non-destructive conflict resolution. Realizes UJ-1, UJ-3.
+
+**Functional Requirements:**
+
+#### FR-46: Real-time collaboration and presence
+Members see co-presence on the shared document — who is present and where (region-level in v1) — with distinct, honest presence states, and concurrent edits to the same region are resolved non-destructively.
+**Consequences (testable):**
+- Presence exposes distinct states — **viewing, active (editing/drafting), AI-generating-on-behalf-of a Member, away, and stale/gone** — at region granularity (v1).
+- Presence **decays honestly**: a Member who goes silent is shown as *away* then *gone*, never falsely "present."
+- Presence and cursor data are **ephemeral** and are **never written to the Provenance DAG** (NFR-7; contrast Delivery Receipt, FR-33).
+- Concurrent edits to the same region use **optimistic concurrency with non-destructive conflict resolution**: the losing edit is **preserved and shown side-by-side**, never silently overwritten.
+- A soft **"X is editing here"** indicator surfaces in-progress work to prevent most collisions.
+- *(Deferred to v1.1: pixel-level live cursors.)*
+
 ## 5. Non-Goals (Explicit)
 
 - **No AI delegate / representation.** The system never decides on a Member's behalf. `[NON-GOAL]` Auto-approving or auto-voting as a proxy for a human.
@@ -506,9 +567,13 @@ An operator can register MCP servers and skills that the application makes avail
 - Minimal Context Curator: relevance scoping + Source Grounding + access boundary (FR-23–FR-24).
 - BMAD Adapter + Local Daemon: import, source-inherited access, context acquisition, tiered model routing (FR-25–FR-28).
 - Grounding verification & lifecycle: member verification, deprecation→replacement consensus, comment-sourced grounding traces (FR-29–FR-30).
-- Session Config: configurable consensus threshold (75%), Lazy-Consensus window (2h), Vote Budget (5/Round).
+- Session Config: configurable consensus threshold (75%), Lazy-Consensus window (12h), Vote Budget (5/Round).
 - Session Control & Configuration surface: unified per-session control for the convergence rules, convergence-automation pause/resume (Clock-Freeze), the input & source set, and cost/model visibility (FR-35–FR-37).
 - Onboarding & Instance Setup: a first-run wizard (re-runnable as Setup & Health) for instance basics, LLM providers + non-billable connectivity checks, acquisition credentials (git/PAT), read-only host volume mounts, and MCP/skills registration — infrastructure-only, no governance authority; secrets in the Secret Store only (FR-38–FR-42). MCP/skill **registration** ships v1; Agent **invocation** is a deferred seam.
+- Comment-as-prompt generation: `@ai`/`/draft` in a Comment populates the target region as a distinct, AI-marked Prompt card recorded as a generation event (FR-43).
+- Explicit region ratification: `cold`/`settled` maturity with an explicit `RegionRatified` act; post-settle changes route to a change-proposal → vote (FR-44).
+- Consent-based convergence decision rule: source-inherited fail-closed eligibility, one-person-one-vote, settle on no-unresolved-reasoned-objection with preserved dissent, 2/3-supermajority deadlock fallback (FR-45).
+- Real-time presence + non-destructive optimistic conflict resolution: honest, decaying region-level presence (ephemeral, never in the ledger) with side-by-side conflict preservation (FR-46, NFR-7).
 
 ### 6.2 Out of Scope for MVP
 
@@ -521,6 +586,9 @@ An operator can register MCP servers and skills that the application makes avail
 - **Member-facing onboarding tutor**, rich individual-context modeling, advanced governance configurability — later. (Distinct from the operator-facing **Onboarding & Instance Setup** wizard, which ships v1 — §4.12, FR-38–FR-42.)
 - **Agent invocation of MCP tools / skills during convergence** — v2; v1 **registers and surfaces availability** (the `McpClientPort` + skills-registry seam, with machine-asserted/redaction/sanitization treatment, ship now), but Agents do not yet execute MCP tools/skills in the convergence loop (architecture D41). Additive when activated.
 - **Heterogeneous-model MoE panels** beyond the acquisition/digestion split — v2 (pairs with Refuter).
+- **Role / explicit vote weighting** — v1 is one-person-one-vote; evidence-quality and relevance weighting (the FR-16 Σ-weight seam) ship later, not v1 (FR-45).
+- **Pixel-level live cursors** — v1.1; v1 presence is region-level (FR-46).
+- **Auto-inferred region maturity** — v1 settles a region only by an explicit Ratification act; automatically inferring maturity is deferred (FR-44).
 
 ## 7. Success Metrics
 
@@ -547,8 +615,14 @@ The industry signal in 2025–2026 is a measurable shift "from generating to dec
 - **NFR-2 — Provenance integrity.** The Provenance DAG is append-only and tamper-evident; no in-place edits or deletes (supports FR-20). Tamper-evidence is cryptographic: a hash-chain plus signed checkpoints with periodic external anchoring (architecture D7).
 - **NFR-3 — Observability.** Convergence state (agreed/disputed/clarifying counts, Weighted Consensus per section) is inspectable at any time (supports FR-17, FR-16).
 - **NFR-4 — Determinism of state transitions.** Apply/carry-over/lazy-approve transitions are reproducible from the recorded events. Replay from the recorded fact ledger is byte-identical and CI-gated (architecture D1/D3/D11/D13); model outputs are replayed from their recorded values, never re-invoked.
-- **NFR-5 — Graceful degradation.** If a model/provider is unavailable, the system degrades to recording comments/votes without fabricating proposals (trust > availability).
-- **NFR-6 — Accessibility (regulated-bones).** The web surface is keyboard-complete, including the Provenance DAG canvas (pan/zoom/time-scrub); load-bearing text and the epistemic-tier badges meet WCAG AA contrast; `prefers-reduced-motion` is honored; ARIA live regions announce real-time projection deltas and presence; **epistemic tier and consensus state are never encoded by color alone** (a redundant icon/label/shape always accompanies the color); the Provenance DAG and embedded diagrams carry a text-alternative. Posture: v1 ships as an internal tool but is built toward the consumer/regulated target.
+- **NFR-5 — Graceful degradation.** No silent failure: every dependency degrades **visibly**, with honesty over hallucination (trust > availability). Defined degraded behavior + observable user signal per dependency:
+  - **LLM provider down** — record Comments/Votes and queue work; **no proposals fabricated**; surface a "generation unavailable — provider unreachable" banner with the affected provider's status (FR-39).
+  - **MCP server unreachable** — the server is shown as **registered-but-unavailable** (not active); convergence proceeds without it; no manufactured tool result (FR-42).
+  - **Host volume mount absent** — local-document acquisition for that path fails closed; the source is shown **unavailable** in the Input & Source Set rather than returning empty/partial content silently (FR-41, FR-37).
+  - **Local Daemon offline** — acquisition and model routing pause; the session shows a **daemon-offline** state; Members can still read, comment, and vote on already-loaded content; no acquisition is faked (FR-27).
+  - **Real-time transport down** — the client shows a **reconnecting / offline** indicator and renders presence as *stale/gone*; edits/comments are buffered locally and reconciled on reconnect (FR-46, NFR-7); nothing is shown as falsely live.
+- **NFR-6 — Accessibility (regulated-bones).** The web surface is keyboard-complete, including the Provenance DAG canvas (pan/zoom/time-scrub); load-bearing text and the epistemic-tier badges meet WCAG AA contrast; `prefers-reduced-motion` is honored; ARIA live regions announce real-time projection deltas and presence; **epistemic tier and consensus state are never encoded by color alone** (a redundant icon/label/shape always accompanies the color); the Provenance DAG and embedded diagrams carry a text-alternative. **Target: WCAG 2.1 AA**, enforced by an **automated accessibility gate = 0 violations on key flows** (CI-gated). **Generative/async obligations:** AI-inserted content is announced via an ARIA live region; focus is managed when a block is replaced; the "✦ AI draft" marker (FR-43) carries a **non-color accessible name** (its meaning is never conveyed by color alone). **Presence-announcement floor:** announce only **capability-changing** transitions — join/leave debounced-polite, a conflict assertive; cursor/viewing movements are silent (FR-46, NFR-7). Posture: v1 ships as an internal tool but is built toward the consumer/regulated target.
+- **NFR-7 — Real-time propagation performance.** Comment/vote propagation to connected peers is P95 ≤ 500 ms (P99 ≤ 1 s); vote-result propagation P95 ≤ 750 ms; reconnect catch-up P95 ≤ 2 s. Capacity targets: ~50 concurrent active editors per session (100 degraded-but-correct), ~100 read-only observers per session, ~500 live connections per server instance. Every latency target holds **only with correctness counter-metrics**: dropped-event rate < 0.1% and **zero presence leakage into the durable Provenance DAG** (supports FR-46, FR-3; NFR-2). Quantifies the soft-real-time intent of NFR-1.
 
 ## Constraints and Guardrails
 
@@ -591,7 +665,7 @@ Hybrid. A **web multiplayer convergence UI** (where Members comment, see proposa
 
 *Resolved during discovery (2026-06-20), retained for traceability:*
 
-1. ~~Lazy Consensus window~~ → **default 2 hours**, Session Config (FR-18). RESOLVED.
+1. ~~Lazy Consensus window~~ → **default 12 hours**, Session Config (FR-18; aligned with the FR-45 consent-model change-proposal window per the 2026-06-21 user ruling). RESOLVED.
 2. ~~agreed/disputed threshold~~ → **default 75%**, dynamically settable in Session Config (FR-16, FR-17). RESOLVED.
 3. ~~Vote Budget sizing/reset~~ → **default 5 votes per Round, reset each Round**, configurable (FR-15). RESOLVED.
 4. ~~Source Grounding sufficiency~~ → **human-in-the-loop grounding lifecycle**: member verification, deprecation→replacement consensus, comment-sourced grounding traces (FR-29, FR-30). RESOLVED (expanded scope).
@@ -604,6 +678,11 @@ Hybrid. A **web multiplayer convergence UI** (where Members comment, see proposa
 8. ~~Source Grounding *sufficiency bar* for FR-8~~ → two-tier grounding: a machine **verifiability floor** (the cited source resolves and actually contains the claim) plus the human lifecycle of FR-29; required grounding strength is a function of Blast Radius and trust decays on staleness (architecture D10). RESOLVED.
 9. ~~Lazy-Consensus window vs. timezones~~ → redesigned as opportunity-based (delivery-confirmed Opportunity Exhaustion + positive quorum); wall-clock demoted to a backstop; unconfirmed delivery defers rather than auto-approves (FR-18, FR-33; architecture D9). RESOLVED.
 10. ~~Vote Budget dynamic-change semantics~~ → Session Config is pinned at Round open (the RoundOpened event); a mid-Round change takes effect from the next Round, so already-cast votes are unaffected (architecture D6). RESOLVED.
+
+*Further reconciled by the consent-model & real-time pass (2026-06-21):*
+
+2. (agreed/disputed threshold) — the 75% Weighted-Consensus threshold is **no longer the pass/fail gate**; the v1 decision rule is **consent / reasoned-objection** with one-person-one-vote (FR-45). The threshold/formula is retained as a fragility / pseudo-consensus signal and the deferred explicit-weighting seam. RECONCILED → FR-45.
+1. (Lazy-Consensus window) — RESOLVED (user ruling 2026-06-21): the lazy-consensus backstop is a **single knob, default 12h** (Session Config), applied consistently to FR-18 and the FR-45 change-proposal consent rule; lazy-pass is suppressed during a Clock-Freeze (FR-36). **Rationale:** 12h (~one business-day cycle) fits a team converging *quickly*; minority protection comes from **opportunity-exhaustion** (confirmed Delivery Receipt + elapsed active-window + positive quorum), not from a long window — an absent Member's delivery never confirms, so they defer/escalate regardless of window length; the window is Session-Config-tunable for fully-async teams. (An earlier Apache-async-OSS-derived 72h default was too slow for this JTBD.) The Clock-Freeze *pause* time-box (default 2h, FR-36) is a **separate, unchanged** knob. RESOLVED → FR-18/FR-45.
 
 ## 9. Assumptions Index
 

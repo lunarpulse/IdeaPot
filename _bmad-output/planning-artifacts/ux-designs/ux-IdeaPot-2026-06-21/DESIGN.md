@@ -45,6 +45,24 @@ colors:
   conflict-dark: '#F85149'
   presence: '#7A4FB5'
   presence-dark: '#BC8CFF'
+  # --- presence-identity palette (WHO, not WHAT) ---
+  # Per-person identity hues for avatar / cursor / presence-chip ONLY — NEVER on
+  # content or a region (region color is owned by maturity/trust). EXCLUDES the
+  # teal/green band (~160–190°, reserved for earned trust) and greys. Never shown
+  # alone — always paired with a monogram + name. identity-hue-1 == presence (the
+  # violet anchor); per-person cursors fan out across the rest.
+  identity-hue-1: '#7A4FB5'      # violet (== presence anchor)
+  identity-hue-1-dark: '#BC8CFF'
+  identity-hue-2: '#B5407A'      # rose
+  identity-hue-2-dark: '#F08CB8'
+  identity-hue-3: '#4258C4'      # indigo
+  identity-hue-3-dark: '#9DB0FF'
+  identity-hue-4: '#C2611C'      # rust
+  identity-hue-4-dark: '#F0A35C'
+  identity-hue-5: '#B5364C'      # crimson
+  identity-hue-5-dark: '#F0899B'
+  identity-hue-6: '#8A5A3C'      # sienna
+  identity-hue-6-dark: '#C9926A'
   # pending = "awaiting YOU" (actionable). Moved OFF the violet/presence axis to a
   # blue that is not spent on trust/caution/conflict/accent/presence. (was #8A7DB0 / #BC8CFF)
   pending: '#2F6699'
@@ -303,6 +321,78 @@ components:
     set-label: '{colors.ink-soft}'
     font: '{typography.ui}'
     value-rendered: 'never'
+  prompt-card:
+    # comment-as-prompt: when a comment opens with `@ai` or `/draft`, the comment-card
+    # composer flips into a generation REQUEST. The request renders visibly distinct
+    # from a normal comment (intent, not utterance) — never trust-teal. The RESULT it
+    # produces is a generated block carrying the provenance-pill + a machine-asserted badge.
+    background: '{colors.surface-card}'
+    background-dark: '{colors.surface-card-dark}'
+    border: '{colors.rule-strong}'
+    border-dark: '{colors.rule-strong-dark}'
+    border-style: 'dashed'
+    radius: '{rounded.xl}'
+    glyph: '✦'
+    glyph-color: '{colors.ink-soft}'
+    intent-label: '{colors.ink-soft}'
+    text: '{typography.doc-body}'
+  provenance-pill:
+    # `✦ AI draft · from {name}'s prompt`. HUELESS by contract — NEVER trust-teal and
+    # NEVER an identity-hue (the model is not a person and has not earned trust).
+    # Cross-surface anchor: links to the prompt-comment AND to the DAG node.
+    # The `✦` glyph is decorative (aria-hidden); the accessible name is the text.
+    background: '{colors.surface-inset}'
+    background-dark: '{colors.surface-inset-dark}'
+    border: '{colors.rule}'
+    border-dark: '{colors.rule-dark}'
+    radius: '{rounded.full}'
+    label: '{colors.machine-on-badge}'
+    label-dark: '{colors.ink-soft-dark}'
+    glyph: '✦'
+    glyph-decorative: true
+    font: '{typography.ui-meta}'
+    tint: 'never'              # hueless — never trust-teal, never an identity-hue
+  presence-chip:
+    # WHO (identity) ⟂ WHAT (status). The ONLY hued element is the avatar/monogram,
+    # tinted with one identity-hue-[1..N]; the chip body + glyph + label are hueless.
+    # Never identity-hue alone — always avatar + monogram + name.
+    background: '{colors.surface-raised}'
+    background-dark: '{colors.surface-raised-dark}'
+    border: '{colors.rule}'
+    border-dark: '{colors.rule-dark}'
+    radius: '{rounded.full}'
+    avatar-hue: '{colors.identity-hue-1}'   # one of identity-hue-[1..N] — the ONLY hued element
+    label: '{colors.ink-soft}'
+    label-dark: '{colors.ink-soft-dark}'
+    font: '{typography.ui-meta}'
+    # status glyph set (non-color; status is NEVER carried by hue):
+    glyph-viewing: '◎'
+    glyph-active: '✎'         # human edit or draft
+    glyph-ai-generating: '✦'  # HUELESS — AI activity is never colored like a person
+    glyph-away: '☾'
+    glyph-stale-gone: '◌'
+    # confidence-decay ramp (heartbeat-driven; never render stale as fresh):
+    opacity-present: '1.0'
+    opacity-away: '0.6'
+    opacity-stale-gone: '0.35'
+    stale-treatment: 'dashed border + ◌ + "last active …" text'   # never a solid present chip
+  region-maturity:
+    # binary, user-visible settle state of a document region.
+    # cold/provisional = plain reading surface (edits & AI-generation apply directly).
+    # settled = distinct calm treatment + a hueless `◷` "lock this in?" invite.
+    # ratified = the convergence climax: a CALM settle treatment with an EARNED trust seal
+    # (ratification IS team-earned epistemic trust — the legitimate, rare use of teal).
+    cold-label: '{colors.ink-soft}'
+    settled-fill: '{colors.surface-raised}'
+    settled-fill-dark: '{colors.surface-raised-dark}'
+    settled-border: '{colors.rule-strong}'
+    settled-border-dark: '{colors.rule-strong-dark}'
+    settled-marker: '◷'        # hueless ratify invite
+    ratified-seal: '{colors.trust}'
+    ratified-seal-dark: '{colors.trust-dark}'
+    ratified-marker: '✓'       # always paired with the word "Ratified" — color is never the only cue
+    radius: '{rounded.lg}'
+    font: '{typography.ui-label}'
 ---
 
 ## Brand & Style
@@ -337,11 +427,13 @@ The palette is two-temperature: **warm, low-saturation paper-and-ink for the rea
 
 **Presence** uses `{colors.presence}` (violet `#7A4FB5` light, `#BC8CFF` dark) for live cursors — chosen *off* the semantic axis on purpose: presence carries zero judgment weight (D21), so it must never share a hue with consensus or epistemic state. **`{colors.pending}` — "awaiting *your* response" — is an *actionable* state, not presence, so it is now a distinct blue (`#2F6699` light, `#7AA2F7` dark), moved off the violet/presence axis entirely** (it previously collided with presence, byte-identical in dark). Presence (violet) and pending (blue) are hue-distinct in both registers, and pending is always paired with its `◷` marker. **`{colors.focus-ring}`** (`#1A56DB` light, `#4D8DFF` dark) is likewise off the semantic axis — a keyboard-focus interaction cue with no epistemic meaning, distinguished from pending by role and by its 2px offset-outline *shape* (never a fill). The **automation-paused** state goes one step further: it carries *no* hue at all — pausing convergence is a *held* state, not a judgment (not "good," not "error"), so it is signaled by the `⏸` icon + label on a neutral inset (`{colors.ink-soft}` on `{colors.surface-inset}`), never by color. **Health / connectivity status** (Onboarding) follows the same discipline so the trust palette stays pure: a *reachable* check is a **neutral `✓` (`{colors.ink-soft}`), never the earned-trust teal** — service-reachable is infra status, not epistemic trust; *unreachable* is a warm-brick `✗` (`{colors.conflict}`, a real problem the operator must fix); *skipped* is a faint `○` (`{colors.ink-faint}`) — all icon-led and color-redundant. `{colors.highlight-wash}` (`#FBEFC9`) is the soft comment-span highlight.
 
+**Presence-identity vs status (WHO ⟂ WHAT).** Co-presence carries two orthogonal channels, and they must never blur. **WHO** is identity — a per-person hue drawn from `{colors.identity-hue-1}`…`{colors.identity-hue-6}`, a palette that **excludes the teal/green band (~160–190°, reserved for earned trust) and greys**. Identity-hue lives **only on the avatar / cursor / presence-chip — never on content or a region** (region color is owned by maturity/trust), and is **never shown alone**: it always rides with a monogram + name so identity is legible without color. `{colors.identity-hue-1}` *is* `{colors.presence}` (the violet anchor); per-person cursors fan out across the rest. **WHAT** is status — viewing / active / AI-generating / away / stale-gone — carried by a **non-color glyph set + label + motion, never by identity-hue**. The hardest rule here: **AI activity is hueless** — the AI-generating state shimmers a neutral `✦`, never a person's color and never trust-teal, because the model is not a teammate and its output is `machine-asserted`. Presence is also **honest about decay**: a chip fades through a confidence ramp (present → away → stale-gone) and a stale presence is **never drawn as fresh** (see Components → `presence-chip`). **Region maturity** is the one place a settle state may carry teal: a **ratified** region wears a calm `{colors.trust}` `✓ Ratified` seal because ratification *is* team-earned epistemic trust — the legitimate, rare, restrained use of the most-protected color (see Components → `region-maturity`).
+
 **Code syntax** is a low-contrast warm set in light (`code-kw` brick, `code-type` teal, `code-str` olive, `code-fn` violet) so code blocks belong to the page rather than puncturing it; in dark it becomes a standard GitHub-dark / Tokyo-night register for readability over long sessions.
 
 **Contrast targets (WCAG AA — the audit floor).** Load-bearing combinations and their measured ratios (light register on its stated ground; dark passes equivalently): reading body `{colors.doc-ink}` on `{colors.surface-base}` **12.2:1** and UI `{colors.ink}` **13.5:1** (≥4.5 body); `{colors.ink-soft}` metadata on surfaces **5.2:1**, both ≥4.5. Epistemic badges (`{typography.ui-label}` is bold but <18.66px → small text, AA gate **4.5:1**): verified `{colors.trust}` **5.4:1**, lazy `{colors.caution-on-badge}` **5.8:1**, machine `{colors.machine-on-badge}` **6.2:1 on inset** — all ≥4.5; dark verified 6.4:1 / lazy 6.4:1 / machine 5.0:1. `{colors.focus-ring}` clears **≥3:1 against every surface** it lands on (light 4.9–5.8:1; dark 4.8–5.9:1) per WCAG 2.4.11/2.4.13. Non-text: adjacent consensus-rail segments are separated by a 1px hairline divider (≥3:1) rather than relying on mutual hue contrast. Note `{colors.ink-faint}` (`#9A938A`, 2.86:1) is **tertiary/disabled only** and must never carry real content (e.g. figure captions need a darker token); this is a known constraint left to the per-component contrast pass.
 
-**Documented hex collisions.** Beyond the now-resolved presence/pending and rule-strong-dark/weight-untrusted-dark splits, three byte-identical pairs are **intentional and accepted**: `{colors.conflict}` == `code-kw` (`#9B4A2F`) — code keywords deliberately share the warm-brick family; context disambiguates a conflict marker from monospace syntax inside a code card. `ink-dark` == `doc-ink-dark` (`#C9D1D9`) — the light register sets doc-ink a hair softer than UI ink for warm paper; on dark slate that softening does not apply and both converge to one off-white by design. `code-type-dark` == `code-num-dark` (`#79C0FF`) — the standard GitHub-dark register reuses one blue for types and numbers.
+**Documented hex collisions.** Beyond the now-resolved presence/pending and rule-strong-dark/weight-untrusted-dark splits, three byte-identical pairs are **intentional and accepted**: `{colors.conflict}` == `code-kw` (`#9B4A2F`) — code keywords deliberately share the warm-brick family; context disambiguates a conflict marker from monospace syntax inside a code card. `ink-dark` == `doc-ink-dark` (`#C9D1D9`) — the light register sets doc-ink a hair softer than UI ink for warm paper; on dark slate that softening does not apply and both converge to one off-white by design. `code-type-dark` == `code-num-dark` (`#79C0FF`) — the standard GitHub-dark register reuses one blue for types and numbers. Two further intentional aliases anchor the identity palette: `{colors.identity-hue-1}` == `{colors.presence}` (`#7A4FB5`) and `identity-hue-1-dark` == `presence-dark` (`#BC8CFF`) — the violet presence anchor *is* the first identity hue by design.
 
 ## Typography
 
@@ -418,6 +510,14 @@ Visual specs for the components that carry IdeaPot's identity. Behavior lives in
 
 - **`secret-field`** — the write-only credential input (provider API key, git PAT, MCP server token). It **never renders a stored secret** — not even a masked echo; once set it shows only *"set · stored in the secret store"* in `{colors.ink-soft}` with a quiet replace affordance. `{colors.rule-strong}` border, `{rounded.DEFAULT}`. The contract `value-rendered: never` is load-bearing: secrets never reach the projection or the Provenance DAG (D14/D24).
 
+- **`prompt-card`** — the **comment-as-prompt** object. When a comment opens with `@ai` or `/draft`, the {components.comment-card} composer flips into a *generation request*: a distinct frame — a **dashed `{colors.rule-strong}` request border** on `{colors.surface-card}`, a hueless `✦` intent glyph, intent copy in `{colors.ink-soft}` — so a request never reads like an utterance and **never** wears trust-teal. It is visibly *not* a normal comment card. The result it produces is a generated block carrying the `provenance-pill` (below) and a `machine-asserted` {components.epistemic-badge}.
+
+- **`provenance-pill`** — `✦ AI draft · from {name}'s prompt`, the anchor stamped on AI-generated content. **Hueless by contract** — a neutral `{colors.machine-on-badge}` label on a `{colors.surface-inset}` pill (`{rounded.full}`), **never `{colors.trust}` teal and never an identity-hue** (the model is not a person and has not earned trust). The `✦` glyph is **decorative (`aria-hidden`)**; the accessible name is the text. It is a **cross-surface anchor** — it links back to the originating prompt-comment and forward to the content's DAG node, so a draft is always traceable to who asked for it.
+
+- **`presence-chip`** — the co-presence atom; it separates **WHO from WHAT**. The **only** hued element is the avatar/monogram, tinted with one `{colors.identity-hue-1}`…`{colors.identity-hue-6}`; the chip body, glyph, and label are hueless. A non-color **glyph set** carries status — `◎` viewing · `✎` active (human edit or draft) · `✦` AI-generating (hueless) · `☾` away · `◌` stale-gone — paired always with a text label and the person's name. A **confidence-decay ramp** drives opacity present `1.0` → away `0.6` → stale-gone `0.35`, with stale rendered as a dashed, `◌`-marked *"last active …"* chip — **never** as a solid present chip. The **AI-generating** chip is the special case: a hueless `✦` shimmer, with the identity-hue appearing only on a small *attribution* avatar ("from X"); on completion the chip **morphs into the result `provenance-pill`**.
+
+- **`region-maturity`** — the binary, user-visible settle state of a document region. **Cold / provisional** regions read as plain reading surface and accept edits and AI-generation directly. A **settled** region reads distinct (a calm `{colors.surface-raised}` fill + `{colors.rule-strong}` frame) with a hueless `◷` "lock this in?" invite. **Ratified** is the convergence climax — a **calm** settle treatment with an earned `{colors.trust}` `✓ Ratified` seal. This is one of the few places trust-teal is legitimately spent: ratification *is* team-earned epistemic trust (not health, not chrome), used restrained, never as a celebratory flash, and always carrying the word "Ratified" because color is never the only cue.
+
 - **Focus (component state).** Every interactive element — buttons, vote tokens, rail segments, lens toggles, DAG nodes, palette rows, links — renders a **`{colors.focus-ring}` 2px solid outline with a 2px offset** when focus-visible (the offset gap shows the surface, guaranteeing ≥3:1 separation). The default browser outline is *never* relied upon (near-invisible on warm cream). Focus is a first-class state, not inherited — this is a keyboard-first product and the focus ring is the single most important pixel for that audience.
 
 ## Do's and Don'ts
@@ -441,4 +541,8 @@ Visual specs for the components that carry IdeaPot's identity. Behavior lives in
 | Keep **secret fields write-only** — show only "set · stored in the secret store," offer replace | **Ever** echo a stored API key / PAT (even masked), or let a secret reach a projection / the DAG |
 | State plainly that **onboarding confers no admin/owner role** (D33.f) | Give the operator an "admin" badge, role styling, or any governance affordance from setup |
 | Carry trust via the epistemic badge/color system | Imply trust through elevation, size, or shadow |
+| Carry **identity-hue only on the avatar / cursor / presence-chip**, always with a monogram + name | Put an identity-hue on content or a region (content/region color is maturity/trust), or signal identity by color alone |
+| Render **AI activity as a hueless `✦`** (drafting chip, provenance pill), tagged `machine-asserted` | Color AI activity like a person (identity-hue) or like earned trust (teal) |
+| Fade presence through the **confidence-decay ramp** and mark stale as *"last active …"* | Draw a **stale** presence as a fresh, solid, present cursor/chip |
+| Spend trust-teal on **ratification** only — a calm earned `✓ Ratified` seal plus the word | Auto-flip a region to "Ratified" silently, or make ratification a celebratory teal flash |
 | Keep light and dark as **one identity, two registers** | Let dark drift into a different personality than editorial-after-dark |

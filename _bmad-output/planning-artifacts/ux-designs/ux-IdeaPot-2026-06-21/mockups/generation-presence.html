@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<!--
+  IdeaPot — Generation, Presence & Reconciliation (key-screen mockup, light register)
+  Built from DESIGN.md tokens + EXPERIENCE.md "Input & Generation" / "Presence & Co-presence"
+  / "Conflict & Reconciliation" / "Presence honesty & decay" / "Region Maturity & Ratification".
+  The spines (DESIGN.md / EXPERIENCE.md) win on conflict with this mock.
+  Shows, on one screen, the visually-overlapping new elements so they don't collide:
+    · prompt card (comment-as-prompt: @ai / /draft flips the composer)
+    · a generated block with the HUELESS `✦ AI draft · from X's prompt` provenance pill
+      (+ a machine-asserted epistemic badge) and a cold-region "Draft · not yet reviewed" banner
+    · presence chips — a human "active" chip and a hueless "✦ AI is drafting · from X" chip,
+      plus away / stale-gone decay states
+    · a non-blocking conflict reconciliation card (your version / their version / merge)
+    · a settled region routing to proposal + a "Looks settled — lock this in?" ratify invite
+  DISCIPLINE DEMONSTRATED: identity-hue lives ONLY on avatar/cursor/chip (never on content
+  or a region); every ✦/AI element is HUELESS (never trust-teal); color is never the only cue.
+  Constraints honored: inline CSS, system fonts, no JS, no network, inline glyphs.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Generation, Presence &amp; Reconciliation</title>
+<style>
+  :root {
+    /* surfaces */
+    --surface-page:#EDE6D9; --surface-base:#FAF8F3; --surface-raised:#F3EEE4;
+    --surface-card:#FAF8F3; --surface-inset:#ECE4D6;
+    /* ink */
+    --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A; --doc-ink:#33312D;
+    /* rules */
+    --rule:#E4DCCE; --rule-strong:#D9D0BF;
+    /* semantic / epistemic */
+    --trust:#3F6F66; --accent:#B5654A; --caution:#B0822C; --conflict:#9B4A2F;
+    --presence:#7A4FB5; --pending:#2F6699; --focus-ring:#1A56DB;
+    --caution-on-badge:#7E5B0F; --machine-on-badge:#565249;
+    --highlight-wash:#FBEFC9;
+    /* presence-identity palette (WHO) — avatar/cursor/chip ONLY, never on content */
+    --id-1:#7A4FB5;  /* violet (== presence anchor) */
+    --id-2:#B5407A;  /* rose */
+    --id-3:#4258C4;  /* indigo */
+    --id-4:#C2611C;  /* rust */
+    --id-5:#B5364C;  /* crimson */
+    --id-6:#8A5A3C;  /* sienna */
+    /* radii */
+    --r-sm:4px; --r:7px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-full:9999px;
+    /* fonts */
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,"Times New Roman",serif;
+    --ui:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; }
+  body {
+    background:var(--surface-page); color:var(--ink); font-family:var(--ui);
+    font-size:13px; line-height:1.45; padding:40px 20px; -webkit-font-smoothing:antialiased;
+  }
+  .frame {
+    max-width:900px; margin:0 auto; background:var(--surface-base);
+    border:1px solid var(--rule); border-radius:var(--r-xl);
+    box-shadow:0 24px 60px -28px rgba(60,48,30,0.28); overflow:hidden;
+  }
+
+  /* ---- top chrome + presence rail ---- */
+  .chrome {
+    display:flex; align-items:flex-start; justify-content:space-between; gap:16px;
+    padding:18px 24px 14px; border-bottom:1px solid var(--rule); background:var(--surface-base);
+    flex-wrap:wrap;
+  }
+  .crumb { font-size:12px; color:var(--ink-soft); }
+  .crumb strong { color:var(--ink); }
+  h1 { font-family:var(--serif); font-size:26px; font-weight:600; line-height:1.1;
+       letter-spacing:-0.2px; margin:6px 0 0; color:var(--ink); }
+  .presence-rail { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+
+  /* presence-chip — WHO (avatar hue ONLY) ⟂ WHAT (glyph + label, hueless) */
+  .chip {
+    display:inline-flex; align-items:center; gap:7px; white-space:nowrap;
+    background:var(--surface-raised); border:1px solid var(--rule);
+    border-radius:var(--r-full); padding:4px 11px 4px 4px; font-size:12px; color:var(--ink-soft);
+  }
+  .ava {
+    width:20px; height:20px; border-radius:var(--r-full); flex:0 0 auto;
+    display:flex; align-items:center; justify-content:center;
+    color:#fff; font-size:10px; font-weight:700; letter-spacing:.2px;
+  }
+  .chip .who { color:var(--ink); font-weight:600; }
+  .chip .glyph { color:var(--ink-soft); font-size:12px; }
+  .chip .what { color:var(--ink-soft); }
+  /* AI-generating chip — HUELESS: no identity-hue on the chip body; only a small
+     attribution avatar carries the requester's hue. ✦ is never teal, never a person. */
+  .chip.ai .ava {
+    background:var(--surface-base); border:1px solid var(--rule-strong);
+    color:var(--ink-soft); font-size:12px;
+  }
+  .chip.ai .att {
+    width:15px; height:15px; border-radius:var(--r-full); margin-left:-3px;
+    display:inline-flex; align-items:center; justify-content:center;
+    color:#fff; font-size:8px; font-weight:700; border:1.5px solid var(--surface-raised);
+  }
+  /* confidence-decay ramp: present 1.0 → away 0.6 → stale-gone 0.35 */
+  .chip.away { opacity:.6; }
+  .chip.stale { opacity:.35; border-style:dashed; }
+  .chip.stale .ava { background:var(--surface-inset) !important; color:var(--ink-faint); border:1px dashed var(--rule-strong); }
+
+  /* ---- document column ---- */
+  .doc { padding:8px 40px 22px; }
+  .sec-head { display:flex; align-items:center; gap:12px; margin:18px 0 6px; }
+  .sec-head h2 { font-family:var(--serif); font-size:22px; font-weight:600; margin:0; color:var(--ink); }
+
+  /* region maturity tag (hueless for cold/settled; teal ONLY for ratified) */
+  .mat {
+    font-size:11px; font-weight:600; letter-spacing:.4px; text-transform:uppercase;
+    border-radius:var(--r-sm); padding:2px 8px; border:1px solid var(--rule-strong);
+    color:var(--ink-soft); background:var(--surface-inset);
+  }
+  .mat.ratified { color:var(--trust); border-color:var(--trust); background:var(--surface-card); text-transform:none; }
+
+  /* cold-region banner — hueless, honest */
+  .cold-banner {
+    display:flex; align-items:center; gap:8px; font-size:12px; color:var(--ink-soft);
+    background:var(--surface-inset); border:1px dashed var(--rule-strong);
+    border-radius:var(--r); padding:7px 12px; margin:8px 0 14px;
+  }
+  .cold-banner .g { color:var(--ink-faint); }
+
+  p.body { font-family:var(--serif); font-size:17px; line-height:1.72; color:var(--doc-ink);
+           max-width:64ch; margin:10px 0; }
+
+  /* ---- prompt card (comment-as-prompt) ---- */
+  .prompt {
+    border:1px dashed var(--rule-strong); background:var(--surface-card);
+    border-radius:var(--r-xl); padding:14px 16px; margin:14px 0; max-width:64ch;
+  }
+  .prompt .ptop { display:flex; align-items:center; gap:9px; margin-bottom:8px; }
+  .prompt .ava { width:22px; height:22px; font-size:10px; }
+  .prompt .pwho { font-size:12px; color:var(--ink); font-weight:600; }
+  .prompt .ptag {
+    font-size:11px; font-weight:600; color:var(--ink-soft);
+    background:var(--surface-inset); border:1px solid var(--rule);
+    border-radius:var(--r-sm); padding:2px 7px; display:inline-flex; align-items:center; gap:5px;
+  }
+  .prompt .ptag .g { color:var(--ink-soft); } /* ✦ intent glyph — hueless */
+  .prompt .field {
+    font-family:var(--serif); font-size:16px; color:var(--ink); line-height:1.6;
+    border:1px solid var(--rule); border-radius:var(--r); background:var(--surface-base);
+    padding:9px 12px; margin-top:2px;
+  }
+  .prompt .field .typed { color:var(--ink); }
+  .prompt .field .ph { color:var(--ink-faint); }
+  .prompt .hint { font-size:12px; color:var(--ink-soft); margin-top:9px; }
+  .prompt .pfoot { display:flex; align-items:center; justify-content:space-between; margin-top:11px; }
+  code.kbd { font-family:var(--mono); font-size:11px; color:var(--ink-soft);
+             background:var(--surface-inset); border:1px solid var(--rule);
+             border-radius:var(--r-sm); padding:1px 5px; }
+  .btn-primary { font-family:var(--ui); font-size:12px; font-weight:600; color:#fff;
+                 background:var(--trust); border:1px solid var(--trust); border-radius:var(--r-md);
+                 padding:7px 14px; cursor:default; }
+  .btn-ghost { font-family:var(--ui); font-size:12px; font-weight:600; color:var(--ink);
+               background:var(--surface-base); border:1px solid var(--rule-strong);
+               border-radius:var(--r); padding:7px 13px; cursor:default; }
+  .btn-quiet { font-family:var(--ui); font-size:12px; color:var(--ink-soft);
+               background:transparent; border:1px solid var(--rule); border-radius:var(--r);
+               padding:6px 11px; cursor:default; }
+
+  /* ---- generated block ---- */
+  .gen {
+    border:1px solid var(--rule); border-left:3px solid var(--rule-strong);
+    background:var(--surface-card); border-radius:var(--r-lg);
+    padding:14px 16px; margin:14px 0; max-width:64ch;
+  }
+  .gen .gtop { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+  /* provenance pill — HUELESS by contract: neutral label, never trust-teal, never an identity-hue */
+  .prov-pill {
+    display:inline-flex; align-items:center; gap:6px; font-size:11.5px;
+    color:var(--machine-on-badge); background:var(--surface-inset);
+    border:1px solid var(--rule); border-radius:var(--r-full); padding:3px 10px;
+  }
+  .prov-pill .g { color:var(--machine-on-badge); }       /* ✦ decorative (aria-hidden) */
+  .prov-pill .lnk { color:var(--pending); text-decoration:none; border-bottom:1px dotted var(--pending); }
+  /* machine-asserted epistemic badge — the ONLY dashed-on-inset tier */
+  .badge-machine {
+    font-size:11px; font-weight:600; letter-spacing:.6px; text-transform:uppercase;
+    color:var(--machine-on-badge); background:var(--surface-inset);
+    border:1px dashed var(--rule); border-radius:var(--r-sm); padding:2px 7px;
+  }
+  .gen .gbody { font-family:var(--serif); font-size:16px; line-height:1.66; color:var(--doc-ink); }
+  .gen .review { font-size:12px; color:var(--ink-soft); margin-top:9px;
+                 display:flex; align-items:center; gap:8px; }
+  .gen .review .g { color:var(--ink-faint); }
+
+  /* ---- conflict reconciliation card (non-blocking) ---- */
+  .reconcile {
+    border:1px solid var(--conflict); border-radius:var(--r-lg);
+    background:var(--surface-card); padding:14px 16px; margin:14px 0; max-width:64ch;
+  }
+  .reconcile .rhead { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .reconcile .rmark { color:var(--conflict); font-size:13px; }
+  .reconcile .rtitle { font-size:13px; font-weight:600; color:var(--ink); }
+  .reconcile .rsub { font-size:12px; color:var(--ink-soft); margin-bottom:11px; max-width:56ch; }
+  .reconcile .choices { display:flex; gap:8px; flex-wrap:wrap; }
+  .reconcile .softlock { font-size:11.5px; color:var(--ink-soft); margin-top:10px; }
+  .reconcile .softlock .g { color:var(--ink-faint); }
+
+  /* ---- settled region + ratify invite ---- */
+  .settled {
+    background:var(--surface-raised); border:1px solid var(--rule-strong);
+    border-radius:var(--r-lg); padding:14px 16px; margin:14px 0; max-width:64ch;
+  }
+  .settled .stext { font-family:var(--serif); font-size:16px; line-height:1.6; color:var(--doc-ink); }
+  .settled .route { font-size:12px; color:var(--ink-soft); margin-top:9px;
+                    display:flex; align-items:center; gap:8px; }
+  .settled .route .g { color:var(--ink-faint); }
+  .invite {
+    display:flex; align-items:center; justify-content:space-between; gap:14px;
+    background:var(--surface-card); border:1px solid var(--rule-strong);
+    border-radius:var(--r); padding:10px 13px; margin-top:11px;
+  }
+  .invite .itxt { font-size:12.5px; color:var(--ink); }
+  .invite .itxt .g { color:var(--ink-soft); }       /* ◷ invite — hueless */
+  .ratify-btn { font-family:var(--ui); font-size:12px; font-weight:600; color:var(--trust);
+                background:var(--surface-base); border:1px solid var(--trust);
+                border-radius:var(--r); padding:7px 14px; cursor:default; }
+
+  /* focus-ring demo (keyboard-first): 2px outline + 2px offset, off the semantic axis */
+  .focused { outline:2px solid var(--focus-ring); outline-offset:2px; border-radius:var(--r); }
+
+  /* ---- footer / legend ---- */
+  footer { padding:16px 24px 20px; border-top:1px solid var(--rule); background:var(--surface-raised); }
+  footer .f { font-size:12px; color:var(--ink-soft); max-width:72ch;
+              border-left:2px solid var(--rule-strong); padding-left:12px; }
+  .legend { display:flex; gap:16px 22px; flex-wrap:wrap; margin-top:12px; font-size:11px; color:var(--ink-faint); }
+  .legend b { color:var(--ink-soft); font-weight:600; }
+  .swatches { display:flex; gap:6px; align-items:center; margin-top:10px; }
+  .sw { width:14px; height:14px; border-radius:var(--r-full); border:1px solid rgba(0,0,0,.08); }
+</style>
+</head>
+<body>
+  <div class="frame">
+
+    <!-- top chrome + presence rail -->
+    <div class="chrome">
+      <div>
+        <div class="crumb">Sessions / <strong>PRD: Billing v2</strong> / Document</div>
+        <h1>Pricing rules</h1>
+      </div>
+      <div class="presence-rail" aria-label="Who is here">
+        <!-- WHO = identity-hue on the avatar ONLY; WHAT = hueless glyph + label -->
+        <span class="chip"><span class="ava" style="background:var(--id-2)">MK</span>
+          <span class="who">Mina</span> <span class="glyph">✎</span> <span class="what">active</span></span>
+        <!-- AI-generating chip: HUELESS ✦; identity-hue only on the small attribution avatar -->
+        <span class="chip ai" title="AI is drafting on Mina's behalf">
+          <span class="ava">✦</span><span class="att" style="background:var(--id-2)">M</span>
+          <span class="who" style="color:var(--ink-soft);font-weight:600;">AI</span>
+          <span class="what">is drafting · from Mina</span></span>
+        <span class="chip away"><span class="ava" style="background:var(--id-3)">RP</span>
+          <span class="who">Raj</span> <span class="glyph">☾</span> <span class="what">away · 1m</span></span>
+        <span class="chip stale"><span class="ava" style="background:var(--id-4)">TS</span>
+          <span class="who">Theo</span> <span class="glyph">◌</span> <span class="what">last active 4m ago</span></span>
+      </div>
+    </div>
+
+    <!-- document column -->
+    <div class="doc">
+
+      <!-- COLD / PROVISIONAL region: direct authoring allowed -->
+      <div class="sec-head">
+        <h2>Tiered pricing</h2>
+        <span class="mat">Cold · provisional</span>
+      </div>
+      <div class="cold-banner"><span class="g">✎</span> This region is open — edits and AI drafts apply directly. Nothing here is reviewed yet.</div>
+
+      <p class="body">The billing model needs a clear statement of how usage tiers map to price. Mina asked the AI to draft a first pass grounded in the pricing ADR.</p>
+
+      <!-- PROMPT CARD: comment-as-prompt (@ai flips the composer to a generate request) -->
+      <div class="prompt">
+        <div class="ptop">
+          <span class="ava" style="background:var(--id-2)">MK</span>
+          <span class="pwho">Mina</span>
+          <span class="ptag"><span class="g">✦</span> draft request</span>
+        </div>
+        <div class="field"><span class="typed">@ai draft the tiered-pricing paragraph, grounded in the pricing ADR — three tiers, overage rule.</span></div>
+        <div class="hint">@ai turns this into a draft request — your teammates review the result.</div>
+        <div class="pfoot">
+          <span style="font-size:12px;color:var(--ink-soft);">Targets <strong style="color:var(--ink);">Tiered pricing</strong> · <code class="kbd">⌘↵</code> generate</span>
+          <span><button class="btn-quiet">Cancel</button> <button class="btn-primary focused">Generate draft</button></span>
+        </div>
+      </div>
+
+      <!-- GENERATED BLOCK: hueless provenance pill + machine-asserted badge + not-reviewed banner -->
+      <div class="gen">
+        <div class="gtop">
+          <span class="prov-pill"><span class="g" aria-hidden="true">✦</span>
+            AI draft · from <a class="lnk" href="#">Mina's prompt</a> · <a class="lnk" href="#">DAG node</a></span>
+          <span class="badge-machine">machine-asserted</span>
+        </div>
+        <div class="gbody">Pricing has three usage tiers — Starter, Team, and Scale — billed on monthly active seats. Usage beyond a tier's ceiling is charged at the next tier's per-seat rate, prorated to the billing day.</div>
+        <div class="review"><span class="g">○</span> Draft · not yet reviewed by the team</div>
+      </div>
+
+      <!-- CONFLICT RECONCILIATION CARD: non-blocking, text never lost -->
+      <div class="reconcile">
+        <div class="rhead"><span class="rmark">!</span> <span class="rtitle">A newer version exists</span></div>
+        <div class="rsub">Raj edited this paragraph while the draft was generating. Nothing Raj typed is lost — choose how to converge.</div>
+        <div class="choices">
+          <button class="btn-ghost">Your version</button>
+          <button class="btn-ghost">Their version</button>
+          <button class="btn-primary">Merge</button>
+        </div>
+        <div class="softlock"><span class="g">◆</span> A soft-lock had flagged <em>“Mina is editing here”</em> — most collisions are prevented before they happen. A conflict is a small convergence moment, not an error.</div>
+      </div>
+
+      <!-- SETTLED region routes change to a proposal; quiet convergence INVITES ratification -->
+      <div class="sec-head">
+        <h2>Refund window</h2>
+        <span class="mat">Settled</span>
+      </div>
+      <div class="settled">
+        <div class="stext">Refunds are available within 14 days of a charge, processed to the original payment method.</div>
+        <div class="route"><span class="g">⇄</span> This region is settled — edits route to a change-proposal for the team to vote on.</div>
+        <div class="invite">
+          <span class="itxt"><span class="g">◷</span> Looks settled — lock this in?</span>
+          <button class="ratify-btn">✓ Ratify</button>
+        </div>
+      </div>
+
+      <!-- RATIFIED region: the one place trust-teal is genuinely earned — calm, not celebratory -->
+      <div class="sec-head">
+        <h2>Currency &amp; tax</h2>
+        <span class="mat ratified">✓ Ratified</span>
+      </div>
+      <p class="body" style="margin-top:6px;">Prices are quoted in USD; applicable tax is calculated at checkout by region. Ratified by the team — locked in, recorded in the DAG.</p>
+
+    </div>
+
+    <!-- footer / legend -->
+    <footer>
+      <div class="f">
+        <strong>WHO ⟂ WHAT.</strong> Identity-hue lives only on the avatar / cursor / chip — never on content or a region (content/region color is owned by maturity &amp; trust). Every AI element (the drafting chip, the provenance pill, the prompt-request glyph) is <strong>hueless ✦ — never trust-teal</strong>, because the model is not a teammate and its output is machine-asserted. Trust-teal appears once, on the <em>earned</em> ratified seal. Color is never the only cue.
+      </div>
+      <div class="swatches" aria-hidden="true">
+        <span style="font-size:11px;color:var(--ink-faint);margin-right:4px;">identity palette (chips only, excludes teal &amp; greys):</span>
+        <span class="sw" style="background:var(--id-1)"></span>
+        <span class="sw" style="background:var(--id-2)"></span>
+        <span class="sw" style="background:var(--id-3)"></span>
+        <span class="sw" style="background:var(--id-4)"></span>
+        <span class="sw" style="background:var(--id-5)"></span>
+        <span class="sw" style="background:var(--id-6)"></span>
+      </div>
+      <div class="legend">
+        <span><b>Presence:</b> ◎ viewing · ✎ active · ✦ AI-generating (hueless) · ☾ away · ◌ stale-gone</span>
+        <span><b>Decay:</b> present → away (.6) → stale-gone (.35), never stale-as-fresh</span>
+        <span><b>Refs:</b> FR-1 / FR-2 · NFR-5 / NFR-6 · D2 / D5 / D10 / D21 / D26</span>
+      </div>
+    </footer>
+
+  </div>
+</body>
+</html>

@@ -30,6 +30,10 @@ The home is a **Dashboard / Session list** (entry model confirmed: enter a sessi
 | · Document editor | Workspace default / `g e` | The artifact as a typeset document (FR-1). Select span → comment; multi-cursor presence; applied changes fold in with epistemic tier. The hero plane. |
 | · Convergence panel | Right dock / `v` | Open Round, included `clarified` comments, Change Proposal + Variant cards, dual consensus bar, vote budget, mediation panel, DAG mini-map (FR-7..16). |
 | · Provenance DAG canvas | Mini-map `↗` / `g d` | First-class third view. Lucidchart-grade decision-archaeology graph with pan/zoom/time-scrub (FR-20/21). |
+| · Input & Generation | Composer `@ai` / `/draft` | Two authoring paths: direct edit, and **comment-as-prompt** — `@ai`/`/draft` flips the composer to a generate request that populates the target region; the result carries a hueless provenance pill traceable to the prompt-comment + DAG node. Gated by region maturity. See § Input & Generation. |
+| · Presence & Co-presence | Document / global chrome | Two orthogonal channels — WHO (identity-hue on avatar/cursor/chip) ⟂ WHAT (status glyph + label). v1 is region-level presence (live pixel cursor → v1.1). See § Presence & Co-presence. |
+| · Conflict & Reconciliation | Concurrent edit to a region | Optimistic concurrency; a rejected concurrent edit is **never silently lost** — a non-blocking reconciliation card (my version / their version / merge). See § Conflict & Reconciliation. |
+| · Ratification | Settled region / rail | The explicit, user-triggered convergence climax — "we agreed, lock it in"; quiet convergence *invites* ratification rather than auto-flipping. See § Region Maturity & Ratification. |
 | Notifications inbox | Top bar `3 awaiting you` / `g i` | Per-member "items awaiting *your* response"; delivered/seen Delivery Receipt distinct from online presence (FR-33), surfaced as two separate columns. Hosts the "While You Slept" recap — see `mockups/while-you-slept.html`. |
 | Session Control & Config | Gear `⚙` / `g ,` | Per-session control surface: **convergence rules** (threshold, lazy-consensus window, vote budget — edits apply next Round), **convergence-automation pause/resume** (clock-freeze), **Inputs & Sources** management, and **cost/model** visibility (FR-35/36/37; FR-15/16/18/27/28; D6/D33/D36/D37). Rule edits recorded as DAG amendments. An operations console, not a governance console — see § Session Control & Config. |
 | Onboarding / Setup & Health | First launch / `g s` | One-off operator wizard — instance basics · LLM providers + non-billable checks · git auth/PAT · read-only host mounts · MCP/skills registry — re-runnable as a live Setup & Health view (FR-38–42; D38–D41). **Infrastructure-only — confers no governance authority** (D33.f); secrets → Secret Store, never the DAG. See § Onboarding & Setup. |
@@ -65,6 +69,15 @@ Microcopy is **calm, honest, evidence-first — no hype.** The product sells tru
 | "Read-only · /team/docs" | "Full disk access" |
 | "Setup doesn't make you an admin — the team governs the rules" | "You are the owner/admin" |
 | Report the epistemic *tier*; state the cost as a fact | Imply truth, certainty, or success the system hasn't earned |
+| "Tell the AI what to draft for this section…" (composer placeholder on `@ai`) | "Ask AI anything" |
+| "@ai turns this into a draft request — your teammates review the result." | "AI will write this for you" |
+| "✦ AI draft · from Mina's prompt" | "AI-generated" / "Verified ✓" |
+| "Draft · not yet reviewed by the team" | "AI suggestion" / "Done" |
+| "This will be proposed as a change for the team to vote on." | "Saved" (hiding the settled-region proposal route) |
+| "A newer version exists — your version / their version / merge" | "Conflict — save failed" / silently overwriting one side |
+| "Mina is editing here" / "✦ AI is drafting · from Mina" | "AI is typing…" colored like a person |
+| "Last active 2m ago" | A stale cursor drawn as live / present |
+| "Looks settled — lock this in?" | Auto-flipping a region to "Ratified ✓" with no one asking |
 
 ## Component Patterns
 
@@ -80,6 +93,11 @@ Behavioral specs. Visual anatomy lives in `DESIGN.md.components`.
 | Orphan tray | Document banner | When a comment's W3C anchor fails to rebase (D4), it moves to the tray with its original quote; member re-anchors or resolves. Never silently dropped (FR-2). |
 | Mediation panel | Convergence panel | Fact-grounded mediation for a conflict — surfaces the competing grounded positions side by side, no winner picked by the engine (FR-12). |
 | DAG canvas / node | Provenance DAG (third view) | {components.dag-node}s + edges form the decision-archaeology graph (FR-20/21). **Every AI-derived node carries its epistemic tier as an always-on stamp — independent of the active lens** (FR-1 honesty floor; see Epistemic & Trust Patterns). Keyboard-operable: node focus traversal, arrow-pan, `+`/`-` zoom, `f` fit, and a focusable time-scrubber (see Interaction Primitives). Carries the navigable-list text alternative for AT. |
+| Prompt card | Document / thread | {components.prompt-card} — the comment-as-prompt request. When a comment opens with `@ai`/`/draft` the {components.comment-card} composer flips to a generate request (placeholder *"Tell the AI what to draft for this section…"*). The request renders distinct from a normal comment and is **never** trust-teal; it produces a generated block carrying the {components.provenance-pill}. Gated by region maturity. See `mockups/generation-presence.html`. |
+| Provenance pill | Generated content (doc / panel / DAG) | {components.provenance-pill} — *"✦ AI draft · from {name}'s prompt."* **Hueless, never trust-teal**; the `✦` is decorative (`aria-hidden`), the text is the accessible name. A cross-surface anchor: links to the prompt-comment and the DAG node. The block also wears a `machine-asserted` {components.epistemic-badge}. |
+| Presence chip | Document / global chrome | {components.presence-chip} — WHO (identity-hue on the avatar only) ⟂ WHAT (glyph + label). States: `◎` viewing · `✎` active · `✦` AI-generating (hueless) · `☾` away · `◌` stale-gone. Decays by opacity (present → away → stale-gone); the AI-generating chip morphs into the provenance pill on completion. Identity always carries a name in text. See `mockups/generation-presence.html`. |
+| Reconciliation card | Document region | Non-blocking optimistic-concurrency resolver. A rejected concurrent edit surfaces *"A newer version exists — your version / their version / merge"*; the member's text is **never silently lost** (FR-2 dignity). A presence soft-lock (*"X is editing here"*) prevents most collisions. Framed as a convergence moment, not an error. See `mockups/generation-presence.html`. |
+| Region maturity / Ratify | Document region / rail | {components.region-maturity} — cold/provisional accepts direct edits & AI-generation; settled routes any change to a change-proposal→vote; ratification is the user-triggered lock-in (a calm earned trust-teal `✓ Ratified` seal). Quiet convergence *invites* ratification, never auto-flips. |
 
 ## State Patterns
 
@@ -106,6 +124,11 @@ All loading / empty / error states **render from server projections only** — n
 | Connection loss (WebSocket drop) | Top bar banner / workspace | The browser renders projection deltas over WebSocket (D5/D25); a dropped socket shows a calm **"Reconnecting — showing last synced state"** banner and marks the view **read-only until resync** (no local domain compute, no fabricated deltas). On reconnect it replays from the ledger and clears the banner. Never a silent stale view, never a hard error. |
 | Permission-denied / ACL-hidden | Document / panel / thread | Content outside a member's ACL (FR-26) is **simply absent** — not rendered as a blocked/locked screen that advertises hidden material. No "you don't have access" wall; the surface composes from only what the projection authorizes. Direct navigation to an unauthorized item resolves to the honest empty/not-found state, never a teaser. |
 | Focus (keyboard) | Every interactive surface | Any focus-visible element renders the `{colors.focus-ring}` 2px outline + 2px offset (DESIGN.md → Components, Focus state). Focus moves in reading order; on view switch (`g d`/`g e`/`g i`) focus lands on the new view's primary heading; overlays trap focus while open and **restore focus to the trigger on close**. |
+| Generation (comment-as-prompt) | Document / thread | `@ai`/`/draft` flips the composer to a generate request (the {components.prompt-card}); lifecycle **requested → streaming → produced**. The result is inserted into the target region with the hueless {components.provenance-pill} (`machine-asserted`), traceable to the prompt-comment + DAG node. Announced via an `aria-live` region; focus is managed when the block is replaced (FR-2, NFR-5/6). |
+| Presence states | Document / chrome | viewing / active / AI-generating-on-behalf-of-X (hueless `✦`) / away / stale-gone. WHO = identity-hue on the avatar only; WHAT = glyph + label + motion (no identity-hue). Region-level in v1 (pixel cursor → v1.1). |
+| Conflict / reconciliation | Document region | Optimistic concurrency: a concurrent edit may be rejected, but the member's text is **never silently lost** — a non-blocking reconciliation card ("a newer version exists · my version / their version / merge"). A presence soft-lock prevents most collisions. A convergence moment, not an error (D7/NFR-2 underneath). |
+| Region maturity (cold / settled) | Document region | Cold/provisional accepts direct edits & AI-generation; a **settled** region routes any change to a change-proposal→vote — *"This will be proposed as a change for the team to vote on."* |
+| Ratification | Document region / rail | Explicit, user-triggered lock-in — *"we agreed, lock it in."* Quiet convergence **invites** ratification (*"Looks settled — lock this in?"*) rather than auto-flipping; the ratified region carries a calm earned trust-teal `✓ Ratified` seal (color never the only cue). Recorded in the DAG. |
 
 ## Interaction Primitives
 
@@ -138,6 +161,8 @@ Behavioral floor. Visual **contrast targets are specified in `DESIGN.md` → Col
 - **Session control states are non-color, keyboard-reachable, and announced.** The automation-paused state carries `⏸` + the words "Paused · resumes …" (never hue alone); the config "applies next round" confirmation and the cost-ceiling pause are conveyed in text. The whole Session Control surface is operable from `g ,` / the command palette, and the automation-pause and cost-ceiling-pause transitions announce via an `aria-live="polite"` region.
 - **Onboarding is keyboard-complete and honestly labeled.** The wizard / Setup & Health is reachable via `g s` / the palette; secret fields are properly labeled **write-only** inputs (the value is never rendered, not even a masked echo of a stored secret); health status is conveyed by **icon + text** (`✓`/`✗`/`○`), never color alone; check transitions announce via `aria-live="polite"`.
 - DAG canvas carries an accessible text alternative (the decision-archaeology trail as a navigable list), **each entry stating its epistemic tier in text**, so provenance and tier are not vision-gated.
+- **AI-generated content is announced and focus-managed.** Inserted generation announces via an `aria-live` region ("AI draft inserted, from Mina's prompt"); when a block is **replaced** by a produced result, focus moves to the new block (or its provenance pill), never dropped. The {components.provenance-pill}'s `✦` is decorative (`aria-hidden`) and its **accessible name is the text** ("AI draft, from Mina's prompt") — not color- or glyph-gated.
+- **Presence announcement floor.** Announce only **capability-changing transitions** — join / leave debounced as `aria-live="polite"`, conflict as `assertive`; cursor movement and viewing changes are **silent** (decorative, D21). **Identity always carries a text label** (the person's name) — never conveyed by color or position alone (extends the Delivery-Receipt-vs-presence rule above).
 
 ## Epistemic & Trust Patterns
 
@@ -151,6 +176,28 @@ The differentiator. These patterns are the product's heart, not polish.
 - **Grounding decay.** Stale or deprecated grounding is surfaced (stale certainty = fabricated certainty, D10); proposals depending on a deprecated resource are flagged until a replacement is agreed (FR-29). Promote a comment's info → a grounding trace (FR-30).
 - **Symmetric evidence standard.** Rank never adds weight; only grounded evidence does. The UI surfaces **blast radius + epistemic debt at the moment of voting/signing**, not only after the fact (FR-6, strategic).
 
+## Input & Generation
+
+Two authoring paths feed the document, and the maturity of the target region decides which is allowed (see § Region Maturity & Ratification).
+
+- **Direct edit.** A member edits prose in the document window. Even a "direct" edit is a **server-authoritative write** (single-writer, D5/D26): *direct* means no change-proposal→vote ceremony, **not** client-side speculative co-editing — the canonical body is never locally optimistic (consistent with State Patterns → Authoritative body and the rejected hyper-reactive anti-pattern).
+- **Comment-as-prompt.** When a comment opens with `@ai` or `/draft`, the {components.comment-card} composer flips into a **generation request** (the {components.prompt-card}) — placeholder *"Tell the AI what to draft for this section…"*, with the honest intent hint *"@ai turns this into a draft request — your teammates review the result."* The request targets a region; the AI populates it through a visible lifecycle — **requested → streaming → produced**.
+- **The result is honest and traceable.** Generated content carries the hueless {components.provenance-pill} *"✦ AI draft · from {name}'s prompt"* (never trust-teal) and a `machine-asserted` {components.epistemic-badge}, anchored both to the originating prompt-comment and to its DAG node — a draft is always traceable to who asked for it. Until the team reviews it, it reads *"Draft · not yet reviewed by the team."*
+- **Gated by maturity.** Both paths apply directly to a **cold / provisional** region; against a **settled** region they route to a change-proposal→vote instead.
+
+See `mockups/generation-presence.html`.
+
+## Region Maturity & Ratification
+
+Every region carries a binary, user-visible **maturity** — and ratification is the convergence climax the product sells.
+
+- **Cold / provisional.** The default. Edits and AI-generation apply directly (still server-authoritative; see § Input & Generation). The region reads as plain reading surface.
+- **Settled.** Once a region has converged it reads distinct (a calm settled treatment, {components.region-maturity}) and **routes any further change to a change-proposal→vote** — *"This will be proposed as a change for the team to vote on."* — so a settled agreement is never quietly overwritten.
+- **Ratification is explicit, visible, and user-triggered** — *"we agreed — lock it in."* It is the one place trust-teal is genuinely earned (team-ratified consensus), shown as a **calm** `✓ Ratified` seal, never a celebratory flash, and recorded in the DAG.
+- **Invite, don't auto-flip.** When convergence happens quietly, the system **invites** ratification with a gentle *"Looks settled — lock this in?"* rather than silently flipping a region to ratified. Convergence is a human act; the engine surfaces it, the team confirms it.
+
+See `mockups/generation-presence.html`.
+
 ## Real-time & Async Patterns
 
 The teams are timezone-distributed; members are routinely **asleep while others converge**. Async dignity is a first-class concern.
@@ -159,6 +206,37 @@ The teams are timezone-distributed; members are routinely **asleep while others 
 - **Lazy consensus never auto-passes on wall-clock alone.** It requires a **confirmed Delivery Receipt + positive quorum**; the 2h window is a *backstop*, not the trigger (FR-18, D9). Outcomes read honestly: "Passed without objection · delivered 03:14," never "approved."
 - **"While You Slept" recap.** On return, the inbox leads with a recap grouped into three honest buckets — **what your input became** (proposals carrying your name on the causal chain), **what was decided while you were away** (passed without objection, or *held* when delivery could not be confirmed), and **what now awaits you** — restoring context without a meeting (drives UJ-1/UJ-3). See `mockups/while-you-slept.html`.
 - **Timezone-aware presence.** Chrome shows collaborators' local state ("Mina asleep · 02:14 KST") so async expectations are set honestly, not as "unresponsive."
+
+## Presence & Co-presence
+
+Co-presence runs on **two orthogonal channels** so the product never confuses *who* with *what*.
+
+- **WHO = identity.** A person is an avatar + monogram + name, tinted with one `{colors.identity-hue-1}`…`{colors.identity-hue-6}`. Identity-hue lives **only on the avatar / cursor / presence-chip — never on content or a region** (content/region color is owned by maturity/trust), and is **never shown alone** (always with the monogram + name).
+- **WHAT = status.** Carried by a non-color glyph + label + motion, never by identity-hue. v1 states: **viewing** (`◎`) · **active** (`✎`, human edit or draft) · **AI-generating-on-behalf-of-X** (a hueless `✦` shimmer; identity-hue appears only on a small attribution avatar; the generating chip morphs into the result {components.provenance-pill}) · **away** (`☾`) · **stale-gone** (`◌`).
+- **AI is not a teammate.** The AI-generating state is **hueless** — never a person's color, never trust-teal — because model output is `machine-asserted`, not earned trust.
+- **v1 is region-level presence.** "X is here / editing here" resolves to a region, not a pixel; live pixel-level cursors are deferred to v1.1.
+
+See `mockups/generation-presence.html`.
+
+## Conflict & Reconciliation
+
+Concurrency is **optimistic**, and the floor is dignity: a member's text is **never silently lost**.
+
+- **Soft-lock first.** A presence soft-lock — *"Mina is editing here"* — prevents most collisions before they happen.
+- **Reconcile, don't fail.** When a concurrent edit to the same region is rejected, the UI shows a **non-blocking reconciliation card** — *"A newer version exists — your version / their version / merge"* — never a destructive overwrite and never a dead "save failed" error. The member chooses.
+- **Framing.** A conflict is a **small convergence moment**, not an error state — surfaced calm and warm (DESIGN.md → conflict is warm-brick, never clinical alarm-red).
+
+See `mockups/generation-presence.html`.
+
+## Presence honesty & decay
+
+Presence is **heartbeat-confident and honest about its own staleness** — stale certainty is fabricated certainty (D10), and presence is no exception.
+
+- **Confidence ramp.** A heartbeat moves a member through **present** (≲10s) → **away** (30–60s, or tab hidden) → **gone** (>~2min), fading the {components.presence-chip} through its decay ramp.
+- **Never stale-as-fresh.** A decayed presence renders as a faded, `◌`-marked *"Last active 2m ago"* chip — **never** as a solid, present cursor (consistent with timezone-aware presence, *"Mina asleep · 02:14 KST"*).
+- **Zero judgment weight.** Presence stays ephemeral, outside the ledger, and carries no consensus weight (D21) — distinct from the ledgered Delivery Receipt that gates lazy consensus (FR-33).
+
+See `mockups/generation-presence.html`.
 
 ## Markdown & Diagram Rendering
 
@@ -265,3 +343,11 @@ The product works on phones for read + comment + vote, but the primary surface i
 3. Sam sets a **git PAT** for the daemon's repo acquisition and mounts `/team/docs` **read-only**; both pass their checks. Sam registers an MCP server — it reads *"available for later."*
 4. The **Health summary** is green-by-honest-probe; the instance is ready, and Daniel can now import an Artifact (Flow 1).
 5. **Climax:** the instance is live and auditable — **and Sam holds no special vote, no admin override, no power over any decision.** Setup gave Sam plumbing, not authority; the team still governs the rules. Re-running Setup & Health later re-checks every probe.
+
+### Flow 6 — Mina and Raj converge a section, then lock it in (co-presence → generation → conflict → ratification)
+
+1. **Mina** opens the "Pricing rules" section; the chrome shows **Raj** is here too — his {components.presence-chip} carries his identity-hue **on the avatar only** (`◎ Raj · viewing`). The region is **cold**, so both can author directly.
+2. Mina selects the empty span and writes a comment opening with `@ai`: the composer flips into a **{components.prompt-card}** (*"Tell the AI what to draft for this section…"*) and she asks for a first draft grounded in the pricing ADR. Raj watches her chip move `✎ Mina · active` → a **hueless `✦ Mina · AI is drafting`** chip as generation streams (**requested → streaming → produced**).
+3. The AI populates the region with a draft carrying the hueless **{components.provenance-pill}** *"✦ AI draft · from Mina's prompt"* (`machine-asserted`, never teal), traceable to her prompt-comment and its DAG node, banner reading *"Draft · not yet reviewed by the team."* Meanwhile Raj had been editing the same paragraph; his save returns a **reconciliation card** — *"A newer version exists — your version / their version / merge."* Nothing Raj typed is lost; the soft-lock had already warned *"Mina is editing here,"* so this is a small convergence moment, not an error. Raj picks **merge**.
+4. The section quietly converges; rather than flip it silently, the system **invites ratification** — *"Looks settled — lock this in?"* The team reads the merged, grounded draft and casts the deciding votes.
+5. **Climax:** Mina triggers **Ratify** — the calm "lock-in" the product sells. The region settles into its **ratified** treatment with an earned trust-teal `✓ Ratified` seal (the one place teal is genuinely earned), recorded in the DAG. AI *drafted* it, a human conflict *reconciled* it — and the **team**, not the model and not rank, *locked it in*.
