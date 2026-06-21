@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<!--
+  UX Design Validation Report — IdeaPot.
+  Synthesis of three reviewer passes: rubric spine-pair walk, accessibility, trust/epistemic.
+  No overall grade — per-category verdicts + deduped severity counts carry the picture.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UX Design Validation: IdeaPot</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --border: #e7e5e4;
+    --text: #1c1917;
+    --muted: #78716c;
+
+    --verdict-strong: #16a34a;
+    --verdict-adequate: #65a30d;
+    --verdict-thin: #d97706;
+    --verdict-broken: #dc2626;
+
+    --sev-low: #64748b;
+    --sev-medium: #ca8a04;
+    --sev-high: #ea580c;
+    --sev-critical: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+  .container { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  header.report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
+  }
+  .title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .title .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  .synthesis {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--muted);
+    border-radius: 8px;
+    padding: 18px 22px;
+    margin-bottom: 24px;
+    font-size: 15.5px;
+  }
+  .synthesis p { margin: 0 0 10px; }
+  .synthesis p:last-child { margin-bottom: 0; }
+
+  .sev-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .sev-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    text-align: center;
+  }
+  .sev-card .sev-count { font-size: 26px; font-weight: 700; line-height: 1.1; }
+  .sev-card .sev-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-top: 4px; }
+  .sev-card.crit .sev-count { color: var(--sev-critical); }
+  .sev-card.high .sev-count { color: var(--sev-high); }
+  .sev-card.med .sev-count { color: var(--sev-medium); }
+  .sev-card.low .sev-count { color: var(--sev-low); }
+  .sev-card.total .sev-count { color: var(--text); }
+
+  .convergence {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--sev-high);
+    border-radius: 8px;
+    padding: 14px 20px;
+    margin-bottom: 24px;
+    font-size: 14px;
+  }
+  .convergence h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .convergence ul { margin: 0; padding-left: 20px; }
+  .convergence li { margin-bottom: 5px; }
+
+  .dimension-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+  .dim-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .dim-card .dim-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .dim-card .dim-verdict { font-size: 14px; font-weight: 600; }
+
+  section.dimension, section.reviewer-section { margin-bottom: 14px; }
+  section.dimension details, section.reviewer-section details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  section summary {
+    padding: 14px 20px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  section summary::-webkit-details-marker { display: none; }
+  section summary::before {
+    content: "▸";
+    display: inline-block;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  section details[open] summary::before { transform: rotate(90deg); }
+  section summary h2 {
+    display: inline;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    flex: 1;
+  }
+  .verdict-pill {
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: white;
+  }
+  .verdict-strong { background: var(--verdict-strong); }
+  .verdict-adequate { background: var(--verdict-adequate); }
+  .verdict-thin { background: var(--verdict-thin); }
+  .verdict-broken { background: var(--verdict-broken); }
+
+  .dim-body { padding: 4px 20px 18px; }
+  .dim-judgment { color: var(--text); font-size: 14.5px; }
+  .dim-judgment p { margin: 0 0 10px; }
+
+  .findings-list { padding: 0 20px 4px; }
+  article.finding {
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+  }
+  article.finding:first-child { border-top: none; }
+  article.finding header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .badge {
+    font-size: 10.5px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .badge-sev-low { background: rgba(100, 116, 139, 0.12); color: var(--sev-low); }
+  .badge-sev-medium { background: rgba(202, 138, 4, 0.14); color: var(--sev-medium); }
+  .badge-sev-high { background: rgba(234, 88, 12, 0.14); color: var(--sev-high); }
+  .badge-sev-critical { background: rgba(220, 38, 38, 0.14); color: var(--sev-critical); }
+  .badge-conv { background: rgba(234, 88, 12, 0.10); color: var(--sev-high); border: 1px dashed var(--sev-high); }
+  .finding-title { margin: 0; font-size: 15px; font-weight: 500; flex: 1; min-width: 200px; }
+  .finding-location { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--muted); }
+  .finding-note, .finding-fix { margin-top: 6px; font-size: 14px; }
+  .finding-fix strong { color: var(--muted); font-weight: 500; }
+
+  .reviewer-source {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+
+  .mechanical {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-top: 24px;
+    font-size: 14px;
+  }
+  .mechanical h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .mechanical ul { margin: 0; padding-left: 20px; }
+  .mechanical li { margin-bottom: 4px; color: var(--text); }
+
+  footer.report-footer {
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  footer .meta { display: flex; gap: 24px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <div class="container">
+
+    <header class="report-header">
+      <div class="title">
+        <h1>Validation Report — IdeaPot</h1>
+        <div class="subtitle">_bmad-output/planning-artifacts/ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md &nbsp;·&nbsp; .../EXPERIENCE.md</div>
+      </div>
+    </header>
+
+    <div class="synthesis">
+      <p>A strong, internally coherent contract: canonical DESIGN.md shape, all three sources resolve, every <code>{path.to.token}</code> and component reference resolves, and the editorial-identity + epistemic-honesty thesis is extractable cleanly. Two gap classes stop a <em>fully</em> clean source-extraction: (a) component coverage is one-sided for several load-bearing surfaces — the first-class DAG canvas, mediation panel, orphan tray, and command palette have IA/behavioral presence but no matching visual/component anatomy; (b) the accessibility contract has a dangling deferral — EXPERIENCE sends contrast to DESIGN, which states <em>no</em> contrast targets — compounded by a dark-mode color collision (<code>presence-dark</code> == <code>pending-dark</code>) that contradicts an explicit Do/Don't. Adequate, not broken; fix the contrast deferral and the DAG/mediation/orphan visual specs before architecture leans on them.</p>
+      <p>The accessibility and trust/epistemic lenses sharpen that picture from "thin in places" to "the highest-risk surface is partly broken at the token level," and they converge hard. All three reviewers independently flagged <code>presence-dark</code> == <code>pending-dark</code> (<code>#BC8CFF</code>): a decorative live-cursor and an actionable "awaiting-you" state are pixel-identical in dark, violating the spine's own "presence must never share a hue with consensus or epistemic state" rule. Both the rubric and accessibility passes land on the same epistemic-badge token defect — the badge tier the product calls its "single most important color rule" defers contrast that is never stated, and at the measured values <code>lazy-passed</code> (2.74:1) and <code>machine-asserted</code> (4.39:1) fail AA in the canonical light register — while the trust reviewer finds the same badge structurally erases the demotion (dashed-on-inset applied at the component root, to <em>every</em> tier). Add the accessibility-only escalations (no focus-indicator token at all for a keyboard-first product; the DAG canvas is a keyboard trap as specified; <code>prefers-reduced-motion</code> never mentioned) and the trust-only ones (the Clarification Agent reply wears earned-trust teal; DAG tier is opt-in behind a lens) and the verdict holds: airtight in language, leaky where the tokens are supposed to enforce it — and the leaks all point toward overclaiming.</p>
+    </div>
+
+    <div class="sev-summary">
+      <div class="sev-card crit"><div class="sev-count">3</div><div class="sev-label">Critical</div></div>
+      <div class="sev-card high"><div class="sev-count">7</div><div class="sev-label">High</div></div>
+      <div class="sev-card med"><div class="sev-count">21</div><div class="sev-label">Medium</div></div>
+      <div class="sev-card low"><div class="sev-count">16</div><div class="sev-label">Low</div></div>
+      <div class="sev-card total"><div class="sev-count">47</div><div class="sev-label">Total (deduped)</div></div>
+    </div>
+
+    <div class="convergence">
+      <h3>Cross-reviewer convergence (raised independently by 2+ reviewers)</h3>
+      <ul>
+        <li><strong>presence-dark == pending-dark (<code>#BC8CFF</code>)</strong> — all three reviewers (rubric medium · accessibility high · trust high). Counted once at <strong>high</strong>.</li>
+        <li><strong>Focus-indicator token undefined</strong> — rubric §State (medium) + accessibility (critical). Counted once at <strong>critical</strong>.</li>
+        <li><strong>Epistemic-badge contrast on <code>surface-inset</code></strong> — rubric §Token (high, dangling deferral) + accessibility (critical, measured AA failures). Counted once at <strong>critical</strong>.</li>
+        <li><strong>Naive-vs-weighted dual-bar leans on color</strong> — accessibility (low) + trust (medium). Counted once at <strong>medium</strong>.</li>
+        <li><strong>No honest empty / first-run / zero-session state</strong> — rubric §State (low) + trust (low). Counted once at <strong>low</strong>.</li>
+      </ul>
+    </div>
+
+    <div class="dimension-summary">
+      <div class="dim-card"><div class="dim-name">1. Flow coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">Adequate</div></div>
+      <div class="dim-card"><div class="dim-name">2. Token completeness</div><div class="dim-verdict" style="color: var(--verdict-adequate)">Adequate</div></div>
+      <div class="dim-card"><div class="dim-name">3. Component coverage</div><div class="dim-verdict" style="color: var(--verdict-thin)">Thin</div></div>
+      <div class="dim-card"><div class="dim-name">4. State coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">Adequate</div></div>
+      <div class="dim-card"><div class="dim-name">5. Visual reference coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">Adequate</div></div>
+      <div class="dim-card"><div class="dim-name">6. Bloat &amp; overspecification</div><div class="dim-verdict" style="color: var(--verdict-adequate)">Adequate</div></div>
+      <div class="dim-card"><div class="dim-name">7. Inheritance discipline</div><div class="dim-verdict" style="color: var(--verdict-strong)">Strong</div></div>
+      <div class="dim-card"><div class="dim-name">8. Shape fit</div><div class="dim-verdict" style="color: var(--verdict-strong)">Strong</div></div>
+    </div>
+
+    <!-- 1. Flow coverage -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>1. Flow coverage</h2>
+          <span class="verdict-pill verdict-adequate">Adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>All three UJs (UJ-1 Daniel / UJ-2 Priya / UJ-3 Mina) have a Key Flow: a named bold protagonist, five numbered steps, and an explicit <strong>Climax</strong> beat. UJ→flow mapping is 1:1 and faithful to the research digest; names verbatim. The one structural gap is the absence of failure branches.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">No flow has an explicit failure path, though all three have an applicable one</h3>
+              <span class="finding-location">EXPERIENCE.md Key Flows, 182–205</span>
+            </header>
+            <div class="finding-note">The spine's own reference examples consistently end with a <code>Failure:</code> line. Applicable: Daniel — round closes with silence/carry-over when nothing grounds (NFR-5/FR-19); Mina — Delivery Receipt never confirmed → item defers/escalates (FR-18); Priya — section-reopen on genuinely-new evidence.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a one-line <code>Failure:</code> branch to each flow naming the honest degraded outcome.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Priya's reopen edge (FR-19) is buried inside the climax sentence</h3>
+              <span class="finding-location">EXPERIENCE.md, 196</span>
+            </header>
+            <div class="finding-fix"><strong>Fix:</strong> split it to its own step or a <code>Failure:</code>/edge line so story-dev can trace FR-19 to a discrete beat.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 2. Token completeness -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>2. Token completeness</h2>
+          <span class="verdict-pill verdict-adequate">Adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>52 color tokens (26 light + 26 dark, all with hex). Every DESIGN.md body ref and every EXPERIENCE.md <code>{colors|typography|spacing|rounded.*}</code> ref resolves; all <code>{components.*}</code> refs resolve. No missing hex, no missing light/dark pair, no <code>[ASSUMPTION]</code> tags. The defects are a dangling contrast deferral and a rule-violating dark collision.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <span class="badge badge-conv">2 reviewers</span>
+              <h3 class="finding-title">Contrast is deferred to DESIGN.md, which states no contrast target for any combo</h3>
+              <span class="finding-location">EXPERIENCE.md 109/113 → DESIGN.md (none); DESIGN.md 279</span>
+            </header>
+            <div class="finding-note">EXPERIENCE's Accessibility Floor sends "visual contrast lives in DESIGN.md" for a "regulated-bones / audit-legible" product, but DESIGN states no ratio. The riskiest combos are the epistemic ones: <code>machine-asserted</code> = <code>ink-soft</code> <code>#6C6860</code> on <code>surface-inset</code> <code>#ECE4D6</code>, <code>lazy-passed</code> <code>caution</code> amber text, <code>doc-ink</code> on <code>surface-base</code>. (Accessibility pass measured these as AA failures — see that section.)</div>
+            <div class="finding-fix"><strong>Fix:</strong> add explicit AA/AAA targets (≥4.5:1 body, ≥3:1 large/badge) and state the ratio for the machine-asserted and caution-on-paper combos in both light and dark.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <span class="badge badge-conv">3 reviewers</span>
+              <h3 class="finding-title">presence-dark is byte-identical to pending-dark (#BC8CFF), violating an explicit Don't</h3>
+              <span class="finding-location">DESIGN.md frontmatter 47, 49; Don'ts 297; Colors 222</span>
+            </header>
+            <div class="finding-note">"presence must never share a hue with consensus or epistemic state," yet <code>pending</code> is a consensus-rail-segment ramp color. In dark, a live cursor and an "awaiting-you" segment are color-indistinguishable. Light is fine (<code>#8A7DB0</code> vs <code>#7A4FB5</code>); the collision is dark-only and undisclosed in the decision log. Independently raised by accessibility (high) and trust (high).</div>
+            <div class="finding-fix"><strong>Fix:</strong> give <code>pending-dark</code> its own muted-violet value distinct from <code>presence-dark</code>; keep presence off the semantic axis in both registers.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">rule-strong / rule-strong-dark are orphan tokens; rule-strong-dark collides with weight-untrusted-dark</h3>
+              <span class="finding-location">DESIGN.md frontmatter 35–36; 239</span>
+            </header>
+            <div class="finding-note">Defined but never referenced by any <code>{token}</code> and never storied. <code>rule-strong-dark</code> (<code>#3D444D</code>) == <code>weight-untrusted-dark</code> (<code>#3D444D</code>), so the low-weight epistemic segment reads as a border in dark.</div>
+            <div class="finding-fix"><strong>Fix:</strong> reference <code>rule-strong</code> (the tables imply a 1.5px rule) or drop it; split the dark collision.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Intentional-looking hex collisions are undocumented in the decision log</h3>
+              <span class="finding-location">DESIGN.md frontmatter / decision log</span>
+            </header>
+            <div class="finding-note"><code>conflict</code> <code>#9B4A2F</code> == <code>code-kw</code> <code>#9B4A2F</code> (every light code keyword wears the hard-conflict hue), <code>ink-dark</code> == <code>doc-ink-dark</code> <code>#C9D1D9</code>, <code>code-type-dark</code> == <code>code-num-dark</code> <code>#79C0FF</code>. The log discloses only the conflict-reuses-brick derivation.</div>
+            <div class="finding-fix"><strong>Fix:</strong> note these as accepted in the decision log or split them, since "every non-neutral hue means something" is the stated thesis.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 3. Component coverage -->
+    <section class="dimension">
+      <details open>
+        <summary>
+          <h2>3. Component coverage</h2>
+          <span class="verdict-pill verdict-thin">Thin</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>The 7 frontmatter components each have a DESIGN row and the 5 carried by <code>{components.*}</code> refs cross-resolve cleanly. The misses are load-bearing surfaces named in one spine with no counterpart in the other: the first-class DAG canvas, mediation panel, orphan tray, and command palette all have IA/behavioral presence but no visual/component anatomy. This is the weakest dimension and the one architecture would trip over first.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Provenance DAG canvas — "first-class third view" with no component anatomy</h3>
+              <span class="finding-location">IA 32; DESIGN Layout 245; decision log</span>
+            </header>
+            <div class="finding-note">No DESIGN row and no EXPERIENCE Component Patterns row — it lives only in IA + Interaction Primitives + Convergence Lenses. No node/edge anatomy, no time-scrubber control spec, no structure for the promised accessible text alternative (line 116).</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a DESIGN component (node/edge/scrubber visuals) and an EXPERIENCE Component Patterns row.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Mediation panel has a behavioral row but no visual spec/token</h3>
+              <span class="finding-location">EXPERIENCE 71 (FR-12); DESIGN (none)</span>
+            </header>
+            <div class="finding-note">"Competing grounded positions side by side" is unspecified visually.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a DESIGN Components row (or fold into proposal-card) defining the side-by-side layout.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Orphan tray has an EXPERIENCE row + IA surface but no DESIGN visual spec</h3>
+              <span class="finding-location">EXPERIENCE 36, 70; DESIGN (none)</span>
+            </header>
+            <div class="finding-note">A load-bearing trust surface ("never silently dropped", D4/FR-2) with no banner/tray-item anatomy.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a DESIGN Components row (banner + tray-item with original-quote treatment).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Command palette — "keyboard center of gravity" with no DESIGN anatomy</h3>
+              <span class="finding-location">IA 37; Interaction Primitives 94; DESIGN 259 (overlay mention only)</span>
+            </header>
+            <div class="finding-note">"Everywhere <code>⌘K</code>" but no result-list / fuzzy-match / preview anatomy in either spine.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add result-list / fuzzy-match / preview anatomy in both spines.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">button-primary and epistemic-badge sit outside the Component Patterns table</h3>
+              <span class="finding-location">DESIGN Components; EXPERIENCE Component Patterns</span>
+            </header>
+            <div class="finding-note"><code>button-primary</code> has a DESIGN row but no EXPERIENCE Component Patterns row (commit/optimistic behavior only implied via <code>⌘↵</code>); <code>epistemic-badge</code> is specified in Epistemic &amp; Trust Patterns, not the Component Patterns table proper.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add brief behavioral rows or accept the cross-section placement explicitly.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Dashboard session row and cost-ledger chip have no anatomy in either spine</h3>
+              <span class="finding-location">IA/State 24, 28</span>
+            </header>
+            <div class="finding-fix"><strong>Fix:</strong> add a session-row component (progress, ratified count, cost, awaiting-you) and a cost-fact treatment.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 4. State coverage -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>4. State coverage</h2>
+          <span class="verdict-pill verdict-adequate">Adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>State Patterns strongly covers the product-differentiating states: optimistic-pending, authoritative-body, applying, silence (empty), pseudo-consensus/fragile, lazy-passed, cold-load, SSI/transient-error, graceful-degradation, awaiting-you. The gaps are the real-time failure surface (socket loss), ACL presentation, and — most consequentially — no focus-ring anywhere.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">No connection-loss / WebSocket-drop / reconnect / stale-projection state</h3>
+              <span class="finding-location">Foundation 18; State Patterns 87</span>
+            </header>
+            <div class="finding-note">The app renders "projection deltas over WebSocket" — a dropped socket is the most likely real failure, yet only model-provider graceful degradation (a different event) is covered.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a State row for socket loss (stale banner, reconnect, read-only-until-resync).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">No permission-denied / ACL-hidden treatment in State Patterns</h3>
+              <span class="finding-location">FR-26; lines 65, 123</span>
+            </header>
+            <div class="finding-note">FR-26's ACL effect is referenced as "within ACL" but the presentation (hidden vs blocked screen) is unspecified; reference examples specify this.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a State row (hidden-from-view, no blocked screen).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <span class="badge badge-conv">2 reviewers</span>
+              <h3 class="finding-title">No focus state / focus-ring visual anywhere</h3>
+              <span class="finding-location">DESIGN.md + EXPERIENCE.md (none)</span>
+            </header>
+            <div class="finding-note">Zero focus-ring spec in either spine. For a keyboard-first, audit-legible product with hand-built (non-shadcn) components, the focus indicator is load-bearing (WCAG 2.4.7) and cannot be inherited. Accessibility escalates this to <strong>critical</strong>.</div>
+            <div class="finding-fix"><strong>Fix:</strong> define a focus-ring token/treatment in DESIGN and reference it from the Accessibility Floor.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <span class="badge badge-conv">2 reviewers</span>
+              <h3 class="finding-title">No Dashboard first-run / zero-sessions empty state</h3>
+              <span class="finding-location">State Patterns; Voice rules</span>
+            </header>
+            <div class="finding-note">Silence covers "no grounded proposal," not "no sessions yet" — the first surface a new user sees. Trust raises the same gap for the empty notifications inbox.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add an honest zero-sessions empty state (no hype, per Voice rules), and extend it to inbox-empty.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 5. Visual reference coverage -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>5. Visual reference coverage</h2>
+          <span class="verdict-pill verdict-adequate">Adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p><code>.working/</code> holds editorial (canonical), dark, and technical (rejected) directions plus the research digest; <code>imports/</code> correctly empty. EXPERIENCE IA links editorial + dark and states "Spine wins on conflict" once. The gap is that DESIGN — the visual spine — carries no inline reference link.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">DESIGN.md contains no inline visual-reference link</h3>
+              <span class="finding-location">DESIGN.md (none); .working/direction-editorial.html</span>
+            </header>
+            <div class="finding-note">The canonical editorial mockup is referenced only from EXPERIENCE.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add "→ Composition reference: .working/direction-editorial.html (canonical), direction-dark.html (dark register). Spine wins on conflict." near DESIGN Brand &amp; Style or Components.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">References are global (one IA link), not per-section / per-state</h3>
+              <span class="finding-location">EXPERIENCE IA; State Patterns</span>
+            </header>
+            <div class="finding-fix"><strong>Fix:</strong> link the relevant direction file from the silence/fragile/lazy-passed State rows.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">direction-technical.html is an unlinked, unmentioned orphan</h3>
+              <span class="finding-location">.working/direction-technical.html</span>
+            </header>
+            <div class="finding-fix"><strong>Fix:</strong> optional one-line note in the decision log that it is retained as rejected exploration only.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 6. Bloat & overspecification -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>6. Bloat &amp; overspecification</h2>
+          <span class="verdict-pill verdict-adequate">Adequate</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>No material overspecification; density tracks genuine product complexity (10-agent convergence engine). Color tokens are nearly all load-bearing. The one tightenable area is repetition of the Consensus Rail / silence concepts.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Consensus Rail and silence/epistemic-tier concepts are restated across five places</h3>
+              <span class="finding-location">DESIGN 245–247, 283; EXPERIENCE 68, 82–84, 122–127, 148–156</span>
+            </header>
+            <div class="finding-note">Each adds a facet, so it is acceptable, but it is the one tightenable area.</div>
+            <div class="finding-fix"><strong>Fix:</strong> let the dedicated section own the concept and reduce the others to a back-reference.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 7. Inheritance discipline -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>7. Inheritance discipline</h2>
+          <span class="verdict-pill verdict-strong">Strong</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>All three frontmatter <code>sources:</code> resolve on disk (prd.md, architecture.md, brief.md + addendum). UJ names are verbatim from the research digest. Every EXPERIENCE token ref resolves to a DESIGN token; component identity holds across files via <code>{components.*}</code> refs. No findings of consequence.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Component Patterns row labels differ from frontmatter component names (no change required)</h3>
+              <span class="finding-location">EXPERIENCE Component Patterns vs DESIGN frontmatter</span>
+            </header>
+            <div class="finding-note">"Comment thread" / "Vote budget" / "Lens toggle" vs <code>comment-card</code> / <code>vote-token</code> / <code>lens-toggle</code> — each row carries the bridging <code>{components.*}</code> ref, so resolution is unambiguous. Same pattern the reference examples use; noted for the cross-ref auditor.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- 8. Shape fit -->
+    <section class="dimension">
+      <details>
+        <summary>
+          <h2>8. Shape fit</h2>
+          <span class="verdict-pill verdict-strong">Strong</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>DESIGN.md body follows the canonical order exactly (Brand &amp; Style → Colors → Typography → Layout &amp; Spacing → Elevation &amp; Depth → Shapes → Components → Do's and Don'ts). EXPERIENCE.md has all required defaults; triggered Responsive &amp; Platform is present; invented sections (Epistemic &amp; Trust Patterns, Real-time &amp; Async Patterns, Markdown &amp; Diagram Rendering, Convergence Lenses &amp; Consensus Rail) each earn their place. No findings.</p>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Accessibility reviewer -->
+    <section class="reviewer-section">
+      <details>
+        <summary>
+          <h2>Accessibility review</h2>
+          <span class="reviewer-source">review-accessibility.md</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p><strong>Adequate intent, thin execution — and the highest-risk surface (the epistemic-tier color language) is partly broken at the contrast level.</strong> The spine names the right floors (keyboard-complete, color-never-only, aria-live, DAG text alternative) and the prose discipline is genuinely strong. But the token system ships with no focus-indicator definition at all for a keyboard-first product, two of the three light-theme trust badges fail AA, the DAG canvas is a keyboard trap as specified, and <code>prefers-reduced-motion</code> is never mentioned. The bones are sketched for "regulated"; the load-bearing details are not yet poured. This is a draft that would not survive the auditor scrutiny DESIGN.md §Brand explicitly invites. Contrast ratios computed from DESIGN.md hex against the WCAG 2.1 luminance formula (AA normal 4.5:1, AA large/UI 3:1).</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-critical">critical</span>
+              <span class="badge badge-conv">also rubric §State</span>
+              <h3 class="finding-title">No focus-indicator token or focus-visible spec exists anywhere</h3>
+              <span class="finding-location">DESIGN.md (no focus token); EXPERIENCE §Accessibility Floor</span>
+            </header>
+            <div class="finding-note">WCAG 2.4.11/2.4.13. EXPERIENCE names focus <em>order</em> but never focus <em>appearance</em>. For a "keyboard-first" thesis, the visible focus ring is the single most important pixel and it is undefined; on the warm low-chrome cream palette a default browser outline will be near-invisible.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a <code>focus-ring</code> token pair (light + dark) at ≥3:1 against every surface it lands on, a 2px offset ring on all interactive elements, and make focus-visible a first-class component state.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-critical">critical</span>
+              <span class="badge badge-conv">also rubric §Token</span>
+              <h3 class="finding-title">Light-theme epistemic-tier badges fail AA at their own spec</h3>
+              <span class="finding-location">DESIGN.md {components.epistemic-badge}; surface-inset</span>
+            </header>
+            <div class="finding-note">Badge text in <code>{typography.ui-label}</code> (10.5px, small → needs 4.5:1) on <code>surface-inset</code> <code>#ECE4D6</code>: <strong>lazy-passed caution <code>#B0822C</code> = 2.74:1 (fail)</strong>; <strong>machine-asserted ink-soft <code>#6C6860</code> = 4.39:1 (fail)</strong>; verified <code>#3F6F66</code> = 4.53:1 (barely passes). This is DESIGN.md's self-declared "heart of the product," illegible to low-vision users in the canonical Editorial light register. Dark badges pass.</div>
+            <div class="finding-fix"><strong>Fix:</strong> darken <code>caution</code>/<code>ink-soft</code> for badge text, or raise badge font size out of the small-text class; re-verify all three tiers ≥4.5:1 on <code>surface-inset</code>.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">The DAG canvas is a mouse-only trap as written</h3>
+              <span class="finding-location">§Interaction Primitives; §Accessibility Floor</span>
+            </header>
+            <div class="finding-note">DAG pan/zoom is "pointer/scroll" with only <code>f</code> fit on the keyboard, and the time-scrubber has no keyboard operability specified. The Accessibility Floor <em>claims</em> "DAG scrub" is keyboard-reachable, but the primitive list contradicts it (flagged risk D-canvas).</div>
+            <div class="finding-fix"><strong>Fix:</strong> specify arrow-key pan, <code>+</code>/<code>-</code> zoom, and make the scrubber a native range/slider operable by arrows + Home/End with an <code>aria-valuetext</code> reading the timestamp.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">Consensus Rail states distinguished by color/opacity alone; adjacent segments fail non-text contrast</h3>
+              <span class="finding-location">{components.consensus-rail-segment}; WCAG 1.4.11</span>
+            </header>
+            <div class="finding-note">Markers exist only for <code>!</code> conflict, <code>▲</code> fragile, <code>◷</code> awaiting-you; <code>good</code>/<code>disputed</code>/<code>untrusted</code>/<code>untouched</code> carry none, and <code>partial</code> is "trust at reduced opacity" (opacity is not a non-color encoding). good <code>#3F6F66</code> ↔ disputed <code>#B0822C</code> = 1.65:1; low-weight <code>#CFC4B0</code> ↔ untouched <code>#ECE4D6</code> = 1.37:1 — boundaries imperceptible.</div>
+            <div class="finding-fix"><strong>Fix:</strong> give every rail state a distinct shape/texture/marker, replace "reduced opacity" with a patterned fill, ensure adjacent-segment delta ≥3:1 or add hairline dividers.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <span class="badge badge-conv">also rubric + trust</span>
+              <h3 class="finding-title">presence-dark and pending-dark are identical (#BC8CFF)</h3>
+              <span class="finding-location">DESIGN.md §Colors</span>
+            </header>
+            <div class="finding-note"><code>pending</code> is semantic ("awaiting your response," actionable) yet in dark it is pixel-identical to decorative zero-weight presence; the two share the violet family in light too. "Someone's cursor is here" becomes indistinguishable from "you owe a response."</div>
+            <div class="finding-fix"><strong>Fix:</strong> move <code>pending</code> onto a non-violet hue, never let the two resolve to the same value in either theme, and pair <code>pending</code> with its <code>◷</code> marker everywhere it appears.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">Inline diagrams and math have no text alternative; only the DAG does</h3>
+              <span class="finding-location">§Markdown &amp; Diagram Rendering; DESIGN §Typography</span>
+            </header>
+            <div class="finding-note">Mermaid diagrams and KaTeX math render "inline in the document body," proposals, and comments with no alt/<code>desc</code>/MathML spec. Server-side "static SVG" without <code>role="img"</code>+<code>aria-label</code>/<code>&lt;title&gt;</code>/<code>&lt;desc&gt;</code> is opaque to AT. Critically, user-authored comment diagrams have no alt-text capture mechanism — every pasted diagram is vision-gated content.</div>
+            <div class="finding-fix"><strong>Fix:</strong> require accessible SVG (title/desc/role=img) for all diagrams, MathML or aria for KaTeX, a list/table fallback toggle, and an alt-text field in the comment composer.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">Orphan-tray re-anchoring has no keyboard path</h3>
+              <span class="finding-location">§State Patterns / §Component Patterns / §Interaction Primitives</span>
+            </header>
+            <div class="finding-note">Selecting a new span anchor in prose is inherently pointer-shaped and no keyboard gesture is specified. A keyboard-only user can resolve but likely cannot re-anchor — silently excluded from a core "never silently dropped" recovery flow (D4/FR-2).</div>
+            <div class="finding-fix"><strong>Fix:</strong> specify keyboard re-anchor (focus tray item → "re-anchor mode" → caret/shift-select target span → <code>⌘↵</code> confirm).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Code-syntax and caption contrast failures in light</h3>
+              <span class="finding-location">code-bg #F4EFE6; ink-faint captions</span>
+            </header>
+            <div class="finding-note"><code>code-com #9A938A</code> = 2.65:1 (fail), <code>code-num #A65C2E</code> = 4.37:1 (fail), code-str/code-type razor-thin. Captions use <code>ink-faint</code> italic = 2.86:1 light / 3.77–4.12:1 dark (fail both) though captions are real content. <code>accent</code> = 4.02:1, <code>caution</code>-text = 3.26:1, <code>pending</code>-text = 3.51:1 — all below 4.5:1.</div>
+            <div class="finding-fix"><strong>Fix:</strong> darken <code>code-com</code>, <code>code-num</code>, <code>ink-faint</code>, and the accent/caution/pending text uses to ≥4.5:1.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">prefers-reduced-motion is never mentioned in any of the three files</h3>
+              <span class="finding-location">DESIGN §Elevation/§Colors; §Interaction Primitives</span>
+            </header>
+            <div class="finding-note">SVG glow on nodes/rail/button, a time-scrub replay animation, and implied transitions, with no reduced-motion path (WCAG 2.3.3 / motion-actuation).</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a §Accessibility Floor line honoring <code>prefers-reduced-motion</code> — disable glow pulsing and replay auto-animation (step the scrubber instead), gate non-essential transitions.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Modal/overlay focus management underspecified and mis-framed</h3>
+              <span class="finding-location">§Accessibility Floor</span>
+            </header>
+            <div class="finding-note">"<code>Tab</code> never traps" — but modals (palette, dialogs, mobile sheets) <em>should</em> contain focus while open. Unspecified: focus-into on open, focus restore to trigger on close, landing after a view switch (<code>g d</code>/<code>g e</code>/<code>g i</code>), and handling when the orphan tray or "While You Slept" recap appears.</div>
+            <div class="finding-fix"><strong>Fix:</strong> state explicit trap-on-open / restore-on-close for every overlay and define focus landing for each <code>g</code>-nav target and async surface.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">No skip-links for the 4-column workspace</h3>
+              <span class="finding-location">DESIGN §Layout (~212px left rail)</span>
+            </header>
+            <div class="finding-note">Keyboard/AT users tab through the persistent rail on every entry; no "skip to document / convergence / DAG" specified.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add skip-links (or landmark <code>&lt;nav&gt;</code>/<code>&lt;main&gt;</code>/<code>&lt;aside&gt;</code> regions with skip-to-main) as the first focusable elements.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Live-region coverage has gaps</h3>
+              <span class="finding-location">§Accessibility Floor vs §State Patterns</span>
+            </header>
+            <div class="finding-note">Solid aria-live set, but omits three transitions: orphan-tray banner appearing, optimistic-comment "retrying" reconcile-failure, and SSI transient-retry. A non-visual user can lose a comment to the orphan tray without announcement.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add these three to the announced set (orphan-tray + retry as <code>assertive</code>).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">ui-label 10.5px uppercase +0.9px tracked is a legibility risk</h3>
+              <span class="finding-location">{typography.ui-label}</span>
+            </header>
+            <div class="finding-note">Small + all-caps + letter-spacing degrades reading for low-vision and dyslexic users — and it carries the (already failing) epistemic badges.</div>
+            <div class="finding-fix"><strong>Fix:</strong> raise to ≥12px or drop uppercase for badge tiers; reserve the 10.5px caps treatment for non-load-bearing kickers.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Touch-target minimum (44×44px, WCAG 2.5.5) unspecified</h3>
+              <span class="finding-location">§Responsive &amp; Platform; vote-token / status dots / rail segments</span>
+            </header>
+            <div class="finding-fix"><strong>Fix:</strong> set a 44px min interactive target on touch breakpoints regardless of visual size.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <span class="badge badge-conv">also trust</span>
+              <h3 class="finding-title">Dual consensus bar and vote-token states lean on color</h3>
+              <span class="finding-location">naive vs weighted bar; vote-token available/spent</span>
+            </header>
+            <div class="finding-note">Only the divergence note is text. (Trust independently flags the same dual-bar as a trust defect — see that section.)</div>
+            <div class="finding-fix"><strong>Fix:</strong> label each bar inline ("naive 80% / weighted 55%") and give spent tokens a hollow/filled shape difference, not only hue.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <!-- Trust / Epistemic reviewer -->
+    <section class="reviewer-section">
+      <details>
+        <summary>
+          <h2>Trust / epistemic review</h2>
+          <span class="reviewer-source">review-trust-epistemic.md</span>
+        </summary>
+        <div class="dim-body">
+          <div class="dim-judgment">
+            <p>Adversarial epistemic-consistency review against the governing philosophy: <em>trust is the scarce resource; when uncertain the system stays silent; the system may lose certainty but never manufactures it.</em> The conceptual spine is unusually strong — silence-as-feature, mandatory grounding+causal-chain, lazy-passed-never-"approved," presence≠delivery-receipt, dashed-neutral demotion of <code>machine-asserted</code> all articulated with conviction. But the <strong>token-level encoding repeatedly contradicts the prose it is supposed to enforce</strong>: the most load-bearing rule (machine output must never wear earned-trust styling) is violated in three concrete places, and the DAG defaults to <em>no</em> visible tier. Airtight in language, leaky in implementation detail — and the leaks all point toward overclaiming, so they matter.</p>
+          </div>
+        </div>
+        <div class="findings-list">
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-critical">critical</span>
+              <h3 class="finding-title">The Clarification Agent reply wears trust-teal</h3>
+              <span class="finding-location">DESIGN.md comment-card 275 &amp; 148; EXPERIENCE Component Patterns</span>
+            </header>
+            <div class="finding-note"><code>comment-card.agent-accent: {colors.trust}</code> with a <code>{colors.trust}</code> <code>◆</code> avatar. The agent reply is a machine utterance ("what the model said, not what is true") yet wears the color DESIGN reserves for "genuinely earned trust… where a human reviewed the change against its sources," and carries no epistemic-tier badge. The exact overclaim the product exists to prevent.</div>
+            <div class="finding-fix"><strong>Fix:</strong> render agent replies in <code>machine-asserted</code> styling (neutral <code>{colors.ink-soft}</code> + dashed border), drop teal, and stamp the reply with the <code>machine-asserted</code> badge.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">epistemic-badge applies dashed-on-inset at the component root — to every tier</h3>
+              <span class="finding-location">DESIGN.md 157–165 vs 216, 279</span>
+            </header>
+            <div class="finding-note">The prose makes dashed-neutral-inset the <em>unique</em> signature of <code>machine-asserted</code> ("the single most important color rule"). As encoded, <code>human-verified</code> and <code>lazy-passed</code> badges are also dashed-on-inset, so the demotion that distinguishes a model utterance from a verified change is structurally erased.</div>
+            <div class="finding-fix"><strong>Fix:</strong> move <code>background</code>/<code>border-style</code> to per-tier sub-specs; only <code>machine-asserted</code> gets dashed-on-inset; verified/lazy get solid borders on their own grounds.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <span class="badge badge-conv">also rubric + a11y</span>
+              <h3 class="finding-title">presence-dark and pending-dark are the same hex (#BC8CFF)</h3>
+              <span class="finding-location">DESIGN.md 47 &amp; 49</span>
+            </header>
+            <div class="finding-note">DESIGN's own Don't forbids presence sharing a hue with consensus/epistemic state. <code>pending</code> = "awaiting <em>your</em> response" (ledgered/actionable); <code>presence</code> = live cursors with zero judgment weight (D21). In dark they are indistinguishable.</div>
+            <div class="finding-fix"><strong>Fix:</strong> give <code>presence-dark</code> a distinct off-axis hue; keep presence provably separate from any state color in both registers.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-high">high</span>
+              <h3 class="finding-title">DAG nodes carry epistemic tier only under the Trust lens (opt-in), not by default</h3>
+              <span class="finding-location">EXPERIENCE Convergence Lenses; §Accessibility</span>
+            </header>
+            <div class="finding-note">"Trust — color by epistemic tier" is one of three toggled overlays. The default DAG view (a first-class trust surface showing applied changes/variants/votes) can therefore display AI-derived nodes with no visible tier — violating rule 1's "every surface where an applied-change appears carries a tier." The DAG's text alternative also doesn't specify tier.</div>
+            <div class="finding-fix"><strong>Fix:</strong> make tier a persistent, always-on node attribute (icon+label) independent of the active lens; the Trust lens should <em>emphasize</em> tier, not be the only place it exists.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Left-rail badge vocabulary omits fragile</h3>
+              <span class="finding-location">DESIGN Layout 249 vs consensus-rail-segment</span>
+            </header>
+            <div class="finding-note">Rail badges are <code>✓ agreed / ⚠ disputed / ● new / ◷ awaiting you / ○ untouched</code> — no fragile/pseudo-consensus — while the Consensus Rail has <code>▲</code> fragile. A high-naive/low-weighted section reads as <code>✓ agreed</code> in the outline while the rail flags it fragile — the precise pseudo-consensus overclaim the product warns about.</div>
+            <div class="finding-fix"><strong>Fix:</strong> add a fragile badge to the rail set and reconcile the two marker vocabularies into one.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Grounding decay has behavior but no visual demotion</h3>
+              <span class="finding-location">EXPERIENCE Epistemic &amp; Trust Patterns (D10/FR-29); DESIGN proposal-card</span>
+            </header>
+            <div class="finding-note">"Stale certainty = fabricated certainty" is committed in behavior, but <code>proposal-card</code> shows "Grounded · N sources" in trust-teal with no stale variant. A decayed-source proposal keeps a fully teal grounding line.</div>
+            <div class="finding-fix"><strong>Fix:</strong> define a stale/deprecated grounding token (caution + strikethrough/dashed on the grounding line) so decay is visible, not just asserted.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">human-verified and actively-approved collapse into one teal</h3>
+              <span class="finding-location">DESIGN.md 214, 279</span>
+            </header>
+            <div class="finding-note">Both tiers map to <code>{colors.trust}</code>. The enum deliberately separates "a human checked it against sources" from "the team voted yes," but a vote-approved change wears the verification color — letting approval imply verification.</div>
+            <div class="finding-fix"><strong>Fix:</strong> visually differentiate (solid teal + check for verified; teal outline / distinct glyph for actively-approved).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <span class="badge badge-conv">also a11y</span>
+              <h3 class="finding-title">Dual-bar color assignment muddles which measure is trustworthy</h3>
+              <span class="finding-location">DESIGN.md vote-token 281</span>
+            </header>
+            <div class="finding-note"><em>Weighted</em> agreement is painted <code>{colors.caution}</code> (the lazy-passed/disputed amber) and <em>naive</em> in "cool grey-blue" — an undefined token (no cool-blue exists in the warm palette). DESIGN elsewhere says good weighted consensus earns teal; here the trustworthy measure is permanently amber-cautionary.</div>
+            <div class="finding-fix"><strong>Fix:</strong> define the naive color explicitly; render healthy weighted consensus in trust-teal and reserve caution/clay for the <em>divergence</em>, not the weighted bar by default.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">accent is overloaded across chrome and semantic</h3>
+              <span class="finding-location">DESIGN.md 153, 169, 179, 218</span>
+            </header>
+            <div class="finding-note"><code>{colors.accent}</code> serves proposal-ID (identifier) + <code>vote-token.spent-color</code> (chrome) + the fragile warning + <code>consensus-rail.fragile</code> — violating "the same hue must never be spent on chrome." Worse in dark: <code>accent-dark</code> (<code>#58E1FF</code> cyan) is simultaneously the primary commit button fill and the fragile warning, so a pseudo-consensus warning reads in the same color as "this commits."</div>
+            <div class="finding-fix"><strong>Fix:</strong> split the fragile-warning hue off <code>accent</code>; keep warnings warm in both registers; stop spending the warning hue on IDs.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">The ◆ glyph is overloaded</h3>
+              <span class="finding-location">proposal-card (teal) &amp; comment-card (teal)</span>
+            </header>
+            <div class="finding-note">It marks both the grounded-source trace and the Clarification Agent avatar. A reader cannot tell a grounding marker from an AI agent, and the shared glyph+color binds "AI agent" to the "grounded/trusted" symbol.</div>
+            <div class="finding-fix"><strong>Fix:</strong> give the agent a distinct, non-trust glyph and color (ties to the critical finding).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">Dashboard "ratified count" is tier-blind</h3>
+              <span class="finding-location">EXPERIENCE IA (Dashboard row)</span>
+            </header>
+            <div class="finding-note">A section ratified via lazy-pass counts identically to a human-verified one, so the dashboard altitude implies more certainty than earned.</div>
+            <div class="finding-fix"><strong>Fix:</strong> annotate ratified counts by weakest contributing tier, or split lazy-passed from verified in the rollup.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-medium">medium</span>
+              <h3 class="finding-title">"While You Slept" recap doesn't specify per-item tier</h3>
+              <span class="finding-location">EXPERIENCE Real-time &amp; Async</span>
+            </header>
+            <div class="finding-note">The whole async-dignity premise is honesty about <em>how</em> things passed in your absence; a tier-less "3 changes passed" lets lazy-passed read as approved.</div>
+            <div class="finding-fix"><strong>Fix:</strong> require each recap line to carry its tier badge (especially flag lazy-passed-while-absent).</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <span class="badge badge-conv">also rubric §State</span>
+              <h3 class="finding-title">Empty inbox / first-run dashboard silence is unspecified</h3>
+              <span class="finding-location">State Patterns; Voice table</span>
+            </header>
+            <div class="finding-note">Silence covers "no grounded proposal" but not an empty notifications inbox or a zero-session dashboard. The Voice table bans "Nothing here yet!" yet no positive honest-empty copy is specified.</div>
+            <div class="finding-fix"><strong>Fix:</strong> extend the silence treatment to inbox-empty and dashboard-first-run.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Variant causal attribution is softer than proposals'</h3>
+              <span class="finding-location">EXPERIENCE Component Patterns; DESIGN proposal-card</span>
+            </header>
+            <div class="finding-note">Proposals make grounding+causal-chain mandatory anatomy; variant cards are "grounded and tagged to its conflict" but the originating-member/comment causal line isn't called mandatory.</div>
+            <div class="finding-fix"><strong>Fix:</strong> state explicitly that variants share the same mandatory grounding+causal anatomy.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Ignored-warning record has no visual</h3>
+              <span class="finding-location">EXPERIENCE FR-22; DESIGN (none)</span>
+            </header>
+            <div class="finding-note">FR-22 commits to recording an ignored flag "visibly," but DESIGN defines no component/token for how that record renders on the proposal or in the DAG.</div>
+            <div class="finding-fix"><strong>Fix:</strong> specify the ignored-warning marker treatment.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Inline applied-change tier placement unspecified</h3>
+              <span class="finding-location">EXPERIENCE (body changes "fold in with tier"); DESIGN (none)</span>
+            </header>
+            <div class="finding-note">No spec for how the tier shows inside the 64ch reading column without "out-shouting the prose."</div>
+            <div class="finding-fix"><strong>Fix:</strong> specify a margin/quiet inline tier affordance for the document body.</div>
+          </article>
+          <article class="finding">
+            <header>
+              <span class="badge badge-sev-low">low</span>
+              <h3 class="finding-title">Notification entries don't carry the referenced item's tier</h3>
+              <span class="finding-location">EXPERIENCE Notifications</span>
+            </header>
+            <div class="finding-note">A "new proposal awaiting you" notification isn't specified to show that the proposal is machine-asserted.</div>
+            <div class="finding-fix"><strong>Fix:</strong> echo the item tier in the notification row.</div>
+          </article>
+        </div>
+      </details>
+    </section>
+
+    <div class="mechanical">
+      <h3>Mechanical notes</h3>
+      <ul>
+        <li><strong>Sources:</strong> all resolve — <code>prds/prd-IdeaPot-2026-06-20/prd.md</code>, <code>architecture.md</code>, <code>briefs/brief-IdeaPot-2026-06-20/brief.md</code> (+ <code>addendum.md</code>).</li>
+        <li><strong>Token resolution:</strong> 100% — every body <code>{token}</code> in DESIGN.md and every <code>{...}</code> in EXPERIENCE.md resolves. Only unused-definition orphans: <code>rule-strong</code> / <code>rule-strong-dark</code>.</li>
+        <li><strong>Hex collisions (byte-identical across distinct names):</strong> <code>presence-dark</code>=<code>pending-dark</code> <code>#BC8CFF</code> (rule-violating); <code>rule-strong-dark</code>=<code>weight-untrusted-dark</code> <code>#3D444D</code>; <code>conflict</code>=<code>code-kw</code> <code>#9B4A2F</code>; <code>ink-dark</code>=<code>doc-ink-dark</code> <code>#C9D1D9</code>; <code>code-type-dark</code>=<code>code-num-dark</code> <code>#79C0FF</code>.</li>
+        <li><strong>Name consistency:</strong> Component Patterns row names are behavioral groupings, not 1:1 token names, but all bridge via <code>{components.*}</code> — no broken cross-refs.</li>
+        <li><strong>Mermaid:</strong> none present as fenced blocks; Key Flows are prose-numbered (matches reference convention). Nothing to validate.</li>
+        <li><strong>Frontmatter:</strong> both files carry <code>name</code>/<code>status</code>/<code>created</code>/<code>updated</code>/<code>sources</code>; DESIGN adds <code>description</code>. Both <code>status: draft</code>.</li>
+        <li><strong>Broken cross-refs:</strong> none. One soft dangling deferral: EXPERIENCE→DESIGN for contrast targets DESIGN does not provide.</li>
+        <li><strong>Severity counts are deduped</strong> across the three reviewers; 5 findings were raised independently by 2+ reviewers (see convergence panel). presence-dark==pending-dark is the only triple-convergence.</li>
+      </ul>
+    </div>
+
+    <footer class="report-footer">
+      <div class="meta">
+        <span>Rubric: review-rubric.md</span>
+        <span>Extra reviewers: review-accessibility.md, review-trust-epistemic.md</span>
+        <span>Generated: 2026-06-21</span>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

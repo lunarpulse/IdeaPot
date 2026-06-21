@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — While You Slept + Notifications inbox</title>
+<style>
+/* ============================================================
+   KEY SCREEN — "While You Slept" recap + Notifications inbox
+   Protagonist: Mina (junior engineer, KST, wakes to converge async)
+   Innovation lever 3: async-dignity — "my input was honored, here's the receipt"
+
+   GOVERNED BY (spine sections):
+   · DESIGN.md → Colors (epistemic-tier color language: machine-asserted =
+     neutral/dashed, lazy-passed = warm amber, trust = earned-only),
+     Typography (serif document hero + system-ui chrome), Components
+     (epistemic-badge, proposal-card, vote-token), Do's & Don'ts.
+   · EXPERIENCE.md → Real-time & Async Patterns ("While You Slept" recap;
+     Presence ≠ Delivery Receipt; lazy consensus never auto-passes on
+     wall-clock alone), Information Architecture (Notifications inbox),
+     Voice and Tone (calm/honest/evidence-first — never "approved"/hype),
+     Epistemic & Trust Patterns, State Patterns (lazy-passed, awaiting you,
+     silence, orphan tray).
+
+   Self-contained · inline CSS only · system fonts only · no JS ·
+   no network/images · all glyphs inline SVG.
+   ============================================================ */
+:root{
+  /* surfaces (warm paper) */
+  --page:#EDE6D9; --base:#FAF8F3; --raised:#F3EEE4; --card:#FAF8F3; --inset:#ECE4D6;
+  /* ink */
+  --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A; --doc-ink:#33312D;
+  /* rules */
+  --rule:#E4DCCE; --rule-strong:#D9D0BF;
+  /* semantic / epistemic */
+  --trust:#3F6F66; --accent:#B5654A; --caution:#B0822C; --conflict:#9B4A2F;
+  --presence:#7A4FB5; --pending:#8A7DB0; --untrusted:#CFC4B0; --wash:#FBEFC9;
+  /* type stacks (system only) */
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,"Times New Roman",serif;
+  --sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+/* dark register — editorial after sundown (DESIGN.md dark tokens) */
+.dark{
+  --page:#05070A; --base:#0D1117; --raised:#161B22; --card:#1C2128; --inset:#21262D;
+  --ink:#C9D1D9; --ink-soft:#8B949E; --ink-faint:#6E7681; --doc-ink:#C9D1D9;
+  --rule:#30363D; --rule-strong:#3D444D;
+  --trust:#3FB950; --accent:#58E1FF; --caution:#D29922; --conflict:#F85149;
+  --presence:#BC8CFF; --pending:#BC8CFF; --untrusted:#3D444D; --wash:#2C2C19;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);color:var(--ink);font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;line-height:1.45}
+.page{max-width:1180px;margin:0 auto;padding:26px 20px 60px}
+
+/* rationale banner */
+.rationale{background:var(--raised);border:1px solid var(--rule);border-left:4px solid var(--accent);
+  border-radius:8px;padding:14px 18px;margin-bottom:22px;font-size:13.5px;color:var(--ink-soft);line-height:1.55}
+.rationale b{color:var(--ink);font-family:var(--serif);font-weight:600;letter-spacing:.2px}
+
+/* browser frame */
+.browser{background:var(--base);border:1px solid var(--rule-strong);border-radius:12px;overflow:hidden;
+  box-shadow:0 18px 50px -22px rgba(60,48,30,.45)}
+.chrome{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--inset);border-bottom:1px solid var(--rule)}
+.dots{display:flex;gap:7px}.dots i{width:11px;height:11px;border-radius:50%;display:block}
+.dots i:nth-child(1){background:#D98C7A}.dots i:nth-child(2){background:#E0BE72}.dots i:nth-child(3){background:#9DBE9A}
+.omni{flex:1;background:var(--base);border:1px solid var(--rule);border-radius:7px;padding:6px 12px;
+  font-family:var(--mono);font-size:12px;color:var(--ink-soft);text-align:center}
+.omni b{color:var(--trust);font-weight:600}
+
+/* app top bar */
+.topbar{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--rule);background:var(--base);flex-wrap:wrap}
+.wordmark{font-family:var(--serif);font-size:21px;font-weight:700;letter-spacing:.3px;color:var(--ink)}
+.wordmark .d{color:var(--accent)}
+.crumb{display:flex;flex-direction:column;line-height:1.25;padding-left:14px;border-left:1px solid var(--rule)}
+.crumb .k{font-size:10.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--ink-faint)}
+.crumb .n{font-family:var(--serif);font-size:15px;color:var(--ink)}
+.spacer{flex:1}
+.presence{display:flex;align-items:center}
+.av{width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:600;color:#fff;border:2px solid var(--base);margin-left:-8px;position:relative}
+.av.mina{background:#A79C8A}.av.daniel{background:#3F6F66}.av.priya{background:#7A4FB5}
+.av .pdot{position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;border:2px solid var(--base)}
+.p-on{background:#5C9A57}.p-sleep{background:#B9B0A0}
+.meta{font-size:12px;color:var(--ink-soft);display:flex;flex-direction:column;line-height:1.3;align-items:flex-end}
+.meta .sub{font-size:10.5px;color:var(--ink-faint)}
+.notif{font-size:12px;color:var(--accent);border:1px solid #E4CBB9;background:var(--raised);padding:5px 10px;border-radius:7px;font-weight:600}
+.dark .notif{border-color:var(--rule-strong);background:var(--raised);color:var(--accent)}
+.kbd{font-family:var(--mono);font-size:11px;color:var(--ink-faint);border:1px solid var(--rule);border-radius:5px;padding:1px 6px;background:var(--raised)}
+
+/* ---- recap hero ---- */
+.recap{padding:30px 40px 8px;background:var(--base)}
+.recap .kicker{font-size:10.5px;letter-spacing:1.1px;text-transform:uppercase;color:var(--ink-faint);margin-bottom:7px;display:flex;align-items:center;gap:7px}
+.recap h1{font-family:var(--serif);font-size:30px;font-weight:600;letter-spacing:-.2px;margin:0 0 8px;color:var(--ink)}
+.recap .lede{font-family:var(--serif);font-size:17px;line-height:1.6;color:var(--doc-ink);max-width:62ch;margin:0 0 6px}
+.recap .when{font-size:12px;color:var(--ink-soft);margin:10px 0 4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.recap .when b{font-family:var(--mono);font-size:12px;color:var(--ink);font-weight:400}
+
+/* group block */
+.group{padding:22px 40px;background:var(--base);border-top:1px solid var(--rule)}
+.group .ghead{display:flex;align-items:baseline;gap:12px;margin-bottom:4px}
+.group h2{font-family:var(--serif);font-size:22px;font-weight:600;margin:0;color:var(--ink)}
+.group .gcount{font-family:var(--mono);font-size:12px;color:var(--ink-faint)}
+.group .gsub{font-size:12.5px;color:var(--ink-soft);max-width:64ch;margin:0 0 16px;line-height:1.5}
+.group .gsub em{color:var(--ink);font-style:italic}
+
+/* generic recap card */
+.rcard{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px 16px;margin-bottom:12px;max-width:760px}
+.rcard .pid{font-family:var(--mono);font-size:11px;color:var(--accent)}
+.rcard .rtitle{font-family:var(--serif);font-size:16px;line-height:1.3;margin:2px 0 6px;color:var(--ink)}
+.rrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:2px}
+
+/* grounding trace */
+.grounded{font-size:11.5px;color:var(--trust);display:inline-flex;align-items:center;gap:6px}
+.trace{font-size:11px;color:var(--ink-soft);font-family:var(--mono);display:inline-flex;align-items:center;gap:6px}
+.trace .src{border:1px solid var(--rule);border-radius:5px;padding:1px 6px;background:var(--raised)}
+
+/* causal chain (Mina's name on it) */
+.causal{font-size:12.5px;color:var(--ink-soft);font-style:italic;font-family:var(--serif);margin:9px 0 10px}
+.causal b{color:var(--ink);font-style:normal;font-weight:600}
+
+/* epistemic badges */
+.eb{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600;letter-spacing:.6px;
+  text-transform:uppercase;border-radius:4px;padding:3px 8px;font-family:var(--sans)}
+.eb.machine{color:var(--ink-soft);background:var(--inset);border:1px dashed var(--untrusted)}     /* demoted — never trust-styled */
+.eb.lazy{color:var(--caution);background:var(--raised);border:1px solid var(--caution)}
+.eb.verified{color:var(--trust);background:var(--raised);border:1px solid var(--trust)}
+.eb .gl{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.eb.machine .gl{background:var(--ink-soft);border-radius:1px;width:6px;height:6px}
+
+/* honest delivery-receipt line on a decided item */
+.receipt{display:flex;align-items:flex-start;gap:8px;background:var(--raised);border:1px solid var(--caution);
+  border-left:3px solid var(--caution);border-radius:8px;padding:9px 12px;margin-top:10px;max-width:560px}
+.receipt .ic{color:var(--caution);flex:none;margin-top:1px}
+.receipt .txt{font-size:12px;color:var(--ink-soft);line-height:1.5}
+.receipt .txt b{font-family:var(--serif);font-size:13px;color:var(--ink);font-weight:600;display:block;margin-bottom:1px}
+.receipt .txt .ts{font-family:var(--mono);font-size:11px;color:var(--ink-soft)}
+
+/* the HONEST OPPOSITE — lazy consensus did NOT fire (delivery unconfirmed) */
+.held{display:flex;align-items:flex-start;gap:8px;background:var(--inset);border:1px dashed var(--pending);
+  border-radius:8px;padding:11px 13px;margin-top:10px;max-width:600px}
+.held .ic{color:var(--pending);flex:none;margin-top:1px}
+.held .txt{font-size:12px;color:var(--ink-soft);line-height:1.5}
+.held .txt b{font-family:var(--serif);font-size:13px;color:var(--pending);font-weight:600;display:block;margin-bottom:2px}
+
+/* silence (honest empty — not every comment became a proposal) */
+.silence{border:1.5px dashed var(--rule-strong);border-radius:10px;padding:14px 16px;background:var(--base);
+  max-width:760px;margin-bottom:12px;display:flex;gap:12px;align-items:flex-start}
+.silence .q{font-family:var(--serif);font-size:24px;color:var(--ink-faint);line-height:.8;flex:none}
+.silence .st{font-family:var(--serif);font-size:14px;color:var(--ink);margin:0 0 2px}
+.silence .ss{font-size:12px;color:var(--ink-soft);line-height:1.5}
+
+/* awaiting-you item + vote budget */
+.budgetbar{display:flex;align-items:center;gap:12px;margin:0 0 16px;padding:11px 14px;background:var(--raised);
+  border:1px solid var(--rule);border-radius:8px;max-width:760px}
+.budgetbar .lab{font-size:10.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--ink-faint);font-weight:600}
+.tokens{display:flex;gap:5px}
+.vtok{width:18px;height:18px;border-radius:50%}
+.vtok.avail{border:2px solid var(--trust);background:transparent}
+.vtok.spent{border:2px solid var(--accent);background:var(--accent);opacity:.55}
+.budgetbar .left{font-family:var(--mono);font-size:12.5px;color:var(--ink-soft)}
+.budgetbar .left b{color:var(--accent);font-weight:600}
+.budgetbar .reset{font-size:11px;color:var(--ink-faint);margin-left:auto}
+
+.await{display:flex;gap:12px;align-items:flex-start;background:var(--card);border:1px solid var(--rule);
+  border-radius:10px;padding:13px 15px;margin-bottom:10px;max-width:760px}
+.await .mk{flex:none;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.mk.pend{background:var(--pending)}.mk.frag{background:var(--accent)}.mk.orph{background:var(--ink-faint)}
+.await .ab{flex:1}
+.await .at{font-family:var(--serif);font-size:15px;color:var(--ink);margin:0 0 3px;line-height:1.3}
+.await .as{font-size:12px;color:var(--ink-soft);line-height:1.5}
+.await .as .frg{color:var(--accent)}
+.await .act{flex:none;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.btn{font-size:12px;border-radius:7px;padding:6px 13px;border:1px solid var(--rule);background:var(--raised);color:var(--ink);white-space:nowrap}
+.btn.primary{background:var(--trust);border-color:var(--trust);color:#fff}
+.dark .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--base)}
+
+/* ================= NOTIFICATIONS INBOX ================= */
+.inbox{padding:26px 40px 34px;background:var(--inset);border-top:1px solid var(--rule)}
+.inbox .ihead{display:flex;align-items:baseline;gap:12px;margin-bottom:4px}
+.inbox h2{font-family:var(--serif);font-size:22px;margin:0;color:var(--ink)}
+.inbox .icount{font-family:var(--mono);font-size:12px;color:var(--ink-faint)}
+.inbox .isub{font-size:12.5px;color:var(--ink-soft);margin:0 0 16px;max-width:64ch;line-height:1.5}
+
+/* the load-bearing legend: Delivery Receipt vs Online presence are DIFFERENT */
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.lcard{flex:1;min-width:280px;background:var(--base);border:1px solid var(--rule);border-radius:9px;padding:13px 15px}
+.lcard .lt{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink);margin-bottom:5px}
+.lcard .ld{font-size:11.5px;color:var(--ink-soft);line-height:1.5}
+.lcard.receiptl{border-left:3px solid var(--ink-soft)}
+.lcard.presencel{border-left:3px solid var(--presence)}
+.tagline{font-size:10px;font-weight:600;letter-spacing:.7px;text-transform:uppercase;border-radius:4px;padding:2px 7px}
+.tagline.ledgered{color:var(--ink-soft);background:var(--inset);border:1px solid var(--rule-strong)}
+.tagline.ephemeral{color:var(--presence);background:var(--raised);border:1px solid var(--presence)}
+
+/* inbox table-ish rows with explicit Receipt and Presence columns */
+.inhead,.inrow{display:grid;grid-template-columns:1.7fr 1.1fr .9fr auto;gap:14px;align-items:center}
+.inhead{padding:0 14px 7px;border-bottom:1.5px solid var(--rule-strong)}
+.inhead span{font-size:10px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:var(--ink-faint)}
+.inrow{padding:13px 14px;background:var(--base);border:1px solid var(--rule);border-radius:9px;margin-top:9px}
+.inrow .item .it{font-family:var(--serif);font-size:14.5px;color:var(--ink);line-height:1.3}
+.inrow .item .im{font-size:11px;color:var(--ink-faint);font-family:var(--mono);margin-top:2px}
+
+/* DELIVERY RECEIPT cell — ledgered fact, neutral ink, never trust-teal, never violet */
+.dr{display:flex;align-items:center;gap:8px}
+.dr .ic{flex:none;color:var(--ink-soft)}
+.dr .dt{font-size:11.5px;color:var(--ink-soft);line-height:1.35}
+.dr .dt b{color:var(--ink);font-weight:600}
+.dr .dt .ts{font-family:var(--mono);font-size:10.5px;color:var(--ink-soft);display:block}
+.dr.none .ic{color:var(--pending)}
+.dr.none .dt b{color:var(--pending)}
+
+/* ONLINE PRESENCE cell — ephemeral, violet, zero judgment weight */
+.pr{display:flex;align-items:center;gap:7px}
+.pr .pd{width:9px;height:9px;border-radius:50%;flex:none}
+.pr .on{background:var(--presence)}
+.pr .off{background:var(--ink-faint)}
+.pr .pt{font-size:11.5px;color:var(--ink-soft);line-height:1.3}
+.pr .pt .pz{font-family:var(--mono);font-size:10.5px;color:var(--ink-faint);display:block}
+
+/* dark strip wrapper */
+.darkstrip{margin-top:36px}
+.section-label{margin:0 0 12px;padding:0 4px;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#8A7E6A}
+.dark .section-label{color:var(--ink-faint)}
+.frame-dark{background:var(--base);border:1px solid var(--rule-strong);border-radius:12px;overflow:hidden;
+  box-shadow:0 18px 50px -28px rgba(0,0,0,.7)}
+.dark .group,.dark .recap,.dark .inbox{border-color:var(--rule)}
+
+.footnote{font-size:11.5px;color:var(--ink-faint);text-align:center;padding:22px;font-family:var(--serif);font-style:italic}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="rationale">
+    <b>While You Slept — async dignity, with receipts.</b> Mina contributed overnight from another time zone; historically her input "got lost." On return, the inbox leads with an honest recap: what her comments <i>became</i> (with her name on the causal chain), what was <i>decided in her absence</i> (passed without objection — never "approved"), and what now <i>needs her</i>. The system may lose certainty; it never manufactures it. Online presence and a Delivery Receipt are surfaced as two different facts, because they are.
+  </div>
+
+  <!-- ===================== LIGHT — full screen ===================== -->
+  <div class="browser">
+    <div class="chrome">
+      <div class="dots"><i></i><i></i><i></i></div>
+      <div class="omni">ideapot.app / <b>inbox</b> — while you slept</div>
+    </div>
+
+    <!-- top bar -->
+    <div class="topbar">
+      <div class="wordmark">Idea<span class="d">·</span>Pot</div>
+      <div class="crumb"><span class="k">Notifications</span><span class="n">Inbox · g i</span></div>
+      <div class="spacer"></div>
+      <div class="presence" aria-label="Online presence — ephemeral, not a delivery receipt">
+        <span class="av mina" title="Mina — online now">M<span class="pdot p-on"></span></span>
+        <span class="av daniel" title="Daniel — online now">D<span class="pdot p-on"></span></span>
+        <span class="av priya" title="Priya — asleep 23:18 EST">P<span class="pdot p-sleep"></span></span>
+      </div>
+      <div class="meta"><span>You · Mina · online</span><span class="sub">09:02 KST · Priya asleep · 23:18 EST</span></div>
+      <span class="notif">5 awaiting you</span>
+      <span class="kbd">g i</span>
+    </div>
+
+    <!-- ============ recap hero ============ -->
+    <section class="recap">
+      <div class="kicker">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0-6 6c0 3-1.5 4.5-2 5h16c-.5-.5-2-2-2-5a6 6 0 0 0-6-6Z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+        While you slept
+      </div>
+      <h1>Good morning, Mina.</h1>
+      <p class="lede">Here is what your input became, what was decided while you were away, and what now needs you. Every comment you left is accounted for below — nothing was silently dropped.</p>
+      <div class="when">
+        <span>You were away</span>
+        <b>02:14 → 09:02 KST</b>
+        <span>· the team converged across two time zones · no meeting was held</span>
+      </div>
+    </section>
+
+    <!-- GROUP 1 — Your input became proposals -->
+    <section class="group">
+      <div class="ghead"><h2>Your input became proposals</h2><span class="gcount">2 of 3 comments</span></div>
+      <p class="gsub">Your overnight comments are now concrete Change Proposals, each carrying <em>your name on the causal chain</em> and a grounding trace. They are <em>machine-asserted</em> — what the model said, not what is true. They are demoted on purpose until the team reviews them.</p>
+
+      <div class="rcard">
+        <div class="pid">P-12</div>
+        <div class="rtitle">Make redaction a pre-append pure transform</div>
+        <div class="rrow">
+          <span class="grounded"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><path d="M6 0 7.6 4.4 12 6 7.6 7.6 6 12 4.4 7.6 0 6 4.4 4.4Z"/></svg> Grounded · 2 sources</span>
+          <span class="trace"><span class="src">ADR-014</span><span class="src">spine/decide.rs</span></span>
+        </div>
+        <div class="causal">→ <b>Mina's comment on §2 caused this.</b> Synthesized from your 02:08 KST note before you logged off.</div>
+        <span class="eb machine"><span class="gl"></span>machine-asserted</span>
+      </div>
+
+      <div class="rcard">
+        <div class="pid">P-15</div>
+        <div class="rtitle">Cap snapshot cadence at every 64 events</div>
+        <div class="rrow">
+          <span class="grounded"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><path d="M6 0 7.6 4.4 12 6 7.6 7.6 6 12 4.4 7.6 0 6 4.4 4.4Z"/></svg> Grounded · 1 source</span>
+          <span class="trace"><span class="src">bench/replay-cost.md</span></span>
+        </div>
+        <div class="causal">→ <b>Mina's comment on §3 caused this.</b> Paired with Daniel's cost note; both are on the trace.</div>
+        <span class="eb machine"><span class="gl"></span>machine-asserted</span>
+      </div>
+
+      <div class="silence">
+        <span class="q">&ldquo;&rdquo;</span>
+        <div>
+          <div class="st">Your comment on §4 became no proposal yet.</div>
+          <div class="ss">The system found no grounding to support a change, so it stayed silent rather than guess. Your comment is still on the thread — won't guess, add evidence to unblock.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- GROUP 2 — Decided while you were away -->
+    <section class="group">
+      <div class="ghead"><h2>Decided while you were away</h2><span class="gcount">2 passed · 1 held</span></div>
+      <p class="gsub">Items that <em>passed without objection</em> after a confirmed delivery to you. This is not approval by the team — it is the recorded absence of an objection, within a confirmed window. One item below did <em>not</em> pass, because we could not confirm it reached you.</p>
+
+      <div class="rcard">
+        <div class="rtitle">Snapshot-cadence note folded into §3</div>
+        <span class="eb lazy"><span class="gl"></span>lazy-passed</span>
+        <div class="receipt">
+          <span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+          <span class="txt"><b>Passed without objection</b>
+            <span class="ts">Delivered to you 03:14 KST · no reply by 09:00 KST · 2 h window elapsed</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="rcard">
+        <div class="rtitle">Ports &amp; Adapters naming aligned in §4</div>
+        <span class="eb lazy"><span class="gl"></span>lazy-passed</span>
+        <div class="receipt">
+          <span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/><path d="m15.5 15.5 1.6 1.6 3-3.2"/></svg></span>
+          <span class="txt"><b>Passed without objection · seen by you</b>
+            <span class="ts">Delivered 04:50 KST · seen 08:58 KST · no objection recorded</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- HONEST OPPOSITE: lazy consensus did NOT fire -->
+      <div class="rcard">
+        <div class="rtitle">Constitution change — lazy window 1 h → 2 h</div>
+        <span class="eb machine"><span class="gl"></span>held · not passed</span>
+        <div class="held">
+          <span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+          <span class="txt"><b>Held for you — delivery was not confirmed</b>
+            Lazy consensus did not fire. We could not confirm this reached you (delivery unconfirmed at 06:00 KST), so it was escalated into the next round rather than passed on the clock. The 2-hour window is a backstop, never the trigger — your read is required.
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- GROUP 3 — Awaiting you -->
+    <section class="group">
+      <div class="ghead"><h2>Awaiting you</h2><span class="gcount">3 items</span></div>
+      <p class="gsub">These need your read or your vote. Your vote budget is per round and resets next round — spend it where you care most.</p>
+
+      <div class="budgetbar" aria-label="Your remaining vote budget this round">
+        <span class="lab">Your vote budget</span>
+        <span class="tokens" role="img" aria-label="3 of 5 tokens remaining">
+          <span class="vtok avail"></span><span class="vtok avail"></span><span class="vtok avail"></span>
+          <span class="vtok spent"></span><span class="vtok spent"></span>
+        </span>
+        <span class="left"><b>3 left</b> of 5 this round</span>
+        <span class="reset">resets when Round 4 opens</span>
+      </div>
+
+      <div class="await">
+        <span class="mk frag" aria-hidden="true"></span>
+        <div class="ab">
+          <div class="at">Vote on P-12 · §2 Event Sourcing Spine</div>
+          <div class="as"><span class="frg">▲ Fragile: high agreement, low weight</span> — naive 80% / weighted 61%. Agreement is thin where earned trust is high. Your grounded position carries weight here.</div>
+        </div>
+        <div class="act"><span class="btn primary">Vote · v</span><span class="btn">Open thread</span></div>
+      </div>
+
+      <div class="await">
+        <span class="mk pend" aria-hidden="true"></span>
+        <div class="ab">
+          <div class="at">Read &amp; vote · Constitution change (lazy window 1 h → 2 h)</div>
+          <div class="as">Held in your absence because delivery was unconfirmed. It now needs your read to enter Round 4 — it will not pass without it.</div>
+        </div>
+        <div class="act"><span class="btn primary">Review · ⏎</span></div>
+      </div>
+
+      <div class="await">
+        <span class="mk orph" aria-hidden="true"></span>
+        <div class="ab">
+          <div class="at">Re-anchor your comment on §4</div>
+          <div class="as">The paragraph you commented on was rewritten overnight, so the anchor could not rebase. Your comment moved to the orphan tray with its original quote — never silently dropped. Re-anchor or resolve.</div>
+        </div>
+        <div class="act"><span class="btn">Re-anchor</span><span class="btn">Resolve</span></div>
+      </div>
+    </section>
+
+    <!-- ============ Notifications inbox surface ============ -->
+    <section class="inbox">
+      <div class="ihead"><h2>Inbox</h2><span class="icount">5 awaiting you</span></div>
+      <p class="isub">Every awaiting item shows two separate facts. A <b>Delivery Receipt</b> is a ledgered record that an item reached you — it gates lazy consensus. <b>Online presence</b> is ephemeral and carries zero weight in any decision. They are not the same thing.</p>
+
+      <!-- the load-bearing legend -->
+      <div class="legend">
+        <div class="lcard receiptl">
+          <div class="lt">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+            Delivery Receipt
+            <span class="tagline ledgered">ledgered fact</span>
+          </div>
+          <div class="ld">Delivered / seen, with a timestamp. Recorded in the append-only ledger. <b>Gates lazy consensus</b> — nothing passes in your absence without it. Rendered in neutral ink, never in trust-teal: a receipt is not approval.</div>
+        </div>
+        <div class="lcard presencel">
+          <div class="lt">
+            <span style="width:11px;height:11px;border-radius:50%;background:var(--presence);display:inline-block"></span>
+            Online presence
+            <span class="tagline ephemeral">ephemeral · zero weight</span>
+          </div>
+          <div class="ld">Who is here right now — live cursors and status dots, in presence-violet, off the semantic axis on purpose. Outside the ledger. <b>Being online is not seeing</b>, and never moves a decision.</div>
+        </div>
+      </div>
+
+      <!-- column header -->
+      <div class="inhead">
+        <span>Item awaiting you</span>
+        <span>Delivery Receipt (ledgered)</span>
+        <span>Online presence (ephemeral)</span>
+        <span></span>
+      </div>
+
+      <div class="inrow">
+        <div class="item"><div class="it">Vote on P-12 · §2 disputed</div><div class="im">P-12 · round 3 · fragile</div></div>
+        <div class="dr"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/><path d="m15.5 15.5 1.6 1.6 3-3.2"/></svg></span><span class="dt"><b>Seen by you</b><span class="ts">delivered 03:09 · seen 09:01 KST</span></span></div>
+        <div class="pr"><span class="pd off"></span><span class="pt">Author asleep<span class="pz">Priya · 23:18 EST</span></span></div>
+        <div class="act"><span class="btn primary">Vote · v</span></div>
+      </div>
+
+      <div class="inrow">
+        <div class="item"><div class="it">Constitution change · lazy window 1 h → 2 h</div><div class="im">held · escalated to round 4</div></div>
+        <div class="dr none"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/><path d="m21 5-18 14" stroke-dasharray="2 2"/></svg></span><span class="dt"><b>Delivery not confirmed</b><span class="ts">queued 06:00 KST · no receipt</span></span></div>
+        <div class="pr"><span class="pd on"></span><span class="pt">Proposer online<span class="pz">Daniel · 19:02 EST</span></span></div>
+        <div class="act"><span class="btn primary">Review · ⏎</span></div>
+      </div>
+
+      <div class="inrow">
+        <div class="item"><div class="it">Re-anchor your comment on §4</div><div class="im">orphan tray · anchor failed to rebase</div></div>
+        <div class="dr"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span><span class="dt"><b>Delivered to you</b><span class="ts">delivered 08:59 KST · unseen</span></span></div>
+        <div class="pr"><span class="pd off"></span><span class="pt">No one editing §4<span class="pz">last touch 05:40 KST</span></span></div>
+        <div class="act"><span class="btn">Re-anchor</span></div>
+      </div>
+
+      <div class="inrow">
+        <div class="item"><div class="it">Confirm clarified intent · your §3 comment</div><div class="im">clarifying → clarified · agent replied</div></div>
+        <div class="dr"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/><path d="m15.5 15.5 1.6 1.6 3-3.2"/></svg></span><span class="dt"><b>Seen by you</b><span class="ts">delivered 02:40 · seen 09:02 KST</span></span></div>
+        <div class="pr"><span class="pd on"></span><span class="pt">You online now<span class="pz">Mina · 09:02 KST</span></span></div>
+        <div class="act"><span class="btn primary">Confirm</span><span class="btn">Decline</span></div>
+      </div>
+
+      <div class="inrow">
+        <div class="item"><div class="it">P-15 ready for your vote · §3 cadence cap</div><div class="im">machine-asserted · grounded 1 source</div></div>
+        <div class="dr"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span><span class="dt"><b>Delivered to you</b><span class="ts">delivered 09:00 KST · unseen</span></span></div>
+        <div class="pr"><span class="pd off"></span><span class="pt">No co-proposer here<span class="pz">—</span></span></div>
+        <div class="act"><span class="btn primary">Vote · v</span></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===================== DARK STRIP ===================== -->
+  <div class="darkstrip dark">
+    <div class="section-label">Dark register — editorial after sundown (DESIGN.md dark tokens)</div>
+    <div class="frame-dark">
+      <section class="group" style="border-top:none">
+        <div class="ghead"><h2>While you slept · dark</h2><span class="gcount">same identity, re-skinned</span></div>
+        <p class="gsub">Machine-asserted stays demoted (neutral, dashed) — never wearing the dark <em>green</em> of trust. Lazy-passed stays warm amber. Presence-violet stays off the semantic axis.</p>
+
+        <div class="rcard">
+          <div class="pid">P-12</div>
+          <div class="rtitle">Make redaction a pre-append pure transform</div>
+          <div class="rrow">
+            <span class="grounded"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><path d="M6 0 7.6 4.4 12 6 7.6 7.6 6 12 4.4 7.6 0 6 4.4 4.4Z"/></svg> Grounded · 2 sources</span>
+          </div>
+          <div class="causal">→ <b>Mina's comment on §2 caused this.</b></div>
+          <span class="eb machine"><span class="gl"></span>machine-asserted</span>
+        </div>
+
+        <div class="rcard">
+          <div class="rtitle">Snapshot-cadence note folded into §3</div>
+          <span class="eb lazy"><span class="gl"></span>lazy-passed</span>
+          <div class="receipt">
+            <span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+            <span class="txt"><b>Passed without objection</b><span class="ts">Delivered to you 03:14 KST · no reply by 09:00 KST</span></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="inbox">
+        <div class="inhead">
+          <span>Item awaiting you</span><span>Delivery Receipt</span><span>Online presence</span><span></span>
+        </div>
+        <div class="inrow">
+          <div class="item"><div class="it">Constitution change · held</div><div class="im">escalated to round 4</div></div>
+          <div class="dr none"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/><path d="m21 5-18 14" stroke-dasharray="2 2"/></svg></span><span class="dt"><b>Delivery not confirmed</b><span class="ts">queued 06:00 KST</span></span></div>
+          <div class="pr"><span class="pd on"></span><span class="pt">Proposer online<span class="pz">Daniel · 19:02 EST</span></span></div>
+          <div class="act"><span class="btn primary">Review · ⏎</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="footnote">Presence is not a receipt; a receipt is not approval. The record speaks — your input was honored, here is the trace.</div>
+
+</div>
+</body>
+</html>

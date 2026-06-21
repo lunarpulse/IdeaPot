@@ -3,6 +3,7 @@ stepsCompleted: [1, 2, 3, 4, 5, 6, 7, 8]
 lastStep: 8
 status: 'complete'
 completedAt: '2026-06-21'
+updated: '2026-06-21'
 inputDocuments:
   - _bmad-output/planning-artifacts/prds/prd-IdeaPot-2026-06-20/prd.md
   - _bmad-output/planning-artifacts/briefs/brief-IdeaPot-2026-06-20/brief.md
@@ -162,7 +163,7 @@ cargo leptos new --git leptos-rs/start-axum   # official Axum SSR starter
 **Architectural decisions provided / implied by this foundation:**
 - **Language & runtime:** Rust 1.96; tokio async; WASM (browser) + native (server, daemon).
 - **Web/SSR:** Leptos 0.8.x + Axum; server functions as typed RPC; signals for reactive projection rendering.
-- **Styling:** TBD in a later step (Tailwind integrates with cargo-leptos; or plain CSS) — `[ASSUMPTION: Tailwind, confirm in patterns step]`.
+- **Styling:** **Tailwind CSS + DESIGN.md design tokens + hand-built components** (resolved by the `bmad-ux` pass, 2026-06-21 — supersedes the prior `[ASSUMPTION: Tailwind]`). Tailwind utility classes on cargo-leptos; the DESIGN.md tokens are the source of truth; **DaisyUI (and any heavyweight component library) is rejected** — its opinionated look would fight the bespoke editorial identity, so diff views, comment threads, the DAG canvas, and vote tokens are hand-built (consistent with the Leptos-ecosystem trade-off recorded below). Light/dark are token-driven. Fonts = **system-font stacks** (system serif for the document hero, `system-ui` for chrome, mono for code) with a **self-host webfont seam** to swap in licensed webfonts later without restructuring.
 - **Data:** PostgreSQL 18 + sqlx (raw, compile-time-checked); append-only ledger + projection tables in one transaction (D1).
 - **Determinism:** `rust_decimal` fixed-point in the core crate; float denied in the consensus path (D11).
 - **Code organization:** Cargo workspace with a shared `core` crate as the single source of domain types (D13).
@@ -214,7 +215,7 @@ This is a first-class design element (budgeted now, not discovered mid-implement
 
 **D31 — Hexagonal (Ports & Adapters) + dependency rule (DIP), decoupled from crate count.** Dependencies point inward only: `domain ← application(ports) ← adapters/drivers`. The domain crate has zero internal dependencies; port traits are owned by `application`; adapters implement them; composition roots (`server`, `daemon` binaries) inject concrete adapters. Enforced by a module-boundary lint (extends D3): the domain crate forbids `std::time`/`fs`/`rand`/net imports and any I/O dependency; adapter→adapter dependencies are forbidden.
 
-**Port inventory (ISP — narrow, no fat "infrastructure port"):** `ModelPort` (D18), `AcquisitionPort` (daemon-side), `LedgerWriterPort` / `LedgerReaderPort` (read/write split), `JobQueuePort` (D19), `KeyStorePort` (D24), `PresenceBusPort` (D21), `AnchoringPort` (Rekor, D7), `ClockPort` / `RngPort` / `IdPort` (D3 determinism), `NotificationPort` (D9 delivery), `AuthorizationPort` (D22), `CapabilityExecutorPort` (the daemon is a driven adapter from the server's view).
+**Port inventory (ISP — narrow, no fat "infrastructure port"):** `ModelPort` (D18), `AcquisitionPort` (daemon-side), `LedgerWriterPort` / `LedgerReaderPort` (read/write split), `JobQueuePort` (D19), `KeyStorePort` (D24), `PresenceBusPort` (D21), `AnchoringPort` (Rekor, D7), `ClockPort` / `RngPort` / `IdPort` (D3 determinism), `NotificationPort` (D9 delivery), `AuthorizationPort` (D22), `CapabilityExecutorPort` (the daemon is a driven adapter from the server's view), `ContentRenderPort` (D35 — markdown/diagram → sanitized HTML/SVG).
 
 **Crate count is a SEPARATE decision from port count.** Party-mode consensus (Winston/Amelia/Dr. Quinn): start at **~5–6 crates**, not ~10. A crate boundary earns its keep only when it (a) isolates a heavy/optional dependency subtree from the inner build loop, or (b) is a deployment artifact. Everything else starts as a module and is promoted on the Rule of Three (concrete-first — splitting before the domain teaches the real fault lines freezes a *current* belief into a wall, which is the module-level form of the D33 policy-in-types error).
 
@@ -299,6 +300,7 @@ Capture-vector defenses (structural, not policy): minimum deliberation window (e
 - **D26 — Client rendering.** The browser renders projection deltas over WS (Leptos signals). Comment creation may render **optimistically** (append-only, D4) then reconcile against the server-confirmed event (command-id). Document **body is never optimistic** — it changes only after a Change Proposal is applied server-side (single-writer, D4).
 - **D27 — Packaging = single server binary + compose.** One server binary (Leptos SSR + Axum + WS hub + Postgres job workers + orchestrator). Self-host: docker-compose (server + Postgres + recommended OIDC companion); daemons install on in-boundary machines. Commercial: same image on container orchestration + managed Postgres + KMS. **The self-host installer is not an authority** (see D33.f).
 - **D28 — Observability & cost as facts.** `tracing` (stable) for structured logs/spans (shell only, never the domain — D30); OTel export feature-gated (crate not fully stable). LLM token/cost recorded as **ledger facts** beside the utterance (D2) → auditable, replayable, and driving FR-28 cost-aware routing.
+- **D35 — Content rendering port & sanitization boundary (`ContentRenderPort`; satisfies PRD FR-34, added in the 2026-06-21 `bmad-ux` reconciliation).** A **single shared renderer** behind a driven port renders markdown → **sanitized HTML** and diagrams → **static SVG**, performed **server-side** (consistent with D5 server-authoritative): the WASM client hydrates already-sanitized output and **never renders untrusted markdown itself**. The same port serves the document body, **Change Proposals, Variants, and Comments**, guaranteeing consistent fidelity across all four surfaces (PRD FR-34); Comments are first-class rich-markdown objects authored against the same renderer. **Untrusted comment markdown and diagrams are sanitized at this boundary — no script execution, no active content reaches another Member.** Likely adapter shape: `pulldown-cmark` (markdown) + an HTML sanitizer (e.g. `ammonia`) + a server-side diagram→SVG step (mermaid-class) + syntax highlighting + a math (KaTeX-class) pass, living in a feature-gated `adapters/render` member, owned via the `ContentRenderPort` trait in `application/ports/` (D31 dependency rule, ISP-narrow per the D18/D31 port conventions) and reachable only from the `ssr` tree (Pattern 5 — it never enters the WASM build). Only DAG interactivity (pan/zoom/time-scrub) is client-side; rendering is not. Conformance (D32): a sanitizer mutant that lets a `<script>`/event-handler through must **FAIL** the suite — no vacuous green.
 
 **No implicit owner constraint (D22/D23/D27 reinforcement).** The data model must contain no implicit privileged `owner`/`admin` role; any such concept is demoted to a non-privileged provenance tag. This is a direct consequence of D33.f and the founding anti-capture thesis.
 
@@ -504,17 +506,19 @@ ideapot/                              # Cargo workspace
     │   └── src/
     │       ├── ports/                #   ModelPort · LedgerWriter/Reader · JobQueuePort · KeyStorePort · PresenceBusPort
     │       │                         #     · NotificationPort · AuthorizationPort · AnchoringPort · Clock/Rng/Id · CapabilityExecutorPort
-    │       │                         #     · AcquisitionPort · PromptStorePort · CriticPort (deferred-agent seam)
+    │       │                         #     · AcquisitionPort · PromptStorePort · CriticPort (deferred-agent seam) · ContentRenderPort (D35)
     │       │                         #     [designed domain-dep-0 → promote to its own crate when daemon coupling proves it]
     │       ├── services/             #   synthesize(F3) · mediate(F4) · context(F8) · verify(F10) · export(F7)   [no consensus — that's domain]
     │       ├── process/              #   react(event)->Vec<Command> sagas: session_director · clarification(F2) · llm_call · convergence
     │       ├── projections/          #   provenance(F7 DAG) · cost(D28) · canvas(F1) · status(F6) · wire_map (domain→wire assembly)
     │       └── testkit/              #   conformance (generic over port traits) + fakes/ (in-memory port impls)   [feature: test-kit]
     ├── adapters/                     # feature-gated; deps: ports + kernel + wire (NOT domain). Exists only in the ssr dependency tree.
-    │   └── src/{pg, llm[emits cost fact], keystore, presence, notify, auth, anchoring[Rekor v1, D7], acquisition}/
+    │   └── src/{pg, llm[emits cost fact], keystore, presence, notify, auth, anchoring[Rekor v1, D7], acquisition, render[D35: md→sanitized HTML + diagram→SVG]}/
     ├── server/                       # DRIVING adapter: Leptos SSR + Axum. composition root #1
     │   └── src/{main, bootstrap/assembly[+capability wiring], fns/, ws/[delta + presence], auth/, export route}.rs
-    ├── web/                          # DRIVING adapter: Leptos WASM. deps: kernel + wire (+ application[ssr]-gated). download surface (F7)
+    ├── web/                          # DRIVING adapter: Leptos WASM, hand-built components (Tailwind + DESIGN.md tokens).
+    │                                 #   3-view workspace: doc editor / convergence panel / Provenance DAG canvas (pan/zoom/time-scrub).
+    │                                 #   deps: kernel + wire (+ application[ssr]-gated). download surface (F7). meets PRD NFR-6 (a11y).
     ├── daemon/                       # composition root #2: thin capability worker (D18) + round-tick scheduler (Session Master timer)
     └── cli/                          # composition root #3: migrate · replay · verify-chain · export · anchor
 ```
@@ -524,6 +528,8 @@ ideapot/                              # Cargo workspace
 **Dependency rule (enforced by lint + CI):** `kernel ← wire ← {domain, ports} ← application ← {adapters, server, daemon, cli}`, with `web = kernel + wire (+ application under the ssr feature)`. The domain crate depends only on `kernel`; adapters depend on `ports`, not `domain`; composition roots (server/daemon/cli) are the only crates that see everything. **No `aggregates/X` imports `aggregates/Y`** — cross-boundary references go by ID + a shared `value/` VO. CI guards: (a) `web` built for `wasm32` links neither `adapters` nor `application`; (b) `cargo tree` shows `adapters → application` is one-way (no cycle via `testkit`).
 
 **Leptos honesty:** cargo-leptos compiles the app crate twice (wasm `hydrate`, native `ssr`); `#[server]` fn bodies call `application` under the `ssr` feature, so the real edge is `web[ssr] → application` and the wasm32 build excludes it. The build stays wasm-clean because `kernel`/`domain`/`wire` are structurally wasm-clean (Pattern 0 forbids time/rand/fs/net).
+
+**Web workspace (3-view) & accessibility (`bmad-ux`, 2026-06-21):** the session workspace is a **3-view model** — (1) Document editor (primary), (2) Convergence panel (proposals/variants/votes), (3) **Provenance DAG canvas** as a first-class third view (pan/zoom/time-scrub for decision archaeology) — all hand-built Leptos components on Tailwind + DESIGN.md tokens (no component library; consistent with the Leptos-ecosystem trade-off above). The web adapter must meet **PRD NFR-6**: keyboard-complete operation *including the DAG canvas*, WCAG AA contrast for load-bearing text and epistemic-tier badges, `prefers-reduced-motion`, ARIA live regions for WS projection deltas + presence, epistemic-tier/consensus state never encoded by color alone (redundant icon/label/shape), and text-alternatives for the DAG and embedded diagrams. Authority for the concrete targets = `ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md` (contrast targets) + `EXPERIENCE.md` (Accessibility Floor).
 
 **API boundaries:** browser↔server = Leptos server functions (typed RPC) + Axum WebSocket (projection deltas + presence, NFR-1). daemon↔server = persistent WebSocket, typed capability-id, daemon dials out (D5/D25). The wire envelope rides inside the server-fn payload; it is not the transport.
 
@@ -591,7 +597,7 @@ _Validation of the complete architecture (D1–D34, patterns P0–P8, project st
 
 **Functional requirements.** All 10 features / FR-1..32 have an architectural home (see the step-6 Requirements→Structure mapping table).
 
-**Non-functional requirements.** NFR-1 soft-real-time → Axum WS + presence bus + projection deltas. NFR-2 append-only/tamper-evident → D1 ledger + D7 hash-chain + signed checkpoints + Rekor. NFR-3 always-inspectable → D8 epistemic-status FSM + `projections/status` + ever-present provenance. NFR-4 reproducible → D3 reducer purity + D11 deterministic numerics + D13 schema versioning + golden-master replay. NFR-5 graceful degradation → D2 machine-asserted utterance + D8 record-without-fabricating + cassette/fault adapter + D29 panic-adapter.
+**Non-functional requirements.** NFR-1 soft-real-time → Axum WS + presence bus + projection deltas. NFR-2 append-only/tamper-evident → D1 ledger + D7 hash-chain + signed checkpoints + Rekor. NFR-3 always-inspectable → D8 epistemic-status FSM + `projections/status` + ever-present provenance. NFR-4 reproducible → D3 reducer purity + D11 deterministic numerics + D13 schema versioning + golden-master replay. NFR-5 graceful degradation → D2 machine-asserted utterance + D8 record-without-fabricating + cassette/fault adapter + D29 panic-adapter. **NFR-6 accessibility (added 2026-06-21)** → the `web` adapter (3-view workspace incl. the keyboard-operable DAG canvas) per the UX spines' contrast/Accessibility-Floor targets (keyboard-complete, WCAG AA, reduced-motion, ARIA live regions, non-color-redundant epistemic/consensus encoding, DAG/diagram text-alt).
 
 **Open questions.** PRD Open Q5→D5, Q8→D10, Q9→D9, Q10 (vote-budget mid-round)→D6 round-pin (changes apply next round). All resolved.
 
@@ -606,9 +612,19 @@ Critical decisions documented with versions; patterns comprehensive and lint/gol
 
 **Minor / v1 scope boundary (seam ships v1, behavior deferred — all additive):**
 - Constitution Guardian process (D33.f — only the `ConstitutionAmended` event type + admin-gated genesis ship v1); the constitution meta-convergence governance (D33.c–g dwell filter, doom-loop governor, anti-capture telemetry) is largely v2+; autonomous Session Master (only the minimal lifecycle driver ships); Devil's Advocate / Refuter (`CriticPort` empty impl); upcaster infrastructure (field ships, machine deferred to first migration); daemon-side digestion; multi-node presence; OTel export.
-- Styling (`[ASSUMPTION: Tailwind]`, unconfirmed); web/ component design (separate `bmad-ux` workflow); performance numeric targets (SM-1/SM-3 post-baseline); Postgres job-queue scale caveat (fine at team scale).
+- Styling **resolved** (Tailwind + DESIGN.md tokens + hand-built components, DaisyUI rejected — step-3 stack + the 2026-06-21 UX reconciliation note below) and web/ component design **completed** by the `bmad-ux` workflow (3-view workspace + D35 rendering port); performance numeric targets (SM-1/SM-3 post-baseline); Postgres job-queue scale caveat (fine at team scale).
 
 **Critical:** none.
+
+### UX Reconciliation (2026-06-21)
+
+A focused UX reconciliation pass (following the `bmad-ux` workflow; spines `ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md` + `EXPERIENCE.md`, both `final`) folded the design rulings back into this architecture — all additive, no renumber of D1–D34 or the patterns:
+- **D35 added** — `ContentRenderPort` + sanitization boundary: a single shared renderer, server-side markdown→sanitized HTML + diagram→static SVG, no script execution. Satisfies the new **PRD FR-34**. New feature-gated `adapters/render` member + the port entry in `application/ports/` and the D31 inventory.
+- **`[ASSUMPTION: Tailwind]` resolved** — Tailwind CSS + DESIGN.md design tokens + hand-built components (DaisyUI rejected — would fight the bespoke editorial identity); system-font stacks + a self-host webfont seam (step-3 stack updated).
+- **web/ 3-view workspace recorded** — Document editor / Convergence panel / first-class Provenance DAG canvas (pan/zoom/time-scrub), all hand-built Leptos components (Architectural Boundaries note + the `web/` tree comment).
+- **Accessibility** — the `web` adapter must meet the new **PRD NFR-6** (keyboard-complete incl. the DAG, WCAG AA, `prefers-reduced-motion`, ARIA live regions for projection deltas/presence, non-color-redundant epistemic/consensus encoding, DAG/diagram text-alternatives); authority = DESIGN.md contrast targets + EXPERIENCE.md Accessibility Floor.
+
+With these, **architecture ↔ PRD ↔ UX are now consistent.** `status` remains `complete`.
 
 ### Architecture Completeness Checklist
 
@@ -650,7 +666,7 @@ Critical decisions documented with versions; patterns comprehensive and lint/gol
 **Areas for Future Enhancement:**
 - PRD reconciliation (above) — first priority.
 - Activate the deferred governance/agent layers (D33.c–g, Critic agents, autonomous Session Master) as additive epics.
-- Confirm styling and run `bmad-ux` for the web component design; set performance targets after baseline.
+- Styling confirmed and `bmad-ux` web component design completed (2026-06-21 UX reconciliation: D35 rendering port, Tailwind+tokens, 3-view workspace, NFR-6 a11y); set performance targets after baseline.
 
 ### Implementation Handoff
 

@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Direction: Editorial</title>
+<style>
+/* ============================================================
+   DIRECTION: EDITORIAL  (reading-first, warm, low-chrome)
+   Palette (documented hex):
+     --paper      #FAF8F3  warm cream canvas
+     --paper-2    #F3EEE4  raised panel / cards
+     --paper-3    #ECE4D6  deeper inset (rail, code gutter)
+     --ink        #2B2A28  primary warm near-black text
+     --ink-soft   #6C6860  secondary / metadata text
+     --ink-faint  #9A938A  tertiary / disabled
+     --rule       #E4DCCE  hairline rules
+     --teal       #3F6F66  trust / consensus-good
+     --clay       #B5654A  warm accent (sparing)
+     --amber      #B0822C  disputed / fragile (warm, not alarming)
+     --priya      #7A4FB5  Priya live cursor
+     --wash       #FBEFC9  comment highlight wash
+   Code tokens (low-contrast, warm):
+     --code-bg #F4EFE6  --kw #9B4A2F  --type #3F6F66
+     --str #7A6A2F  --com #9A938A  --fn #6A4FB5  --num #A65C2E
+   ============================================================ */
+:root{
+  --paper:#FAF8F3; --paper-2:#F3EEE4; --paper-3:#ECE4D6;
+  --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A;
+  --rule:#E4DCCE; --teal:#3F6F66; --clay:#B5654A; --amber:#B0822C;
+  --priya:#7A4FB5; --wash:#FBEFC9;
+  --code-bg:#F4EFE6; --kw:#9B4A2F; --type:#3F6F66; --str:#7A6A2F;
+  --com:#9A938A; --fn:#6A4FB5; --num:#A65C2E;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#EDE6D9;color:var(--ink);font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;line-height:1.5}
+.page{max-width:1340px;margin:0 auto;padding:26px 20px 60px}
+
+/* ---- visible rationale banner ---- */
+.rationale{background:var(--paper-2);border:1px solid var(--rule);border-left:4px solid var(--clay);
+  border-radius:8px;padding:14px 18px;margin-bottom:22px;font-size:13.5px;color:var(--ink-soft);line-height:1.55}
+.rationale b{color:var(--ink);font-family:var(--serif);font-weight:600;letter-spacing:.2px}
+
+/* ---- browser frame ---- */
+.browser{background:var(--paper);border:1px solid #D9D0BF;border-radius:12px;overflow:hidden;
+  box-shadow:0 18px 50px -22px rgba(60,48,30,.45)}
+.chrome{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--paper-3);border-bottom:1px solid var(--rule)}
+.dots{display:flex;gap:7px}.dots i{width:11px;height:11px;border-radius:50%;display:block}
+.dots i:nth-child(1){background:#D98C7A}.dots i:nth-child(2){background:#E0BE72}.dots i:nth-child(3){background:#9DBE9A}
+.omni{flex:1;background:var(--paper);border:1px solid var(--rule);border-radius:7px;padding:6px 12px;
+  font-family:var(--mono);font-size:12px;color:var(--ink-soft);text-align:center}
+.omni b{color:var(--teal);font-weight:600}
+
+/* ---- app top bar ---- */
+.topbar{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--rule);background:var(--paper)}
+.wordmark{font-family:var(--serif);font-size:21px;font-weight:700;letter-spacing:.3px;color:var(--ink)}
+.wordmark .dot{color:var(--clay)}
+.session{display:flex;flex-direction:column;line-height:1.25;padding-left:14px;border-left:1px solid var(--rule)}
+.session .label{font-size:10.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--ink-faint)}
+.session .name{font-family:var(--serif);font-size:15px;color:var(--ink)}
+.chip{font-size:11.5px;padding:3px 9px;border-radius:999px;border:1px solid var(--rule);background:var(--paper-2);color:var(--ink-soft)}
+.chip.milestone{border-color:#D8C9A8;background:#F6EFD9;color:#7E6A2E}
+.spacer{flex:1}
+.presence{display:flex;align-items:center;gap:-8px}
+.av{width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:600;color:#fff;border:2px solid var(--paper);margin-left:-8px;position:relative}
+.av.daniel{background:#3F6F66}.av.priya{background:#7A4FB5}.av.mina{background:#A79C8A}
+.av .status{position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;border:2px solid var(--paper)}
+.st-on{background:#5C9A57}.st-sleep{background:#B9B0A0}
+.meta{font-size:12px;color:var(--ink-soft);display:flex;flex-direction:column;line-height:1.3;align-items:flex-end}
+.meta .sub{font-size:10.5px;color:var(--ink-faint)}
+.notif{font-size:12px;color:var(--clay);border:1px solid #E4CBB9;background:#F8EDE5;padding:5px 10px;border-radius:7px}
+.toggle{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden;font-size:12px}
+.toggle span{padding:5px 11px;color:var(--ink-soft)}
+.toggle span.on{background:var(--ink);color:var(--paper)}
+.lens{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-soft);
+  border:1px solid var(--rule);border-radius:8px;padding:5px 10px;background:var(--paper-2)}
+.lens b{color:var(--teal)}
+.gear{width:30px;height:30px;border:1px solid var(--rule);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--ink-soft)}
+
+/* ---- hero grid ---- */
+.hero{display:grid;grid-template-columns:212px 1fr 14px 332px;gap:0}
+.rail{border-right:1px solid var(--rule);padding:18px 14px;background:var(--paper)}
+.rail h4{font-size:10.5px;text-transform:uppercase;letter-spacing:1px;color:var(--ink-faint);margin:0 0 12px 4px;font-weight:600}
+.sec{display:flex;align-items:flex-start;gap:9px;padding:9px 9px;border-radius:8px;margin-bottom:3px;cursor:default}
+.sec.open{background:var(--paper-3)}
+.sec .badge{font-size:10px;margin-top:1px}
+.sec .t{flex:1}
+.sec .name{font-family:var(--serif);font-size:14px;color:var(--ink);line-height:1.25}
+.sec.untouched .name{color:var(--ink-faint)}
+.sec .pct{font-size:11px;color:var(--ink-soft)}
+.dot-good{color:var(--teal)}.dot-warn{color:var(--amber)}.dot-new{color:var(--clay)}.dot-wait{color:#8A7DB0}
+.tag{font-size:10px;color:var(--amber);border:1px solid #E0CFA6;background:#F7F0DC;border-radius:5px;padding:1px 5px;margin-left:4px}
+
+/* ---- document column ---- */
+.doc{padding:30px 40px 26px;background:var(--paper);max-width:none}
+.doc .kicker{font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:var(--ink-faint);margin-bottom:6px}
+.doc h2{font-family:var(--serif);font-size:30px;font-weight:600;letter-spacing:-.2px;margin:0 0 4px;color:var(--ink)}
+.doc .secmeta{font-size:12px;color:var(--ink-soft);margin-bottom:20px;display:flex;gap:14px;align-items:center}
+.doc p{font-family:var(--serif);font-size:17px;line-height:1.72;color:#33312D;margin:0 0 18px;max-width:64ch}
+.doc p .lead{font-variant:small-caps;letter-spacing:.4px}
+.doc code.inl{font-family:var(--mono);font-size:13.5px;background:var(--paper-3);border-radius:4px;padding:1px 5px;color:var(--clay)}
+
+/* code block */
+.codewrap{margin:0 0 22px;border:1px solid var(--rule);border-radius:10px;overflow:hidden;background:var(--code-bg)}
+.codehead{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;border-bottom:1px solid var(--rule);
+  font-size:11px;color:var(--ink-soft);font-family:var(--mono)}
+pre{margin:0;padding:14px 16px;overflow:auto;font-family:var(--mono);font-size:13px;line-height:1.65;color:var(--ink)}
+.kw{color:var(--kw)}.ty{color:var(--type)}.str{color:var(--str)}.com{color:var(--com);font-style:italic}
+.fn{color:var(--fn)}.num{color:var(--num)}.pn{color:var(--ink-soft)}
+
+/* table */
+table.md{width:100%;border-collapse:collapse;margin:0 0 24px;font-size:14px;max-width:64ch}
+table.md th{font-family:var(--sans);text-align:left;font-size:11px;letter-spacing:.6px;text-transform:uppercase;
+  color:var(--ink-faint);border-bottom:1.5px solid var(--rule);padding:8px 12px;font-weight:600}
+table.md td{font-family:var(--serif);padding:10px 12px;border-bottom:1px solid var(--rule);color:#34322E;vertical-align:top}
+table.md td:first-child{font-family:var(--mono);font-size:12.5px;color:var(--clay);white-space:nowrap;width:34%}
+
+/* figure / svg in doc */
+figure.diagram{margin:0 0 24px;padding:18px 14px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--paper-2)}
+figure.diagram figcaption{font-size:11.5px;color:var(--ink-faint);text-align:center;margin-top:8px;font-style:italic}
+
+/* live cursor + comment marker */
+.cursor{position:relative;border-left:2px solid var(--priya);margin-left:1px;padding-left:0;animation:none}
+.cursor .who{position:absolute;top:-17px;left:-3px;background:var(--priya);color:#fff;font-family:var(--sans);
+  font-size:10px;padding:1px 5px;border-radius:4px;white-space:nowrap}
+.hl{background:var(--wash);border-bottom:1.5px solid #E3C96A;border-radius:2px;padding:0 1px;position:relative}
+.cmark{font-family:var(--sans);font-size:10px;color:#7E6A2E;background:#F4E6B6;border:1px solid #E1CC84;
+  border-radius:10px;padding:0 6px;margin-left:3px;vertical-align:1px;white-space:nowrap}
+
+/* applied-change epistemic paragraph */
+.applied{border-left:3px solid var(--teal);padding-left:14px;background:linear-gradient(90deg,#F1F4EF,transparent 60%);
+  border-radius:0 8px 8px 0}
+.applied.lazy{border-left-color:var(--amber);background:linear-gradient(90deg,#F7F1E1,transparent 60%)}
+.etier{font-family:var(--sans);font-size:10.5px;letter-spacing:.4px;color:var(--teal);display:inline-flex;
+  align-items:center;gap:5px;margin-bottom:4px;text-transform:uppercase}
+.etier.lazy{color:var(--amber)}
+.etier::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+
+/* consensus rail (thin vertical) */
+.crail{background:var(--paper);border-right:1px solid var(--rule);position:relative;padding:30px 0}
+.crail .seg{height:64px;width:6px;margin:0 auto 3px;border-radius:3px}
+.crail .mk{position:absolute;left:50%;transform:translateX(-50%);width:13px;height:13px;border-radius:50%;
+  border:2px solid var(--paper);font-size:8px;color:#fff;display:flex;align-items:center;justify-content:center}
+
+/* right convergence panel */
+.conv{background:var(--paper-2);border-left:1px solid var(--rule);padding:18px 16px}
+.conv h3{font-family:var(--serif);font-size:16px;margin:0 0 2px;color:var(--ink)}
+.conv .round{font-size:11.5px;color:var(--ink-soft);margin-bottom:16px}
+.card{background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:14px;margin-bottom:14px}
+.card .pid{font-family:var(--mono);font-size:11px;color:var(--clay)}
+.card .ptitle{font-family:var(--serif);font-size:15.5px;line-height:1.3;margin:3px 0 5px;color:var(--ink)}
+.grounded{font-size:11.5px;color:var(--teal);display:inline-flex;align-items:center;gap:5px}
+.grounded::before{content:"◆";font-size:9px}
+.causal{font-size:12px;color:var(--ink-soft);font-style:italic;margin:8px 0;font-family:var(--serif)}
+.ebadge{display:inline-block;font-size:10.5px;letter-spacing:.3px;color:var(--ink-soft);background:var(--paper-3);
+  border:1px dashed #CFC4B0;border-radius:6px;padding:2px 8px}
+.vote{display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:11px;border-top:1px solid var(--rule)}
+.vbtns{display:flex;gap:6px}
+.vbtn{font-size:12px;padding:5px 11px;border-radius:7px;border:1px solid var(--rule);background:var(--paper-2);color:var(--ink)}
+.vbtn.up{border-color:#BFD6BC;color:var(--teal)}
+.budget{font-size:11px;color:var(--ink-soft)}.budget b{color:var(--clay)}
+/* dual bar */
+.dual{margin-top:13px}
+.dual .row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:11px;color:var(--ink-soft)}
+.dual .lab{width:64px}
+.bar{flex:1;height:8px;border-radius:4px;background:var(--paper-3);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:4px}
+.bar .naive{background:#A9B7C6}.bar .weight{background:var(--amber)}
+.dual .val{width:30px;text-align:right;font-family:var(--mono);font-size:11px;color:var(--ink)}
+.diverge{font-size:11px;color:var(--amber);margin-top:3px}
+
+.variant{display:flex;align-items:center;gap:10px;background:var(--paper);border:1px solid var(--rule);
+  border-radius:9px;padding:10px 12px;margin-bottom:14px;font-size:13px;font-family:var(--serif)}
+.variant .va,.variant .vb{font-family:var(--mono);font-size:12px;border:1px solid var(--rule);border-radius:6px;padding:2px 8px;background:var(--paper-2)}
+.variant .sw{color:var(--clay);font-size:15px}
+
+/* fragile flag */
+.fragile{background:#F8F1E0;border:1px solid #E3CF9E;border-left:3px solid var(--amber);border-radius:8px;
+  padding:11px 13px;margin-bottom:14px;font-size:12.5px;color:#7E6A2E}
+.fragile b{display:block;font-family:var(--serif);font-size:13.5px;color:#6E5C24;margin-bottom:2px}
+
+/* mini-map */
+.minimap{background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:12px;margin-bottom:6px}
+.minimap .mhead{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink-soft);margin-bottom:8px}
+.minimap .exp{color:var(--clay);font-size:11px}
+
+/* silence empty state */
+.silence{border:1.5px dashed #D8CDB8;border-radius:10px;padding:18px 16px;text-align:center;background:var(--paper);margin-bottom:14px}
+.silence .icon{font-family:var(--serif);font-size:22px;color:var(--ink-faint);line-height:1}
+.silence .t{font-family:var(--serif);font-size:14px;color:var(--ink);margin:8px 0 4px}
+.silence .s{font-size:12px;color:var(--ink-soft);line-height:1.5}
+
+/* lazy-passed honest badge */
+.lazybadge{display:inline-flex;flex-direction:column;gap:1px;background:#F7F1E1;border:1px solid #E3CF9E;
+  border-radius:8px;padding:8px 11px;font-size:11.5px;color:#7E6A2E;margin-top:6px}
+.lazybadge b{font-family:var(--serif);font-size:13px;color:#6E5C24}
+.lazybadge span{font-size:10.5px;color:#9A8A5E}
+
+/* ---- comment thread band ---- */
+.thread{border-top:1px solid var(--rule);background:var(--paper);padding:24px 40px 28px}
+.thread h3{font-family:var(--serif);font-size:18px;margin:0 0 3px;color:var(--ink)}
+.thread .lede{font-size:12.5px;color:var(--ink-soft);margin-bottom:18px}
+.comment{display:flex;gap:14px;margin-bottom:18px;max-width:78ch}
+.comment .ava{flex:none}
+.comment .body{flex:1;background:var(--paper-2);border:1px solid var(--rule);border-radius:12px;padding:14px 16px}
+.comment .head{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.comment .head .nm{font-weight:600;font-size:13px;color:var(--ink)}
+.comment .head .tm{font-size:11px;color:var(--ink-faint)}
+.comment .head .ag{font-size:10px;color:var(--teal);border:1px solid #BFD6BC;border-radius:5px;padding:1px 6px}
+.comment p{font-family:var(--serif);font-size:15px;line-height:1.6;color:#34322E;margin:0 0 12px;max-width:62ch}
+.formula{display:inline-flex;align-items:center;gap:10px;background:var(--paper);border:1px solid var(--rule);
+  border-radius:8px;padding:8px 14px;font-family:var(--serif);font-size:15px;color:var(--ink);margin:4px 0 4px}
+.frac{display:inline-flex;flex-direction:column;text-align:center;line-height:1.15;vertical-align:middle}
+.frac .num2{border-bottom:1.5px solid var(--ink);padding:0 6px 2px}
+.frac .den{padding:3px 6px 0}
+.formula .sig{font-size:18px}.formula .res{color:var(--teal);font-family:var(--mono);font-size:14px}
+.minifig{margin:6px 0 4px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);padding:10px}
+.minifig figcaption{font-size:10.5px;color:var(--ink-faint);text-align:center;margin-top:5px;font-style:italic}
+
+/* composer */
+.composer{border:1px solid var(--rule);border-radius:12px;background:var(--paper-2);max-width:78ch;overflow:hidden}
+.tabs{display:flex;border-bottom:1px solid var(--rule)}
+.tabs span{padding:9px 16px;font-size:12.5px;color:var(--ink-soft);border-right:1px solid var(--rule)}
+.tabs span.on{background:var(--paper);color:var(--ink);font-weight:600}
+.mdtool{display:flex;gap:2px;padding:7px 10px;border-bottom:1px solid var(--rule);background:var(--paper)}
+.mdtool b,.mdtool i{width:28px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:6px;
+  font-size:13px;color:var(--ink-soft);font-family:var(--serif)}
+.mdtool .mono{font-family:var(--mono);font-size:12px}
+.mdtool .sep{width:1px;background:var(--rule);margin:3px 4px}
+.cinput{padding:13px 16px;font-family:var(--serif);font-size:14px;color:var(--ink-faint);min-height:54px}
+.cfoot{display:flex;justify-content:space-between;align-items:center;padding:9px 14px;border-top:1px solid var(--rule);background:var(--paper)}
+.cfoot .hint{font-size:11px;color:var(--ink-faint)}
+.cfoot .send{font-size:12.5px;color:#fff;background:var(--teal);border-radius:8px;padding:6px 16px}
+
+/* ---- secondary view: dashboard ---- */
+.section-label{max-width:1340px;margin:34px auto 12px;padding:0 4px;font-size:12px;letter-spacing:1px;
+  text-transform:uppercase;color:#8A7E6A}
+.dash{background:var(--paper);border:1px solid #D9D0BF;border-radius:12px;overflow:hidden;
+  box-shadow:0 14px 40px -24px rgba(60,48,30,.4)}
+.dashhead{padding:18px 24px;border-bottom:1px solid var(--rule);display:flex;align-items:baseline;gap:14px}
+.dashhead h2{font-family:var(--serif);font-size:22px;margin:0;color:var(--ink)}
+.dashhead .sub{font-size:12.5px;color:var(--ink-soft)}
+.sessions{display:grid;grid-template-columns:repeat(2,1fr);gap:0}
+.sitem{padding:18px 24px;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}
+.sitem h3{font-family:var(--serif);font-size:16px;margin:0 0 4px;color:var(--ink)}
+.sitem .line{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-soft);margin-bottom:8px}
+.sitem .prog{height:6px;border-radius:3px;background:var(--paper-3);overflow:hidden;display:flex}
+.sitem .prog i{display:block;height:100%}
+.pg{background:var(--teal)}.pa{background:var(--amber)}.pn{background:var(--paper-3)}
+.sitem .foot{display:flex;justify-content:space-between;margin-top:9px;font-size:11px;color:var(--ink-faint)}
+.miniav{width:20px;height:20px;border-radius:50%;font-size:9px;color:#fff;display:inline-flex;align-items:center;justify-content:center;margin-left:-5px;border:1.5px solid var(--paper)}
+.foot-note{font-size:11.5px;color:var(--ink-faint);text-align:center;padding:22px;font-family:var(--serif);font-style:italic}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="rationale">
+    <b>Editorial direction.</b> The artifact is treated as a published document — a generous serif reading column, warm paper tones, and hairline rules keep attention on prose, while convergence machinery recedes into the margins so trust is read, not sold. Microcopy stays calm and evidence-first: the system reports epistemic tier, never truth, and shows silence when grounding is absent.
+  </div>
+
+  <!-- ================= HERO ================= -->
+  <div class="browser">
+    <div class="chrome">
+      <div class="dots"><i></i><i></i><i></i></div>
+      <div class="omni">ideapot.app / session / <b>architecture-v2-convergence-engine</b></div>
+    </div>
+
+    <!-- app top bar -->
+    <div class="topbar">
+      <div class="wordmark">Idea<span class="dot">·</span>Pot</div>
+      <div class="session">
+        <span class="label">Session</span>
+        <span class="name">Architecture v2 — Convergence Engine</span>
+      </div>
+      <span class="chip milestone">Ratified 2 / 6</span>
+      <div class="spacer"></div>
+      <div class="presence">
+        <span class="av daniel">D<span class="status st-on"></span></span>
+        <span class="av priya">P<span class="status st-on"></span></span>
+        <span class="av mina">M<span class="status st-sleep"></span></span>
+      </div>
+      <div class="meta"><span>$4.20 this session</span><span class="sub">Mina asleep · 02:14 KST</span></div>
+      <span class="notif">3 awaiting you</span>
+      <div class="toggle"><span class="on">Clean</span><span>⇄</span><span>Work</span></div>
+      <div class="lens">Lens · <b>Trust</b></div>
+      <div class="gear">⚙</div>
+    </div>
+
+    <!-- hero grid -->
+    <div class="hero">
+
+      <!-- left rail -->
+      <aside class="rail">
+        <h4>Outline</h4>
+        <div class="sec"><span class="badge dot-good">✓</span><div class="t"><div class="name">§1 Overview</div><div class="pct">94% consensus</div></div></div>
+        <div class="sec open"><span class="badge dot-warn">⚠</span><div class="t"><div class="name">§2 Event Sourcing Spine</div><div class="pct">62% <span class="tag">disputed</span></div></div></div>
+        <div class="sec"><span class="badge dot-new">●</span><div class="t"><div class="name">§3 Determinism Substrate</div><div class="pct">new</div></div></div>
+        <div class="sec"><span class="badge dot-good">✓</span><div class="t"><div class="name">§4 Ports &amp; Adapters</div><div class="pct">88% consensus</div></div></div>
+        <div class="sec"><span class="badge dot-wait">◷</span><div class="t"><div class="name">§5 Constitution-as-Data</div><div class="pct">awaiting you</div></div></div>
+        <div class="sec untouched"><span class="badge dot-faint">○</span><div class="t"><div class="name">§6 Deployment</div><div class="pct">untouched</div></div></div>
+
+        <div class="silence" style="margin-top:18px">
+          <div class="icon">“ ”</div>
+          <div class="t">§3 stays quiet</div>
+          <div class="s">No grounded proposal yet. The system won't guess — add evidence to unblock.</div>
+        </div>
+      </aside>
+
+      <!-- document -->
+      <main class="doc">
+        <div class="kicker">Section 2 · Open for convergence</div>
+        <h2>Event Sourcing Spine</h2>
+        <div class="secmeta"><span>Round 3</span><span>·</span><span style="color:var(--amber)">⚠ 62% — disputed</span><span>·</span><span>last fold 11 min ago</span></div>
+
+        <p>The spine is an <span class="lead">append-only fact ledger</span>. Nothing in the system is edited in place; each accepted fact becomes one immutable event, and the document you read is a <em>deterministic fold</em> over that log. Given the same events in the same order, every participant — and every replay — reconstructs byte-identical state. This is what lets a distributed team disagree safely: history is never rewritten, only extended.</p>
+
+        <div class="codewrap">
+          <div class="codehead"><span>spine/decide.rs</span><span>Rust · pure core</span></div>
+<pre><span class="com">/// Append-only: every accepted fact becomes one immutable event.</span>
+<span class="com">/// State is never mutated in place — it is folded from the log.</span>
+<span class="kw">pub fn</span> <span class="fn">decide</span>(state: <span class="pn">&amp;</span><span class="ty">State</span>, command: <span class="ty">Command</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">Vec</span>&lt;<span class="ty">Event</span>&gt;, <span class="ty">DomainError</span>&gt; {
+    <span class="kw">match</span> command {
+        <span class="ty">Command</span>::<span class="fn">Apply</span>(proposal) <span class="kw">if</span> proposal.<span class="fn">is_grounded</span>() =&gt; {
+            <span class="kw">let</span> redacted = <span class="fn">redact</span>(proposal.payload)<span class="pn">?</span>;   <span class="com">// pure, pre-append</span>
+            <span class="ty">Ok</span>(<span class="kw">vec!</span>[<span class="ty">Event</span>::<span class="fn">ProposalApplied</span> { redacted }])
+        }
+        <span class="ty">Command</span>::<span class="fn">Apply</span>(_) =&gt; <span class="ty">Err</span>(<span class="ty">DomainError</span>::<span class="fn">Ungrounded</span>),  <span class="com">// won't guess</span>
+        _ =&gt; <span class="ty">Ok</span>(<span class="kw">vec!</span>[]),                                <span class="com">// stay silent</span>
+    }
+}</pre>
+        </div>
+
+        <table class="md">
+          <thead><tr><th>Event</th><th>Effect on fold</th></tr></thead>
+          <tbody>
+            <tr><td>CommentAdded</td><td>Opens a thread on a span; the artifact body is unchanged.</td></tr>
+            <tr><td>ProposalApplied</td><td>Folds the redacted payload into the section, carrying its source grounding.</td></tr>
+            <tr><td>VoteCast</td><td>Updates the weighted tally; may move the section across a consensus tier.</td></tr>
+            <tr><td>VariantForked</td><td>Branches the DAG; both lines remain reachable for later compare.</td></tr>
+            <tr><td>CarriedOver</td><td>Re-enters an unresolved item into the next round rather than forcing a decision.</td></tr>
+          </tbody>
+        </table>
+
+        <figure class="diagram">
+          <svg viewBox="0 0 700 150" width="100%" height="150" role="img" aria-label="Convergence state machine">
+            <defs>
+              <marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#6C6860"/>
+              </marker>
+              <marker id="arc" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#B5654A"/>
+              </marker>
+            </defs>
+            <!-- nodes -->
+            <g font-family="-apple-system,Segoe UI,sans-serif" font-size="12" text-anchor="middle">
+              <g><rect x="4"   y="62" width="96" height="40" rx="9" fill="#F7F0E2" stroke="#E4DCCE"/><text x="52"  y="86" fill="#2B2A28">Comment</text></g>
+              <g><rect x="124" y="62" width="96" height="40" rx="9" fill="#F7F0E2" stroke="#E4DCCE"/><text x="172" y="86" fill="#2B2A28">Clarify</text></g>
+              <g><rect x="244" y="62" width="96" height="40" rx="9" fill="#EFF3EE" stroke="#C9DBC6"/><text x="292" y="86" fill="#3F6F66">Proposal</text></g>
+              <g><rect x="364" y="62" width="96" height="40" rx="9" fill="#F7F0E2" stroke="#E4DCCE"/><text x="412" y="86" fill="#2B2A28">Variant</text></g>
+              <g><rect x="484" y="62" width="96" height="40" rx="9" fill="#F7F0E2" stroke="#E4DCCE"/><text x="532" y="86" fill="#2B2A28">Vote</text></g>
+              <g><rect x="604" y="62" width="92" height="40" rx="9" fill="#F4ECDD" stroke="#E0C9A2"/><text x="650" y="86" fill="#B0822C">Apply</text></g>
+            </g>
+            <!-- forward arrows -->
+            <g stroke="#6C6860" stroke-width="1.4" fill="none">
+              <line x1="100" y1="82" x2="120" y2="82" marker-end="url(#ar)"/>
+              <line x1="220" y1="82" x2="240" y2="82" marker-end="url(#ar)"/>
+              <line x1="340" y1="82" x2="360" y2="82" marker-end="url(#ar)"/>
+              <line x1="460" y1="82" x2="480" y2="82" marker-end="url(#ar)"/>
+              <line x1="580" y1="82" x2="600" y2="82" marker-end="url(#ar)"/>
+            </g>
+            <!-- carry-over loop: Vote back to Clarify -->
+            <path d="M532,62 C532,22 172,22 172,60" stroke="#B5654A" stroke-width="1.4" fill="none"
+                  stroke-dasharray="5 4" marker-end="url(#arc)"/>
+            <text x="352" y="18" text-anchor="middle" font-family="-apple-system,sans-serif" font-size="11" fill="#B5654A">carry-over · unresolved re-enters next round</text>
+          </svg>
+          <figcaption>Figure 2.1 — Convergence state machine. Diagrams render inline, inside the document body.</figcaption>
+        </figure>
+
+        <p>When two participants pull the section in different directions, the engine does not pick a winner. <span class="hl">Priya is reading this passage now<span class="cursor"><span class="who">Priya</span></span>, and her objection on the redaction order is tracked here<span class="cmark">💬 3 open</span></span> rather than silently merged. The thread stays attached to the span until it is resolved or carried over.</p>
+
+        <div class="applied">
+          <span class="etier">human-verified · Daniel, 11 min ago</span>
+          <p style="margin-bottom:0">Redaction was moved <em>before</em> the append step so that no unredacted payload ever reaches the ledger. This change was reviewed against both cited sources and folded into the section body.</p>
+        </div>
+
+        <div class="applied lazy" style="margin-top:16px">
+          <span class="etier lazy">lazy-passed · honest tier</span>
+          <p style="margin-bottom:0">The variant note on snapshot cadence was applied without challenge.</p>
+          <div class="lazybadge">
+            <b>Passed without objection</b>
+            <span>Delivered to you 03:14 · no reply by 09:00</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- consensus rail -->
+      <div class="crail" aria-label="Per-section consensus rail">
+        <div class="seg" style="background:var(--teal)"></div>
+        <div class="seg" style="background:var(--amber)"></div>
+        <div class="seg" style="background:#CFC4B0"></div>
+        <div class="seg" style="background:var(--teal);opacity:.75"></div>
+        <div class="seg" style="background:#8A7DB0"></div>
+        <div class="seg" style="background:var(--paper-3)"></div>
+        <!-- markers -->
+        <div class="mk" style="top:104px;background:var(--amber)" title="conflict">!</div>
+        <div class="mk" style="top:316px;background:#8A7DB0" title="pending you">◷</div>
+        <div class="mk" style="top:118px;background:var(--clay)" title="fragile">▲</div>
+      </div>
+
+      <!-- right convergence panel -->
+      <aside class="conv">
+        <h3>Convergence</h3>
+        <div class="round">Round 3 · open · §2 Event Sourcing Spine</div>
+
+        <div class="card">
+          <div class="pid">P-12</div>
+          <div class="ptitle">Make redaction a pre-append pure transform</div>
+          <span class="grounded">Grounded · 2 sources</span>
+          <div class="causal">Mina's comment caused this</div>
+          <span class="ebadge">machine-asserted</span>
+
+          <div class="dual">
+            <div class="row"><span class="lab">Naive</span><span class="bar"><i class="naive" style="width:80%"></i></span><span class="val">80%</span></div>
+            <div class="row"><span class="lab">Weighted</span><span class="bar"><i class="weight" style="width:61%"></i></span><span class="val">61%</span></div>
+            <div class="diverge">Naive and weighted diverge by 19 pts — agreement is thin where weight is high.</div>
+          </div>
+
+          <div class="vote">
+            <div class="vbtns"><span class="vbtn up">Approve</span><span class="vbtn">Object</span><span class="vbtn">Abstain</span></div>
+            <span class="budget">Budget <b>4 left</b></span>
+          </div>
+        </div>
+
+        <div class="variant">
+          <span class="va">Variant A</span><span class="sw">⇄</span><span class="vb">Variant B</span>
+          <span style="flex:1;text-align:right;font-size:11px;color:var(--ink-soft)">compare</span>
+        </div>
+
+        <div class="fragile">
+          <b>⚠ Fragile — pseudo-consensus</b>
+          Fragile: high agreement, low weight. The signatories carry little earned trust on this section.
+        </div>
+
+        <div class="minimap">
+          <div class="mhead"><span>Provenance DAG · mini-map</span><span class="exp">↗ expand to canvas</span></div>
+          <svg viewBox="0 0 300 96" width="100%" height="84" role="img" aria-label="DAG mini-map">
+            <g stroke="#CFC4B0" stroke-width="1.2" fill="none">
+              <line x1="30" y1="48" x2="90" y2="24"/><line x1="30" y1="48" x2="90" y2="72"/>
+              <line x1="90" y1="24" x2="160" y2="24"/><line x1="90" y1="72" x2="160" y2="60"/>
+              <line x1="160" y1="24" x2="230" y2="40"/><line x1="160" y1="60" x2="230" y2="40"/>
+              <line x1="230" y1="40" x2="285" y2="40"/>
+            </g>
+            <g>
+              <circle cx="30" cy="48" r="7" fill="#A79C8A"/>
+              <circle cx="90" cy="24" r="7" fill="#3F6F66"/>
+              <circle cx="90" cy="72" r="7" fill="#7A4FB5"/>
+              <circle cx="160" cy="24" r="7" fill="#3F6F66"/>
+              <circle cx="160" cy="60" r="7" fill="#B0822C"/>
+              <circle cx="230" cy="40" r="8" fill="#B5654A"/>
+              <circle cx="285" cy="40" r="6" fill="#CFC4B0"/>
+            </g>
+          </svg>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ============ comment thread band ============ -->
+    <div class="thread">
+      <h3>Thread on §2 · redaction order</h3>
+      <div class="lede">Comments are first-class rich markdown — prose, diagrams and math render in place.</div>
+
+      <div class="comment">
+        <span class="av mina" style="margin-left:0">M</span>
+        <div class="body">
+          <div class="head"><span class="nm">Mina</span><span class="tm">02:08 KST · before sleep</span></div>
+          <p>I'd reverse the order so the pure transform runs first, then we append. That keeps the ledger free of anything that later needs scrubbing. Sketching the flow I have in mind:</p>
+          <figure class="minifig">
+            <svg viewBox="0 0 380 70" width="100%" height="64" role="img" aria-label="Mina's alternative flow">
+              <defs><marker id="mar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7A4FB5"/></marker></defs>
+              <g font-family="-apple-system,sans-serif" font-size="11" text-anchor="middle">
+                <rect x="2" y="22" width="84" height="30" rx="7" fill="#F1ECF6" stroke="#D7C8EC"/><text x="44" y="41" fill="#7A4FB5">Command</text>
+                <rect x="120" y="22" width="84" height="30" rx="7" fill="#EFF3EE" stroke="#C9DBC6"/><text x="162" y="41" fill="#3F6F66">redact()</text>
+                <rect x="238" y="22" width="62" height="30" rx="7" fill="#F7F0E2" stroke="#E4DCCE"/><text x="269" y="41" fill="#2B2A28">Event</text>
+                <rect x="324" y="22" width="54" height="30" rx="7" fill="#F4ECDD" stroke="#E0C9A2"/><text x="351" y="41" fill="#B0822C">fold</text>
+              </g>
+              <g stroke="#7A4FB5" stroke-width="1.3" fill="none">
+                <line x1="86" y1="37" x2="118" y2="37" marker-end="url(#mar)"/>
+                <line x1="204" y1="37" x2="236" y2="37" marker-end="url(#mar)"/>
+                <line x1="300" y1="37" x2="322" y2="37" marker-end="url(#mar)"/>
+              </g>
+              <text x="162" y="14" text-anchor="middle" font-size="10" fill="#9A938A">pure · pre-append</text>
+            </svg>
+            <figcaption>Mina's alternative: redact before the event is ever written.</figcaption>
+          </figure>
+          <p style="margin-bottom:4px">And here's the rule I'm weighting against — consensus is the trust-weighted mean, not a raw count:</p>
+          <div class="formula">
+            <span>weighted consensus&nbsp;=</span>
+            <span class="sig">Σ</span>
+            <span class="frac"><span class="num2">approval&nbsp;×&nbsp;weight</span><span class="den">Σ&nbsp;weight</span></span>
+            <span>=&nbsp;<span class="res">0.61</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="comment" style="margin-left:42px">
+        <span class="av" style="background:var(--teal);margin-left:0">◆</span>
+        <div class="body" style="background:var(--paper)">
+          <div class="head"><span class="nm">Clarification</span><span class="ag">agent</span><span class="tm">02:11 KST</span></div>
+          <p style="margin-bottom:0">Mina's flow matches proposal P-12. Both cited sources support pre-append redaction; one does not specify ordering, so the claim is recorded as machine-asserted, not verified. No further evidence was found — the agent won't fill the gap on its own.</p>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="tabs"><span class="on">Write</span><span>Preview</span></div>
+        <div class="mdtool">
+          <b style="font-weight:700">B</b><i style="font-style:italic">I</i><b class="mono">&lt;/&gt;</b>
+          <span class="sep"></span><b class="mono">#</b><b class="mono">“”</b><b class="mono">•</b>
+          <span class="sep"></span><b class="mono">∑</b><b class="mono">▦</b><b class="mono">↗</b>
+        </div>
+        <div class="cinput">Reply with evidence — link a source, attach a diagram, or propose a variant…</div>
+        <div class="cfoot"><span class="hint">Markdown supported · diagrams and math render in preview</span><span class="send">Post comment</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= SECONDARY VIEW: DASHBOARD / SESSION LIST ================= -->
+  <div class="section-label">Secondary view — Dashboard / Session list</div>
+  <div class="dash">
+    <div class="dashhead"><h2>Your sessions</h2><span class="sub">3 awaiting you · convergence is opt-in, never forced</span></div>
+    <div class="sessions">
+
+      <div class="sitem">
+        <h3>Architecture v2 — Convergence Engine</h3>
+        <div class="line"><span style="color:var(--amber)">⚠ §2 disputed</span><span>·</span><span>Round 3 open</span><span>·</span><span>Ratified 2 / 6</span></div>
+        <div class="prog"><i class="pg" style="width:33%"></i><i class="pa" style="width:17%"></i><i class="pn" style="width:50%"></i></div>
+        <div class="foot"><span>$4.20 this session</span><span><span class="miniav" style="background:#3F6F66">D</span><span class="miniav" style="background:#7A4FB5">P</span><span class="miniav" style="background:#A79C8A">M</span></span></div>
+      </div>
+
+      <div class="sitem">
+        <h3>Redaction Policy — Constitution-as-Data</h3>
+        <div class="line"><span style="color:#8A7DB0">◷ awaiting you</span><span>·</span><span>delivered 03:14</span></div>
+        <div class="prog"><i class="pg" style="width:60%"></i><i class="pn" style="width:40%"></i></div>
+        <div class="foot"><span>Passed without objection · no reply by 09:00</span><span><span class="miniav" style="background:#A79C8A">M</span></span></div>
+      </div>
+
+      <div class="sitem">
+        <h3>Determinism Substrate — kickoff</h3>
+        <div class="line"><span style="color:var(--clay)">● new</span><span>·</span><span>no grounded proposal yet</span></div>
+        <div class="prog"><i class="pn" style="width:100%"></i></div>
+        <div class="foot"><span>The system won't guess — add evidence to unblock.</span><span><span class="miniav" style="background:#3F6F66">D</span></span></div>
+      </div>
+
+      <div class="sitem">
+        <h3>Ports &amp; Adapters — sign-off</h3>
+        <div class="line"><span style="color:var(--teal)">✓ 88% consensus</span><span>·</span><span>ready to ratify</span></div>
+        <div class="prog"><i class="pg" style="width:88%"></i><i class="pn" style="width:12%"></i></div>
+        <div class="foot"><span>1 fragile flag cleared</span><span><span class="miniav" style="background:#3F6F66">D</span><span class="miniav" style="background:#7A4FB5">P</span></span></div>
+      </div>
+
+    </div>
+    <div class="foot-note">Trust is the scarce resource. When uncertain, the system stays silent — power is neutralized by structure, not policy.</div>
+  </div>
+
+</div>
+</body>
+</html>

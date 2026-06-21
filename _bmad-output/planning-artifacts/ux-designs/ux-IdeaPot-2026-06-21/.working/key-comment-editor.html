@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Key screen: rich-markdown comment editor + thread</title>
+<style>
+/* ============================================================
+   KEY SCREEN — Rich-markdown comment editor + thread
+   Governing spine sections (spines win on conflict):
+     DESIGN.md → Components: comment-card · button-primary · epistemic-badge
+     DESIGN.md → Typography: the flawless-markdown hero (serif body, mono code,
+                 inline+display math, captioned inline diagrams)
+     DESIGN.md → Colors: epistemic-tier language · presence (violet, off-axis)
+                 · highlight-wash · pending
+     DESIGN.md → Shapes: composer = {rounded.xl} 12px; inline code = {rounded.sm}
+     EXPERIENCE.md → Component Patterns: Comment thread (clarifying→clarified)
+     EXPERIENCE.md → Markdown & Diagram Rendering: one renderer, three surfaces;
+                 comments are first-class rich Markdown; Write/Preview tabs;
+                 server-side render → sanitized HTML + static SVG (no script)
+     EXPERIENCE.md → State Patterns: Optimistic comment (reconcile by command_id)
+                 · Silence by design ("Won't guess — add evidence to unblock")
+     EXPERIENCE.md → Voice and Tone: calm, honest, evidence-first, no hype
+   Tokens are copied verbatim from DESIGN.md. System fonts only. No JS. No network.
+   ============================================================ */
+:root{
+  /* surfaces (light) */
+  --surface-page:#EDE6D9; --surface-base:#FAF8F3; --surface-raised:#F3EEE4;
+  --surface-card:#FAF8F3; --surface-inset:#ECE4D6;
+  /* ink */
+  --ink:#2B2A28; --ink-soft:#6C6860; --ink-faint:#9A938A; --doc-ink:#33312D;
+  /* rules */
+  --rule:#E4DCCE; --rule-strong:#D9D0BF;
+  /* semantic / epistemic */
+  --trust:#3F6F66; --accent:#B5654A; --caution:#B0822C; --conflict:#9B4A2F;
+  --presence:#7A4FB5; --pending:#8A7DB0; --weight-untrusted:#CFC4B0;
+  --highlight-wash:#FBEFC9;
+  /* code syntax (light) */
+  --code-bg:#F4EFE6; --code-kw:#9B4A2F; --code-type:#3F6F66; --code-str:#7A6A2F;
+  --code-com:#9A938A; --code-fn:#6A4FB5; --code-num:#A65C2E;
+  /* type stacks */
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,"Times New Roman",serif;
+  --sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--surface-page);color:var(--ink);
+  font-family:var(--sans);-webkit-font-smoothing:antialiased;line-height:1.45}
+.page{max-width:1160px;margin:0 auto;padding:26px 20px 64px}
+
+/* ---- spine rationale banner ---- */
+.rationale{background:var(--surface-raised);border:1px solid var(--rule);
+  border-left:4px solid var(--accent);border-radius:8px;padding:14px 18px;
+  margin-bottom:8px;font-size:13px;color:var(--ink-soft);line-height:1.6}
+.rationale b{color:var(--ink);font-family:var(--serif);font-weight:600;letter-spacing:.2px}
+.rationale code{font-family:var(--mono);font-size:12px;background:var(--surface-inset);
+  border-radius:4px;padding:0 4px;color:var(--accent)}
+
+/* ---- section kickers ---- */
+.section-label{margin:30px 4px 12px;font-family:var(--sans);font-size:10.5px;
+  font-weight:600;letter-spacing:.9px;text-transform:uppercase;color:#8A7E6A;
+  display:flex;align-items:baseline;gap:10px}
+.section-label .note{font-weight:400;letter-spacing:0;text-transform:none;
+  font-size:11.5px;color:var(--ink-faint)}
+
+/* ---- thread card ---- */
+.thread{background:var(--surface-base);border:1px solid var(--rule-strong);
+  border-radius:12px;padding:22px 26px 24px;
+  box-shadow:0 16px 44px -26px rgba(60,48,30,.42)}
+.thread .thead{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+.thread h3{font-family:var(--serif);font-size:18px;font-weight:600;margin:0;color:var(--ink)}
+.thread .lede{font-size:12px;color:var(--ink-soft);margin-bottom:16px;line-height:1.5}
+
+/* anchored-span context (the document span the thread is attached to) */
+.anchor{border:1px solid var(--rule);border-radius:10px;background:var(--surface-raised);
+  padding:11px 14px;margin-bottom:20px;max-width:64ch}
+.anchor .label{font-family:var(--sans);font-size:10.5px;font-weight:600;letter-spacing:.9px;
+  text-transform:uppercase;color:var(--ink-faint);margin-bottom:6px;display:flex;
+  align-items:center;gap:7px}
+.anchor .label .pin{color:var(--accent)}
+.anchor .quote{font-family:var(--serif);font-size:15px;line-height:1.6;color:var(--doc-ink)}
+.hl{background:var(--highlight-wash);border-bottom:1.5px solid #E3C96A;
+  border-radius:2px;padding:0 2px}
+.cursor-tag{display:inline-block;font-family:var(--sans);font-size:9.5px;color:#fff;
+  background:var(--presence);border-radius:4px;padding:0 5px;margin-left:5px;vertical-align:2px}
+
+/* ---- comment-card ---- */
+.av{width:30px;height:30px;border-radius:9999px;display:inline-flex;align-items:center;
+  justify-content:center;font-size:12px;font-weight:600;color:#fff;flex:none}
+.av.mina{background:#A79C8A}
+.av.agent{background:var(--trust)}
+.av.daniel{background:var(--trust)}
+.comment{display:flex;gap:14px;margin-bottom:16px;max-width:80ch}
+.comment .body{flex:1;background:var(--surface-raised);border:1px solid var(--rule);
+  border-radius:12px;padding:14px 16px}
+.comment .head{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.comment .head .nm{font-weight:600;font-size:13px;color:var(--ink)}
+.comment .head .tm{font-size:11px;color:var(--ink-faint)}
+.comment .head .agtag{font-family:var(--sans);font-size:10px;color:var(--trust);
+  border:1px solid #BFD6BC;border-radius:5px;padding:1px 6px;letter-spacing:.3px}
+.comment p{font-family:var(--serif);font-size:15px;line-height:1.62;color:var(--doc-ink);
+  margin:0 0 12px;max-width:62ch}
+.comment p:last-child{margin-bottom:0}
+code.inl{font-family:var(--mono);font-size:13px;background:var(--surface-inset);
+  border-radius:4px;padding:1px 5px;color:var(--accent)}
+
+/* inline mini-diagram inside a comment (same renderer as the doc body) */
+.minifig{margin:6px 0 14px;border:1px solid var(--rule);border-radius:9px;
+  background:var(--surface-base);padding:11px 12px 8px}
+.minifig figcaption{font-family:var(--serif);font-size:10.5px;color:var(--ink-faint);
+  text-align:center;margin-top:6px;font-style:italic}
+
+/* display math (styled HTML, KaTeX-class) */
+.formula{display:inline-flex;align-items:center;gap:12px;background:var(--surface-base);
+  border:1px solid var(--rule);border-radius:8px;padding:9px 16px;font-family:var(--serif);
+  font-size:15px;color:var(--ink);margin:2px 0}
+.formula .sig{font-size:21px;line-height:1;vertical-align:middle}
+.frac{display:inline-flex;flex-direction:column;text-align:center;line-height:1.18;
+  vertical-align:middle}
+.frac .num2{border-bottom:1.5px solid var(--ink);padding:0 8px 2px}
+.frac .den{padding:3px 8px 0}
+.formula .res{color:var(--trust);font-family:var(--mono);font-size:14px}
+
+/* clarifying → clarified badge transition */
+.badgeflow{display:inline-flex;align-items:center;gap:8px;margin-top:2px}
+.epbadge{font-family:var(--sans);font-size:10px;font-weight:600;letter-spacing:.6px;
+  text-transform:uppercase;border-radius:4px;padding:2px 8px}
+.epbadge.was{color:var(--ink-faint);background:var(--surface-inset);
+  border:1px dashed var(--rule-strong);text-decoration:line-through;
+  text-decoration-color:var(--ink-faint);opacity:.85}
+.epbadge.now{color:var(--trust);background:#EFF3EE;border:1px solid #BFD6BC}
+.badgeflow .arr{color:var(--ink-faint);font-size:13px}
+.confirm-line{font-family:var(--sans);font-size:11px;color:var(--ink-soft);margin-top:8px}
+
+/* ---- composer ({rounded.xl}) ---- */
+.composer{border:1px solid var(--rule);border-radius:12px;background:var(--surface-raised);
+  max-width:80ch;overflow:hidden;margin-top:18px}
+.composer .ctitle{font-family:var(--sans);font-size:10.5px;font-weight:600;letter-spacing:.9px;
+  text-transform:uppercase;color:var(--ink-faint);padding:9px 14px 0}
+.tabs{display:flex;gap:0;border-bottom:1px solid var(--rule);margin-top:8px}
+.tabs span{padding:9px 16px;font-size:12.5px;color:var(--ink-soft);border-right:1px solid var(--rule);
+  position:relative}
+.tabs span.on{background:var(--surface-base);color:var(--ink);font-weight:600}
+.tabs span.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;
+  background:var(--trust)}
+.mdtool{display:flex;align-items:center;gap:2px;padding:7px 10px;border-bottom:1px solid var(--rule);
+  background:var(--surface-base)}
+.tb{width:30px;height:27px;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:6px;font-size:13px;color:var(--ink-soft);border:1px solid transparent}
+.tb:hover{border-color:var(--rule)}
+.tb.bold{font-family:var(--serif);font-weight:700}
+.tb.ital{font-family:var(--serif);font-style:italic}
+.tb.mono{font-family:var(--mono);font-size:12px}
+.tb svg{display:block}
+.mdsep{width:1px;align-self:stretch;background:var(--rule);margin:4px 5px}
+.tbgrouplbl{font-family:var(--sans);font-size:9.5px;color:var(--ink-faint);letter-spacing:.5px;
+  margin:0 6px 0 2px;text-transform:uppercase}
+
+/* Write tab content (raw markdown source the author typed) */
+.cinput{padding:14px 16px;font-family:var(--mono);font-size:13px;line-height:1.7;
+  color:var(--ink);background:var(--surface-base);white-space:pre-wrap}
+.cinput .md-syn{color:var(--accent)}
+.cinput .caret{display:inline-block;width:1.5px;height:1.05em;background:var(--ink);
+  vertical-align:-2px;margin-left:1px}
+
+/* Preview tab content (live-rendered markdown — same renderer as doc + thread) */
+.cpreview{padding:14px 18px;background:var(--surface-base)}
+.cpreview h4{font-family:var(--serif);font-size:16px;font-weight:600;margin:0 0 8px;color:var(--ink)}
+.cpreview p{font-family:var(--serif);font-size:14.5px;line-height:1.6;color:var(--doc-ink);
+  margin:0 0 10px;max-width:60ch}
+
+.cfoot{display:flex;justify-content:space-between;align-items:center;padding:9px 14px;
+  border-top:1px solid var(--rule);background:var(--surface-base)}
+.cfoot .hint{font-size:11px;color:var(--ink-faint)}
+.cfoot .hint kbd{font-family:var(--mono);font-size:10.5px;background:var(--surface-inset);
+  border:1px solid var(--rule);border-radius:4px;padding:0 4px;color:var(--ink-soft)}
+/* button-primary: trust fill, white text, {rounded.md} */
+.send{font-family:var(--sans);font-size:12.5px;color:#fff;background:var(--trust);
+  border-radius:8px;padding:7px 16px;font-weight:500}
+
+/* ---- state variants row ---- */
+.variants{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+@media (max-width:760px){.variants{grid-template-columns:1fr}}
+.vcard{background:var(--surface-base);border:1px solid var(--rule-strong);border-radius:12px;
+  padding:16px 18px}
+.vcard .vlbl{font-family:var(--sans);font-size:10px;font-weight:600;letter-spacing:.8px;
+  text-transform:uppercase;color:var(--ink-faint);margin-bottom:12px}
+
+/* optimistic-pending comment */
+.comment.pending .body{border-left:3px solid var(--pending);background:var(--surface-raised);
+  opacity:.94}
+.pending-status{display:flex;align-items:center;gap:7px;margin-top:10px;
+  font-family:var(--sans);font-size:11px;color:var(--pending)}
+.pending-status .pulse{width:8px;height:8px;border-radius:9999px;background:var(--pending);
+  position:relative;flex:none}
+.pending-status .pulse::after{content:"";position:absolute;inset:-3px;border-radius:9999px;
+  border:1.5px solid var(--pending);opacity:.4}
+.pending-status .cid{font-family:var(--mono);font-size:10.5px;color:var(--ink-soft)}
+
+/* silence (by design) empty state */
+.silence{border:1.5px dashed var(--rule-strong);border-radius:10px;padding:26px 18px;
+  text-align:center;background:var(--surface-base)}
+.silence .icon{font-family:var(--serif);font-size:26px;color:var(--ink-faint);line-height:1}
+.silence .t{font-family:var(--serif);font-size:15px;color:var(--ink);margin:10px 0 5px}
+.silence .s{font-size:12px;color:var(--ink-soft);line-height:1.55;max-width:34ch;
+  margin:0 auto}
+.silence .cta{display:inline-block;margin-top:14px;font-family:var(--sans);font-size:12px;
+  color:var(--trust);border:1px solid #BFD6BC;border-radius:7px;padding:6px 13px;background:#EFF3EE}
+
+/* ============================================================
+   DARK REGISTER (editorial after sundown) — DESIGN.md dark tokens
+   ============================================================ */
+.dark{
+  --surface-base:#0D1117; --surface-raised:#161B22; --surface-card:#1C2128;
+  --surface-inset:#21262D; --surface-page:#05070A;
+  --ink:#C9D1D9; --ink-soft:#8B949E; --ink-faint:#6E7681; --doc-ink:#C9D1D9;
+  --rule:#30363D; --rule-strong:#3D444D;
+  --trust:#3FB950; --accent:#58E1FF; --caution:#D29922; --conflict:#F85149;
+  --presence:#BC8CFF; --pending:#BC8CFF; --weight-untrusted:#3D444D;
+  --highlight-wash:#2C2C19;
+  background:var(--surface-base);border:1px solid var(--rule);border-radius:12px;
+  padding:18px 18px 20px;box-shadow:0 0 0 1px rgba(88,225,255,.06),0 18px 50px -28px rgba(0,0,0,.7);
+}
+.dark .dk-lbl{font-family:var(--sans);font-size:10px;font-weight:600;letter-spacing:.8px;
+  text-transform:uppercase;color:var(--ink-faint);margin-bottom:12px}
+.dark .composer{margin-top:0;background:var(--surface-raised);border-color:var(--rule)}
+.dark .tabs{border-color:var(--rule)}
+.dark .tabs span{color:var(--ink-soft);border-color:var(--rule)}
+.dark .tabs span.on{background:var(--surface-card);color:var(--ink)}
+.dark .tabs span.on::after{background:var(--accent)}
+.dark .mdtool{background:var(--surface-card);border-color:var(--rule)}
+.dark .tb{color:var(--ink-soft)}
+.dark .tb:hover{border-color:var(--rule-strong)}
+.dark .mdsep{background:var(--rule)}
+.dark .cinput{background:var(--surface-base);color:var(--ink)}
+.dark .cinput .md-syn{color:var(--accent)}
+.dark .cinput .caret{background:var(--accent)}
+.dark .cfoot{background:var(--surface-card);border-color:var(--rule)}
+.dark .cfoot .hint{color:var(--ink-faint)}
+.dark .cfoot .hint kbd{background:var(--surface-inset);border-color:var(--rule);color:var(--ink-soft)}
+/* button-primary dark: accent-dark (cyan) fill, dark text, faint glow */
+.dark .send{background:var(--accent);color:#05070A;
+  box-shadow:0 0 12px -2px rgba(88,225,255,.45)}
+.dark code.inl{background:var(--surface-inset);color:var(--accent)}
+
+.foot-note{font-family:var(--serif);font-style:italic;font-size:11.5px;color:var(--ink-faint);
+  text-align:center;padding:26px 0 0}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="rationale">
+    <b>Comments are a first-class rich-Markdown surface.</b> The same renderer that
+    typesets the artifact body also drives the thread — prose, an inline diagram, display
+    math, and <code>inline code</code> all render <em>inside</em> a comment. Untrusted Markdown is
+    rendered server-side to sanitized HTML + static SVG, then hydrated (no client script).
+    Copy stays calm and evidence-first: the system reports the epistemic tier, never truth,
+    and shows honest silence when it cannot ground a claim.
+  </div>
+
+  <!-- ===================================================================
+       SECTION A — Comment thread anchored to a document span (LIGHT)
+  ==================================================================== -->
+  <div class="section-label">A · Comment thread — anchored rich-markdown
+    <span class="note">DESIGN.md comment-card · EXPERIENCE.md Comment thread + Markdown &amp; Diagram Rendering</span>
+  </div>
+
+  <div class="thread">
+    <div class="thead"><h3>Thread on §2 Event Sourcing Spine</h3></div>
+    <div class="lede">Visible to all members within ACL — transparency is the defense. Anchored to the selected span below.</div>
+
+    <!-- the document span this thread is attached to -->
+    <div class="anchor">
+      <div class="label"><span class="pin">▎</span>Anchored span · §2 Event Sourcing Spine</div>
+      <div class="quote">…each accepted fact becomes <span class="hl">one immutable event, and the document is a deterministic fold over that log<span class="cursor-tag">Priya</span></span>. Given the same events in the same order, every replay reconstructs byte-identical state.</div>
+    </div>
+
+    <!-- Mina's comment: prose + inline diagram + math + inline code -->
+    <div class="comment">
+      <span class="av mina">M</span>
+      <div class="body">
+        <div class="head"><span class="nm">Mina</span><span class="tm">02:08 KST · before sleep</span></div>
+        <p>I'd reverse the order so the pure transform runs first, <em>then</em> we append. That keeps the ledger free of anything that later needs scrubbing — <code class="inl">redact()</code> stays a pre-append step, never a fixup after the fact. Sketching the flow I mean:</p>
+
+        <figure class="minifig">
+          <svg viewBox="0 0 380 72" width="100%" height="64" role="img" aria-label="Mina's alternative flow: command, redact, event, fold">
+            <defs>
+              <marker id="mar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#7A4FB5"/>
+              </marker>
+            </defs>
+            <g font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="11" text-anchor="middle">
+              <rect x="2"   y="24" width="84" height="30" rx="7" fill="#F1ECF6" stroke="#D7C8EC"/><text x="44"  y="43" fill="#7A4FB5">Command</text>
+              <rect x="120" y="24" width="84" height="30" rx="7" fill="#EFF3EE" stroke="#C9DBC6"/><text x="162" y="43" fill="#3F6F66">redact()</text>
+              <rect x="238" y="24" width="62" height="30" rx="7" fill="#F7F0E2" stroke="#E4DCCE"/><text x="269" y="43" fill="#2B2A28">Event</text>
+              <rect x="324" y="24" width="54" height="30" rx="7" fill="#F4ECDD" stroke="#E0C9A2"/><text x="351" y="43" fill="#B0822C">fold</text>
+            </g>
+            <g stroke="#7A4FB5" stroke-width="1.3" fill="none">
+              <line x1="86"  y1="39" x2="118" y2="39" marker-end="url(#mar)"/>
+              <line x1="204" y1="39" x2="236" y2="39" marker-end="url(#mar)"/>
+              <line x1="300" y1="39" x2="322" y2="39" marker-end="url(#mar)"/>
+            </g>
+            <text x="162" y="16" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" fill="#9A938A">pure · pre-append</text>
+          </svg>
+          <figcaption>Mina's alternative — redact before the event is ever written.</figcaption>
+        </figure>
+
+        <p style="margin-bottom:8px">And the rule I'm weighting against — consensus is the trust-weighted mean, not a raw count:</p>
+        <div class="formula">
+          <span>weighted&nbsp;=</span>
+          <span class="frac">
+            <span class="num2"><span class="sig">Σ</span>(approval&nbsp;×&nbsp;weight)</span>
+            <span class="den"><span class="sig" style="font-size:17px">Σ</span>(weight)</span>
+          </span>
+          <span>=&nbsp;<span class="res">0.61</span></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Clarification agent reply — honestly attributed, clarifying → clarified -->
+    <div class="comment" style="margin-left:44px">
+      <span class="av agent">◆</span>
+      <div class="body" style="background:var(--surface-base)">
+        <div class="head">
+          <span class="nm">Clarification</span><span class="agtag">· agent</span>
+          <span class="tm">02:11 KST</span>
+        </div>
+        <p>Read Mina's intent as: <em>move redaction ahead of the append so no unredacted payload reaches the ledger.</em> Both cited sources support pre-append redaction; one does not specify ordering, so this is recorded as machine-asserted, not verified. No further evidence was found — I won't fill the gap on my own.</p>
+        <div class="badgeflow">
+          <span class="epbadge was">clarifying</span>
+          <span class="arr">→</span>
+          <span class="epbadge now">clarified</span>
+        </div>
+        <div class="confirm-line">Mina confirmed this reading 02:13 KST — the comment now enters the next round with her name on the causal chain.</div>
+      </div>
+    </div>
+
+    <!-- composer: WRITE tab active (raw markdown source) -->
+    <div class="composer">
+      <div class="ctitle">Composer · Write</div>
+      <div class="tabs"><span class="on">Write</span><span>Preview</span></div>
+      <div class="mdtool" role="toolbar" aria-label="Markdown toolbar">
+        <span class="tb bold" title="Bold">B</span>
+        <span class="tb ital" title="Italic">I</span>
+        <span class="tb mono" title="Inline code">&lt;/&gt;</span>
+        <span class="tb" title="Link">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M6.5 9.5 9.5 6.5"/><path d="M7 4.2 8.4 2.8a2.6 2.6 0 0 1 3.7 3.7L10.7 7.9"/>
+            <path d="M9 11.8 7.6 13.2a2.6 2.6 0 0 1-3.7-3.7L5.3 8.1"/>
+          </svg>
+        </span>
+        <span class="mdsep"></span>
+        <span class="tbgrouplbl">render</span>
+        <span class="tb" title="Diagram">
+          <svg width="16" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="1" y="4.5" width="5" height="4.5" rx="1.2"/><rect x="12" y="1" width="5" height="4.5" rx="1.2"/>
+            <rect x="12" y="8.5" width="5" height="4.5" rx="1.2"/>
+            <path d="M6 6.7 12 3.2M6 6.7 12 10.8" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="tb mono" title="Math" style="font-size:14px">∑</span>
+      </div>
+      <div class="cinput">**Counter-evidence?** I linked the [serialization spec](#) — it leaves
+ordering open, so `redact()` ordering is *our* call, not the source's.<span class="caret"></span></div>
+      <div class="cfoot">
+        <span class="hint">Markdown supported · diagrams and math render in Preview · <kbd>⌘↵</kbd> to post</span>
+        <span class="send">Post comment</span>
+      </div>
+    </div>
+
+    <!-- composer: PREVIEW tab active (live-rendered markdown of the same draft) -->
+    <div class="composer">
+      <div class="ctitle">Composer · Preview (same draft, rendered)</div>
+      <div class="tabs"><span>Write</span><span class="on">Preview</span></div>
+      <div class="cpreview">
+        <p style="margin-bottom:0"><strong>Counter-evidence?</strong> I linked the
+          <span style="color:var(--trust);border-bottom:1px solid #BFD6BC">serialization spec</span> —
+          it leaves ordering open, so <code class="inl">redact()</code> ordering is <em>our</em> call, not the source's.</p>
+      </div>
+      <div class="cfoot">
+        <span class="hint">Rendered server-side to sanitized HTML — no client script runs</span>
+        <span class="send">Post comment</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       SECTION B — State variants
+  ==================================================================== -->
+  <div class="section-label">B · State variants
+    <span class="note">EXPERIENCE.md State Patterns: Optimistic comment · Silence (by design)</span>
+  </div>
+
+  <div class="variants">
+
+    <!-- optimistic-pending just-posted comment -->
+    <div class="vcard">
+      <div class="vlbl">Optimistic — just posted, reconciling</div>
+      <div class="comment pending" style="margin-bottom:0">
+        <span class="av daniel">D</span>
+        <div class="body">
+          <div class="head"><span class="nm">Daniel</span><span class="tm">now</span></div>
+          <p style="margin-bottom:0">Agreed — let's fold Mina's ordering into <code class="inl">P-12</code> and carry the snapshot-cadence note to the next round.</p>
+          <div class="pending-status">
+            <span class="pulse"></span>
+            <span>sending… reconciling by <span class="cid">command_id 9f3a-c2</span></span>
+          </div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:var(--ink-faint);margin-top:12px;line-height:1.5">
+        Rendered optimistically, then reconciled against the ledger. If reconcile fails it
+        marks as <em>retrying</em> — never lost (D26).
+      </div>
+    </div>
+
+    <!-- silence (by design) empty state -->
+    <div class="vcard">
+      <div class="vlbl">Silence — no grounded proposal yet</div>
+      <div class="silence">
+        <div class="icon">“&nbsp;”</div>
+        <div class="t">No proposal for this thread</div>
+        <div class="s">Won't guess — add evidence to unblock. Link a source or attach a diagram and the engine can ground a Change Proposal.</div>
+        <span class="cta">Add evidence</span>
+      </div>
+      <div style="font-size:11px;color:var(--ink-faint);margin-top:12px;line-height:1.5">
+        A feature, not an error: when the system cannot ground a claim it stays silent (NFR-5)
+        — never a broken or loading-forever state.
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ===================================================================
+       SECTION C — Composer, dark register
+  ==================================================================== -->
+  <div class="section-label">C · Composer — dark register
+    <span class="note">DESIGN.md dark tokens · editorial after sundown · button-primary → accent-dark</span>
+  </div>
+
+  <div class="dark">
+    <div class="dk-lbl">Composer · Write — dark</div>
+    <div class="composer">
+      <div class="tabs"><span class="on">Write</span><span>Preview</span></div>
+      <div class="mdtool" role="toolbar" aria-label="Markdown toolbar">
+        <span class="tb bold" title="Bold">B</span>
+        <span class="tb ital" title="Italic">I</span>
+        <span class="tb mono" title="Inline code">&lt;/&gt;</span>
+        <span class="tb" title="Link">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M6.5 9.5 9.5 6.5"/><path d="M7 4.2 8.4 2.8a2.6 2.6 0 0 1 3.7 3.7L10.7 7.9"/>
+            <path d="M9 11.8 7.6 13.2a2.6 2.6 0 0 1-3.7-3.7L5.3 8.1"/>
+          </svg>
+        </span>
+        <span class="mdsep"></span>
+        <span class="tbgrouplbl">render</span>
+        <span class="tb" title="Diagram">
+          <svg width="16" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="1" y="4.5" width="5" height="4.5" rx="1.2"/><rect x="12" y="1" width="5" height="4.5" rx="1.2"/>
+            <rect x="12" y="8.5" width="5" height="4.5" rx="1.2"/>
+            <path d="M6 6.7 12 3.2M6 6.7 12 10.8" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="tb mono" title="Math" style="font-size:14px">∑</span>
+      </div>
+      <div class="cinput">Same identity after dark: syntax-rich, soft off-white on slate.
+`redact()` reads as <span class="md-syn">accent-cyan</span> here.<span class="caret"></span></div>
+      <div class="cfoot">
+        <span class="hint">Diagrams glow faintly in dark · <kbd>⌘↵</kbd> to post</span>
+        <span class="send">Post comment</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot-note">Trust is the scarce resource. The system may lose certainty — it never manufactures it.</div>
+
+</div>
+</body>
+</html>

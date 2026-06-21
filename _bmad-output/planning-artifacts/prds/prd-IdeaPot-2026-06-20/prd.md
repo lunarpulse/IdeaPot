@@ -22,6 +22,8 @@ Scope is the **MVP**: the minimal end-to-end convergence loop. The full agent pa
 
 **Architecture reconciliation (2026-06-21).** This PRD has been reconciled with the finalized architecture (`architecture.md`). Substantive changes: the Lazy Consensus redesign (FR-18, architecture D9), delivery-confirmed notification (new FR-33, D9), model cost recorded as provenance facts (FR-28, D28), and the constitution-as-data forward-compat seam (§6.2, D33). Open Questions 5/8/9/10 are now resolved with pointers to their governing architecture decisions. FR IDs now run FR-1…FR-33.
 
+**UX reconciliation (2026-06-21).** A focused pass following the `bmad-ux` workflow added **FR-34** (rich-markdown & diagram rendering across the document body and Comments via a single Shared Renderer) and **NFR-6** (accessibility — regulated-bones), with matching Glossary terms and light notes on FR-33 (the "While You Slept" recap) and FR-20/FR-21 (the first-class Provenance DAG canvas). FR IDs now run FR-1…FR-34; NFRs NFR-1…NFR-6. Technology choices (Tailwind/styling, the shared rendering port) live in the architecture, not this PRD. `status` remains `final`.
+
 ## 1. Vision
 
 IdeaPot is a **team convergence engine for AI-generated artifacts**. As AI drafts PRDs, ADRs, design docs, and RFCs faster than teams can agree on them, the bottleneck moves from *generating* an artifact to *converging a team on it* — turning many people's comments into an agreed-upon, accountable, version-controlled result. Today that work is manual and lossy: run a workflow locally, paste into Confluence, hold a meeting, hand-collect comments, re-feed an AI, repeat — with no record of which comment caused which change, or why.
@@ -78,6 +80,8 @@ Two principles govern every requirement: *trust is the scarce resource* (a bad s
 - **Agent** — an AI participant performing a defined role (e.g., Synthesizer).
 - **Comment** — feedback from a Member anchored to a span of the Artifact.
 - **Comment Thread** — a Comment plus its replies and Clarifications. Signal, not a ballot.
+- **Rich-Markdown Comment** — a Comment authored and rendered as first-class rich markdown (headings, tables, code, math, mermaid-class diagrams) via the Shared Renderer, not plain text; composed with a markdown toolbar and Write/Preview (FR-34).
+- **Shared Renderer** — the single rendering component that turns markdown and diagram sources into sanitized, non-executable output, used identically across the document body, Change Proposals, Variants, and Comments to guarantee consistent fidelity (FR-34).
 - **Clarification** — an Agent-initiated reply on a Comment Thread that resolves the Comment's intent and Blast Radius before it enters convergence.
 - **Blast Radius** — the scope of the Artifact a Comment (or resulting change) would affect.
 - **Convergence Round** — one cycle that collects clarified Comments, generates proposals, collects votes, and applies or carries over results. Also "Batch."
@@ -132,6 +136,14 @@ Multiple Members can view and comment on the same Artifact concurrently.
 **Consequences (testable):**
 - Concurrent Comments from different Members do not collide or overwrite.
 - A Member sees others' new Comments without manual refresh. `[ASSUMPTION: soft-real-time, sub-second–few-second propagation acceptable for MVP.]`
+
+#### FR-34: Rich-markdown and diagram rendering — document and comments
+The Artifact body **and** Comment Threads render rich markdown — headings, prose, tables, code with syntax highlighting, math, and diagrams (mermaid-class). Comments are **first-class rich-markdown objects** — composed with a markdown toolbar plus Write/Preview — not plain text.
+**Consequences (testable):**
+- A single **Shared Renderer** produces consistent fidelity across the document body, Change Proposals, Variants, and Comments (one renderer, one feature set, four surfaces).
+- A Comment (a **Rich-Markdown Comment**) is authored and rendered with the same renderer and feature set as the document body, including diagrams and math inside the Comment Thread.
+- Rendering produces **sanitized output with no script execution**; untrusted comment markdown and diagrams are sandboxed so no active content reaches another Member.
+- A diagram or math source that fails to render degrades to a legible placeholder/error, never to executed or raw unsafe output.
 
 ### 4.2 Async Clarification Loop
 
@@ -278,7 +290,7 @@ The system marks a section as **Section Ratification** when all its Change Propo
 - The Artifact's Ratified state (Document Milestone) is the condition SM-2 measures, and ratification/un-ratification events are recorded in the Provenance DAG.
 
 #### FR-33: Delivery-confirmed notification of pending items
-The system notifies each Member of items awaiting their response and records a confirmed **Delivery Receipt** when an item has been delivered and the Member is aware of it. This is the substrate Lazy Consensus (FR-18) depends on for Opportunity Exhaustion.
+The system notifies each Member of items awaiting their response and records a confirmed **Delivery Receipt** when an item has been delivered and the Member is aware of it. This is the substrate Lazy Consensus (FR-18) depends on for Opportunity Exhaustion. (The per-Member "While You Slept" async recap is the UX surface that elaborates this notification.)
 **Consequences (testable):**
 - A pending item (e.g., a Change Proposal a Member has not yet voted on) generates a notification to the affected Member.
 - A Delivery Receipt is recorded as an append-only fact when delivery is confirmed (delivered + seen/acknowledged), distinct from mere presence/online status.
@@ -287,7 +299,7 @@ The system notifies each Member of items awaiting their response and records a c
 
 ### 4.7 Provenance DAG
 
-**Description:** Every event is recorded in an immutable, append-only **Provenance DAG** — enabling decision archaeology ("why is this the way it is?"). Includes **Ignored Warnings**: when a Member proceeds past a flagged concern, the record notes it without coercion ("the AI does not judge; the record speaks"). The Provenance Tracker is always on. Realizes UJ-1, UJ-2.
+**Description:** Every event is recorded in an immutable, append-only **Provenance DAG** — enabling decision archaeology ("why is this the way it is?"). Includes **Ignored Warnings**: when a Member proceeds past a flagged concern, the record notes it without coercion ("the AI does not judge; the record speaks"). The Provenance Tracker is always on. The UX surface for FR-20/FR-21 is a first-class Provenance DAG canvas view (pan/zoom/time-scrub) for decision-archaeology navigation. Realizes UJ-1, UJ-2.
 
 **Functional Requirements:**
 
@@ -400,6 +412,7 @@ The system can collect information surfaced during discussion (in Comments) and 
 ### 6.1 In Scope
 
 - Document & Comment Canvas with real-time multiplayer commenting (FR-1–FR-3).
+- Rich-markdown and diagram rendering across the document body, Change Proposals, Variants, and Comments via a single Shared Renderer, with sanitized, no-script output (FR-34).
 - Async Clarification Loop with blast-radius inference (FR-4–FR-6).
 - Batch Convergence with Source-Grounded, intent-faithful Change Proposals (FR-7–FR-9).
 - Variant comparison and fact-grounded conflict mediation (FR-10–FR-12).
@@ -448,6 +461,7 @@ The industry signal in 2025–2026 is a measurable shift "from generating to dec
 - **NFR-3 — Observability.** Convergence state (agreed/disputed/clarifying counts, Weighted Consensus per section) is inspectable at any time (supports FR-17, FR-16).
 - **NFR-4 — Determinism of state transitions.** Apply/carry-over/lazy-approve transitions are reproducible from the recorded events. Replay from the recorded fact ledger is byte-identical and CI-gated (architecture D1/D3/D11/D13); model outputs are replayed from their recorded values, never re-invoked.
 - **NFR-5 — Graceful degradation.** If a model/provider is unavailable, the system degrades to recording comments/votes without fabricating proposals (trust > availability).
+- **NFR-6 — Accessibility (regulated-bones).** The web surface is keyboard-complete, including the Provenance DAG canvas (pan/zoom/time-scrub); load-bearing text and the epistemic-tier badges meet WCAG AA contrast; `prefers-reduced-motion` is honored; ARIA live regions announce real-time projection deltas and presence; **epistemic tier and consensus state are never encoded by color alone** (a redundant icon/label/shape always accompanies the color); the Provenance DAG and embedded diagrams carry a text-alternative. Posture: v1 ships as an internal tool but is built toward the consumer/regulated target.
 
 ## Constraints and Guardrails
 

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot — Direction: Dark Workbench</title>
+<style>
+/* ============================================================
+   DIRECTION: DARK WORKBENCH  (code-editor adjacent, glowing, dense)
+   For power users in long sessions. Syntax-rich, comfortable for hours.
+   Palette (documented hex):
+     --bg        #0D1117  editor canvas (deep slate)
+     --bg-1      #161B22  panel surface
+     --bg-2      #1C2128  raised card
+     --bg-3      #21262D  inset / code gutter
+     --fg        #C9D1D9  primary text (soft, not pure white)
+     --fg-1      #8B949E  secondary text
+     --fg-2      #6E7681  tertiary / muted
+     --line      #30363D  hairline borders
+     --line-2    #3D444D  stronger border
+     --cyan      #58E1FF  primary glow accent
+     --purple    #BC8CFF  proposals / Priya cursor
+     --good      #3FB950  consensus-good (green)
+     --warn      #D29922  disputed / fragile (amber)
+     --bad       #F85149  conflict (red)
+   Code tokens (GitHub-dark / Tokyo-night register):
+     --kw #FF7B72  --type #79C0FF  --str #A5D6FF
+     --com #8B949E  --fn #D2A8FF  --num #79C0FF
+   ============================================================ */
+:root{
+  --bg:#0D1117; --bg-1:#161B22; --bg-2:#1C2128; --bg-3:#21262D;
+  --fg:#C9D1D9; --fg-1:#8B949E; --fg-2:#6E7681;
+  --line:#30363D; --line-2:#3D444D;
+  --cyan:#58E1FF; --purple:#BC8CFF; --good:#3FB950; --warn:#D29922; --bad:#F85149;
+  --kw:#FF7B72; --type:#79C0FF; --str:#A5D6FF; --com:#8B949E; --fn:#D2A8FF; --num:#79C0FF;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#05070A;color:var(--fg);font-family:var(--sans);font-size:13px;
+  -webkit-font-smoothing:antialiased;line-height:1.45}
+.page{max-width:1360px;margin:0 auto;padding:20px 18px 56px}
+kbd{font-family:var(--mono);font-size:10px;background:var(--bg-3);border:1px solid var(--line-2);
+  border-radius:4px;padding:1px 5px;color:var(--fg-1);line-height:1}
+
+/* rationale */
+.rationale{background:var(--bg-1);border:1px solid var(--line);border-left:3px solid var(--cyan);
+  border-radius:6px;padding:11px 14px;margin-bottom:16px;font-size:12.5px;color:var(--fg-1);line-height:1.55}
+.rationale b{color:var(--cyan)}
+
+/* browser frame */
+.browser{background:var(--bg);border:1px solid var(--line-2);border-radius:9px;overflow:hidden;
+  box-shadow:0 18px 50px -20px rgba(0,0,0,.8),0 0 0 1px rgba(88,225,255,.04)}
+.chrome{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg-1);border-bottom:1px solid var(--line)}
+.dots{display:flex;gap:6px}.dots i{width:10px;height:10px;border-radius:50%;background:var(--line-2);display:block}
+.omni{flex:1;background:#0A0D12;border:1px solid var(--line);border-radius:5px;padding:5px 10px;
+  font-family:var(--mono);font-size:11px;color:var(--fg-1);text-align:center}
+.omni b{color:var(--cyan)}
+.cmdk{font-size:11px;color:var(--fg-2);display:flex;gap:6px;align-items:center}
+
+/* top bar */
+.topbar{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--bg-1)}
+.wordmark{font-family:var(--mono);font-size:14px;font-weight:600}
+.wordmark .b{color:var(--cyan);text-shadow:0 0 10px rgba(88,225,255,.5)}
+.session{display:flex;align-items:center;gap:8px;padding-left:12px;border-left:1px solid var(--line)}
+.session .name{font-size:12.5px;font-weight:500;color:var(--fg)}
+.session .crumb{font-family:var(--mono);font-size:11px;color:var(--fg-2)}
+.chip{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--line-2);background:var(--bg-2);color:var(--fg-1)}
+.chip.ms{border-color:#5A4A1A;background:#241D0E;color:var(--warn)}
+.spacer{flex:1}
+.presence{display:flex}
+.av{width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:10px;font-weight:600;color:#0D1117;border:1.5px solid var(--bg-1);margin-left:-6px;position:relative}
+.av.d{background:#3FB950}.av.p{background:#BC8CFF}.av.m{background:#6E7681}
+.av .s{position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--bg-1)}
+.s-on{background:#3FB950;box-shadow:0 0 6px rgba(63,185,80,.8)}.s-zz{background:#6E7681}
+.metab{font-family:var(--mono);font-size:11px;color:var(--fg-1)}
+.notif{font-size:11px;color:var(--cyan);background:rgba(88,225,255,.08);border:1px solid rgba(88,225,255,.25);padding:3px 8px;border-radius:5px}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:6px;overflow:hidden;background:var(--bg-2)}
+.seg span{padding:4px 9px;font-size:11px;color:var(--fg-1)}
+.seg span.on{background:var(--bg-3);color:var(--fg)}
+.seg.lens span.on{background:rgba(88,225,255,.12);color:var(--cyan)}
+.icobtn{width:26px;height:26px;border:1px solid var(--line-2);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--fg-1);background:var(--bg-2)}
+
+/* hero grid */
+.hero{display:grid;grid-template-columns:228px 1fr 12px 344px}
+.rail{border-right:1px solid var(--line);background:var(--bg-1);padding:12px 8px}
+.rail .rh{display:flex;justify-content:space-between;padding:0 6px 8px;font-family:var(--mono);font-size:10px;letter-spacing:.5px;color:var(--fg-2)}
+.sec{display:grid;grid-template-columns:16px 1fr auto;gap:7px;align-items:center;padding:6px 8px;border-radius:6px;font-size:12.5px}
+.sec.open{background:var(--bg-3);box-shadow:inset 2px 0 0 var(--cyan)}
+.sec .nm{color:var(--fg)}
+.sec.untouched .nm{color:var(--fg-2)}
+.sec .pc{font-family:var(--mono);font-size:11px;color:var(--fg-1)}
+.b-good{color:var(--good)}.b-warn{color:var(--warn)}.b-new{color:var(--cyan)}.b-wait{color:var(--purple)}.b-faint{color:var(--fg-2)}
+.dispute{font-family:var(--mono);font-size:9px;color:var(--warn);background:#241D0E;border:1px solid #5A4A1A;border-radius:3px;padding:0 4px}
+.railhint{margin:10px 6px 0;font-family:var(--mono);font-size:10px;color:var(--fg-2);line-height:1.7}
+
+/* document */
+.doc{background:var(--bg);padding:22px 30px}
+.doc .crumb{font-family:var(--mono);font-size:11px;color:var(--fg-2);margin-bottom:8px;display:flex;gap:8px}
+.doc h2{font-size:23px;font-weight:650;letter-spacing:-.3px;margin:0 0 6px;color:#E6EDF3}
+.doc .smeta{display:flex;gap:8px;align-items:center;font-family:var(--mono);font-size:11px;color:var(--fg-1);margin-bottom:16px}
+.doc .smeta .pill{padding:1px 7px;border-radius:4px;border:1px solid var(--line);background:var(--bg-2)}
+.doc .smeta .warn{color:var(--warn);border-color:#5A4A1A;background:#241D0E}
+.doc p{font-size:14.5px;line-height:1.68;color:var(--fg);margin:0 0 15px;max-width:70ch}
+.doc code.inl{font-family:var(--mono);font-size:12.5px;background:var(--bg-3);border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyan)}
+.doc strong{color:#E6EDF3}
+
+/* code block */
+.codewrap{border:1px solid var(--line-2);border-radius:8px;overflow:hidden;margin:0 0 16px;background:#0A0D12;
+  box-shadow:0 0 0 1px rgba(88,225,255,.04)}
+.codehead{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;background:var(--bg-1);border-bottom:1px solid var(--line);font-family:var(--mono);font-size:10.5px;color:var(--fg-1)}
+.codehead .lang{color:var(--cyan)}
+pre{margin:0;padding:13px 16px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:var(--fg)}
+.kw{color:var(--kw)}.ty{color:var(--type)}.str{color:var(--str)}.com{color:var(--com);font-style:italic}.fn{color:var(--fn)}.num{color:var(--num)}.pn{color:var(--fg-1)}
+
+/* table */
+table.md{width:100%;border-collapse:collapse;margin:0 0 18px;font-size:12.5px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+table.md th{background:var(--bg-1);text-align:left;font-family:var(--mono);font-size:10px;letter-spacing:.3px;color:var(--fg-1);padding:8px 12px;border-bottom:1px solid var(--line)}
+table.md td{padding:9px 12px;border-bottom:1px solid var(--line);color:var(--fg);vertical-align:top}
+table.md tr:last-child td{border-bottom:none}
+table.md tr:nth-child(even) td{background:rgba(255,255,255,.012)}
+table.md td:first-child{font-family:var(--mono);font-size:11.5px;color:var(--cyan);white-space:nowrap;width:32%}
+
+/* figure — glowing diagram */
+figure.diagram{margin:0 0 18px;border:1px solid var(--line);border-radius:8px;background:#0A0D12;padding:14px 12px 8px}
+figure.diagram figcaption{font-family:var(--mono);font-size:10px;color:var(--fg-2);text-align:center;margin-top:6px}
+
+/* cursor + comment */
+.hl{background:rgba(210,153,34,.16);border-bottom:1.5px solid var(--warn);border-radius:2px;padding:0 1px}
+.cursor{position:relative;border-left:2px solid var(--purple);margin:0 1px;box-shadow:0 0 8px rgba(188,140,255,.6)}
+.cursor .who{position:absolute;top:-16px;left:-2px;background:var(--purple);color:#0D1117;font-size:9.5px;padding:1px 5px;border-radius:3px;white-space:nowrap;font-weight:600}
+.cmark{font-family:var(--mono);font-size:9.5px;color:var(--warn);background:#241D0E;border:1px solid #5A4A1A;border-radius:9px;padding:0 6px;margin-left:3px;vertical-align:1px}
+
+/* applied epistemic */
+.applied{border-left:2.5px solid var(--good);padding:8px 0 8px 13px;margin:0 0 14px;background:linear-gradient(90deg,rgba(63,185,80,.06),transparent 55%)}
+.applied.lazy{border-left-color:var(--warn);background:linear-gradient(90deg,rgba(210,153,34,.06),transparent 55%)}
+.etier{font-family:var(--mono);font-size:9.5px;letter-spacing:.3px;text-transform:uppercase;color:var(--good);margin-bottom:4px;display:flex;gap:5px;align-items:center}
+.etier.lazy{color:var(--warn)}
+.etier::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:0 0 6px currentColor}
+.applied p{margin:0;max-width:68ch}
+.lazybadge{display:inline-flex;flex-direction:column;background:#241D0E;border:1px solid #5A4A1A;border-radius:6px;padding:6px 10px;margin-top:8px;font-size:11px;color:var(--warn)}
+.lazybadge b{font-size:12px;color:#E8C46A}
+.lazybadge span{font-family:var(--mono);font-size:9.5px;color:#A8842E}
+
+/* consensus rail */
+.crail{background:var(--bg);border-right:1px solid var(--line);position:relative;padding:22px 0}
+.crail .cseg{height:58px;width:5px;margin:0 auto 4px;border-radius:3px}
+.crail .mk{position:absolute;left:50%;transform:translateX(-50%);width:12px;height:12px;border-radius:50%;border:1.5px solid var(--bg);font-size:7px;color:#0D1117;display:flex;align-items:center;justify-content:center;font-family:var(--mono)}
+
+/* convergence panel */
+.conv{background:var(--bg-1);border-left:1px solid var(--line);padding:14px 12px}
+.conv h3{font-family:var(--mono);font-size:11px;letter-spacing:.4px;color:var(--fg-1);margin:0 0 2px;display:flex;justify-content:space-between;align-items:center}
+.conv .round{font-family:var(--mono);font-size:10.5px;color:var(--fg-2);margin-bottom:12px}
+.card{background:var(--bg-2);border:1px solid var(--line-2);border-radius:8px;padding:12px;margin-bottom:11px}
+.card .top{display:flex;justify-content:space-between;align-items:center}
+.card .pid{font-family:var(--mono);font-size:10.5px;color:var(--purple)}
+.card .ptitle{font-size:13.5px;font-weight:600;line-height:1.3;margin:4px 0 6px;color:#E6EDF3}
+.grounded{font-family:var(--mono);font-size:10.5px;color:var(--good);display:inline-flex;gap:5px;align-items:center}
+.grounded::before{content:"●";font-size:7px}
+.causal{font-size:11.5px;color:var(--fg-1);margin:6px 0}
+.ebadge{font-family:var(--mono);font-size:9.5px;color:var(--fg-1);background:var(--bg-3);border:1px dashed var(--line-2);border-radius:5px;padding:1px 6px}
+.dual{margin-top:11px}
+.dual .row{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-family:var(--mono);font-size:10px;color:var(--fg-1)}
+.dual .lab{width:54px}
+.bar{flex:1;height:6px;border-radius:3px;background:#0A0D12;overflow:hidden;border:1px solid var(--line)}
+.bar i{display:block;height:100%}
+.bar .naive{background:#4A6A8A}.bar .weight{background:var(--warn);box-shadow:0 0 8px rgba(210,153,34,.5)}
+.dual .val{width:28px;text-align:right;color:var(--fg)}
+.diverge{font-family:var(--mono);font-size:9.5px;color:var(--warn);margin-top:2px}
+.vote{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
+.vbtns{display:flex;gap:5px}
+.vbtn{font-size:11px;padding:4px 9px;border-radius:5px;border:1px solid var(--line-2);background:var(--bg-3);color:var(--fg);display:inline-flex;gap:5px;align-items:center}
+.vbtn.up{border-color:#1F5A2E;color:var(--good)}
+.budget{font-family:var(--mono);font-size:10px;color:var(--fg-1)}.budget b{color:var(--cyan)}
+.variant{display:flex;align-items:center;gap:8px;background:var(--bg-2);border:1px solid var(--line-2);border-radius:6px;padding:8px 10px;margin-bottom:11px;font-size:12px}
+.variant .vt{font-family:var(--mono);font-size:10.5px;border:1px solid var(--line);border-radius:4px;padding:2px 7px;background:var(--bg-3)}
+.variant .sw{color:var(--cyan);font-weight:600}
+.variant .k{margin-left:auto}
+.fragile{background:#241D0E;border:1px solid #5A4A1A;border-left:2.5px solid var(--warn);border-radius:6px;padding:9px 11px;margin-bottom:11px;font-size:11.5px;color:#E8C46A}
+.fragile b{display:block;font-size:12px;color:#F0CE7A;margin-bottom:2px}
+.minimap{background:#0A0D12;border:1px solid var(--line-2);border-radius:8px;padding:10px;margin-bottom:6px}
+.minimap .mh{display:flex;justify-content:space-between;font-family:var(--mono);font-size:10px;color:var(--fg-1);margin-bottom:7px}
+.minimap .exp{color:var(--cyan)}
+.silence{border:1px dashed var(--line-2);border-radius:8px;padding:14px 12px;text-align:center;background:rgba(255,255,255,.01);margin-bottom:11px}
+.silence .ic{font-family:var(--mono);font-size:18px;color:var(--fg-2)}
+.silence .t{font-size:12.5px;font-weight:600;color:var(--fg);margin:6px 0 3px}
+.silence .s{font-size:11px;color:var(--fg-1);line-height:1.45}
+
+/* thread band */
+.thread{border-top:1px solid var(--line);background:var(--bg);padding:18px 30px 22px}
+.thread h3{font-family:var(--mono);font-size:11px;letter-spacing:.4px;color:var(--fg-1);margin:0 0 2px}
+.thread .lede{font-size:11.5px;color:var(--fg-2);margin-bottom:14px}
+.comment{display:flex;gap:11px;margin-bottom:13px;max-width:88ch}
+.comment .body{flex:1;background:var(--bg-1);border:1px solid var(--line);border-radius:8px;padding:11px 13px}
+.comment .head{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.comment .head .nm{font-weight:600;font-size:12px;color:var(--fg)}
+.comment .head .tm{font-family:var(--mono);font-size:10px;color:var(--fg-2)}
+.comment .head .ag{font-family:var(--mono);font-size:9px;color:var(--good);border:1px solid #1F5A2E;border-radius:4px;padding:0 5px}
+.comment p{font-size:12.5px;line-height:1.55;color:var(--fg);margin:0 0 9px;max-width:74ch}
+.formula{display:inline-flex;align-items:center;gap:9px;background:#0A0D12;border:1px solid var(--line-2);border-radius:6px;padding:7px 12px;font-size:13px;margin:2px 0;color:var(--fg)}
+.frac{display:inline-flex;flex-direction:column;text-align:center;line-height:1.1;vertical-align:middle}
+.frac .num2{border-bottom:1.5px solid var(--fg-1);padding:0 6px 2px;font-family:var(--mono);font-size:11px}
+.frac .den{padding:2px 6px 0;font-family:var(--mono);font-size:11px}
+.formula .sig{font-size:17px;color:var(--cyan)}.formula .res{color:var(--good);font-family:var(--mono)}
+.minifig{margin:4px 0;border:1px solid var(--line);border-radius:6px;background:#0A0D12;padding:8px}
+.minifig figcaption{font-family:var(--mono);font-size:9px;color:var(--fg-2);text-align:center;margin-top:4px}
+.composer{border:1px solid var(--line-2);border-radius:8px;background:var(--bg-1);max-width:88ch;overflow:hidden}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs span{padding:7px 14px;font-size:11.5px;color:var(--fg-1);border-right:1px solid var(--line)}
+.tabs span.on{background:var(--bg-2);color:var(--fg);font-weight:600;box-shadow:inset 0 -2px 0 var(--cyan)}
+.tabs .k{margin-left:auto;padding:7px 12px;border-right:none}
+.mdtool{display:flex;gap:1px;padding:5px 9px;border-bottom:1px solid var(--line);background:var(--bg-2);align-items:center}
+.mdtool b{width:25px;height:23px;display:flex;align-items:center;justify-content:center;border-radius:5px;font-family:var(--mono);font-size:11px;color:var(--fg-1)}
+.mdtool .sep{width:1px;height:16px;background:var(--line);margin:0 4px}
+.cinput{padding:11px 13px;font-size:12.5px;color:var(--fg-2);min-height:46px;font-family:var(--mono)}
+.cfoot{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;border-top:1px solid var(--line);background:var(--bg-2)}
+.cfoot .hint{font-family:var(--mono);font-size:10px;color:var(--fg-2)}
+.cfoot .send{font-size:11.5px;color:#0D1117;background:var(--cyan);border-radius:6px;padding:5px 13px;display:inline-flex;gap:6px;align-items:center;font-weight:600;box-shadow:0 0 12px rgba(88,225,255,.3)}
+
+/* secondary: expanded glowing DAG canvas */
+.section-label{max-width:1360px;margin:30px auto 10px;padding:0 4px;font-family:var(--mono);font-size:11px;letter-spacing:.5px;color:var(--fg-2)}
+.canvas{background:var(--bg);border:1px solid var(--line-2);border-radius:9px;overflow:hidden;box-shadow:0 18px 50px -20px rgba(0,0,0,.8)}
+.canvashead{display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid var(--line);background:var(--bg-1)}
+.canvashead h2{font-family:var(--mono);font-size:13px;font-weight:600;margin:0;color:var(--fg)}
+.canvashead .crumb{font-family:var(--mono);font-size:10.5px;color:var(--fg-2)}
+.canvashead .tools{margin-left:auto;display:flex;gap:6px}
+.canvashead .tool{font-family:var(--mono);font-size:10px;color:var(--fg-1);border:1px solid var(--line-2);border-radius:5px;padding:3px 7px;background:var(--bg-2);display:inline-flex;gap:5px;align-items:center}
+.canvasbody{position:relative;background:
+  radial-gradient(circle at 30% 20%,rgba(88,225,255,.04),transparent 40%),
+  linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px) 0 0/24px 24px,
+  linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px) 0 0/24px 24px,#0A0D12}
+.legend{position:absolute;right:14px;bottom:14px;background:var(--bg-1);border:1px solid var(--line);border-radius:7px;padding:9px 11px;font-family:var(--mono);font-size:10px;color:var(--fg-1);line-height:1.8}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:0}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="rationale">
+    <b>Dark workbench direction.</b> A code-editor-adjacent dark mode tuned for hours-long sessions: soft off-white text on deep slate, syntax-rich rendering, and diagrams that glow subtly so structure reads at a glance without harsh contrast. Maximum information density with calm, evidence-first microcopy — the system reports epistemic tier and shows silence rather than guessing.
+  </div>
+
+  <!-- ============ HERO ============ -->
+  <div class="browser">
+    <div class="chrome">
+      <div class="dots"><i></i><i></i><i></i></div>
+      <div class="omni">ideapot.app/s/<b>arch-v2-convergence-engine</b>/§2</div>
+      <div class="cmdk"><kbd>⌘K</kbd> command</div>
+    </div>
+
+    <div class="topbar">
+      <div class="wordmark">Idea<span class="b">Pot</span></div>
+      <div class="session">
+        <span class="name">Architecture v2 — Convergence Engine</span>
+        <span class="crumb">/ §2</span>
+      </div>
+      <span class="chip ms">Ratified 2 / 6</span>
+      <div class="spacer"></div>
+      <div class="presence">
+        <span class="av d">D<span class="s s-on"></span></span>
+        <span class="av p">P<span class="s s-on"></span></span>
+        <span class="av m">M<span class="s s-zz"></span></span>
+      </div>
+      <span class="metab">$4.20</span>
+      <span class="notif">3 awaiting you</span>
+      <div class="seg"><span class="on">Clean</span><span>Work</span></div>
+      <div class="seg lens"><span class="on">Trust</span><span>Provenance</span><span>Activity</span></div>
+      <div class="icobtn">⚙</div>
+    </div>
+
+    <div class="hero">
+      <!-- left rail -->
+      <aside class="rail">
+        <div class="rh"><span>OUTLINE</span><span><kbd>g</kbd> <kbd>o</kbd></span></div>
+        <div class="sec"><span class="b-good">✓</span><span class="nm">§1 Overview</span><span class="pc">94%</span></div>
+        <div class="sec open"><span class="b-warn">⚠</span><span class="nm">§2 Event Sourcing Spine <span class="dispute">disputed</span></span><span class="pc">62%</span></div>
+        <div class="sec"><span class="b-new">●</span><span class="nm">§3 Determinism Substrate</span><span class="pc">new</span></div>
+        <div class="sec"><span class="b-good">✓</span><span class="nm">§4 Ports &amp; Adapters</span><span class="pc">88%</span></div>
+        <div class="sec"><span class="b-wait">◷</span><span class="nm">§5 Constitution-as-Data</span><span class="pc">you</span></div>
+        <div class="sec untouched"><span class="b-faint">○</span><span class="nm">§6 Deployment</span><span class="pc">—</span></div>
+        <div class="railhint"><kbd>j</kbd> <kbd>k</kbd> move · <kbd>c</kbd> comment · <kbd>v</kbd> vote · <kbd>x</kbd> expand DAG</div>
+      </aside>
+
+      <!-- document -->
+      <main class="doc">
+        <div class="crumb"><span>Architecture v2</span><span>/</span><span style="color:var(--fg)">§2 Event Sourcing Spine</span><span>· Round 3</span></div>
+        <h2>Event Sourcing Spine</h2>
+        <div class="smeta"><span class="pill warn">⚠ 62% disputed</span><span class="pill">naive 80 / weighted 61</span><span class="pill">last fold 11m</span><span class="pill">events 1,284</span></div>
+
+        <p>The spine is an <strong>append-only fact ledger</strong>. Nothing is edited in place; each accepted fact becomes one immutable event, and the rendered document is a <code class="inl">deterministic fold</code> over that log. Same events, same order, byte-identical state — on every machine and every replay. That property is what lets a distributed team disagree safely: history is extended, never rewritten.</p>
+
+        <div class="codewrap">
+          <div class="codehead"><span>spine/decide.rs</span><span class="lang">rust</span></div>
+<pre><span class="com">// Append-only: every accepted fact becomes one immutable event.</span>
+<span class="com">// State is never mutated in place — it is folded from the log.</span>
+<span class="kw">pub fn</span> <span class="fn">decide</span>(state: <span class="pn">&amp;</span><span class="ty">State</span>, command: <span class="ty">Command</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">Vec</span>&lt;<span class="ty">Event</span>&gt;, <span class="ty">DomainError</span>&gt; {
+    <span class="kw">match</span> command {
+        <span class="ty">Command</span>::<span class="fn">Apply</span>(p) <span class="kw">if</span> p.<span class="fn">is_grounded</span>() =&gt; {
+            <span class="kw">let</span> redacted = <span class="fn">redact</span>(p.payload)<span class="pn">?</span>;   <span class="com">// pure, pre-append</span>
+            <span class="ty">Ok</span>(<span class="kw">vec!</span>[<span class="ty">Event</span>::<span class="fn">ProposalApplied</span> { redacted }])
+        }
+        <span class="ty">Command</span>::<span class="fn">Apply</span>(_) =&gt; <span class="ty">Err</span>(<span class="ty">DomainError</span>::<span class="fn">Ungrounded</span>),  <span class="com">// won't guess</span>
+        _ =&gt; <span class="ty">Ok</span>(<span class="kw">vec!</span>[]),                                <span class="com">// stay silent</span>
+    }
+}</pre>
+        </div>
+
+        <table class="md">
+          <thead><tr><th>Event</th><th>Effect on fold</th></tr></thead>
+          <tbody>
+            <tr><td>CommentAdded</td><td>Opens a thread on a span; artifact body unchanged.</td></tr>
+            <tr><td>ProposalApplied</td><td>Folds redacted payload into the section, carrying source grounding.</td></tr>
+            <tr><td>VoteCast</td><td>Updates the weighted tally; may cross a consensus tier.</td></tr>
+            <tr><td>VariantForked</td><td>Branches the DAG; both lines stay reachable for compare.</td></tr>
+            <tr><td>CarriedOver</td><td>Re-enters an unresolved item into the next round.</td></tr>
+          </tbody>
+        </table>
+
+        <figure class="diagram">
+          <svg viewBox="0 0 700 140" width="100%" height="140" role="img" aria-label="Convergence state machine">
+            <defs>
+              <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+              <marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#58E1FF"/></marker>
+              <marker id="arc" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#D29922"/></marker>
+            </defs>
+            <g font-family="-apple-system,Segoe UI,sans-serif" font-size="11.5" text-anchor="middle">
+              <g><rect x="4"   y="58" width="96" height="36" rx="6" fill="#161B22" stroke="#3D444D"/><text x="52"  y="81" fill="#C9D1D9">Comment</text></g>
+              <g><rect x="124" y="58" width="96" height="36" rx="6" fill="#161B22" stroke="#3D444D"/><text x="172" y="81" fill="#C9D1D9">Clarify</text></g>
+              <g><rect x="244" y="58" width="96" height="36" rx="6" fill="#1A2230" stroke="#BC8CFF" filter="url(#glow)"/><text x="292" y="81" fill="#BC8CFF">Proposal</text></g>
+              <g><rect x="364" y="58" width="96" height="36" rx="6" fill="#161B22" stroke="#3D444D"/><text x="412" y="81" fill="#C9D1D9">Variant</text></g>
+              <g><rect x="484" y="58" width="96" height="36" rx="6" fill="#161B22" stroke="#3D444D"/><text x="532" y="81" fill="#C9D1D9">Vote</text></g>
+              <g><rect x="604" y="58" width="92" height="36" rx="6" fill="#13251A" stroke="#3FB950" filter="url(#glow)"/><text x="650" y="81" fill="#3FB950">Apply</text></g>
+            </g>
+            <g stroke="#58E1FF" stroke-width="1.4" fill="none" opacity=".9">
+              <line x1="100" y1="76" x2="120" y2="76" marker-end="url(#ar)"/>
+              <line x1="220" y1="76" x2="240" y2="76" marker-end="url(#ar)"/>
+              <line x1="340" y1="76" x2="360" y2="76" marker-end="url(#ar)"/>
+              <line x1="460" y1="76" x2="480" y2="76" marker-end="url(#ar)"/>
+              <line x1="580" y1="76" x2="600" y2="76" marker-end="url(#ar)"/>
+            </g>
+            <path d="M532,58 C532,18 172,18 172,56" stroke="#D29922" stroke-width="1.4" fill="none" stroke-dasharray="5 4" marker-end="url(#arc)"/>
+            <text x="352" y="14" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="#D29922">carry-over · unresolved re-enters next round</text>
+          </svg>
+          <figcaption>fig 2.1 — convergence state machine · rendered inline in the document</figcaption>
+        </figure>
+
+        <p>The engine does not break ties on its own. <span class="hl">Priya is editing this line now<span class="cursor"><span class="who">Priya</span></span>, and her objection on redaction order stays pinned to the span<span class="cmark">💬 3</span></span> until it resolves or carries over to Round 4.</p>
+
+        <div class="applied">
+          <div class="etier">human-verified · Daniel · 11m</div>
+          <p>Redaction now runs <strong>before</strong> the append step, so no unredacted payload ever reaches the ledger. Reviewed against both cited sources, then folded into the section.</p>
+        </div>
+
+        <div class="applied lazy">
+          <div class="etier lazy">lazy-passed · honest tier</div>
+          <p>The variant note on snapshot cadence was applied without challenge.</p>
+          <div class="lazybadge"><b>Passed without objection</b><span>delivered to you 03:14 · no reply by 09:00</span></div>
+        </div>
+      </main>
+
+      <!-- consensus rail -->
+      <div class="crail" aria-label="Per-section consensus rail">
+        <div class="cseg" style="background:var(--good);box-shadow:0 0 8px rgba(63,185,80,.4)"></div>
+        <div class="cseg" style="background:var(--warn);box-shadow:0 0 8px rgba(210,153,34,.4)"></div>
+        <div class="cseg" style="background:var(--line-2)"></div>
+        <div class="cseg" style="background:var(--good);opacity:.65"></div>
+        <div class="cseg" style="background:var(--purple)"></div>
+        <div class="cseg" style="background:var(--bg-3)"></div>
+        <div class="mk" style="top:96px;background:var(--bad)" title="conflict">!</div>
+        <div class="mk" style="top:108px;background:var(--warn)" title="fragile">▲</div>
+        <div class="mk" style="top:282px;background:var(--purple)" title="pending you">◷</div>
+      </div>
+
+      <!-- convergence panel -->
+      <aside class="conv">
+        <h3>CONVERGENCE <span><kbd>v</kbd></span></h3>
+        <div class="round">round 3 · open · §2</div>
+
+        <div class="card">
+          <div class="top"><span class="pid">P-12</span><span class="ebadge">machine-asserted</span></div>
+          <div class="ptitle">Make redaction a pre-append pure transform</div>
+          <span class="grounded">Grounded · 2 sources</span>
+          <div class="causal">Mina's comment caused this</div>
+          <div class="dual">
+            <div class="row"><span class="lab">naive</span><span class="bar"><i class="naive" style="width:80%"></i></span><span class="val">80%</span></div>
+            <div class="row"><span class="lab">weighted</span><span class="bar"><i class="weight" style="width:61%"></i></span><span class="val">61%</span></div>
+            <div class="diverge">Δ 19 pts — agreement thin where weight is high</div>
+          </div>
+          <div class="vote">
+            <div class="vbtns"><span class="vbtn up">Approve <kbd>a</kbd></span><span class="vbtn">Object <kbd>o</kbd></span></div>
+            <span class="budget">budget <b>4 left</b></span>
+          </div>
+        </div>
+
+        <div class="variant"><span class="vt">Variant A</span><span class="sw">⇄</span><span class="vt">Variant B</span><span class="k"><kbd>d</kbd> diff</span></div>
+
+        <div class="fragile"><b>⚠ Fragile — pseudo-consensus</b>Fragile: high agreement, low weight. Signatories carry little earned trust on §2.</div>
+
+        <div class="silence">
+          <div class="ic">∅</div>
+          <div class="t">§3 Determinism Substrate</div>
+          <div class="s">No grounded proposal yet. The system won't guess — add evidence to unblock.</div>
+        </div>
+
+        <div class="minimap">
+          <div class="mh"><span>provenance DAG</span><span class="exp">↗ expand to canvas</span></div>
+          <svg viewBox="0 0 300 92" width="100%" height="80" role="img" aria-label="DAG mini-map">
+            <defs><filter id="g2" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+            <g stroke="#3D444D" stroke-width="1.1" fill="none">
+              <line x1="28" y1="46" x2="90" y2="22"/><line x1="28" y1="46" x2="90" y2="70"/>
+              <line x1="90" y1="22" x2="160" y2="22"/><line x1="90" y1="70" x2="160" y2="58"/>
+              <line x1="160" y1="22" x2="230" y2="38"/><line x1="160" y1="58" x2="230" y2="38"/>
+              <line x1="230" y1="38" x2="284" y2="38"/>
+            </g>
+            <g>
+              <circle cx="28" cy="46" r="6" fill="#6E7681"/>
+              <circle cx="90" cy="22" r="6" fill="#3FB950" filter="url(#g2)"/>
+              <circle cx="90" cy="70" r="6" fill="#BC8CFF" filter="url(#g2)"/>
+              <circle cx="160" cy="22" r="6" fill="#3FB950"/>
+              <circle cx="160" cy="58" r="6" fill="#D29922" filter="url(#g2)"/>
+              <circle cx="230" cy="38" r="7" fill="#58E1FF" filter="url(#g2)"/>
+              <circle cx="284" cy="38" r="5" fill="#3D444D"/>
+            </g>
+          </svg>
+        </div>
+      </aside>
+    </div>
+
+    <!-- thread band -->
+    <div class="thread">
+      <h3>THREAD · §2 redaction order</h3>
+      <div class="lede">Comments are first-class rich markdown — prose, diagrams and math render in place. <kbd>c</kbd> to add.</div>
+
+      <div class="comment">
+        <span class="av m" style="margin-left:0">M</span>
+        <div class="body">
+          <div class="head"><span class="nm">Mina</span><span class="tm">02:08 KST · before sleep</span></div>
+          <p>Reverse the order: run the pure transform first, then append. The ledger never holds anything that later needs scrubbing. Flow I mean:</p>
+          <figure class="minifig">
+            <svg viewBox="0 0 380 64" width="100%" height="58" role="img" aria-label="Mina's alternative flow">
+              <defs>
+                <filter id="g3" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                <marker id="mar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#BC8CFF"/></marker>
+              </defs>
+              <g font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" text-anchor="middle">
+                <rect x="2" y="20" width="82" height="28" rx="5" fill="#1A1626" stroke="#BC8CFF"/><text x="43" y="38" fill="#BC8CFF">Command</text>
+                <rect x="118" y="20" width="82" height="28" rx="5" fill="#13251A" stroke="#3FB950" filter="url(#g3)"/><text x="159" y="38" fill="#3FB950">redact()</text>
+                <rect x="234" y="20" width="62" height="28" rx="5" fill="#161B22" stroke="#3D444D"/><text x="265" y="38" fill="#C9D1D9">Event</text>
+                <rect x="320" y="20" width="56" height="28" rx="5" fill="#0E2630" stroke="#58E1FF" filter="url(#g3)"/><text x="348" y="38" fill="#58E1FF">fold</text>
+              </g>
+              <g stroke="#BC8CFF" stroke-width="1.3" fill="none">
+                <line x1="84" y1="34" x2="116" y2="34" marker-end="url(#mar)"/>
+                <line x1="200" y1="34" x2="232" y2="34" marker-end="url(#mar)"/>
+                <line x1="296" y1="34" x2="318" y2="34" marker-end="url(#mar)"/>
+              </g>
+              <text x="159" y="13" text-anchor="middle" font-family="ui-monospace,monospace" font-size="9" fill="#6E7681">pure · pre-append</text>
+            </svg>
+            <figcaption>alt flow — redact before any event is written</figcaption>
+          </figure>
+          <p style="margin-bottom:3px">Weighting rule I'm holding it to — trust-weighted mean, not raw count:</p>
+          <div class="formula">
+            <span>weighted =</span><span class="sig">Σ</span>
+            <span class="frac"><span class="num2">approval × weight</span><span class="den">Σ weight</span></span>
+            <span>= <span class="res">0.61</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="comment" style="margin-left:38px">
+        <span class="av" style="background:var(--good);margin-left:0">◆</span>
+        <div class="body" style="background:var(--bg-2)">
+          <div class="head"><span class="nm">Clarification</span><span class="ag">agent</span><span class="tm">02:11 KST</span></div>
+          <p style="margin-bottom:0">Mina's flow matches P-12. Both cited sources support pre-append redaction; one is silent on ordering, so the claim is recorded as machine-asserted, not verified. No further evidence found — the agent will not fill the gap.</p>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="tabs"><span class="on">Write</span><span>Preview</span><span class="k"><kbd>⌘</kbd> <kbd>P</kbd> toggle</span></div>
+        <div class="mdtool">
+          <b>B</b><b>I</b><b>&lt;/&gt;</b><span class="sep"></span><b>#</b><b>"</b><b>•</b><span class="sep"></span><b>∑</b><b>▦</b><b>↗</b>
+        </div>
+        <div class="cinput">Reply with evidence — link a source, attach a diagram, or propose a variant…</div>
+        <div class="cfoot"><span class="hint">markdown · diagrams · math render in preview</span><span class="send">Post <kbd>⌘↵</kbd></span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ SECONDARY: EXPANDED GLOWING DAG CANVAS ============ -->
+  <div class="section-label">Secondary view — Provenance DAG · full canvas (glowing)</div>
+  <div class="canvas">
+    <div class="canvashead">
+      <h2>provenance.dag</h2>
+      <span class="crumb">Architecture v2 · §2 · immutable · 1,284 events</span>
+      <div class="tools">
+        <span class="tool">Lens: Trust <kbd>1</kbd></span>
+        <span class="tool">Fit <kbd>f</kbd></span>
+        <span class="tool">100%</span>
+      </div>
+    </div>
+    <div class="canvasbody">
+      <svg viewBox="0 0 1320 360" width="100%" height="360" role="img" aria-label="Expanded provenance DAG canvas">
+        <defs>
+          <filter id="cg" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          <marker id="ce" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#4A5568"/></marker>
+          <marker id="cc" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#58E1FF"/></marker>
+          <marker id="cw" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#D29922"/></marker>
+        </defs>
+        <!-- edges -->
+        <g stroke="#3D444D" stroke-width="1.4" fill="none">
+          <path d="M118,180 C180,180 180,96 250,96" marker-end="url(#ce)"/>
+          <path d="M118,180 C180,180 180,264 250,264" marker-end="url(#ce)"/>
+          <path d="M360,96 C420,96 420,96 490,96" marker-end="url(#ce)"/>
+          <path d="M360,264 C420,264 420,200 490,200" marker-end="url(#ce)"/>
+        </g>
+        <g stroke="#58E1FF" stroke-width="1.5" fill="none" opacity=".85">
+          <path d="M600,96 C660,96 660,150 730,150" marker-end="url(#cc)"/>
+          <path d="M600,200 C660,200 660,150 730,150" marker-end="url(#cc)"/>
+          <path d="M840,150 C900,150 900,120 970,120" marker-end="url(#cc)"/>
+          <path d="M1080,120 C1140,120 1140,150 1200,150" marker-end="url(#cc)"/>
+        </g>
+        <g stroke="#D29922" stroke-width="1.4" fill="none" stroke-dasharray="5 4">
+          <path d="M840,150 C900,150 900,250 970,250" marker-end="url(#cw)"/>
+          <path d="M790,128 C790,40 360,40 320,76" marker-end="url(#cw)"/>
+        </g>
+        <!-- nodes -->
+        <g font-family="-apple-system,Segoe UI,sans-serif" font-size="12" text-anchor="middle">
+          <g><circle cx="96" cy="180" r="20" fill="#161B22" stroke="#6E7681" stroke-width="1.5"/><text x="96" y="184" fill="#8B949E" font-size="10">root</text></g>
+          <g><rect x="250" y="76" width="110" height="40" rx="6" fill="#161B22" stroke="#3D444D"/><text x="305" y="94" fill="#C9D1D9">Comment</text><text x="305" y="108" fill="#6E7681" font-size="9">Daniel · §2</text></g>
+          <g><rect x="250" y="244" width="110" height="40" rx="6" fill="#1A1626" stroke="#BC8CFF" filter="url(#cg)"/><text x="305" y="262" fill="#BC8CFF">Comment</text><text x="305" y="276" fill="#9B7CD4" font-size="9">Mina · 02:08</text></g>
+          <g><rect x="490" y="76" width="110" height="40" rx="6" fill="#161B22" stroke="#3D444D"/><text x="545" y="94" fill="#C9D1D9">Clarify</text><text x="545" y="108" fill="#6E7681" font-size="9">agent · honest</text></g>
+          <g><rect x="490" y="180" width="110" height="40" rx="6" fill="#161B22" stroke="#3D444D"/><text x="545" y="198" fill="#C9D1D9">Clarify</text><text x="545" y="212" fill="#6E7681" font-size="9">agent · honest</text></g>
+          <g><rect x="730" y="126" width="110" height="48" rx="6" fill="#1A2230" stroke="#BC8CFF" stroke-width="1.5" filter="url(#cg)"/><text x="785" y="146" fill="#BC8CFF" font-weight="600">P-12</text><text x="785" y="161" fill="#BC8CFF" font-size="9">machine-asserted</text></g>
+          <g><rect x="970" y="100" width="110" height="40" rx="6" fill="#13251A" stroke="#3FB950" filter="url(#cg)"/><text x="1025" y="118" fill="#3FB950">Variant A</text><text x="1025" y="132" fill="#3FB950" font-size="9">vote 80 / 61</text></g>
+          <g><rect x="970" y="230" width="110" height="40" rx="6" fill="#241D0E" stroke="#D29922" filter="url(#cg)"/><text x="1025" y="248" fill="#D29922">Variant B</text><text x="1025" y="262" fill="#D29922" font-size="9">fragile flag</text></g>
+          <g><rect x="1200" y="130" width="100" height="40" rx="6" fill="#13251A" stroke="#3FB950" stroke-width="1.5" filter="url(#cg)"/><text x="1250" y="148" fill="#3FB950">Apply</text><text x="1250" y="162" fill="#3FB950" font-size="9">human-verified</text></g>
+        </g>
+        <text x="555" y="34" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="#D29922">carry-over · §2 unresolved → Round 4</text>
+      </svg>
+      <div class="legend">
+        <div><i style="background:#3FB950;box-shadow:0 0 6px #3FB950"></i>human-verified</div>
+        <div><i style="background:#BC8CFF;box-shadow:0 0 6px #BC8CFF"></i>machine-asserted</div>
+        <div><i style="background:#D29922;box-shadow:0 0 6px #D29922"></i>fragile / disputed</div>
+        <div><i style="background:#6E7681"></i>untrusted weight</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
