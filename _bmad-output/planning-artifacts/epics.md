@@ -51,6 +51,7 @@ IdeaPot is a **team convergence engine for AI-generated artifacts**: comments at
 - **FR-14** — Pairwise vote on **Variants**: preferences resolve to a ranked/selected Variant that becomes the carried Change Proposal.
 - **FR-15** — Finite **Vote Budget** per Round (Session Config, default 5): concentratable for intensity, resets each Round, enforced and visible.
 - **FR-16** — Compute **Weighted Consensus** Σ(approval × weight)/Σ(weight) vs a configurable threshold (default 75%); flag high-naive/low-weighted as fragile (pseudo-consensus); display level + threshold per section. *(Reconciled by FR-45: in v1 this is the fragility signal + the deferred explicit-weighting seam, not the pass/fail gate.)*
+- **FR-45** — **Convergence decision rule (consent model)**: authority is the outcome (no unilateral lock-in; any override is a recorded vote-equivalent act); source-inherited fail-closed eligibility (FR-26; empty/unknown roster passes nothing); one-person-one-vote in v1 (role/explicit weighting deferred via the FR-16 seam); settle on **no unresolved reasoned objection** with dissent preserved even when overruled; **2/3-supermajority** deadlock fallback; lazy-consensus on change-proposals only, suppressed during Clock-Freeze, never producing a region's first Ratification; quorum + rule parameters pinned at round-open. *(Filed under §4.5 per the PRD — the consent rule reconciles FR-16; relocated here from §4.13 in the readiness review 2026-06-22.)*
 
 **§4.6 Convergence State Machine**
 - **FR-17** — Partial convergence: at Round close, apply agreed Change Proposals and carry over disputed ones; always report what is agreed/disputed/applying.
@@ -93,7 +94,6 @@ IdeaPot is a **team convergence engine for AI-generated artifacts**: comments at
 - **FR-42** — **MCP servers & skills registry**: register/configure as versioned instance config (credentials → Secret Store); **v1 registers and surfaces availability; Agent invocation during convergence is a deferred forward-compat seam**; a registered-but-unused server/skill is shown honestly as available, not active; a future tool/skill result is treated as a machine-asserted, sanitized, capability-gated utterance.
 
 **§4.13 Real-Time Collaboration & Presence**
-- **FR-45** — **Convergence decision rule (consent model)**: authority is the outcome (no unilateral lock-in; any override is a recorded vote-equivalent act); source-inherited fail-closed eligibility (FR-26; empty/unknown roster passes nothing); one-person-one-vote in v1 (role/explicit weighting deferred via the FR-16 seam); settle on **no unresolved reasoned objection** with dissent preserved even when overruled; **2/3-supermajority** deadlock fallback; lazy-consensus on change-proposals only, suppressed during Clock-Freeze, never producing a region's first Ratification; quorum + rule parameters pinned at round-open.
 - **FR-46** — **Real-time collaboration & presence**: region-level co-presence with honest decaying states (viewing, active, AI-generating-on-behalf, away, stale/gone); presence + cursor data **ephemeral, never in the DAG**; concurrent edits to the same region resolved with **optimistic concurrency + non-destructive conflict resolution** (the losing edit preserved and shown side-by-side, never silently overwritten); a soft "X is editing here" indicator; pixel-level live cursors deferred to v1.1.
 
 ### NonFunctional Requirements
@@ -243,8 +243,8 @@ A Member imports a BMAD artifact, reads it as a typeset, sanitized rich-markdown
 **FRs covered:** FR-1, FR-2, FR-20, FR-25, FR-34
 
 ### Epic 2: Constitution Interpreter
-The pure-domain policy engine every later decision reads: a total, non-Turing-complete interpreter that folds `ConstitutionAmended` events into a `PolicySlice`, with the `folded == pinned` self-check run against a real instance (not just Epic 1's machinery). Ships the D33 seam — constitution-as-data, SHAPE enums, `RoundOpened.policy_slice`, Rekor-anchored Genesis/Amended events — with the governance/meta-convergence *process* deferred. Floated early because its golden self-check is its own consumer-independent proof, and FR-45 eligibility/weighting (E7) reads it. *(The one epic with no direct user-facing FR — substrate-proving; kept standalone per architect recommendation.)*
-**FRs covered:** none numbered (realizes D33; underpins FR-16/FR-35/FR-45)
+The pure-domain policy engine every later decision reads: a total, non-Turing-complete interpreter that folds `ConstitutionAmended` events into a `PolicySlice`, with the `folded == pinned` self-check run against a real instance (not just Epic 1's machinery). Ships the D33 seam — constitution-as-data, SHAPE enums, `RoundOpened.policy_slice`, Rekor-anchored Genesis/Amended events — with the governance/meta-convergence *process* deferred. Floated early because its golden self-check is its own consumer-independent proof, and FR-45 eligibility/weighting (E7) reads it. *(**Intentional substrate epic — no direct user-facing FR by design, not a coverage gap** (readiness review 2026-06-22, John + Winston + Murat): its outcomes surface through the FRs of the epics that consume it — FR-16/FR-45 (E7/E8 consensus + eligibility) and FR-35 (E11 Session Config). A thin user-facing "rules viewer" was **considered and declined**: bolting a feature onto pure substrate to satisfy a traceability checkbox would be a false requirement that inverts the dependency and metastasizes its own tests/UX. The honest move is to document the design choice — which this is. Kept standalone per architect recommendation.)*
+**FRs covered:** none numbered — **substrate by design** (realizes D33; underpins FR-16/FR-35/FR-45, surfaced via E7/E8/E11)
 
 ### Epic 3: Live Multiplayer, Presence, Access & Delivery
 Make the canvas live and shared: real-time projection over SSE+POST, honest decaying presence, block-level optimistic concurrency with non-destructive conflict resolution + the orphan tray, and source-inherited access (ACL-hidden content is simply absent — no teaser wall). Also builds the **delivery substrate once, here** — `NotificationPort` + `DeliveryFaultPort` + fault adapter + the append-only Delivery Receipt + the notifications inbox / "While You Slept" shell — so the later "silence ≠ yes" (E8) and frozen-window (E11) suppression gates share one fault-injection seam.
@@ -296,6 +296,7 @@ The per-session operations console: edit the Session Config with honest **"appli
 - **ModelPort cassette format is stream-native** from E5 so E7/generation streaming extends rather than rebuilds.
 - **Kill-switch before autonomy:** no autonomous/lazy behavior ships before its pause control (FR-36 rides with FR-18 in E8).
 - **Deferred-but-wired seams (activate-later, additive):** `CriticPort` (declare-with-stub at first need), MCP/skill invocation (E4 registers, inert), `AutoPolicy` maturity auto-inference (E8 ships the cause variant, producer deferred), CRDT behind `ContentBuffer`, daemon-side digestion, multi-node presence, OTel export.
+- **Library-adoption fold (codex-rs + rustain, 2026-06-22; architecture D47/D48 + "Library-Adoption Reconciliation").** Two already-decided adoption plans land **additively, daemon-side, behind ports, OFF the replay path** (D1/D3/D13/D29): the codex **sandbox Extract** (`codex-linux-sandbox`+`codex-sandboxing`+`codex-process-hardening` → `adapters/sandbox` behind the **one new built port `CapabilitySandboxPort`**, rama-free per D47/ADR-A) + the **ADR-B (D48) closed typed allowlist** authorizer (`match`, REQUIRED by D33 — no DSL); the codex `model-provider-info` **catalog** + leaves (`keyring-store`, `process-hardening`); and the **rustain `StreamingProvider` vendor-and-wrap** into `adapters/llm` behind the **EXISTING `ModelPort`** (no new port; reqwest 0.12 — no version conflict). **Guardrail:** IdeaPot owns the D2 bundle canonical value-object in `domain`; vendored types stay adapter-internal (never define canonical bytes). `EgressProxyPort` = v2 seam note only. Third-party LICENSE/NOTICE (codex Apache-2.0 + rustain MIT) + a `license_header_notice` CI gate ride in the 1.1b registry. **Forward-only flow is unchanged** (the one new story, 5.3b, depends only on earlier 4.5 + 5.3).
 
 **Dependency flow (forward-only):** E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8 → E9, with E10 (DAG view) reading data recorded since E1/E5 and E11 (session control) surfacing E8's mechanism. No epic requires a later epic to function.
 
@@ -303,7 +304,7 @@ The per-session operations console: edit the Session Config with honest **"appli
 
 A second party-mode pass (Amelia, Murat, Sally, John) over all 57 stories produced these cross-cutting rules. They are applied throughout the story bodies below; collected here so story authoring/dev inherit them as global discipline:
 
-- **Gate-registry membership (Murat's spine).** Every gate-bearing story's gate is a **non-`pending` entry in the Story-1.1b fail-closed registry**; the dep-graph guard **reds if a declared gate is absent or left `pending` past its epic**. Highest-exposure cross-epic gates explicitly registered: `delivery_fault_seam_shared` (3.5), the 5.7↔8.1b region-fixture back-edge, the redaction canary (5.1a), the ledger-scan no-secret canary (4.2).
+- **Gate-registry membership (Murat's spine).** Every gate-bearing story's gate is a **non-`pending` entry in the Story-1.1b fail-closed registry**; the dep-graph guard **reds if a declared gate is absent or left `pending` past its epic**. Highest-exposure cross-epic gates explicitly registered: `delivery_fault_seam_shared` (3.5), the 5.7↔8.1b region-fixture back-edge, the redaction canary (5.1a), the ledger-scan no-secret canary (4.2), the third-party `license_header_notice` gate (1.1a — codex Apache-2.0 + rustain MIT vendoring, D47/D48 fold), the **`freeze_before_autonomy`** build-order gate (8.2 — fail-closed `unknown freeze-state == FROZEN`; reds if a self-advancing timer resolves without the freeze seam — kill-switch before autonomy, readiness review 2026-06-22), and the **`TRACE-FWD[5.6→6.x→9.2]`** clarification-promotion edge (verified in 6.2/9.2, **not** an E5 gate — the refit of Story 5.6 AC4).
 - **Differential positive control for every suppression gate.** Any "nothing-happened" gate must prove the behavior **happens without** the fault/freeze and **does not happen with** it. Applies to: 4.6 refuses-to-invoke (twin: invoke-when-eligible), 5.1 replay-never-re-calls (twin: record-arm-witnesses-a-call), 8.2 silence≠yes + frozen-window-doesn't-elapse, 8.3 float-deny (twin: inject-float), 11.2 frozen-window. Canary gates (3.2 leak, 4.2 ledger-scan, 5.1a redaction) must be caught **by the canary itself**, not a separate test.
 - **Born-early seams (no late retrofit).** `region_routing` ships as a single-target/always-allow stub in **3.3** (consumed by 5.7/6.x; **8.1a** flips it to multi-region maturity dispatch — distinct from `model_routing`, 5.4). The `clock.freeze()`/`frozen_window()` primitive ships in **1.3b** (consumed by 7.3 `ClockPort=0`, 8.2 freeze, 11.2 frozen-window — one primitive, one shared fixture). The wire seams land **with their first consumer** (W3C-anchor→1.9, constitution-data→2.1, Source-ACL→3.4, ContentBuffer→3.3) — **not** front-loaded into a no-value "define-all-ports" story; only the envelope + reserved provenance/cost/source-cap fields stay in E1 (1.5a). **Exception — `IdentityPort` seam + dev-stub principal stays in E1 (1.5a)** because Story 3.4 (E3) consumes it; only the **real OIDC adapter** is E4 (4.1).
 - **Command-palette DoD (UX-DR27).** Every story that adds a primary action registers its shortcut + palette entry as part of Definition of Done (`c`→1.9, `v`→7.1, `a`/`o`→7.x/8.2, `g d` + lens `1-2-3`→10.1, etc.).
@@ -339,6 +340,14 @@ So that the layering and determinism guards are proven to compose before any fea
 **Given** a throwaway `Ping` tracer command
 **When** it round-trips `kernel → wire → domain → application → stub-adapter`
 **Then** it compiles, links, and passes — proving the layering composes (no vacuous scaffold).
+
+**Given** the two feature-gated adapter members the 2026-06-22 library-adoption fold introduces — **`adapters/llm`** (existing member; will vendor the rustain `StreamingProvider` slice behind `ModelPort`) and **`adapters/sandbox`** (NEW feature-gated member for the codex sandbox Extract behind `CapabilitySandboxPort`, architecture D47/D48)
+**When** the workspace is scaffolded
+**Then** both are present as feature-gated members in the daemon's dependency tree (daemon links `llm`+`acquisition`+`sandbox`, **not** `pg`), `adapters/sandbox` is empty-but-compiling (the Extract itself lands in Story 5.3b), and the wasm-clean-`web` guard still reds if either is reachable from the `wasm32` build.
+
+**Given** the third-party vendoring scaffold (architecture "Third-party vendoring & NOTICE") — `third-party/codex/` holding codex's verbatim **Apache-2.0 `LICENSE` + `NOTICE`**, the **rustain MIT `LICENSE`** beside the `adapters/llm` vendored dir, and a per-vendored-crate `MODIFICATIONS.md`
+**When** a vendored file is added without its change-notice header, or the aggregated NOTICE is missing from the distribution output
+**Then** a **`cargo-deny`/`cargo-about` license + header CI check** reds — and this gate is registered **`REQUIRED`** in the Story-1.1b fail-closed registry as `license_header_notice` (a positive control plants a header-less vendored file and asserts the red).
 
 ### Story 1.1b: Fail-closed CI gate registry
 
@@ -565,9 +574,9 @@ So that my feedback is durable, attributed, and traceable — closing the founda
 
 ## Epic 2: Constitution Interpreter
 
-The pure-domain policy engine every later decision reads: a total, non-Turing-complete interpreter that folds the team's governing parameters (consensus threshold, vote budget, weighting, grounding, lazy-consensus rules) as versioned **data**, with a `folded == pinned` self-check that proves it consumer-independently. Ships the D33 constitution-as-data seam — SHAPE enums, content-addressed amendments, `RoundOpened.policy_slice`, signed/anchored Genesis — with the governance/meta-convergence *process* deferred to v2. Floated early per the architect's ruling; FR-45 eligibility/weighting (Epic 7) and Session Config edits (Epic 11) read it.
+The pure-domain policy engine every later decision reads: a total, non-Turing-complete interpreter that folds the team's governing parameters (consensus threshold, vote budget, weighting, grounding, lazy-consensus rules) as versioned **data**, with a `folded == pinned` self-check that proves it consumer-independently. Ships the D33 constitution-as-data seam — SHAPE enums, content-addressed amendments, `RoundOpened.policy_slice`, signed/anchored Genesis — with the governance/meta-convergence *process* deferred to v2. Floated early per the architect's ruling; FR-45 eligibility/weighting (Epic 7) and Session Config edits (Epic 11) read it. **Intentional substrate epic — no direct user-facing FR by design, not a coverage gap** (readiness review 2026-06-22): its value surfaces through the consuming FRs below; a user-facing rules-viewer was considered and declined (a feature bolted onto substrate to satisfy a checkbox is a false requirement).
 
-**FRs:** none numbered — realizes architecture D33/D33.a/D33.b/D33.f + D6; underpins FR-16, FR-35, FR-45 · **NFRs:** NFR-2, NFR-4
+**FRs:** none numbered — **substrate by design**; realizes architecture D33/D33.a/D33.b/D33.f + D6; underpins FR-16, FR-35, FR-45 (surfaced via E7/E8/E11) · **NFRs:** NFR-2, NFR-4
 
 ### Story 2.1: Constitution-as-data model — SHAPE / PARAMETER split
 
@@ -861,6 +870,8 @@ So that a leaked ledger or projection can never expose an API key, PAT, or token
 **When** the ledger and projections are scanned
 **Then** the **ledger-scan canary asserts no secret ever appears in any event or projection** (a security gate registered fail-closed), and an injected secret-in-event mutant **fails** it (anti-vacuous).
 
+**Implementation note (library-adoption fold, D47/D48):** the self-host OS-keyring `KeyStorePort` backend is **adopt-as-dep `codex-keyring-store`** (`keyring 3.6` + platform backends: secret-service/dbus, security-framework, windows-native — no HTTP/tokio/rustls conflict). The **D14 per-subject crypto-shredding** custody path takes **`codex-secrets`/`age` as a REFERENCE only** (ChaCha20Poly1305 + x25519 + scrypt usage pattern), **not a dependency** — IdeaPot builds its own per-subject keying (codex stores general secrets, not per-subject shred keys). Both are daemon/self-host-side and never touch the ledger.
+
 ### Story 4.3: LLM provider configuration & non-billable connectivity checks
 
 As an operator,
@@ -880,6 +891,11 @@ So that the convergence engine has reachable models and a misconfiguration degra
 **Given** an unreachable or misconfigured provider (NFR-5)
 **When** convergence later needs it
 **Then** it degrades gracefully with a visible signal — it **never fabricates** a proposal — and the check is re-runnable on demand.
+
+**Implementation note (library-adoption fold, D47/D48) — two complementary deltas:**
+- **(codex) Catalog.** The model-capability catalog feeding tier routing (FR-28) + D2 model-id pinning is **vendor-and-wrap `codex-model-provider-info`** (pure metadata; **cut the codex-api / app-server-protocol types deps**; keep `schemars`/`serde`/`http`). This catalog is the **single source of truth** for capability/tier metadata.
+- **(rustain) Non-billable probe — AC2 gets EASIER.** The `HealthProbePort` non-billable check is the **vendored rustain `connectivity_probe()`**, which already implements the exact **✓ reachable / ✗ unreachable / ○ skipped** FSM (`GET /v1/models` Anthropic/OpenAI, `GET /api/tags` Ollama; `401/403→AuthenticationFailed`, transport→`Offline`, `404/405→EndpointUnsupported`) — reuse it as the adapter rather than building the FSM.
+- **Catalog-ownership reconcile (no double catalog):** `codex-model-provider-info` **IS** the catalog; rustain's `model_catalog_cache` is **STUBBED**, and rustain's `ModelDescriptor.pricing_tier` is **reference-only**. Tier assignment stays IdeaPot config.
 
 ### Story 4.4: Acquisition credentials — git auth / PAT
 
@@ -921,6 +937,8 @@ So that local documents become acquirable context with no risk of the daemon rea
 **When** the daemon operates
 **Then** it has **no write path** to host disk, and a mounted path is later selectable into a session's Input & Source Set (Epic 11) — content acquirable only on the intersection of manifest ∩ session set.
 
+**Implementation note (library-adoption fold, D47/D48):** the read-only mount manifest defined here is **enforced inside the daemon capability sandbox** — the OS-confinement (bwrap/seccomp/Landlock) that wraps daemon capability execution lands in **new Story 5.3b** (`CapabilitySandboxPort`); the canonicalize/confine + symlink-escape/`..`-traversal rejection above is the policy this story owns, and 5.3b is where it executes under OS confinement.
+
 ### Story 4.6: MCP servers & skills registry (seam-first, invocation deferred)
 
 As an operator,
@@ -941,6 +959,8 @@ So that the capability is configured now while invocation stays an inert, honest
 **When** invocation is later enabled (additively)
 **Then** the defined treatment applies — a tool/skill result is a **machine-asserted utterance**, redacted before append (D14), sanitized at the content boundary (D35), and capability-gated (D5) — requiring no kernel/schema change.
 
+**Implementation note (library-adoption fold, D47/D48):** `McpClientPort` is **rebuilt on a CURRENT `rmcp` directly — NOT vendored from `codex-rmcp-client`** (its explicit `reqwest = "0.13"` pin is a 3-way conflict vs IdeaPot's reqwest 0.12 — a hard blocker; both adoption plans agree: do not vendor it). **Preferred reference = rustain's `adapters/mcp`** (idiomatic rmcp-1.0, separable, stdio-only, ~2–3h to decouple from rustain's `AppEvent`/domain models) over the cross-runtime codex client. Invocation stays **deferred** (D41); this note only fixes the rebuild target + reference, not the deferral.
+
 ---
 
 ## Epic 5: Model-Saga, Async Clarification & Generation
@@ -960,6 +980,8 @@ So that no AI behavior can ever leak a secret into the immutable ledger. *(AR-11
 **Given** `ModelPort` (redacted envelope in → frozen machine-asserted utterance out, D2) with redaction as a deterministic pure transform run server-side before append (D14)
 **When** an envelope containing a secret is assembled
 **Then** redaction removes it and the **redaction canary asserts no secret reaches any event** — an injected secret-in-envelope mutant is **caught by the canary itself** (this is story 1 of the epic, a gate-1 blocker, registered in the 1.1b registry).
+
+**Implementation approach (library-adoption fold, D47/D48 — NO new story; 5.1a already IS ModelPort).** The `ModelPort` is realized by **vendoring the rustain `StreamingProvider` slice** (~12 files) into `adapters/llm` behind the IdeaPot-owned `ModelPort` (MIT, reqwest 0.12 — no version conflict). The "frozen machine-asserted utterance" of AC1 is an **IdeaPot-owned D2 bundle ASSEMBLED from the vendored provider stream** (investigation Deduction 2 — IdeaPot owns the canonical bytes; vendored `StreamChunk`/`UsageInfo` stay adapter-internal). The bundle **carries `provider_response_id` where available** (Anthropic = wire `message.id`, OpenAI = wire `id`, both recoverable) and **HONEST-NULL for Ollama** (D8/D16 — record `None`, never synthesize), and **preserves the raw wire `finish_reason` string alongside the collapsed enum** (the rustain mapping is lossy). **Sampling params recorded AS-SENT (temperature + max_tokens)** — top_p/seed are NOT mandated (recording params the caller never sent would violate D2/D16 epistemic honesty; user-ratified). Redaction stays an app-layer pure transform **before** the call, so the canary above is unaffected. **Cut line:** copy ~12 files; inline `normalize_base_url` (~10 lines); stub `model_catalog_cache`; SKIP `adapters/provider/{router,registry}` + `domain/models/router` (IdeaPot owns routing, Story 5.4).
 
 ### Story 5.1b: Durable job queue
 
@@ -988,6 +1010,8 @@ So that orchestration is server-authoritative and replay never re-invokes a mode
 **Given** replay-as-fact (D42/NFR-4) with a **differential control** (Murat)
 **When** the ledger is replayed
 **Then** the **record arm witnesses a real model call** (via a stream-native cassette) while the **replay arm re-reads the recorded utterance and never re-calls the model** — a network call on the replay path is structurally unrepresentable (panic-adapter) — and the **cassette format is stream-native** (token deltas) so 5.2/5.7 extend rather than rebuild it.
+
+**Implementation note (library-adoption fold, D47/D48):** the stream-native cassette records the **drained `BoxStream<StreamChunk>` deltas** from the vendored rustain provider **PLUS the assembled IdeaPot D2 bundle** (incl. `provider_response_id`). The vendored slice is **off the replay path** (Deduction 3) — it is a pure dial-out invoked only by this saga; the panic-adapter / replay-re-reads-never-recalls contract is preserved unchanged. The recorded utterance includes the full provenance bundle.
 
 ### Story 5.2: ModelPort provider-failure cassette suite
 
@@ -1021,6 +1045,30 @@ So that AI suggestions are grounded in actual sources, not fabrication. *(FR-27)
 **When** an acquisition is attempted
 **Then** it is admitted only if its source is in the manifest (fail-closed); a source outside it is not acquired (the session-set intersection arrives in Epic 11).
 
+**Implementation note (library-adoption fold, D47/D48):** the manifest admit/deny is the **ADR-B (D48) CLOSED typed allowlist** — a capability-manifest enum evaluated by `match`, **NOT a DSL** (REQUIRED by D33; `codex-execpolicy`/Starlark is reference-only). The daemon's capability execution runs **inside** the OS sandbox (bwrap/seccomp/Landlock) — both the typed authorizer and the sandbox Extract land in **new Story 5.3b** (`CapabilitySandboxPort`); this story's manifest-only bound is the policy the authorizer enforces.
+
+### Story 5.3b: Daemon capability sandbox & typed authorizer (`CapabilitySandboxPort` + ADR-B)
+
+As the platform team,
+I want daemon capability execution confined inside an OS sandbox and admitted only by a closed typed allowlist,
+So that a compromised or buggy capability cannot read or write outside the manifest, and the admit/deny decision has no DSL evaluator to audit. *(D5/D37/D40; architecture D47/D48; D33)*
+
+> **NEW story (additive — recommended split from Stories 4.5/5.3).** The codex sandbox Extract is **M-effort, security-critical, and introduces the only new built port** (`CapabilitySandboxPort`) — too large to bury in a 4.5/5.3 AC. Forward-only: depends only on **earlier** Story 4.5 (read-only mount manifest) + Story 5.3 (daemon capability execution); requires nothing from a later epic and pushes no existing story later.
+
+**Acceptance Criteria:**
+
+**Given** the codex sandbox **Extract** — `codex-linux-sandbox` + `codex-sandboxing` + `codex-process-hardening` vendored into the feature-gated **`adapters/sandbox`** member behind the new daemon-internal **`CapabilitySandboxPort`** (exposed to the server via the existing `CapabilityExecutorPort`)
+**When** the daemon executes a manifest-admitted capability
+**Then** it runs **inside** bwrap + seccomp + Landlock (Linux v1 target), the vendored slice is **rama-free** (the `codex_network_proxy` hook is cut per D47/ADR-A → managed-proxy = no-op), and the ~20 vendored `codex-protocol` types + `codex-utils-absolute-path` carry their Apache-2.0 change-notice headers (the `license_header_notice` gate from 1.1a/1.1b covers them).
+
+**Given** the **ADR-B (D48) closed typed allowlist authorizer** — an `application` guard before `AcquisitionPort`/`CapabilityExecutorPort` dispatch, evaluated by `match` (the D37 session-allowlist ∩ capability-manifest intersection, fail-closed)
+**When** a capability dispatch is requested
+**Then** it is admitted only on the intersection and the decision is a pure `match` (**no DSL — D33**), recorded as a D5 capability-execution event; an out-of-allowlist dispatch is **refused, fail-closed** (a positive control proves an in-allowlist call IS admitted, so the refusal is tested against a path that would otherwise admit).
+
+**Given** the determinism boundary (D1/D3/D13/D29)
+**When** the policy decision and the launched-process effect are examined
+**Then** the policy `transform(request)->argv` is a **pure, deterministic decision** (recorded), the launched-process I/O is the expected **daemon-side D5 effect** (never on the replay path; the daemon never replays), and the daemon binary adopts **`codex-process-hardening`** for pre-`main` hardening (binary edge, no port).
+
 ### Story 5.4: Intelligence-tiered model routing & cost-as-facts
 
 As the platform team,
@@ -1036,6 +1084,8 @@ So that the system controls spend by task type and per-session cost is auditable
 **Given** cost-as-facts (`migrations/0006_cost.sql`)
 **When** any model is invoked
 **Then** its cost/usage (tokens, model id, price) is recorded as an **append-only fact** in `rust_decimal` (populating the Epic-1-reserved cost field); cost-aware routing reads the recorded cost projection (never a guess), and per-session cost is auditable.
+
+**Implementation note (library-adoption fold, D47/D48):** routing stays **IdeaPot's own** (the vendored rustain `adapters/provider/{router,registry}` + `domain/models/router` are SKIPPED). The cost fact's **token split is sourced from the vendored `UsageInfo`** — present for all 3 providers (Anthropic msg_start + msg_delta; OpenAI final chunk via `stream_options.include_usage=true`; Ollama `prompt_eval_count`/`eval_count` on `done`), but **emission timing differs**, so the wrapper must **COALESCE the terminal Usage chunk** before stamping the cost fact. rustain's `pricing.rs` is a **price-side reference only**; the price/`rust_decimal` side stays IdeaPot's.
 
 ### Story 5.5: Context Curator — relevance-scoped, source-grounded, ACL-respecting context
 
@@ -1073,9 +1123,13 @@ So that nothing ambiguous reaches batch convergence and the AI confirms my true 
 **When** a comment is clarified
 **Then** its Blast Radius is computed and **shown before any Change Proposal is generated**, and the author can confirm or correct it.
 
-**Given** the UJ-3 "Mina is heard" obligation (John)
+**Given** the UJ-3 "Mina is heard" obligation (John) — **refit E5-verifiable** (readiness review 2026-06-22, John + Murat; the prior wording reached forward into the E6 proposal / E9 promotion path, which has no oracle inside E5)
 **When** the author's clarification answer resolves intent
-**Then** that answer is **visibly carried into the resulting proposal's causal chain / grounding** (the FR-30 promotion path, Story 9.2) — the contributor *sees their input shape the proposal*, not silently consumed Q&A.
+**Then** the answer is **recorded against its originating comment and attributed to that comment's identity** (author + comment id + timestamp), retrievable as a **first-class clarification record linked to its source comment** — the contributor's input is durably captured where it lives.
+- *Positive:* an answered clarification yields a linked, attributed clarification record.
+- *Negative (anti-vacuous control):* an answer with a missing/mismatched source-comment link is **rejected** — proving the link is load-bearing, not decorative.
+
+**Forward-traceability obligation** — `TRACE-FWD[5.6 → 6.x → 9.2]`, a **checked cross-epic edge, not an E5 acceptance gate**: the clarification record MUST be promoted into the resulting proposal's causal/grounding chain. Verified where the subject actually exists — **E6** (the generated proposal carries the clarification-record id in its causal chain, Story 6.2) and **E9** (grounding-trace promotion, Story 9.2). **Differential gate:** a proposal built from a clarified comment shows the clarification id in its chain; a proposal from an unclarified comment does **not**. Registered in the Story-1.1b gate registry.
 
 ### Story 5.7: Comment-as-Prompt Generation
 
@@ -1339,6 +1393,8 @@ So that convergence is a deliberate human act with a visible climax, recorded fo
 
 Convergence for distributed async teams, where each new risk ships beside its mitigation: opportunity-based Lazy Consensus arrives **with its clock-freeze kill-switch**; the weighted-consensus fragility signal; region maturity with stable `RegionId` across split/merge (the maturity-seam writer); and localized reopen. Every auto-advance routes through the `AutoPolicy` seam, default-off.
 
+> **Build-order invariant — kill-switch before autonomy (readiness review 2026-06-22, John + Winston + Murat).** Story **8.2**'s clock-freeze kill-switch must land and be **verified before** any self-advancing timer is enabled — both the lazy-consensus backstop and Story **8.1a**'s `RegionRatified{cause: AutoPolicy}` maturity producer; **8.1a is BLOCKED-BY 8.2**. The a/b story **numbers are deliberately kept as-is** — `8.1a`/`8.1b` are load-bearing cross-references (Story 3.3's `region_routing` seam-flip, the 5.7↔8.1b region-fixture back-edge, the Design Notes), so a renumber would ripple across two documents for a cosmetic gain. Ordering is therefore enforced **structurally** by the `freeze_before_autonomy` gate (below), not by the ordinal.
+
 **FRs:** FR-16, FR-18, FR-36 *(mechanism)*, FR-44, FR-19 *(consumes FR-33)* · **NFRs:** NFR-3, NFR-4 · **UX-DR:** 6 (dual bar), 7 (fragile marker), 18 (settled treatment), 10 (automation-toggle mechanism), 29 (lazy-passed badge)
 
 ### Story 8.1a: Region maturity fold, RegionId & the routing-seam flip
@@ -1346,6 +1402,8 @@ Convergence for distributed async teams, where each new risk ships beside its mi
 As a Member,
 I want regions to carry a cold/settled maturity derived from events, with settled regions protected from silent overwrite,
 So that an agreed region is never quietly changed. *(FR-44)*
+
+> **Build-order — BLOCKED-BY 8.2 (kill-switch before autonomy).** This story establishes the auto-advance *path* (the `AutoPolicy` cause variant + maturity dispatch). Its `RegionRatified{cause: AutoPolicy}` **producer must not be enabled** until Story 8.2's clock-freeze kill-switch is landed and verified. Enforced by the `freeze_before_autonomy` gate (fail-closed: an unknown freeze-state == `FROZEN`, never advance) — not by story numbering. See Story 8.2. *(Readiness review, 2026-06-22.)*
 
 **Acceptance Criteria:**
 
@@ -1391,7 +1449,11 @@ So that an absent teammate is never lazy-passed behind their back, and I can fre
 
 **Given** the freeze differential control (Murat — a "window doesn't elapse" gate false-greens without the positive arm), injecting `ClockPort`
 **When** the window is advanced
-**Then** the **un-frozen arm shows the window DOES elapse to a lazy-pass** and the **frozen arm shows it does NOT** — the freeze is proven against a window that otherwise elapses. *(Freeze must land no later than 8.1a's self-advancing clock — freeze-first within the epic.)*
+**Then** the **un-frozen arm shows the window DOES elapse to a lazy-pass** and the **frozen arm shows it does NOT** — the freeze is proven against a window that otherwise elapses.
+
+**Given** the build-order invariant **kill-switch-before-autonomy** (readiness review 2026-06-22, John + Winston + Murat) — this kill-switch must land/verify **before** any self-advancing timer (the lazy backstop here **and** Story 8.1a's `AutoPolicy` maturity producer; **8.1a is BLOCKED-BY 8.2**); story numbers are kept (the `8.1a`/`8.1b` ids are load-bearing cross-refs), so order is enforced structurally, not by ordinal
+**When** a self-advancing timer (lazy backstop or `AutoPolicy` maturity advance) is wired
+**Then** it takes the freeze-state as a **required injected input** (never an optional call it can forget), the gate-registry default is **fail-closed — an unknown/undeterminable freeze-state == `FROZEN` (no advance)**, and a **`freeze_before_autonomy` CI build-order meta-test reds if the maturity-advance / lazy-backstop symbol resolves in a build where the freeze seam is absent** — making wrong-order *unbuildable*, not merely discouraged. Registered in the Story-1.1b gate registry.
 
 ### Story 8.3: Weighted-consensus fragility signal
 
