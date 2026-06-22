@@ -395,6 +395,7 @@ A Member can trace any ratified change back through its full causal chain.
 **Consequences (testable):**
 - From any applied change, a Member can reach the originating Comments, Variants, evidence, and Votes.
 - Traversal works for any historical decision in the session.
+- A reasoned objection that was **overruled** is preserved verbatim and reachable here, linked to the ratification that overruled it (FR-45); the dissent lineage (`ReasonedObjection` → `ObjectionResolved`) is recorded as immutable facts and replays byte-identically — overruled is never silently folded away (architecture D52, note added 2026-06-22).
 
 #### FR-22: Record ignored warnings
 When a Member proceeds past a system-flagged concern, the system records an **Ignored Warning**.
@@ -639,7 +640,7 @@ The industry signal in 2025–2026 is a measurable shift "from generating to dec
 
 - **NFR-1 — Real-time responsiveness.** Multiplayer comment propagation is soft-real-time. `[ASSUMPTION: sub-second to few-second acceptable for MVP.]`
 - **NFR-2 — Provenance integrity.** The Provenance DAG is append-only and tamper-evident; no in-place edits or deletes (supports FR-20). Tamper-evidence is cryptographic: a hash-chain plus signed checkpoints with periodic external anchoring (architecture D7).
-- **NFR-3 — Observability.** Convergence state (agreed/disputed/clarifying counts, Weighted Consensus per section) is inspectable at any time (supports FR-17, FR-16).
+- **NFR-3 — Observability.** Convergence state (agreed/disputed/clarifying counts, Weighted Consensus per section) is inspectable at any time (supports FR-17, FR-16). **Quantified (2026-06-22):** inspection reads a materialized projection (not a live fold) at **P95 ≤ 200 ms**; every response carries an `as-of` ledger-sequence watermark and is labeled **STALE** — never served as current — when the projection lags beyond threshold (architecture D49). A stale read served as current would manufacture certainty (contra NFR-2 / epistemic conservation).
 - **NFR-4 — Determinism of state transitions.** Apply/carry-over/lazy-approve transitions are reproducible from the recorded events. Replay from the recorded fact ledger is byte-identical and CI-gated (architecture D1/D3/D11/D13); model outputs are replayed from their recorded values, never re-invoked.
 - **NFR-5 — Graceful degradation.** No silent failure: every dependency degrades **visibly**, with honesty over hallucination (trust > availability). Defined degraded behavior + observable user signal per dependency:
   - **LLM provider down** — record Comments/Votes and queue work; **no proposals fabricated**; surface a "generation unavailable — provider unreachable" banner with the affected provider's status (FR-39).
