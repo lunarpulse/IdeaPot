@@ -7,6 +7,7 @@ inputs:
   - ../../briefs/brief-IdeaPot-2026-06-20/brief.md
   - ../../briefs/brief-IdeaPot-2026-06-20/addendum.md
   - ../../../brainstorming/brainstorming-session-2026-06-20-001.md
+  - ../../research/domain-ideapot-competitive-differentiation-in-ai-native-document-convergence-tools-research-2026-06-21.md
 ---
 
 # PRD: IdeaPot
@@ -37,6 +38,29 @@ IdeaPot is a **team convergence engine for AI-generated artifacts**. As AI draft
 IdeaPot closes that loop. Comments attach to an AI-drafted **Artifact**; the system **clarifies intent, batches input, and proposes evidence-backed changes**; the team **votes on concrete Change Proposals and Variant comparisons**; agreed changes apply while disputed ones carry over; and every step is recorded in an immutable **Provenance DAG** — `git blame` for decisions.
 
 Two principles govern every requirement: *trust is the scarce resource* (a bad suggestion is worse than none — when uncertain, the system stays silent) and *organizational power is neutralized by structure, not policy* (Weighted Consensus applies the same evidence standard to a junior engineer and a senior architect). The MVP wedge is **BMAD-method workflow outputs**; the engine is artifact-agnostic by design, so BMAD is the first adapter, not the ceiling.
+## 1.5 Competitive Differentiation
+
+*Reconciliation (2026-06-21): this section distills the domain-research report (`research/domain-ideapot-competitive-differentiation-in-ai-native-document-convergence-tools-research-2026-06-21.md`) into the PRD so downstream UX/architecture/epics workflows inherit a sourced differentiation thesis, not just the brief's narrative. It complements — does not replace — the Brief's "What Makes This Different" and "Honest moat assessment."*
+
+**Positioning.** Antigravity builds code. Claude Design co-creates. Google Docs summarizes comments. **None converges a team accountably.** IdeaPot is the decision-convergence layer for the AI-generation era: the place a team goes when AI has drafted an artifact and humans must accountably agree on it. The named competitors occupy *adjacent* spaces (agentic code, AI co-authoring, AI-assisted docs); IdeaPot occupies the convergence seam between them.
+
+**Whitespace (verified, June 2026).** A targeted competitor search found **no direct entrant** closing a comment→AI-regeneration loop with structured voting and decision provenance. The closest analogs are single-user PRD/RFC template pipelines (GitHub/Cursor repos) and AI *PRD generators* (Miro, Bit.ai) — generation tools, not convergence engines. Doc suites summarize comments; agentic IDEs orchestrate over code only; deliberation tools (Pol.is, Remesh) converge *opinions*, not iterating *artifacts*, and cluster votes without weighting by evidence; ADR tooling records decisions statically. IdeaPot's seam is unclaimed. `[Confidence: high — research report §Competitive Landscape.]`
+
+**Moats, ranked by defensibility (lead with Tier 1):**
+
+- **🥇 Tier 1 — structural (incumbents cannot fast-follow).**
+  1. **Decision provenance DAG.** Simultaneously a product feature (decision archaeology — `git blame` for decisions), a *compounding* asset (decision memory grows more valuable daily and cannot be retroactively reconstructed by a competitor), and a *compliance* asset (EU AI Act 2026 audit-trail enforcement makes immutable, tamper-evident decision logs a regulatory requirement; IdeaPot is audit-ready by design — research report §Regulatory & Standards Focus).
+  2. **Evidence-weighted (anti-gaslighting) consensus.** A governance *philosophy* — reliability-corrected agreement weighted by evidence quality, vote intensity, and Member relevance — not a model call. The same evidence standard applies to a junior engineer and a senior architect. No surveyed competitor has a governance philosophy; they have approval buttons.
+- **🥈 Tier 2 — assembly (the combination is the moat).**
+  3. **Closed comment→regeneration loop + variant voting** — the two first-class votable objects (Change Proposal; Variant A/B/C pairwise) are structurally absent everywhere surveyed.
+  4. **Heterogeneous-model adversarial pre-review (Refuter, v2)** — frontier models chosen so biases cancel; grounded in peer-reviewed adversarial-multi-agent literature (research report §Technology & Moat Trends).
+- **🥉 Tier 3 — distribution (credible; pair, never lead alone).**
+  5. **BMAD wedge + open-source core** — a distribution moat reinforced by the 2026 enterprise trend toward transparent, auditable, open AI tooling (Model Openness Framework, anti-openwashing). Not sufficient on its own; always paired with Tier 1–2.
+
+**Anti-positioning (do NOT compete on).** Agentic code generation (Antigravity/Cursor/Windsurf); AI co-authoring of visuals/docs (Claude Design/Docs); comment summarization (free in every suite); multi-agent orchestration *per se* (commoditized by Antigravity 2.0 and Copilot Studio); generic real-time co-editing (table stakes). These are fast-follow losses.
+
+**Competitive risk (carried, web-verified).** Notion Agents, Antigravity, and Rovo are visibly advancing on adjacent primitives in 2026 and *could* add comment-regeneration. The defense is compounding provenance lock-in: every team that ratifies decisions inside IdeaPot creates switching costs competitors cannot reverse-engineer. This hardens Brief's "honest moat assessment" — execution speed is not a moat; provenance + evidence-weighting are, because they require a coherent data model and a governance philosophy, not another model call, and they compound in value over time.
+
 
 ## 2. Target User
 
@@ -607,7 +631,9 @@ Members see co-presence on the shared document — who is present and where (reg
 
 ## Why Now
 
-The industry signal in 2025–2026 is a measurable shift "from generating to deciding": AI-assisted teams merge dramatically more changes but spend far longer reviewing them (e.g., reported ~98% more merged PRs with review time up ~91%). As generation gets cheap, *convergence* becomes the bottleneck. No incumbent owns AI-artifact convergence: doc suites summarize comments rather than closing a regeneration loop; agentic IDEs orchestrate multi-agent work but only over code; deliberation tools converge opinions, not iterating artifacts; ADR tooling logs decisions statically. The timing for a convergence engine — wedged on BMAD outputs — is now. (Sources: addendum §E.)
+The industry signal in 2025–2026 is a measurable shift "from generating to deciding": AI-assisted teams merge dramatically more changes but spend far longer reviewing them (e.g., reported ~98% more merged PRs with review time up ~91%). As generation gets cheap, *convergence* becomes the bottleneck. No incumbent owns AI-artifact convergence: doc suites summarize comments rather than closing a regeneration loop; agentic IDEs orchestrate multi-agent work but only over code; deliberation tools converge opinions, not iterating artifacts; ADR tooling logs decisions statically. The timing for a convergence engine — wedged on BMAD outputs — is now.
+
+**Verified (2026-06-21 domain research — full report: `research/domain-ideapot-competitive-differentiation-in-ai-native-document-convergence-tools-research-2026-06-21.md`; differentiation thesis: §1.5).** Two tailwinds harden "why now": (1) the bottleneck is now *measured* — Faros AI's 2025 "AI Productivity Paradox" report (10,000+ developers, 1,255 teams) finds high-AI teams merge ~98% more PRs but review time rises ~90%; developers spend 11.4 hrs/week reviewing AI output vs. 9.8 writing, and 96% do not trust AI accuracy — generation empirically outpaces convergence; (2) **EU AI Act audit-trail enforcement in 2026** (Article 12 clarified; member-state supervisory reviews begin Q3 2026) makes immutable, tamper-evident decision logs a *regulatory requirement* for auditable AI — turning IdeaPot's Provenance DAG from a product feature into a compliance asset that cloud-only incumbents cannot retrofit. The convergence whitespace is confirmed unclaimed as of June 2026: a targeted competitor search surfaced only PRD/RFC *template* pipelines and AI *PRD generators* (generation tools), no convergence engine with voting + provenance. (Primary sources: addendum §E; Faros AI Productivity Paradox; EU AI Office Article 12 guidance; competitor survey — URLs in the research report.)
 
 ## Cross-Cutting NFRs
 
