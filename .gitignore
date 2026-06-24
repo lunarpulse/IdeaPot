@@ -1,3 +1,9 @@
+# Rust / Cargo
+target
+!Cargo.lock
+# positive-control fixtures are standalone scratch crates; their lockfiles are not tracked
+crates/positive-controls/**/Cargo.lock
+
 # OS / editor cruft
 .DS_Store
 Thumbs.db
@@ -12,8 +18,12 @@ Thumbs.db
 *.log
 .cache/
 node_modules/
+.env
 
-# Keep empty artifact dirs tracked via .gitkeep
-_bmad
+# AI framekworks not tracked - volatile
+_bmad/
 .agents/
 .claude/
+
+# Keep tooling dirs tracked
+!.sqlx/

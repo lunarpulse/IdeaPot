@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kernel",
+    "crates/wire",
+    "crates/domain",
+    "crates/application",
+    "crates/adapters",
+    "crates/server",
+    "crates/web",
+    "crates/daemon",
+    "crates/cli",
+    "xtask",
+]
+exclude = ["crates/positive-controls/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+ideapot-kernel = { path = "crates/kernel" }
+ideapot-wire = { path = "crates/wire" }
+ideapot-domain = { path = "crates/domain" }
+ideapot-application = { path = "crates/application" }
+ideapot-adapters = { path = "crates/adapters" }
+ideapot-web = { path = "crates/web" }
+
+# Leptos ecosystem (pin 0.8.x — do NOT use 0.9-alpha)
+leptos = { version = "0.8" }
+leptos_axum = { version = "0.8" }
+leptos_router = { version = "0.8" }
+leptos_meta = { version = "0.8" }
+
+# Web / WASM
+wasm-bindgen = { version = "0.2" }
+console_error_panic_hook = { version = "0.1" }
+
+# Server
+axum = { version = "0.8" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+
+# Kernel primitives
+rust_decimal = { version = "1" }
+uuid = { version = "1" }
+sha2 = { version = "0.11" }
+
+[[workspace.metadata.leptos]]
+name = "ideapot"
+bin-package = "ideapot-server"
+lib-package = "ideapot-web"
+output-name = "ideapot"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "style/main.scss"
+assets-dir = "public"
+site-addr = "127.0.0.1:3000"
+reload-port = 3001
+bin-features = ["ssr"]
+lib-features = ["hydrate"]
+bin-default-features = false
+lib-default-features = false
+lib-profile-release = "wasm-release"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,16 @@
+[package]
+name = "ideapot-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ideapot-daemon"
+path = "src/main.rs"
+
+[dependencies]
+ideapot-application = { workspace = true }
+ideapot-adapters = { workspace = true, features = ["llm", "acquisition", "sandbox"] }
+ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
+tokio = { workspace = true }

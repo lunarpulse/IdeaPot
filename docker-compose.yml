@@ -1,0 +1,17 @@
+# IdeaPot local development stack
+# PostgreSQL 18 — not needed to build 1.1a; required from Story 1.3a.
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ideapot
+      POSTGRES_PASSWORD: ideapot
+      POSTGRES_DB: ideapot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

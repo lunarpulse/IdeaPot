@@ -1,0 +1,128 @@
+name: Determinism Guards
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+
+jobs:
+  guard-a-layering:
+    name: "Guard A: adapters !→ domain"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Check adapters does not depend on domain
+        run: |
+          set -euo pipefail
+          META=$(cargo metadata --no-deps --format-version 1)
+          VIOLATIONS=$(printf '%s' "$META" | jq -r '
+            .packages[]
+            | select(.name == "ideapot-adapters")
+            | .dependencies[]
+            | select(.name == "ideapot-domain")
+            | "ideapot-adapters directly depends on ideapot-domain"
+          ')
+          if [ -n "$VIOLATIONS" ]; then
+            echo "ERROR: Guard A layer violation detected:"
+            echo "$VIOLATIONS"
+            exit 1
+          fi
+          echo "Guard A passed: adapters does not directly depend on domain."
+
+  guard-b-wasm-clean-web:
+    name: "Guard B: wasm-clean web"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.0"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check web wasm32 build excludes adapters and application
+        run: |
+          set -euo pipefail
+          # Scope to web's manifest: in this virtual workspace `cargo tree -p ... --features`
+          # fails ("cannot specify features for packages outside of workspace"); --manifest-path
+          # binds the feature to the package.
+          TREE=$(cargo tree --manifest-path crates/web/Cargo.toml --target wasm32-unknown-unknown --features hydrate --edges normal --prefix none)
+          for FORBIDDEN in ideapot-adapters ideapot-application; do
+            if printf '%s\n' "$TREE" | grep -qE "(^|[[:space:]])${FORBIDDEN}([[:space:]]|$)"; then
+              echo "ERROR: $FORBIDDEN is reachable from web wasm32 build"
+              exit 1
+            fi
+          done
+          echo "Guard B passed: web wasm32 build is adapter-free."
+
+  license-gate:
+    name: "License gate (AC5: deny + about + headers)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny and cargo-about
+        run: |
+          cargo install cargo-deny --version 0.19.9 --locked
+          cargo install cargo-about --version 0.9.0 --locked --features cli
+      - name: Vendored file change-notice headers
+        run: cargo xtask check-license-headers
+      - name: License policy (cargo-deny)
+        # Scoped to `licenses` (the AC5 gate). `advisories` is tracked separately —
+        # leptos 0.8 pulls two unmaintained proc-macro crates with no safe upgrade.
+        run: cargo deny check licenses
+      - name: Aggregated NOTICE drift gate (cargo-about)
+        # Regenerates the distribution NOTICE and fails if the checked-in copy is stale.
+        run: |
+          cargo about generate --workspace about.hbs > /tmp/NOTICE.generated
+          diff -u NOTICE /tmp/NOTICE.generated && echo "NOTICE is up to date"
+
+  positive-controls:
+    name: "Positive controls (inverted assertions)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.0"
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run all guards + positive controls
+        run: cargo xtask verify
+
+  # Deferred D29 gates — later stories fill these in
+  # golden-replay:
+  #   name: "Golden replay (Story 1.2)"
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - run: echo "Stubbed — canonical codec + golden vectors land in Story 1.2"
+
+  # drop-rebuild:
+  #   name: "Drop→rebuild byte-identical (Story 1.4)"
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - run: echo "Stubbed — disposable projections land in Story 1.4"
+
+  # conformance-mutation:
+  #   name: "Conformance suite + mutation meta-gate (Story 1.1b)"
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - run: echo "Stubbed — fail-closed registry + mutation gate land in Story 1.1b"
+
+  # panic-adapter:
+  #   name: "Replay panic-adapter (Story 1.3b)"
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - run: echo "Stubbed — replay panic-adapter lands in Story 1.3b"

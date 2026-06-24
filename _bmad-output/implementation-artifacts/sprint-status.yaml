@@ -1,0 +1,213 @@
+# generated: 2026-06-23
+# last_updated: 2026-06-23
+# project: IdeaPot
+# project_key: NOKEY
+# tracking_system: file-system
+# story_location: {project-root}/_bmad-output/implementation-artifacts
+
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+#
+# Epic Status Transitions:
+#   - backlog → in-progress: Automatically when first story is created (via create-story)
+#   - in-progress → done: Manually when all stories reach 'done' status
+#
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created in stories folder
+#   - in-progress: Developer actively working on implementation
+#   - review: Ready for code review (via Dev's code-review workflow)
+#   - done: Story completed
+#
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+#
+# ATDD MARKS (read-only, manual):
+#   - Inline `# ATDD: P0` / `# ATDD: P1` comments below flag stories that MUST have
+#     red-phase acceptance tests before implementation (ATDD→Implementation gate:
+#     "failing acceptance tests exist for all P0/P1 scenarios" — IdeaPot-handoff.md).
+#   - The machine-readable `atdd_required:` map at the bottom mirrors these marks.
+#   - Comments are ignored by the BMAD workflows (they parse only development_status),
+#     so these marks never affect create-story / sprint-status parsing.
+#
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when first story is created
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates next story after previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+
+generated: 2026-06-23
+last_updated: 2026-06-23
+project: IdeaPot
+project_key: NOKEY
+tracking_system: file-system
+story_location: "{project-root}/_bmad-output/implementation-artifacts"
+
+development_status:
+  # Epic 1: Foundation — Determinism Spine & the Recorded Document
+  epic-1: in-progress
+  1-1a-workspace-scaffold-determinism-lints-the-layering-tracer: done
+  1-1b-fail-closed-ci-gate-registry: backlog   # ATDD: P1
+  1-2-canonical-serialization-codec-golden-vectors-per-stream-hash-chain: backlog   # ATDD: P0
+  1-3a-append-only-event-ledger-pure-decide-evolve-ledger-ports-idempotency: backlog   # ATDD: P0
+  1-3b-determinism-ports-clock-rng-id-freeze-primitive-the-replay-panic-adapter: backlog   # ATDD: P0
+  1-4-disposable-projections-drop-rebuild-byte-identical: backlog   # ATDD: P0
+  1-5a-wire-envelope-forward-reserved-event-fields: backlog
+  1-5b-data-driven-notification-contract: backlog
+  1-6-shared-renderer-server-side-markdown-diagrams-to-sanitized-output: backlog   # ATDD: P1
+  1-7a-design-tokens-3-view-shell-command-palette-skeleton-a11y-gate: backlog
+  1-7b-session-list-home-entry-surface: backlog
+  1-8-import-a-bmad-artifact-as-an-artifact: backlog   # ATDD: P1
+  1-9-anchor-a-rich-markdown-comment-to-a-span-recorded-immutably: backlog   # ATDD: P1
+  epic-1-retrospective: optional
+
+  # Epic 2: Constitution Interpreter
+  epic-2: backlog
+  2-1-constitution-as-data-model-shape-parameter-split: backlog
+  2-2-deterministic-total-interpreter-the-folded-pinned-self-check: backlog   # ATDD: P1
+  2-3-genesis-amended-events-content-addressed-store-version-axes: backlog   # ATDD: P1
+  2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: backlog   # ATDD: P0
+  2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: backlog   # ATDD: P1
+  epic-2-retrospective: optional
+
+  # Epic 3: Live Multiplayer, Presence, Access & Delivery
+  epic-3: backlog
+  3-1-real-time-projection-transport-sse-down-post-up-last-event-id-resume: backlog   # ATDD: P1
+  3-2-ephemeral-presence-honest-decaying-states-never-in-the-ledger: backlog   # ATDD: P0
+  3-3-optimistic-concurrency-non-destructive-conflict-resolution: backlog   # ATDD: P1
+  3-4-source-inherited-access-boundaries: backlog   # ATDD: P1
+  3-5-delivery-confirmed-notification-infrastructure: backlog   # ATDD: P1
+  3-6-notifications-inbox-while-you-slept-recap-shell: backlog
+  epic-3-retrospective: optional
+
+  # Epic 4: Instance Onboarding & Setup
+  epic-4: backlog
+  4-1-first-run-onboarding-wizard-re-runnable-setup-health-no-authority: backlog
+  4-2-secret-store-custody-write-only-secret-fields: backlog   # ATDD: P1
+  4-3-llm-provider-configuration-non-billable-connectivity-checks: backlog
+  4-4-acquisition-credentials-git-auth-pat: backlog
+  4-5-read-only-host-volume-mounts: backlog   # ATDD: P1
+  4-6-mcp-servers-skills-registry-seam-first-invocation-deferred: backlog
+  epic-4-retrospective: optional
+
+  # Epic 5: Model-Saga, Async Clarification & Generation
+  epic-5: backlog
+  5-1a-modelport-the-redaction-canary-gate-1-blocker: backlog   # ATDD: P0
+  5-1b-durable-job-queue: backlog
+  5-1c-llm-call-saga-daemon-dial-out-replay-as-fact: backlog   # ATDD: P1
+  5-2-modelport-provider-failure-cassette-suite: backlog   # ATDD: P1
+  5-3-context-acquisition-via-the-local-daemon: backlog
+  5-3b-daemon-capability-sandbox-typed-authorizer-capabilitysandboxport-adr-b: backlog   # ATDD: P1
+  5-4-intelligence-tiered-model-routing-cost-as-facts: backlog
+  5-5-context-curator-relevance-scoped-source-grounded-acl-respecting-context: backlog
+  5-6-async-clarification-loop-detect-clarify-infer-blast-radius: backlog   # ATDD: P1 (thesis-journey)
+  5-7-comment-as-prompt-generation: backlog
+  epic-5-retrospective: optional
+
+  # Epic 6: Batch Convergence — Proposals, Variants, Mediation & Grounding-Verify
+  epic-6: backlog
+  6-0-grounding-data-model-source-grounding-value-type: backlog
+  6-1-open-and-collect-a-convergence-round: backlog   # ATDD: P1 (thesis-journey)
+  6-2-generate-source-grounded-intent-faithful-change-proposals: backlog   # ATDD: P1
+  6-3-lock-in-approved-author-intent: backlog   # ATDD: P1 (thesis-journey)
+  6-4-detect-conflicts-and-generate-variants: backlog   # ATDD: P1 (thesis-journey)
+  6-5-fact-grounded-mediation: backlog
+  6-6-grounding-verify-predicate-trust-contract: backlog
+  epic-6-retrospective: optional
+
+  # Epic 7: Close-the-Loop — Voting, Consent & Ratification
+  epic-7: backlog
+  7-1-finite-vote-budget: backlog   # ATDD: P1 (thesis-journey)
+  7-2-vote-on-change-proposals-and-variants: backlog   # ATDD: P1
+  7-3-consent-reasoned-objection-decision-rule: backlog   # ATDD: P1
+  7-4-partial-convergence-apply-agreed-carry-over-disputed: backlog   # ATDD: P1 (thesis-journey)
+  7-5-section-ratification-document-milestone: backlog   # ATDD: P1
+  epic-7-retrospective: optional
+
+  # Epic 8: Sophistication & Timing — Lazy Consensus, Weighting & Region Maturity
+  epic-8: backlog
+  8-1a-region-maturity-fold-regionid-the-routing-seam-flip: backlog
+  8-1b-region-split-merge-lineage-history-re-parenting: backlog
+  8-2-opportunity-based-lazy-consensus-clock-freeze-kill-switch: backlog   # ATDD: P1
+  8-3-weighted-consensus-fragility-signal: backlog
+  8-4-reopen-for-localized-re-divergence: backlog
+  epic-8-retrospective: optional
+
+  # Epic 9: Grounding Lifecycle
+  epic-9: backlog
+  9-1-deprecate-replace-grounding-via-consensus: backlog
+  9-2-capture-comment-surfaced-information-as-grounding-traces: backlog
+  epic-9-retrospective: optional
+
+  # Epic 10: Provenance DAG — Archaeology, Warnings & Export
+  epic-10: backlog
+  10-1-provenance-dag-canvas-decision-archaeology-traversal: backlog   # ATDD: P1
+  10-2-record-and-surface-ignored-warnings: backlog
+  10-3-preserve-and-export-the-provenance-dag: backlog
+  epic-10-retrospective: optional
+
+  # Epic 11: Session Control & Configuration
+  epic-11: backlog
+  11-1-view-and-manage-session-config: backlog
+  11-2-convergence-automation-pause-resume-surface: backlog
+  11-3-manage-the-input-source-set: backlog
+  epic-11-retrospective: optional
+
+# ATDD-MANDATORY STORIES (read-only mark — mirrors the inline `# ATDD:` comments above)
+# =====================================================================================
+# Source: test-design P0/P1 scenario tables (test-design-qa.md :187 / :202) + the
+# ATDD→Implementation gate (IdeaPot-handoff.md :115). Stories not listed here have NO
+# mandatory ATDD (their scenarios are P2/P3-reserved, or covered by CI gates / port
+# conformance). Values: P0 (must-pass 100%) | P1 (>=95%).
+#
+# (thesis-journey) marks stories that are mandatory by INCLUSION in the single end-to-end
+# "Thesis journey" acceptance test (P1-I04), not via a standalone unit/integration scenario.
+#
+# NOT captured here (cross-cutting P1, not owned by a single story):
+#   - Per-port conformance suites + mutation meta-gate (P1-B01/B02) — every port-owning story.
+#   - NFR-5 degradation matrix (P1-J01) — fault-injection across dependencies.
+atdd_required:
+  # --- P0 (must-pass 100%, write red-phase first) ---
+  1-2-canonical-serialization-codec-golden-vectors-per-stream-hash-chain: P0
+  1-3a-append-only-event-ledger-pure-decide-evolve-ledger-ports-idempotency: P0
+  1-3b-determinism-ports-clock-rng-id-freeze-primitive-the-replay-panic-adapter: P0
+  1-4-disposable-projections-drop-rebuild-byte-identical: P0
+  2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: P0   # fail-closed eligibility fold (also exercised at 7-3)
+  3-2-ephemeral-presence-honest-decaying-states-never-in-the-ledger: P0
+  5-1a-modelport-the-redaction-canary-gate-1-blocker: P0
+  # --- P1 (>=95%, direct scenario home) ---
+  1-1b-fail-closed-ci-gate-registry: P1
+  1-6-shared-renderer-server-side-markdown-diagrams-to-sanitized-output: P1
+  1-8-import-a-bmad-artifact-as-an-artifact: P1
+  1-9-anchor-a-rich-markdown-comment-to-a-span-recorded-immutably: P1
+  2-2-deterministic-total-interpreter-the-folded-pinned-self-check: P1
+  2-3-genesis-amended-events-content-addressed-store-version-axes: P1
+  2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: P1
+  3-1-real-time-projection-transport-sse-down-post-up-last-event-id-resume: P1
+  3-3-optimistic-concurrency-non-destructive-conflict-resolution: P1
+  3-4-source-inherited-access-boundaries: P1
+  3-5-delivery-confirmed-notification-infrastructure: P1
+  4-2-secret-store-custody-write-only-secret-fields: P1
+  4-5-read-only-host-volume-mounts: P1
+  5-1c-llm-call-saga-daemon-dial-out-replay-as-fact: P1
+  5-2-modelport-provider-failure-cassette-suite: P1
+  5-3b-daemon-capability-sandbox-typed-authorizer-capabilitysandboxport-adr-b: P1
+  6-2-generate-source-grounded-intent-faithful-change-proposals: P1
+  7-2-vote-on-change-proposals-and-variants: P1
+  7-3-consent-reasoned-objection-decision-rule: P1
+  7-5-section-ratification-document-milestone: P1
+  8-2-opportunity-based-lazy-consensus-clock-freeze-kill-switch: P1
+  10-1-provenance-dag-canvas-decision-archaeology-traversal: P1
+  # --- P1 (mandatory by inclusion in the Thesis-journey E2E, P1-I04) ---
+  5-6-async-clarification-loop-detect-clarify-infer-blast-radius: P1
+  6-1-open-and-collect-a-convergence-round: P1
+  6-3-lock-in-approved-author-intent: P1
+  6-4-detect-conflicts-and-generate-variants: P1
+  7-1-finite-vote-budget: P1
+  7-4-partial-convergence-apply-agreed-carry-over-disputed: P1

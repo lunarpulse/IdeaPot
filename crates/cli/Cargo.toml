@@ -1,0 +1,16 @@
+[package]
+name = "ideapot-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ideapot-cli"
+path = "src/main.rs"
+
+[dependencies]
+ideapot-application = { workspace = true }
+ideapot-adapters = { workspace = true }
+ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
+tokio = { workspace = true }

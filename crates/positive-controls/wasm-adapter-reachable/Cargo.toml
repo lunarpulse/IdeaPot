@@ -1,0 +1,13 @@
+[workspace]
+# intentionally standalone - excluded from the main workspace.
+# Guard B violation fixture: a package whose wasm32 dependency tree
+# reaches ideapot-adapters. Guard B cargo-tree logic runs against it.
+
+[package]
+name = "positive-control-guard-b"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ideapot-adapters = { path = "../../adapters" }

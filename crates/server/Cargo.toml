@@ -1,0 +1,26 @@
+[package]
+name = "ideapot-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ideapot-server"
+path = "src/main.rs"
+
+[dependencies]
+ideapot-web = { workspace = true }
+ideapot-application = { workspace = true }
+leptos = { workspace = true }
+leptos_axum = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[features]
+default = ["ssr"]
+ssr = [
+    "ideapot-web/ssr",
+    "dep:axum",
+    "dep:tokio",
+    "dep:leptos_axum",
+]

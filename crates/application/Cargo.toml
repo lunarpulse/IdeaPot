@@ -1,0 +1,14 @@
+[package]
+name = "ideapot-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ideapot-domain = { workspace = true }
+ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
+
+[dev-dependencies]
+ideapot-adapters = { workspace = true }
+ideapot-wire = { workspace = true }

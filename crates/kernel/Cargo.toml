@@ -1,0 +1,10 @@
+[package]
+name = "ideapot-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rust_decimal = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }

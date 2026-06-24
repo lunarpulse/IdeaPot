@@ -1,0 +1,8 @@
+[workspace]
+# intentionally standalone — excluded from main workspace
+
+[package]
+name = "positive-control-license-header-missing"
+version = "0.0.0"
+edition = "2021"
+publish = false

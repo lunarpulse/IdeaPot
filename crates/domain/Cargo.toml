@@ -1,0 +1,8 @@
+[package]
+name = "ideapot-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ideapot-kernel = { workspace = true }

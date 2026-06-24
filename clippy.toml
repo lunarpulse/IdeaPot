@@ -1,0 +1,32 @@
+# Pattern-0 domain purity deny-set
+# Enforces determinism constraints: no I/O, no wall-clock time, no floating point in domain.
+# See architecture.md Pattern 0 lines 386–393, Pattern 7 line 463.
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "Use ClockPort instead" },
+    { path = "std::time::Instant::elapsed", reason = "Use ClockPort instead" },
+    { path = "std::time::SystemTime::now", reason = "Use ClockPort instead" },
+    { path = "std::fs::read", reason = "Domain must not perform I/O" },
+    { path = "std::fs::read_to_string", reason = "Domain must not perform I/O" },
+    { path = "std::fs::write", reason = "Domain must not perform I/O" },
+    { path = "std::fs::create_dir", reason = "Domain must not perform I/O" },
+    { path = "std::fs::create_dir_all", reason = "Domain must not perform I/O" },
+    { path = "std::fs::remove_file", reason = "Domain must not perform I/O" },
+    { path = "std::fs::remove_dir_all", reason = "Domain must not perform I/O" },
+    { path = "std::fs::rename", reason = "Domain must not perform I/O" },
+    { path = "std::fs::copy", reason = "Domain must not perform I/O" },
+    { path = "std::fs::File::open", reason = "Domain must not perform I/O" },
+    { path = "std::fs::File::create", reason = "Domain must not perform I/O" },
+    { path = "std::net::TcpListener::bind", reason = "Domain must not perform I/O" },
+    { path = "std::net::TcpStream::connect", reason = "Domain must not perform I/O" },
+    { path = "std::net::UdpSocket::bind", reason = "Domain must not perform I/O" },
+]
+
+disallowed-types = [
+    { path = "std::time::Instant", reason = "Use kernel clock types" },
+    { path = "std::time::SystemTime", reason = "Use kernel clock types" },
+    { path = "std::net::TcpListener", reason = "Domain must not hold network types" },
+    { path = "std::net::TcpStream", reason = "Domain must not hold network types" },
+    { path = "std::net::UdpSocket", reason = "Domain must not hold network types" },
+    { path = "serde_json::Value", reason = "Use wire crate canonical codec" },
+]

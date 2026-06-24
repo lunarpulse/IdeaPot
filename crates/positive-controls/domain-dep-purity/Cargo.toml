@@ -1,0 +1,13 @@
+[workspace]
+# intentionally standalone — excluded from the main workspace.
+# This fixture mimics a VIOLATION of the domain dep-graph purity guard: a package
+# that depends on `rand` (an I/O crate forbidden in domain's tree).
+
+[package]
+name = "positive-control-domain-purity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rand = { path = "forbidden-rand" }

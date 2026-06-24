@@ -1,0 +1,17 @@
+[package]
+name = "ideapot-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ideapot-application = { workspace = true }
+ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
+
+[features]
+default = []
+llm = []
+sandbox = []
+pg = []
+acquisition = []

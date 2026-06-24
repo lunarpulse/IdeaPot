@@ -1,0 +1,569 @@
+// xtask is a build tool, not domain code — allow workspace-level clippy denials.
+#![allow(clippy::disallowed_types)]
+#![allow(clippy::disallowed_methods)]
+
+use std::env;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let code = match args.get(1).map(String::as_str) {
+        Some("verify") => cmd_verify(),
+        Some("check-license-headers") => cmd_check_license_headers(&args[2..]),
+        Some(other) => {
+            eprintln!("xtask: unknown subcommand '{other}'");
+            print_usage();
+            1
+        }
+        None => {
+            print_usage();
+            0
+        }
+    };
+    std::process::exit(code);
+}
+
+fn print_usage() {
+    eprintln!("usage: cargo xtask <verify | check-license-headers [paths...]>");
+}
+
+/// Run a cargo subcommand with color forced off so output is machine-parseable.
+/// (`CARGO_TERM_COLOR: always` in CI would otherwise ANSI-wrap `cargo tree`
+/// crate names and silently neuter the exact-token guards below.)
+fn cargo(args: &[&str]) -> Result<Output, String> {
+    Command::new("cargo")
+        .env("CARGO_TERM_COLOR", "never")
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run cargo {:?}: {e}", args))
+}
+
+/// Assert every cargo guard parses machine output AND checks the child exit
+/// status — empty output on a failed build must NOT report PASS.
+fn assert_status(out: &Output, label: &str) -> Result<(), String> {
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{label} exited non-zero: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
+/// Token-match a forbidden crate name against `cargo tree --prefix none` lines.
+/// Token (not substring) matching avoids false positives (e.g. a crate literally
+/// named `serde_json_helper`). One crate per token keeps it exact.
+fn tree_contains_forbidden(tree_out: &str, forbidden: &[&str]) -> Option<String> {
+    for line in tree_out.lines() {
+        for tok in line.split_whitespace() {
+            if forbidden.contains(&tok) {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ===========================================================================
+// Unified entry point: runs every guard AND every positive control in sequence.
+// A positive control is an INVERTED assertion — it expects the guard to FAIL on
+// a planted violation. A guard that cannot be made to fail is vacuous.
+// ===========================================================================
+fn cmd_verify() -> i32 {
+    println!("=== cargo xtask verify ===");
+    let mut failures = 0;
+    let mut run = |label: &str, r: Result<(), String>| {
+        print!("{label} ... ");
+        match r {
+            Ok(()) => println!("PASS"),
+            Err(e) => {
+                println!("FAIL: {e}");
+                failures += 1;
+            }
+        }
+    };
+
+    // --- real guards (must PASS on the clean tree) ---
+    run(
+        "Guard A (adapters !→ domain)",
+        run_guard_a(Some("Cargo.toml"), "ideapot-adapters", "ideapot-domain"),
+    );
+    run(
+        "Guard B (wasm-clean web)",
+        run_guard_b("crates/web/Cargo.toml", None, &["hydrate"]),
+    );
+    run(
+        "Domain dep-graph purity",
+        run_domain_dep_check(None, "ideapot-domain"),
+    );
+    run(
+        "Domain f64/f32 grep",
+        run_domain_f64_check("crates/domain/src"),
+    );
+    run(
+        "AC4: daemon links llm+acquisition+sandbox (not pg)",
+        run_ac4_check(),
+    );
+    run("License headers", run_license_header_check());
+
+    // --- meta-guard: positive-control files exist with expected markers ---
+    run(
+        "Meta-guard (positive-control files present)",
+        run_meta_guard(),
+    );
+
+    // --- positive controls (must FAIL on a planted violation) ---
+    run(
+        "PC: clippy rejects planted determinism violations",
+        pc_clippy(),
+    );
+    run("PC: f64 grep rejects planted f64", pc_f64_grep());
+    run(
+        "PC: domain purity rejects planted rand dep",
+        pc_domain_purity(),
+    );
+    run("PC: Guard A rejects planted adapters→domain", pc_guard_a());
+    run(
+        "PC: Guard B rejects planted wasm-reachable adapter",
+        pc_guard_b(),
+    );
+    run(
+        "PC: license check rejects header-less file",
+        pc_license_header(),
+    );
+
+    println!();
+    if failures > 0 {
+        println!("FAILED: {failures} check(s) did not pass");
+        1
+    } else {
+        println!("ALL GUARDS PASSED");
+        0
+    }
+}
+
+// ===========================================================================
+// Guard A: package `pkg` must NOT directly depend on `forbidden_dep`. The real
+// call checks `ideapot-adapters` !→ `ideapot-domain`; the positive control runs
+// the SAME logic against a fixture. Direct `[dependencies]` only — the
+// transitive path through `application` is legal and expected. (arch line 571.)
+// ===========================================================================
+fn run_guard_a(manifest: Option<&str>, pkg: &str, forbidden_dep: &str) -> Result<(), String> {
+    let mut args: Vec<&str> = vec!["metadata", "--no-deps", "--format-version", "1"];
+    if let Some(m) = manifest {
+        args.push("--manifest-path");
+        args.push(m);
+    }
+    let out = cargo(&args)?;
+    assert_status(&out, "cargo metadata")?;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("metadata JSON parse: {e}"))?;
+    let packages = meta["packages"]
+        .as_array()
+        .ok_or("metadata has no packages array")?;
+    let mut saw_pkg = false;
+    for p in packages {
+        if p["name"].as_str() == Some(pkg) {
+            saw_pkg = true;
+            if let Some(deps) = p["dependencies"].as_array() {
+                for dep in deps {
+                    if dep["name"].as_str() == Some(forbidden_dep) {
+                        return Err(format!("{pkg} directly depends on {forbidden_dep}"));
+                    }
+                }
+            }
+        }
+    }
+    if !saw_pkg {
+        return Err(format!("{pkg} package not found in metadata"));
+    }
+    Ok(())
+}
+
+// ===========================================================================
+// Guard B: the `web` crate built for wasm32 must NOT reach `ideapot-adapters`
+// or (non-ssr) `ideapot-application`. (architecture.md lines 571–573.)
+//
+// In this VIRTUAL workspace `cargo tree -p ideapot-web --features` fails with
+// "cannot specify features for packages outside of workspace" — there is no
+// root package to bind the feature to. Scoping to the manifest (`--manifest-path`)
+// makes the target package the "current package", which binds `--features`/`--target`.
+// ===========================================================================
+fn run_guard_b(manifest: &str, package: Option<&str>, features: &[&str]) -> Result<(), String> {
+    let mut args: Vec<&str> = vec![
+        "tree",
+        "--manifest-path",
+        manifest,
+        "--target",
+        "wasm32-unknown-unknown",
+    ];
+    if let Some(p) = package {
+        args.push("-p");
+        args.push(p);
+    }
+    for f in features {
+        args.push("--features");
+        args.push(f);
+    }
+    args.push("--edges");
+    args.push("normal");
+    args.push("--prefix");
+    args.push("none");
+    let out = cargo(&args)?;
+    assert_status(&out, "cargo tree")?;
+    let tree_out = String::from_utf8_lossy(&out.stdout);
+    let tree_err = String::from_utf8_lossy(&out.stderr);
+    let root = package.unwrap_or("ideapot-web");
+    for forbidden in &["ideapot-adapters", "ideapot-application"] {
+        if let Some(hit) = tree_contains_forbidden(&tree_out, &[*forbidden]) {
+            return Err(format!("{hit} is reachable from {root} wasm32 build"));
+        }
+    }
+    if tree_contains_forbidden(&tree_err, &["ideapot-adapters", "ideapot-application"]).is_some() {
+        return Err("adapters/application found in cargo tree stderr".to_string());
+    }
+    Ok(())
+}
+
+// ===========================================================================
+// Domain dep-graph purity: `domain`'s resolved tree must contain NO I/O crates.
+// rand has too many entry points to enumerate in clippy, so the graph is the
+// second enforcement layer. (architecture.md Pattern 0; dev notes Mechanism 3.)
+// ===========================================================================
+fn run_domain_dep_check(manifest: Option<&str>, package: &str) -> Result<(), String> {
+    let mut args: Vec<&str> = vec![
+        "tree", "-p", package, "--prefix", "none", "--edges", "normal",
+    ];
+    if let Some(m) = manifest {
+        args.push("--manifest-path");
+        args.push(m);
+    }
+    let out = cargo(&args)?;
+    assert_status(&out, "cargo tree")?;
+    let tree_out = String::from_utf8_lossy(&out.stdout);
+    if !tree_out
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some(package))
+    {
+        return Err(format!("{package} not found in its own dependency tree"));
+    }
+    let forbidden = ["rand", "tokio", "reqwest", "serde_json", "hyper"];
+    if let Some(hit) = tree_contains_forbidden(&tree_out, &forbidden) {
+        return Err(format!("{package} depends on forbidden I/O crate: {hit}"));
+    }
+    Ok(())
+}
+// ===========================================================================
+// AC4 negative control: the daemon composition root must enable exactly the
+// llm+acquisition+sandbox adapter features and NOT pg (per-binary minimal
+// images). Reads the feature set the daemon pulls from ideapot-adapters.
+// ===========================================================================
+fn run_ac4_check() -> Result<(), String> {
+    let out = cargo(&[
+        "metadata",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        "Cargo.toml",
+    ])?;
+    assert_status(&out, "cargo metadata")?;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("metadata JSON parse: {e}"))?;
+    let packages = meta["packages"]
+        .as_array()
+        .ok_or("no packages in metadata")?;
+    let daemon = packages
+        .iter()
+        .find(|p| p["name"].as_str() == Some("ideapot-daemon"))
+        .ok_or("ideapot-daemon package not found")?;
+    let dep = daemon["dependencies"]
+        .as_array()
+        .ok_or("daemon has no dependencies")?
+        .iter()
+        .find(|d| d["name"].as_str() == Some("ideapot-adapters"))
+        .ok_or("daemon does not depend on ideapot-adapters")?;
+    let feats: Vec<String> = dep["features"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for want in &["llm", "acquisition", "sandbox"] {
+        if !feats.iter().any(|f| f == want) {
+            return Err(format!(
+                "daemon does not enable adapters feature '{want}' (got {feats:?})"
+            ));
+        }
+    }
+    if feats.iter().any(|f| f == "pg") {
+        return Err("daemon must NOT enable the adapters 'pg' feature".to_string());
+    }
+    Ok(())
+}
+
+// ===========================================================================
+// Domain f64/f32 grep: clippy's disallowed-types cannot reliably deny primitive
+// `f64` on 1.96 (spec [VERIFY-1.96]). Fall back to a source scan. (Pattern 0.)
+// ===========================================================================
+fn run_domain_f64_check(dir: &str) -> Result<(), String> {
+    let mut violations = Vec::new();
+    scan_f64(Path::new(dir), &mut violations);
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "floating-point types forbidden in domain; found at: {}",
+            violations.join(", ")
+        ))
+    }
+}
+
+fn scan_f64(dir: &Path, violations: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_f64(&path, violations);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for (i, line) in content.lines().enumerate() {
+                if has_float_token(line) {
+                    violations.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+}
+
+/// True if the line references `f32` or `f64` as a standalone token (word-boundary
+/// aware, so `f64ish` / `serde_json` etc. do not trip it).
+fn has_float_token(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    for tok in ["f32", "f64"] {
+        let mut from = 0usize;
+        while let Some(rel) = line[from..].find(tok) {
+            let start = from + rel;
+            let end = start + tok.len();
+            let boundary =
+                |b: Option<&u8>| matches!(b, Some(b) if b.is_ascii_alphanumeric() || *b == b'_');
+            if !boundary(bytes.get(start.wrapping_sub(1))) && !boundary(bytes.get(end)) {
+                return true;
+            }
+            from = end;
+        }
+    }
+    false
+}
+
+// ===========================================================================
+// License header check (AC5). Vendored source files must carry the full
+// change-notice header defined in architecture.md line 736:
+//   `// Vendored from <origin> (<SPDX>); modified for IdeaPot — see MODIFICATIONS.md`
+// A bare `// Vendored from my-basement` does NOT pass.
+// ===========================================================================
+const HEADER_SKIP: &[&str] = &["LICENSE", "NOTICE", "MODIFICATIONS.md", ".gitkeep"];
+
+fn cmd_check_license_headers(paths: &[String]) -> i32 {
+    let dirs: Vec<&str> = if paths.is_empty() {
+        vec![
+            "third-party",
+            "crates/adapters/llm",
+            "crates/adapters/sandbox",
+        ]
+    } else {
+        paths.iter().map(String::as_str).collect()
+    };
+    let mut violations = Vec::new();
+    for dir in &dirs {
+        let p = Path::new(dir);
+        if !p.exists() {
+            eprintln!("warning: vendored path does not exist: {dir}");
+            continue;
+        }
+        walk_for_headers(p, &mut violations);
+    }
+    if violations.is_empty() {
+        println!("license-header-check: PASS");
+        0
+    } else {
+        eprintln!(
+            "license-header-check: FAIL — {} file(s) missing/invalid change-notice header:",
+            violations.len()
+        );
+        for v in &violations {
+            eprintln!("  {v}");
+        }
+        1
+    }
+}
+
+fn run_license_header_check() -> Result<(), String> {
+    if cmd_check_license_headers(&[]) == 0 {
+        Ok(())
+    } else {
+        Err("license header violations found".to_string())
+    }
+}
+
+fn walk_for_headers(dir: &Path, violations: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_for_headers(&path, violations);
+        } else {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if HEADER_SKIP.contains(&name) {
+                continue;
+            }
+            if !(name.ends_with(".rs") || name.ends_with(".toml")) {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !has_valid_header(&content) {
+                violations.push(path.display().to_string());
+            }
+        }
+    }
+}
+
+/// A valid vendored-file header names the origin, an SPDX license id, and the
+/// MODIFICATIONS pointer — not just the literal "Vendored from".
+fn has_valid_header(content: &str) -> bool {
+    let head = match content.lines().take(8).collect::<Vec<_>>().join("\n") {
+        h if h.is_empty() => return false,
+        h => h,
+    };
+    let has_origin = head.contains("Vendored from");
+    let has_spdx = head.contains("Apache-2.0") || head.contains("MIT");
+    let has_mods = head.contains("MODIFICATIONS.md");
+    has_origin && has_spdx && has_mods
+}
+
+// ===========================================================================
+// Positive controls — each proves a guard REDS on a planted violation.
+// ===========================================================================
+
+/// Meta-guard: every positive-control fixture must exist with a planted violation.
+/// The pc_* checks below prove each violation actually reds its guard; this is a
+/// belt-and-suspenders guard against silent deletion. It checks existence and a
+/// minimum size only (encoding-agnostic, so it cannot be defeated by a mangled
+/// hyphen in a hyphenated crate-name marker).
+fn run_meta_guard() -> Result<(), String> {
+    let files: &[&str] = &[
+        "crates/positive-controls/clippy-determinism/src/lib.rs",
+        "crates/positive-controls/clippy-determinism/Cargo.toml",
+        "crates/positive-controls/domain-dep-purity/Cargo.toml",
+        "crates/positive-controls/domain-dep-purity/src/lib.rs",
+        "crates/positive-controls/domain-dep-purity/forbidden-rand/Cargo.toml",
+        "crates/positive-controls/dep-adapters-domain/Cargo.toml",
+        "crates/positive-controls/dep-adapters-domain/src/lib.rs",
+        "crates/positive-controls/wasm-adapter-reachable/Cargo.toml",
+        "crates/positive-controls/wasm-adapter-reachable/src/lib.rs",
+        "crates/positive-controls/license-header-missing/src/lib.rs",
+    ];
+    for f in files {
+        let meta =
+            std::fs::metadata(f).map_err(|e| format!("positive control missing: {f}: {e}"))?;
+        if meta.len() < 20 {
+            return Err(format!(
+                "positive control {f} is suspiciously small ({} bytes); planted violation may be missing",
+                meta.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clippy must reject the planted time/fs/net/serde_json violation, AND the
+/// failure must come from a `disallowed*` lint — not an unrelated `-D warnings`.
+fn pc_clippy() -> Result<(), String> {
+    let out = cargo(&[
+        "clippy",
+        "--manifest-path",
+        "crates/positive-controls/clippy-determinism/Cargo.toml",
+        "--",
+        "-D",
+        "warnings",
+    ])?;
+    if out.status.success() {
+        return Err("clippy did NOT reject planted determinism violation".to_string());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.contains("disallowed") {
+        return Err(format!(
+            "clippy failed for an unrelated reason (no 'disallowed' lint): {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// The f64/f32 grep must flag the planted float in the fixture.
+fn pc_f64_grep() -> Result<(), String> {
+    match run_domain_f64_check("crates/positive-controls/clippy-determinism/src") {
+        Ok(()) => Err("f64 grep did NOT reject planted f64".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The domain purity guard must reject a `domain` crate that depends on `rand`.
+fn pc_domain_purity() -> Result<(), String> {
+    match run_domain_dep_check(
+        Some("crates/positive-controls/domain-dep-purity/Cargo.toml"),
+        "positive-control-domain-purity",
+    ) {
+        Ok(()) => Err("domain purity guard did NOT reject planted rand dep".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Guard A must reject a real `ideapot-adapters → ideapot-domain` edge.
+fn pc_guard_a() -> Result<(), String> {
+    match run_guard_a(
+        Some("crates/positive-controls/dep-adapters-domain/Cargo.toml"),
+        "positive-control-guard-a",
+        "ideapot-domain",
+    ) {
+        Ok(()) => Err("Guard A did NOT reject planted adapters→domain edge".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Guard B must reject a `web` crate whose wasm32 tree reaches an adapter.
+fn pc_guard_b() -> Result<(), String> {
+    match run_guard_b(
+        "crates/positive-controls/wasm-adapter-reachable/Cargo.toml",
+        Some("positive-control-guard-b"),
+        &[],
+    ) {
+        Ok(()) => Err("Guard B did NOT reject planted wasm-reachable adapter".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The license check must reject a header-less vendored file.
+fn pc_license_header() -> Result<(), String> {
+    let mut violations = Vec::new();
+    walk_for_headers(
+        Path::new("crates/positive-controls/license-header-missing/src"),
+        &mut violations,
+    );
+    if violations.is_empty() {
+        Err("license check did NOT reject header-less file".to_string())
+    } else {
+        Ok(())
+    }
+}
