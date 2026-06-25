@@ -2,6 +2,8 @@
 #![allow(clippy::disallowed_types)]
 #![allow(clippy::disallowed_methods)]
 
+mod gates;
+
 use std::env;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -104,8 +106,10 @@ fn cmd_verify() -> i32 {
         run_ac4_check(),
     );
     run("License headers", run_license_header_check());
+    run("Gate registry consistency", run_gate_registry());
 
     // --- meta-guard: positive-control files exist with expected markers ---
+
     run(
         "Meta-guard (positive-control files present)",
         run_meta_guard(),
@@ -129,6 +133,22 @@ fn cmd_verify() -> i32 {
     run(
         "PC: license check rejects header-less file",
         pc_license_header(),
+    );
+    run(
+        "PC: gate registry rejects missing membership",
+        pc_gate_registry_membership(),
+    );
+    run(
+        "PC: gate registry rejects pending entry past epic watermark",
+        pc_gate_registry_epic_complete(),
+    );
+    run(
+        "PC: gate registry rejects implemented port without mutation suite",
+        pc_gate_registry_port_mutation(),
+    );
+    run(
+        "PC: gate registry rejects watermark drift",
+        pc_gate_registry_watermark(),
     );
 
     println!();
@@ -484,6 +504,35 @@ fn run_meta_guard() -> Result<(), String> {
             ));
         }
     }
+    let main_rs = std::fs::read_to_string("xtask/src/main.rs")
+        .map_err(|e| format!("cannot read xtask/src/main.rs for meta-guard: {e}"))?;
+    // Assert the wiring lines that invoke the gate-registry positive controls
+    // are still present, not just the function definitions.
+    for marker in [
+        "PC: gate registry rejects missing membership",
+        "PC: gate registry rejects pending entry past epic watermark",
+        "PC: gate registry rejects implemented port without mutation suite",
+        "PC: gate registry rejects watermark drift",
+    ] {
+        if !main_rs.contains(marker) {
+            return Err(format!(
+                "positive control wiring {marker:?} appears to have been removed from xtask/src/main.rs"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Run the gate registry checks against the real, checked-in REGISTRY.
+fn run_gate_registry() -> Result<(), String> {
+    crate::gates::check_membership()
+        .map_err(|v| format!("gate registry membership failed: {v:?}"))?;
+    crate::gates::check_epic_complete(crate::gates::COMPLETED_THROUGH_EPIC)
+        .map_err(|v| format!("gate registry epic-completeness failed: {v:?}"))?;
+    crate::gates::check_port_mutation_evidence()
+        .map_err(|v| format!("gate registry mutation-evidence failed: {v:?}"))?;
+    crate::gates::check_watermark_consistency()
+        .map_err(|v| format!("gate registry watermark-consistency failed: {v:?}"))?;
     Ok(())
 }
 
@@ -565,5 +614,64 @@ fn pc_license_header() -> Result<(), String> {
         Err("license check did NOT reject header-less file".to_string())
     } else {
         Ok(())
+    }
+}
+
+/// The gate-registry membership check must reject a registry missing a variant.
+fn pc_gate_registry_membership() -> Result<(), String> {
+    let stripped = vec![crate::gates::GateEntry {
+        id: crate::gates::GateId::GuardALayering,
+        epic: 1,
+        kind: crate::gates::GateKind::CiGuard,
+        status: crate::gates::GateStatus::Implemented,
+        suite: crate::gates::SuiteRequirement::None,
+    }];
+    match crate::gates::check_membership_in(&stripped) {
+        Ok(()) => {
+            Err("gate registry membership did NOT reject a registry missing variants".to_string())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// The epic-completeness check must reject a pending entry within the watermark.
+fn pc_gate_registry_epic_complete() -> Result<(), String> {
+    let bad = vec![crate::gates::GateEntry {
+        id: crate::gates::GateId::GuardALayering,
+        epic: 1,
+        kind: crate::gates::GateKind::CiGuard,
+        status: crate::gates::GateStatus::Pending,
+        suite: crate::gates::SuiteRequirement::None,
+    }];
+    match crate::gates::check_epic_complete_in(&bad, 1) {
+        Ok(()) => Err("gate registry epic-completeness did NOT reject a pending entry".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The mutation-evidence meta-gate must reject an implemented port with no suite.
+fn pc_gate_registry_port_mutation() -> Result<(), String> {
+    let dummy = vec![crate::gates::GateEntry {
+        id: crate::gates::GateId::FirstRealPortProvesMetaLoop,
+        epic: 2,
+        kind: crate::gates::GateKind::Port,
+        status: crate::gates::GateStatus::Implemented,
+        suite: crate::gates::SuiteRequirement::Suite(None),
+    }];
+    match crate::gates::check_port_mutation_evidence_in(&dummy) {
+        Ok(()) => Err(
+            "gate registry mutation-evidence did NOT reject an Implemented Port with Suite(None)"
+                .to_string(),
+        ),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The watermark-consistency check must reject drift between sprint-status and the const.
+fn pc_gate_registry_watermark() -> Result<(), String> {
+    let sprint = "development_status:\n  epic-1: done\n  epic-2: done\n";
+    match crate::gates::check_watermark_consistency_from(sprint, 0) {
+        Ok(()) => Err("gate registry watermark did NOT reject drift".to_string()),
+        Err(_) => Ok(()),
     }
 }

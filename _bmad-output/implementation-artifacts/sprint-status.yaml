@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-06-23
+last_updated: 2026-06-25
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -53,7 +53,7 @@ development_status:
   # Epic 1: Foundation — Determinism Spine & the Recorded Document
   epic-1: in-progress
   1-1a-workspace-scaffold-determinism-lints-the-layering-tracer: done
-  1-1b-fail-closed-ci-gate-registry: backlog   # ATDD: P1
+  1-1b-fail-closed-ci-gate-registry: done   # ATDD: P1
   1-2-canonical-serialization-codec-golden-vectors-per-stream-hash-chain: backlog   # ATDD: P0
   1-3a-append-only-event-ledger-pure-decide-evolve-ledger-ports-idempotency: backlog   # ATDD: P0
   1-3b-determinism-ports-clock-rng-id-freeze-primitive-the-replay-panic-adapter: backlog   # ATDD: P0

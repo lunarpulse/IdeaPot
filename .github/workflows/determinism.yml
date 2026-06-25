@@ -115,11 +115,17 @@ jobs:
   #   steps:
   #     - run: echo "Stubbed — disposable projections land in Story 1.4"
 
-  # conformance-mutation:
-  #   name: "Conformance suite + mutation meta-gate (Story 1.1b)"
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - run: echo "Stubbed — fail-closed registry + mutation gate land in Story 1.1b"
+  conformance-mutation:
+    name: "Fail-closed gate registry + conformance mutation meta-gate (Story 1.1b)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Registry correctness tests
+        run: cargo test -p xtask
 
   # panic-adapter:
   #   name: "Replay panic-adapter (Story 1.3b)"

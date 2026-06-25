@@ -45,3 +45,35 @@ kernel ← wire ← {domain, ports} ← application ← {adapters, server, daemo
 - `adapters` depends on `application`(ports) + `kernel` + `wire` (never directly on `domain`).
 - `web` = `kernel` + `wire` (+ `application` under the `ssr` feature).
 - Composition roots (`server`, `daemon`, `cli`) see everything.
+
+## Gate registry
+
+The fail-closed gate registry lives in `xtask/src/gates/` and is the single
+source of truth for every D29 / anti-vacuous gate in the project. It is a
+CI-only ledger: it is consulted by `cargo xtask verify` and by the `xtask`
+test suite, never on a request path.
+
+### Per-story Definition-of-Done obligation
+
+Every gate-bearing story (Epics 2–11) MUST, in the same PR that lands its
+gate:
+
+1. Add a `GateId` variant (or confirm an existing seeded variant) and a
+   matching `REGISTRY` entry.
+2. Flip the entry's `status` to `Implemented`.
+3. For `Port` gates, attach a `SuiteRequirement::Suite(Some(MutationEvidence {
+   two_pole_test: "..." }))` naming a real, discoverable two-pole test.
+4. Add the two-pole test to `KNOWN_TWO_POLE_TESTS` so a rename or deletion
+   cannot silently decay evidence.
+
+The compile-time `_exhaustiveness_witness` ensures a new `GateId` variant
+without a matching arm is a hard build break (`E0004`). The registry checks
+ensure an `Implemented` `Port` without evidence, a `Pending` entry past its
+epic, or a missing registry entry turns CI red.
+
+### Epic closeout watermark
+
+`COMPLETED_THROUGH_EPIC` in `xtask/src/gates/mod.rs` is the source-level
+watermark for the highest fully-shipped epic. Bumping it is a named step in
+the epic closeout / retrospective ritual; `check_watermark_consistency()`
+reds if `sprint-status.yaml` and the const disagree.
