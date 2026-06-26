@@ -394,7 +394,7 @@ All agents MUST:
 
 ### Pattern 1 — Canonical Serialization (frozen byte-level spec; the determinism keystone)
 
-A dedicated canonical codec (in `crates/domain/src/canonical.rs`, zero I/O deps, **not** `serde_json`) produces the bytes that every hash is computed over. **Canonical bytes are for hashing only and are never transmitted; wire JSON is a separate `serde` snake_case serialization; the Postgres row is a third.** Mixing them is a defect (Paige C4). The spec is frozen and versioned by a `canonical_version` byte prefix:
+A dedicated canonical codec (in `crates/kernel/src/canonical.rs` — a `kernel` primitive below `domain`, so `wire`/`web`/`daemon` never drag it into WASM; goldens still live in `crates/domain/tests/golden/`; zero I/O deps, **not** `serde_json`) produces the bytes that every hash is computed over. **Canonical bytes are for hashing only and are never transmitted; wire JSON is a separate `serde` snake_case serialization; the Postgres row is a third.** Mixing them is a defect (Paige C4). The spec is frozen and versioned by a `canonical_version` byte prefix:
 
 | Aspect | Rule |
 |---|---|

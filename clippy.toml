@@ -28,5 +28,5 @@ disallowed-types = [
     { path = "std::net::TcpListener", reason = "Domain must not hold network types" },
     { path = "std::net::TcpStream", reason = "Domain must not hold network types" },
     { path = "std::net::UdpSocket", reason = "Domain must not hold network types" },
-    { path = "serde_json::Value", reason = "Use wire crate canonical codec" },
+    { path = "serde_json::Value", reason = "Use kernel canonical codec" },
 ]

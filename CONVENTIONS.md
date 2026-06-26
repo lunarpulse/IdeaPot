@@ -63,8 +63,14 @@ gate:
 2. Flip the entry's `status` to `Implemented`.
 3. For `Port` gates, attach a `SuiteRequirement::Suite(Some(MutationEvidence {
    two_pole_test: "..." }))` naming a real, discoverable two-pole test.
-4. Add the two-pole test to `KNOWN_TWO_POLE_TESTS` so a rename or deletion
-   cannot silently decay evidence.
+4. Make the named two-pole test **discoverable**: place it under a path listed in
+   `TWO_POLE_TEST_SEARCH_PATHS` (`xtask/src/gates/mod.rs`) so the registry's
+   source-scan locates the `#[test] fn <name>`. A rename or deletion removes the
+   source match and reds CI. The named test MUST be **default-on** — never
+   feature-gated (`#[cfg(feature = "atdd_red")]`), `#[ignore]`d, or async-attributed
+   in a way the scan cannot see; a discovered-but-non-executing test is a vacuous
+   green. (`KNOWN_TWO_POLE_TESTS`, the former hardcoded allowlist, was removed in
+   1.1b — do not reintroduce an allowlist.)
 
 The compile-time `_exhaustiveness_witness` ensures a new `GateId` variant
 without a matching arm is a hard build break (`E0004`). The registry checks
