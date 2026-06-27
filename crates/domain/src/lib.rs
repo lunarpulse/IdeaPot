@@ -12,7 +12,9 @@
 
 pub use ideapot_kernel;
 
-// TRACER — replaced by real reference aggregate in Story 1.2
+use ideapot_kernel::canonical::{sha256, CanonicalBytes, CanonicalEncode, CanonicalEncoder, Hash};
+use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader};
+use ideapot_kernel::Decimal;
 
 /// Domain error — pure, no I/O.
 #[derive(Debug)]
@@ -31,46 +33,145 @@ impl core::fmt::Display for DomainError {
 
 impl std::error::Error for DomainError {}
 
-/// Domain event produced by `decide`.
+/// Visibility marker for the Story 1.2 reference comment event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentVisibility {
+    Public,
+    ModeratorsOnly,
+}
+
+/// Reference event payload for the canonical codec golden vectors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentAdded {
+    pub comment_id: u64,
+    pub author_id: String,
+    pub body: String,
+    pub reputation_score: Decimal,
+    pub parent_id: Option<u64>,
+    pub visibility: CommentVisibility,
+}
+
+/// Domain event vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainEvent {
-    // TRACER — replaced by real reference aggregate in Story 1.2
-    PingPonged { tag: String },
+    CommentAdded(CommentAdded),
 }
 
-// TRACER — replaced by real reference aggregate in Story 1.2
-/// Ping command for the tracer.
-#[derive(Debug, Clone)]
-pub struct PingCommand {
-    pub tag: String,
+/// Recorded reference event used only as a canonical/hash-chain golden subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedDomainEvent {
+    pub header: EventHeader,
+    pub event: DomainEvent,
 }
 
-/// Pure decision function: `decide(command) -> Result<Vec<Event>, DomainError>`.
-/// No I/O, no mutation — Pattern 0.
-pub fn decide_ping(cmd: &PingCommand) -> Result<Vec<DomainEvent>, DomainError> {
-    if cmd.tag.is_empty() {
-        return Err(DomainError::InvalidCommand(
-            "ping tag must not be empty".into(),
-        ));
-    }
-    Ok(vec![DomainEvent::PingPonged {
-        tag: cmd.tag.clone(),
-    }])
-}
-
-// TRACER — replaced by real reference aggregate in Story 1.2
-/// Ping aggregate state (trivial for the tracer).
-#[derive(Debug, Default)]
-pub struct PingState {
-    pub pong_count: u64,
-}
-
-// TRACER — replaced by real reference aggregate in Story 1.2
-/// Pure evolve (fold) function: apply events to state.
-pub fn evolve_ping(state: &mut PingState, event: &DomainEvent) {
-    match event {
-        DomainEvent::PingPonged { .. } => {
-            state.pong_count += 1;
+impl CanonicalEncode for CommentVisibility {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        match self {
+            Self::Public => enc.encode_enum_tag("Public"),
+            Self::ModeratorsOnly => enc.encode_enum_tag("ModeratorsOnly"),
         }
     }
+}
+
+impl CanonicalEncode for CommentAdded {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("author_id", &self.author_id);
+        enc.field("body", &self.body);
+        enc.field("comment_id", &self.comment_id);
+        enc.field("parent_id", &self.parent_id);
+        enc.field("reputation_score", &self.reputation_score);
+        enc.field("visibility", &self.visibility);
+        enc.finish_map();
+    }
+}
+
+impl CanonicalEncode for DomainEvent {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::CommentAdded(event) => enc.field("CommentAdded", event),
+        }
+        enc.finish_map();
+    }
+}
+
+impl CanonicalEncode for RecordedDomainEvent {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("event", &self.event);
+        enc.field("header", &self.header);
+        enc.finish_map();
+    }
+}
+
+pub fn canonicalize<T: CanonicalEncode>(value: &T) -> CanonicalBytes {
+    let mut enc = CanonicalEncoder::new();
+    value.encode(&mut enc);
+    enc.finish()
+}
+
+pub fn comment_added_record_from_body(body: &str) -> Result<RecordedDomainEvent, DomainError> {
+    if body.is_empty() {
+        return Err(DomainError::InvalidCommand(
+            "comment body must not be empty".into(),
+        ));
+    }
+    Ok(build_comment_added_record(body.to_owned()))
+}
+
+pub fn reference_comment_added_payload() -> DomainEvent {
+    DomainEvent::CommentAdded(reference_comment_added())
+}
+
+pub fn reference_comment_added() -> CommentAdded {
+    CommentAdded {
+        comment_id: 42,
+        author_id: "human-7".to_owned(),
+        body: "NFC café comment".to_owned(),
+        reputation_score: Decimal::new(150, 2),
+        parent_id: None,
+        visibility: CommentVisibility::Public,
+    }
+}
+
+pub fn reference_recorded_comment_added() -> RecordedDomainEvent {
+    build_comment_added_record("NFC café comment".to_owned())
+}
+
+fn build_comment_added_record(body: String) -> RecordedDomainEvent {
+    let event = DomainEvent::CommentAdded(CommentAdded {
+        body,
+        ..reference_comment_added()
+    });
+    let payload = canonicalize(&event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: 1_000_001,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "human-7".to_owned(),
+            },
+            recorded_at: 1_719_400_000_000,
+            stream_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+            payload,
+        },
+        event,
+    }
+}
+
+pub fn reference_comment_added_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_recorded_comment_added())
+}
+
+pub fn reference_comment_added_sha256() -> Hash {
+    sha256(&reference_comment_added_canonical_bytes())
+}
+
+pub fn reference_comment_added_event_hash() -> Hash {
+    event_hash(
+        &genesis_prev_hash(),
+        &reference_recorded_comment_added().header,
+    )
 }

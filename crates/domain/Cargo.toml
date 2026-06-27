@@ -6,3 +6,7 @@ license.workspace = true
 
 [dependencies]
 ideapot-kernel = { workspace = true }
+
+[dev-dependencies]
+ideapot-kernel = { workspace = true, features = ["test-utils"] }
+

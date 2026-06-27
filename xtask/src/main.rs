@@ -3,15 +3,19 @@
 #![allow(clippy::disallowed_methods)]
 
 mod gates;
+#[path = "../../crates/domain/tests/golden_support.rs"]
+mod golden_support;
 
 use std::env;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use ideapot_domain::CommentAdded;
 fn main() {
     let args: Vec<String> = env::args().collect();
     let code = match args.get(1).map(String::as_str) {
         Some("verify") => cmd_verify(),
+        Some("regen-golden") => cmd_regen_golden(),
         Some("check-license-headers") => cmd_check_license_headers(&args[2..]),
         Some(other) => {
             eprintln!("xtask: unknown subcommand '{other}'");
@@ -27,7 +31,7 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("usage: cargo xtask <verify | check-license-headers [paths...]>");
+    eprintln!("usage: cargo xtask <verify | regen-golden | check-license-headers [paths...]>");
 }
 
 /// Run a cargo subcommand with color forced off so output is machine-parseable.
@@ -135,6 +139,10 @@ fn cmd_verify() -> i32 {
         pc_license_header(),
     );
     run(
+        "PC: golden replay rejects mutant encoder",
+        pc_golden_replay_mutant(),
+    );
+    run(
         "PC: gate registry rejects missing membership",
         pc_gate_registry_membership(),
     );
@@ -159,6 +167,115 @@ fn cmd_verify() -> i32 {
         println!("ALL GUARDS PASSED");
         0
     }
+}
+
+fn cmd_regen_golden() -> i32 {
+    match regen_golden() {
+        Ok(()) => {
+            println!("regenerated canonical golden vectors");
+            0
+        }
+        Err(e) => {
+            eprintln!("regen-golden failed: {e}");
+            1
+        }
+    }
+}
+
+fn regen_golden() -> Result<(), String> {
+    let dir = golden_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+
+    let input = reference_golden_input();
+    write_text(dir.join("comment_added.input"), &input)?;
+
+    let canonical = ideapot_domain::reference_comment_added_canonical_bytes();
+    write_text(
+        dir.join("comment_added.canonical.hex"),
+        &format!("{}\n", hex_lower(canonical.as_bytes())),
+    )?;
+
+    let hash = ideapot_domain::reference_comment_added_sha256();
+    write_text(dir.join("comment_added.sha256.hex"), &format!("{}\n", hash))?;
+
+    let event_hash = ideapot_domain::reference_comment_added_event_hash();
+    write_text(
+        dir.join("comment_added.event_hash.hex"),
+        &format!("{}\n", event_hash),
+    )?;
+    Ok(())
+}
+
+/// Resolve the golden directory relative to this xtask binary, so `regen-golden`
+/// works from any working directory.
+fn golden_dir() -> std::path::PathBuf {
+    let mut path = std::env::current_exe().expect("current_exe should be available");
+    path.pop(); // xtask binary directory
+    for _ in 0..3 {
+        path.pop(); // target / {profile} / deps (or similar)
+    }
+    path.join("crates/domain/tests/golden")
+}
+
+/// Human-readable description of the reference event. Kept as a comment file, not
+/// parsed, so the source of truth remains the domain helper.
+fn reference_golden_input() -> String {
+    let record = ideapot_domain::reference_recorded_comment_added();
+    let ideapot_domain::DomainEvent::CommentAdded(CommentAdded {
+        comment_id: _,
+        author_id: _,
+        body,
+        reputation_score,
+        parent_id,
+        visibility,
+    }) = record.event;
+    format!(
+        "# This file is human-readable documentation ONLY.\n\
+         # The source of truth for the reference event is ideapot_domain::reference_recorded_comment_added().\n\
+         # name=comment_added_reference\n\
+         # schema_version={}\n\
+         # event_id={}\n\
+         # actor.kind={}\n\
+         # actor.id={}\n\
+         # recorded_at={}\n\
+         # body={}\n\
+         # parent_id={}\n\
+         # visibility={}\n\
+         # decimal={}\n\
+         note=Strings in this file must stay NFC; the codec never normalizes macOS NFD input.\n",
+        record.header.schema_version,
+        record.header.event_id,
+        match record.header.actor.kind {
+            ideapot_kernel::hashchain::ActorKind::Agent => "Agent",
+            ideapot_kernel::hashchain::ActorKind::Human => "Human",
+            ideapot_kernel::hashchain::ActorKind::System => "System",
+        },
+        record.header.actor.id,
+        record.header.recorded_at,
+        body,
+        parent_id.map_or("<omitted>".to_string(), |v| v.to_string()),
+        match visibility {
+            ideapot_domain::CommentVisibility::Public => "Public",
+            ideapot_domain::CommentVisibility::ModeratorsOnly => "ModeratorsOnly",
+        },
+        reputation_score.normalize(),
+    )
+}
+
+fn write_text(path: impl AsRef<Path>, content: &str) -> Result<(), String> {
+    std::fs::write(path.as_ref(), content)
+        .map_err(|e| format!("failed to write {}: {e}", path.as_ref().display()))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 // ===========================================================================
@@ -509,6 +626,7 @@ fn run_meta_guard() -> Result<(), String> {
     // Assert the wiring lines that invoke the gate-registry positive controls
     // are still present, not just the function definitions.
     for marker in [
+        "PC: golden replay rejects mutant encoder",
         "PC: gate registry rejects missing membership",
         "PC: gate registry rejects pending entry past epic watermark",
         "PC: gate registry rejects implemented port without mutation suite",
@@ -615,6 +733,13 @@ fn pc_license_header() -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// The checked-in golden vectors must reject the planted mutant encoder with
+/// the specific byte/hash mismatch marker, not an unrelated failure.
+fn pc_golden_replay_mutant() -> Result<(), String> {
+    golden_support::assert_comment_added_golden_replays()?;
+    golden_support::assert_comment_added_mutant_is_rejected()
 }
 
 /// The gate-registry membership check must reject a registry missing a variant.

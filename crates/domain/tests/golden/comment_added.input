@@ -1,0 +1,13 @@
+# This file is human-readable documentation ONLY.
+# The source of truth for the reference event is ideapot_domain::reference_recorded_comment_added().
+# name=comment_added_reference
+# schema_version=1
+# event_id=1000001
+# actor.kind=Human
+# actor.id=human-7
+# recorded_at=1719400000000
+# body=NFC café comment
+# parent_id=<omitted>
+# visibility=Public
+# decimal=1.5
+note=Strings in this file must stay NFC; the codec never normalizes macOS NFD input.

@@ -138,7 +138,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::LicenseHeaderNotice, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     GateEntry { id: GateId::GateRegistryMeta, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     // Epic 1 — pending
-    GateEntry { id: GateId::GoldenReplay, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::GoldenReplay, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "golden_replay_two_pole_rejects_mutant_encoder" })) },
     GateEntry { id: GateId::DropRebuildIdentical, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
@@ -272,7 +272,8 @@ pub fn check_port_mutation_evidence_in(entries: &[GateEntry]) -> Result<(), Vec<
         }
         match entry.suite {
             SuiteRequirement::Suite(Some(evidence)) => {
-                if !discoverable.contains(evidence.two_pole_test) {
+                let key = evidence.two_pole_test.to_owned();
+                if !discoverable.contains(&key) {
                     violations.push(GateViolation::UndiscoverableTest {
                         id: entry.id,
                         test: evidence.two_pole_test,
@@ -289,8 +290,8 @@ pub fn check_port_mutation_evidence_in(entries: &[GateEntry]) -> Result<(), Vec<
     }
 }
 
-/// Scan the configured source paths for `fn <name>()` that carries a `#[test]`
-/// attribute on the preceding line. Returns the set of discovered test names.
+/// Scan the configured source paths for default-on `#[test] fn <name>()`
+/// functions. Attribute blocks containing `#[cfg(...)]` or `#[ignore]` are not discoverable.
 fn load_two_pole_test_names() -> HashSet<String> {
     let mut names = HashSet::new();
     for &dir in TWO_POLE_TEST_SEARCH_PATHS {
@@ -320,16 +321,29 @@ fn scan_test_names(path: &Path, names: &mut HashSet<String>) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
-    let mut pending_test = false;
+    let mut attr_block: Vec<String> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed == "#[test]" {
-            pending_test = true;
+        if trimmed.starts_with("#[") {
+            attr_block.push(trimmed.to_owned());
             continue;
         }
-        if pending_test {
-            pending_test = false;
-            if let Some(rest) = trimmed.strip_prefix("fn ") {
+        // One-line `#[test] fn foo() {}` — the attribute and fn share a line.
+        if let Some(after_attrs) = trimmed.strip_prefix("#") {
+            if after_attrs.contains("#[test]") {
+                // Not supported: one-line multi-attribute forms are rare; fall through.
+            }
+            attr_block.clear();
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("fn ") {
+            let has_test = attr_block.iter().any(|attr| attr == "#[test]");
+            let gated_or_ignored = attr_block.iter().any(|attr| {
+                attr.starts_with("#[cfg(")
+                    || attr.starts_with("#[cfg_attr(")
+                    || attr.contains("ignore")
+            });
+            if has_test && !gated_or_ignored {
                 let name: String = rest
                     .chars()
                     .take_while(|c| !c.is_whitespace() && *c != '(')
@@ -338,6 +352,11 @@ fn scan_test_names(path: &Path, names: &mut HashSet<String>) {
                     names.insert(name);
                 }
             }
+        }
+        // Blank or comment lines between #[test] and fn should *not* clear the
+        // attribute block — the attribute still applies to the next fn.
+        if !trimmed.is_empty() && !trimmed.starts_with("//") {
+            attr_block.clear();
         }
     }
 }
@@ -540,6 +559,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn b_u8b_scan_test_names_ignores_cfg_gated_tests() {
+        let path = std::env::temp_dir().join("ideapot-gated-two-pole-test.rs");
+        std::fs::write(
+            &path,
+            "#[cfg(feature = \"atdd_red\")]\n#[test]\nfn gated_two_pole() {}\n#[test]\nfn default_on_two_pole() {}\n",
+        )
+        .unwrap_or_else(|e| panic!("failed to write scanner fixture: {e}"));
+        let mut names = HashSet::new();
+        scan_test_names(&path, &mut names);
+        assert!(
+            !names.contains("gated_two_pole"),
+            "feature-gated tests must not satisfy mutation-evidence discoverability"
+        );
+        assert!(
+            names.contains("default_on_two_pole"),
+            "default-on tests must remain discoverable"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn b_u8c_scan_test_names_ignores_ignored_tests() {
+        let path = std::env::temp_dir().join("ideapot-ignored-two-pole-test.rs");
+        std::fs::write(&path, "#[ignore]\n#[test]\nfn ignored_two_pole() {}\n")
+            .unwrap_or_else(|e| panic!("failed to write scanner fixture: {e}"));
+        let mut names = HashSet::new();
+        scan_test_names(&path, &mut names);
+        assert!(
+            !names.contains("ignored_two_pole"),
+            "ignored tests must not satisfy mutation-evidence discoverability"
+        );
+        let _ = std::fs::remove_file(path);
+    }
     #[test]
     fn b_i1_watermark_consistency_matches_real_sprint_status() {
         assert!(

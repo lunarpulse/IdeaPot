@@ -6,3 +6,5 @@ license = "MIT"
 
 [dependencies]
 serde_json = "1"
+ideapot-domain = { workspace = true }
+ideapot-kernel = { workspace = true, features = ["test-utils"] }

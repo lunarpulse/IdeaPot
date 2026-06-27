@@ -4,16 +4,14 @@
 
 pub use ideapot_kernel;
 
-// TRACER — replaced by real reference aggregate in Story 1.2
-
-/// Wire-level Ping command DTO.
+/// Wire-level reference comment DTO.
 #[derive(Debug, Clone)]
-pub struct PingWire {
-    pub tag: String,
+pub struct CommentWire {
+    pub body: String,
 }
 
 /// Envelope kind for wire-level routing.
 #[derive(Debug, Clone)]
 pub enum EnvelopeKind {
-    Ping(PingWire),
+    Comment(CommentWire),
 }

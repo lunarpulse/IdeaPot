@@ -1,7 +1,11 @@
-//! IdeaPot kernel — primitives, zero behavior, zero internal deps.
+//! IdeaPot kernel — deterministic primitives, zero internal deps.
 //!
-//! Re-exports foundational types used across every layer:
-//! `Decimal`, `Uuid`, hashing via `sha2`.
+//! Re-exports foundational types used across every layer and hosts the frozen
+//! canonical codec plus per-stream event hash-chain primitives.
+
+pub mod canonical;
+pub mod hashchain;
 
 pub use rust_decimal::Decimal;
+pub use sha2;
 pub use uuid::Uuid;
