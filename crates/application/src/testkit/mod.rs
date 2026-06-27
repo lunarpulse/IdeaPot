@@ -1,0 +1,11 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! In-memory test-kit fakes for port traits (D32).
+//!
+//! Feature-gated under `test-kit`. These fakes are used by unit/integration
+//! tests that don't need a real Postgres database.
+//!
+//! The hash-chain is NOT computed in fakes; the port interface does not expose
+//! `event_hash`/`prev_hash`. Hash-chain correctness is a Pg-only integration concern.
+
+pub mod conformance;
+pub mod fakes;

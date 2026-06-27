@@ -25,6 +25,14 @@ impl CanonicalBytes {
         &self.0
     }
 
+    /// Reconstruct canonical bytes that were previously persisted to storage.
+    ///
+    /// Use ONLY in storage adapters reading bytes they wrote. Not `From<Vec<u8>>`
+    /// to prevent construction from arbitrary bytes outside the write path.
+    pub fn from_storage(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
     /// Build from raw bytes inside tests only. This is intentionally not `From<Vec<u8>>`
     /// so production code cannot construct a `CanonicalBytes` outside the codec.
     #[cfg(any(test, feature = "test-utils"))]

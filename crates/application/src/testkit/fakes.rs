@@ -1,0 +1,247 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! In-memory fake implementations of `LedgerWriterPort` and `LedgerReaderPort`.
+//!
+//! These fakes simulate the behavioral contract without a real Postgres:
+//! - `(stream_id, command_id)` dedup → returns `DuplicateCommand` on repeat
+//! - Version-conflict detection → returns `VersionConflict` on mismatch
+//! - Optional SSI conflict injection for retry-loop testing
+//! - Ordering by `stream_version` (position in per-stream Vec)
+//!
+//! Hash-chain is NOT computed here; the port interface does not expose
+//! `event_hash`/`prev_hash`. Hash correctness is a Pg integration concern.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use parking_lot::Mutex;
+
+use ideapot_kernel::Uuid;
+
+use crate::{
+    ports::ledger::{
+        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+    },
+    RecordedDomainEvent,
+};
+
+// ── Shared storage ────────────────────────────────────────────────────────────
+
+/// Inner mutable state shared between writer and reader.
+struct LedgerStorage {
+    /// Per-stream ordered event log; index = stream_version - 1.
+    events: HashMap<Uuid, Vec<RecordedDomainEvent>>,
+    /// Processed (stream_id, command_id) pairs for idempotency.
+    processed: HashSet<(Uuid, Uuid)>,
+    /// First AppendResult returned for each (stream_id, command_id).
+    first_outcomes: HashMap<(Uuid, Uuid), AppendResult>,
+    /// Monotonic surrogate sequence counter (simulates Postgres BIGSERIAL).
+    next_sequence: i64,
+    /// Remaining SSI conflicts to inject before succeeding.
+    pending_ssi_conflicts: u32,
+    /// Remaining version conflicts to inject before succeeding.
+    pending_version_conflicts: u32,
+}
+
+impl LedgerStorage {
+    fn new() -> Self {
+        Self {
+            events: HashMap::new(),
+            processed: HashSet::new(),
+            first_outcomes: HashMap::new(),
+            next_sequence: 1,
+            pending_ssi_conflicts: 0,
+            pending_version_conflicts: 0,
+        }
+    }
+}
+
+// ── Public fake types ─────────────────────────────────────────────────────────
+
+/// In-memory fake writer — shares storage with `InMemoryLedgerReader`.
+#[derive(Clone)]
+pub struct InMemoryLedgerWriter {
+    storage: Arc<Mutex<LedgerStorage>>,
+}
+
+/// In-memory fake reader — shares storage with `InMemoryLedgerWriter`.
+#[derive(Clone)]
+pub struct InMemoryLedgerReader {
+    storage: Arc<Mutex<LedgerStorage>>,
+}
+
+/// Injection interface — allows tests to prime the fake with transient failures.
+pub trait InjectSsiConflicts {
+    /// Schedule N consecutive `SsiConflict` responses before the next success.
+    fn inject_ssi_conflicts(&self, count: u32);
+}
+
+/// Injection interface for version conflicts.
+pub trait InjectVersionConflicts {
+    fn inject_version_conflicts(&self, count: u32);
+}
+
+impl InjectSsiConflicts for InMemoryLedgerWriter {
+    fn inject_ssi_conflicts(&self, count: u32) {
+        self.storage.lock().pending_ssi_conflicts = count;
+    }
+}
+
+impl InjectVersionConflicts for InMemoryLedgerWriter {
+    fn inject_version_conflicts(&self, count: u32) {
+        self.storage.lock().pending_version_conflicts = count;
+    }
+}
+
+/// Factory: create a writer/reader pair that share the same in-memory ledger.
+pub fn make_in_memory_ledger() -> (InMemoryLedgerWriter, InMemoryLedgerReader) {
+    let storage = Arc::new(Mutex::new(LedgerStorage::new()));
+    (
+        InMemoryLedgerWriter {
+            storage: Arc::clone(&storage),
+        },
+        InMemoryLedgerReader { storage },
+    )
+}
+
+// ── LedgerWriterPort implementation ──────────────────────────────────────────
+
+#[async_trait]
+impl LedgerWriterPort for InMemoryLedgerWriter {
+    async fn append(
+        &self,
+        stream_id: Uuid,
+        command_id: Uuid,
+        expected_version: u64,
+        events: Vec<RecordedDomainEvent>,
+    ) -> Result<AppendResult, LedgerWriteError> {
+        let mut store = self.storage.lock();
+
+        // In-transaction dedup check (must come before injected conflicts).
+        let key = (stream_id, command_id);
+        if store.processed.contains(&key) {
+            let first_outcome = store
+                .first_outcomes
+                .get(&key)
+                .cloned()
+                .unwrap_or(AppendResult {
+                    new_version: store
+                        .events
+                        .get(&stream_id)
+                        .map(|v| v.len() as u64)
+                        .unwrap_or(0),
+                    sequence_numbers: vec![],
+                });
+            return Err(LedgerWriteError::DuplicateCommand {
+                stream_id,
+                command_id,
+                first_outcome,
+            });
+        }
+
+        // Inject SSI conflict if scheduled.
+        if store.pending_ssi_conflicts > 0 {
+            store.pending_ssi_conflicts -= 1;
+            return Err(LedgerWriteError::SsiConflict);
+        }
+
+        // Inject version conflict if scheduled.
+        if store.pending_version_conflicts > 0 {
+            store.pending_version_conflicts -= 1;
+            let actual = store
+                .events
+                .get(&stream_id)
+                .map(|v| v.len() as u64)
+                .unwrap_or(0);
+            return Err(LedgerWriteError::VersionConflict {
+                expected: expected_version,
+                actual,
+            });
+        }
+
+        // Optimistic concurrency check.
+        let current_version = store
+            .events
+            .get(&stream_id)
+            .map(|v| v.len() as u64)
+            .unwrap_or(0);
+        if current_version != expected_version {
+            return Err(LedgerWriteError::VersionConflict {
+                expected: expected_version,
+                actual: current_version,
+            });
+        }
+
+        // Assign sequence numbers — do this before mutably borrowing events.
+        let mut sequence_numbers = Vec::with_capacity(events.len());
+        for _ in &events {
+            sequence_numbers.push(store.next_sequence);
+            store.next_sequence += 1;
+        }
+
+        // Now append events to the stream.
+        let stream_events = store.events.entry(stream_id).or_default();
+        for event in events {
+            stream_events.push(event);
+        }
+        let new_version = stream_events.len() as u64;
+
+        let result = AppendResult {
+            new_version,
+            sequence_numbers,
+        };
+
+        store.processed.insert(key);
+        store.first_outcomes.insert(key, result.clone());
+
+        Ok(result)
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        stream_id: Uuid,
+        command_id: Uuid,
+    ) -> Result<Option<AppendResult>, LedgerWriteError> {
+        let store = self.storage.lock();
+        let key = (stream_id, command_id);
+        if store.processed.contains(&key) {
+            Ok(store.first_outcomes.get(&key).cloned())
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+// ── LedgerReaderPort implementation ──────────────────────────────────────────
+
+#[async_trait]
+impl LedgerReaderPort for InMemoryLedgerReader {
+    async fn load_events(
+        &self,
+        stream_id: Uuid,
+    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+        let store = self.storage.lock();
+        Ok(store
+            .events
+            .get(&stream_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn load_events_from(
+        &self,
+        stream_id: Uuid,
+        after_version: u64,
+    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+        let store = self.storage.lock();
+        let all = store
+            .events
+            .get(&stream_id)
+            .cloned()
+            .unwrap_or_default();
+        // stream_version is 1-indexed (first event = version 1).
+        // `after_version` means skip events with version <= after_version.
+        let skip = after_version as usize;
+        Ok(all.into_iter().skip(skip).collect())
+    }
+}

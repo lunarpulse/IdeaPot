@@ -6,7 +6,7 @@
 |---------|---------|---------|
 | Command | `VerbNoun` | `AddComment`, `PinGrounding` |
 | Event | `NounVerbed` | `CommentAdded`, `GroundingPinned` |
-| Port trait | `NounPort` | `LedgerPort`, `ModelPort`, `ClockPort` |
+| Port trait | `NounVerbPort`; single-purpose ports may use `NounPort` shorthand | Multi-verb: `LedgerWriterPort`, `LedgerReaderPort`; shorthand: `ModelPort`, `ClockPort` |
 | Adapter | `PrefixNoun` | `PgLedger`, `RustainModel` |
 | Wire DTO | `NounWire` | `CommentWire`, `SessionWire` |
 | Service | `NounService` | `ConvergenceService` |

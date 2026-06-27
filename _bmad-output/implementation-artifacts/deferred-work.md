@@ -10,3 +10,33 @@ Tracking items deferred from reviews. Pre-existing, out-of-scope, or lower-prior
 - License-header walker is fragile: only scans `.rs`/`.toml` (vendored C/JS/Python would bypass), silently skips unreadable dirs/files, and has no symlink-cycle guard [`xtask/src/main.rs:292-316`] — no vendored source exists yet; harden when real vendoring lands (codex C in Story 5.3b).
 - Not all domain types are re-exported via `application` [`crates/application/src/lib.rs:8`] — a future adapter needing a domain type not in the explicit re-export would be forced to add a direct `domain` dependency (the edge Guard A forbids). Revisit when real adapters land.
 - `cli ping` exits 0 on "not yet wired" [`crates/cli/src/main.rs`] — inconsistent with other unknown subcommands (which exit 1); tracer stub behavior.
+
+## Deferred from: Story 1.3a — append-only event ledger (2026-06-27)
+
+- `ClockPort`/`RngPort`/`IdPort`, clock-freeze primitive, replay panic-adapter → **Story 1.3b** _[epics.md#Story-1.3b]_
+- Disposable projections, `0002_projections.sql`, drop→rebuild→byte-identical gate → **Story 1.4** _[epics.md#Story-1.4]_
+- Wire envelope (`CommandWire`, `XxxWire` DTOs), SSE tagged union, forward-reserved fields → **Story 1.5a** _[epics.md#Story-1.5a]_
+- Process managers (`react(event) -> Vec<Command>` sagas, D34) → **Epic 5 onwards**
+- Upcaster machinery (only `schema_version` field shipped; machinery on first real migration) _[architecture.md D13]_
+- `LedgerPortConformance` gate flip Pending → Implemented pending two-pole mutation evidence (P1-B02) — mutant adapter that swallows 40001 must turn the conformance suite RED; flip gate only after that evidence is wired _[xtask/src/gates/mod.rs LedgerPortConformance entry]_
+- `recorded_at` / `event_id` not stored as separate DB columns in the Pg adapter — currently derived from `stream_version` on read. Add explicit columns (`event_id BIGINT`, `recorded_at TIMESTAMPTZ`) in a subsequent migration when `ClockPort`/`IdPort` land in 1.3b. _[crates/adapters/src/pg/ledger.rs load_events_from_pool]_
+- Pg integration tests (`pg_conformance_suite`, `pg_real_unique_constraint_dedup`, hash-chain tests) are `#[ignore]`d pending CI Docker availability — verify in first CI environment with a Postgres service container _[crates/adapters/tests/pg_ledger.rs]_
+- `.sqlx/` offline query cache not populated (runtime-only queries used in adapter, not compile-time `sqlx::query!` macros). Populate cache with `cargo sqlx prepare` when a real Postgres is available in CI _[crates/adapters/src/pg/ledger.rs]_
+
+## Deferred from: code review of 1-3a-append-only-event-ledger (2026-06-27, Chunk 1)
+
+- No backoff between SSI/version conflict retries — handler immediately retries in a tight loop; under contention this can amplify serialization failures. Add jittered backoff for production. [`command_handler.rs retry loop`]
+- `parent_id` not validated against existing `comment_ids` — `decide()` passes `parent_id: Option<u64>` through without checking referential integrity. Domain business rule not required by current AC. [`domain/src/substrate/mod.rs`]
+- Pub fields on `CommentThreadState` — `version` and `comment_ids` are `pub`, allowing mutation outside `evolve`. Encapsulation refinement; handler needs read access cross-crate. [`domain/src/substrate/mod.rs:26-33`]
+- No timeout on async port calls — `load_events`/`append` can hang indefinitely. Timeout policy belongs at composition root / tower layer, not in the port trait. [`ports/ledger.rs`]
+- Pg adapter `let _ = tx.rollback().await;` discards rollback errors in error paths. Benign in practice; log the error for observability. [`adapters/src/pg/ledger.rs`]
+- `parse_actor_kind` defaults unknown strings to `ActorKind::Human` — could mask corrupt/mismigrated data. Return an error or log a warning on unknown values. [`adapters/src/pg/ledger.rs`]
+
+## Deferred from: code review of 1-3a-append-only-event-ledger (2026-06-27, Chunk 2)
+
+- SSI 40001 on `begin()`/`SET TRANSACTION` — unlikely paths but not checked for `is_ssi_conflict`. [`adapters/src/pg/ledger.rs:99-106`]
+- u64→i64 cast safety — multiple `as i64`/`as u64` truncating casts throughout the adapter. Unreachable with <9.2×10¹⁸ events. [`adapters/src/pg/ledger.rs`]
+- `row.get` panics on corrupt/NULL data — use `try_get` for defensive parsing. [`adapters/src/pg/ledger.rs load_events_from_pool`]
+- Pg test coverage gaps — no real SSI 40001 test, no UNIQUE constraint race test, no `lookup_idempotent` Pg test, no actor kind round-trip test. Pending Docker CI availability. [`adapters/tests/pg_ledger.rs`]
+- No read-path hash-chain verification — load path doesn't re-verify `event_hash`/`prev_hash` against stored `payload`. Future verification infrastructure (Story 1.4+). [`adapters/src/pg/ledger.rs`]
+- Empty append skips `processed_commands` — empty events vec returns `Ok` without idempotency record. Handler's D4 single-event guard prevents this path. [`adapters/src/pg/ledger.rs:91-96`]

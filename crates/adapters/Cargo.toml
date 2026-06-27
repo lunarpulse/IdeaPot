@@ -4,14 +4,34 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[dependencies]
-ideapot-application = { workspace = true }
-ideapot-kernel = { workspace = true }
-ideapot-wire = { workspace = true }
-
 [features]
 default = []
 llm = []
 sandbox = []
-pg = []
+pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
 acquisition = []
+
+[dependencies]
+ideapot-application = { workspace = true }
+ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+# pg-gated
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+# No ideapot-domain here — Guard A forbids adapters from depending on domain.
+# Domain types are accessed via ideapot-application re-exports.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+sqlx = { workspace = true }
+# testcontainers: version pinned to match testcontainers-modules 0.11
+testcontainers = { version = "0.23" }
+testcontainers-modules = { version = "0.11", features = ["postgres"] }
+
+[[test]]
+name = "pg_ledger"
+path = "tests/pg_ledger.rs"
+required-features = ["pg"]

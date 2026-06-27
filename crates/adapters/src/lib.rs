@@ -1,3 +1,4 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! IdeaPot adapters — ONE feature-gated crate.
 //!
 //! Dependencies: `application`(ports) + `kernel` + `wire` (NOT `domain`).
@@ -10,3 +11,6 @@ pub mod llm;
 pub mod sandbox;
 
 pub mod comment_reference_stub;
+
+#[cfg(feature = "pg")]
+pub mod pg;

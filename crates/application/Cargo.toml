@@ -4,11 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+atdd_red = []
+test-kit = []
+
 [dependencies]
 ideapot-domain = { workspace = true }
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
+parking_lot = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 ideapot-adapters = { workspace = true }
 ideapot-wire = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }

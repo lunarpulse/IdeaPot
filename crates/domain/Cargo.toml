@@ -4,9 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+atdd_red = []
+
 [dependencies]
 ideapot-kernel = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
-

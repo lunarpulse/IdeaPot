@@ -1,6 +1,13 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Port traits — the inward-facing contracts adapters implement.
 
 use crate::{DomainError, RecordedDomainEvent};
+
+pub mod ledger;
+
+pub use ledger::{
+    AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+};
 
 /// Port for the reference comment smoke path.
 ///

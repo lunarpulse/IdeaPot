@@ -10,23 +10,31 @@
 #![deny(clippy::unimplemented)]
 #![deny(clippy::unreachable)]
 
+
+pub mod substrate;
 pub use ideapot_kernel;
 
 use ideapot_kernel::canonical::{sha256, CanonicalBytes, CanonicalEncode, CanonicalEncoder, Hash};
 use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader};
 use ideapot_kernel::Decimal;
+use serde::{Deserialize, Serialize};
 
 /// Domain error — pure, no I/O.
 #[derive(Debug)]
 pub enum DomainError {
     /// The command is invalid for the current aggregate state.
     InvalidCommand(String),
+    /// A comment with this ID already exists in the stream.
+    DuplicateCommentId(u64),
 }
 
 impl core::fmt::Display for DomainError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::InvalidCommand(msg) => write!(f, "invalid command: {msg}"),
+            Self::DuplicateCommentId(id) => {
+                write!(f, "duplicate comment id: {id}")
+            }
         }
     }
 }
@@ -34,14 +42,14 @@ impl core::fmt::Display for DomainError {
 impl std::error::Error for DomainError {}
 
 /// Visibility marker for the Story 1.2 reference comment event.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommentVisibility {
     Public,
     ModeratorsOnly,
 }
 
 /// Reference event payload for the canonical codec golden vectors.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentAdded {
     pub comment_id: u64,
     pub author_id: String,
@@ -52,7 +60,7 @@ pub struct CommentAdded {
 }
 
 /// Domain event vocabulary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DomainEvent {
     CommentAdded(CommentAdded),
 }

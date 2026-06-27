@@ -42,13 +42,25 @@ console_error_panic_hook = { version = "0.1" }
 axum = { version = "0.8" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
+# Async
+async-trait = { version = "0.1" }
+
+# Concurrency
+parking_lot = { version = "0.12" }
+
+# Observability
+tracing = { version = "0.1" }
+
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 
+# Database
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }
+
 # Kernel primitives
-rust_decimal = { version = "1" }
-uuid = { version = "1" }
+rust_decimal = { version = "1", features = ["serde-str"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = { version = "0.11" }
 
 [[workspace.metadata.leptos]]

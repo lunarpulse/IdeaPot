@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-06-26
+last_updated: 2026-06-27
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -55,7 +55,7 @@ development_status:
   1-1a-workspace-scaffold-determinism-lints-the-layering-tracer: done
   1-1b-fail-closed-ci-gate-registry: done   # ATDD: P1
   1-2-canonical-serialization-codec-golden-vectors-per-stream-hash-chain: done   # ATDD: P0
-  1-3a-append-only-event-ledger-pure-decide-evolve-ledger-ports-idempotency: backlog   # ATDD: P0
+  1-3a-append-only-event-ledger-pure-decide-evolve-ledger-ports-idempotency: done   # ATDD: P0
   1-3b-determinism-ports-clock-rng-id-freeze-primitive-the-replay-panic-adapter: backlog   # ATDD: P0
   1-4-disposable-projections-drop-rebuild-byte-identical: backlog   # ATDD: P0
   1-5a-wire-envelope-forward-reserved-event-fields: backlog
