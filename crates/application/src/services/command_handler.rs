@@ -15,7 +15,9 @@ use ideapot_kernel::canonical::CanonicalBytes;
 use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 
 use crate::{
-    ports::ledger::{AppendResult, LedgerReadError, LedgerWriteError, LedgerReaderPort, LedgerWriterPort},
+    ports::ledger::{
+        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+    },
     RecordedDomainEvent,
 };
 use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment};
@@ -57,7 +59,10 @@ pub enum CommandError {
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
     /// Domain-minted event_id overflowed when adding the batch offset.
-    EventIdOverflow { event_id_start: EventId, offset: usize },
+    EventIdOverflow {
+        event_id_start: EventId,
+        offset: usize,
+    },
 }
 
 impl core::fmt::Display for CommandError {
@@ -67,9 +72,17 @@ impl core::fmt::Display for CommandError {
             Self::Conflict => write!(f, "serialization conflict after max retries"),
             Self::Storage(msg) => write!(f, "storage error: {msg}"),
             Self::Read(e) => write!(f, "read error: {e}"),
-            Self::InvalidEventCount { count } => write!(f, "decide returned {count} events; exactly 1 expected"),
-            Self::EventIdOverflow { event_id_start, offset } => {
-                write!(f, "event_id overflow: event_id_start {event_id_start} + offset {offset}")
+            Self::InvalidEventCount { count } => {
+                write!(f, "decide returned {count} events; exactly 1 expected")
+            }
+            Self::EventIdOverflow {
+                event_id_start,
+                offset,
+            } => {
+                write!(
+                    f,
+                    "event_id overflow: event_id_start {event_id_start} + offset {offset}"
+                )
             }
         }
     }
@@ -194,12 +207,12 @@ pub async fn handle_command(
             .into_iter()
             .enumerate()
             .map(|(offset, event)| {
-                let event_id = event_id_start
-                    .checked_add(offset as u64)
-                    .ok_or(CommandError::EventIdOverflow {
+                let event_id = event_id_start.checked_add(offset as u64).ok_or(
+                    CommandError::EventIdOverflow {
                         event_id_start,
                         offset,
-                    })?;
+                    },
+                )?;
                 let payload = assemble_payload(&event);
                 Ok(RecordedDomainEvent {
                     header: EventHeader {

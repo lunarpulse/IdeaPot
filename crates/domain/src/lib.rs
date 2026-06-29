@@ -10,7 +10,6 @@
 #![deny(clippy::unimplemented)]
 #![deny(clippy::unreachable)]
 
-
 pub mod substrate;
 pub use ideapot_kernel;
 

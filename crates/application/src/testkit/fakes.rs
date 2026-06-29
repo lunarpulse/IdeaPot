@@ -221,11 +221,7 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         stream_id: Uuid,
     ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
         let store = self.storage.lock();
-        Ok(store
-            .events
-            .get(&stream_id)
-            .cloned()
-            .unwrap_or_default())
+        Ok(store.events.get(&stream_id).cloned().unwrap_or_default())
     }
 
     async fn load_events_from(
@@ -234,11 +230,7 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         after_version: u64,
     ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
         let store = self.storage.lock();
-        let all = store
-            .events
-            .get(&stream_id)
-            .cloned()
-            .unwrap_or_default();
+        let all = store.events.get(&stream_id).cloned().unwrap_or_default();
         // stream_version is 1-indexed (first event = version 1).
         // `after_version` means skip events with version <= after_version.
         let skip = after_version as usize;

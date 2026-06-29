@@ -8,4 +8,6 @@
 //! `event_hash`/`prev_hash`. Hash-chain correctness is a Pg-only integration concern.
 
 pub mod conformance;
+pub mod determinism_fakes;
 pub mod fakes;
+pub mod panic_adapters;

@@ -143,8 +143,8 @@ pub const REGISTRY: &[GateEntry] = &[
     // Pre-seeded in 1.3a — stays Pending until two-pole mutation evidence wired (P1-B02).
     GateEntry { id: GateId::LedgerPortConformance, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::DropRebuildIdentical, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
-    GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
-    GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "clock_rng_id_two_pole_rejects_mutant" })) },
+    GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "panic_adapter_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::SanitizerBypassMutant, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Pending, suite: SuiteRequirement::None },
     // Epic 2 — pending

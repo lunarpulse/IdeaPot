@@ -51,10 +51,7 @@ pub enum LedgerWriteError {
     ///
     /// The application shell reloads state and retries `decide()` — it does NOT
     /// retry the same stale-state decision.
-    VersionConflict {
-        expected: u64,
-        actual: u64,
-    },
+    VersionConflict { expected: u64, actual: u64 },
 
     /// Unexpected Postgres error (logs, never retried blindly).
     StorageError(String),
@@ -64,7 +61,11 @@ impl core::fmt::Display for LedgerWriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::SsiConflict => write!(f, "serialization conflict (SSI 40001)"),
-            Self::DuplicateCommand { stream_id, command_id, first_outcome } => {
+            Self::DuplicateCommand {
+                stream_id,
+                command_id,
+                first_outcome,
+            } => {
                 write!(f, "duplicate command {command_id} on stream {stream_id}; first outcome {first_outcome:?}")
             }
             Self::VersionConflict { expected, actual } => {

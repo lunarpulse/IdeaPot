@@ -17,21 +17,19 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
-use testcontainers_modules::testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use sqlx::{postgres::PgPoolOptions, Row};
+use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::testcontainers::runners::AsyncRunner;
 
 use ideapot_adapters::pg::ledger::make_pg_ledger;
 use ideapot_application::{
     canonicalize,
-    ports::ledger::{LedgerWriterPort, LedgerWriteError},
+    ports::ledger::{LedgerWriteError, LedgerWriterPort},
     testkit::conformance::ledger::ledger_conformance_suite,
     CommentAdded, CommentVisibility, DomainEvent, RecordedDomainEvent,
 };
 use ideapot_kernel::{
-    hashchain::{
-        event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader,
-    },
+    hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
     Decimal, Uuid,
 };
 
@@ -67,7 +65,12 @@ async fn start_pg_and_migrate() -> (
     (container, pool)
 }
 
-fn make_test_event(stream_id: Uuid, comment_id: u64, event_id: u64, _command_id: Uuid) -> RecordedDomainEvent {
+fn make_test_event(
+    stream_id: Uuid,
+    comment_id: u64,
+    event_id: u64,
+    _command_id: Uuid,
+) -> RecordedDomainEvent {
     let event = DomainEvent::CommentAdded(CommentAdded {
         comment_id,
         author_id: "test-user".to_owned(),
@@ -188,11 +191,17 @@ async fn pg_hash_chain_links_second_event() {
     let cmd1 = Uuid::new_v4();
     let event1 = make_test_event(stream_id, 1, 1001, cmd1);
     let hash1 = event_hash(&genesis_prev_hash(), &event1.header);
-    writer.append(stream_id, cmd1, 0, vec![event1]).await.unwrap();
+    writer
+        .append(stream_id, cmd1, 0, vec![event1])
+        .await
+        .unwrap();
 
     let cmd2 = Uuid::new_v4();
     let event2 = make_test_event(stream_id, 2, 1002, cmd2);
-    writer.append(stream_id, cmd2, 1, vec![event2]).await.unwrap();
+    writer
+        .append(stream_id, cmd2, 1, vec![event2])
+        .await
+        .unwrap();
 
     // Second row: prev_hash must equal first event's event_hash.
     let row = sqlx::query(

@@ -8,3 +8,5 @@ license = "MIT"
 serde_json = "1"
 ideapot-domain = { workspace = true }
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
+ideapot-application = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }

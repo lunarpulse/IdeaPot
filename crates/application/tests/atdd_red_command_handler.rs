@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ideapot_application::{
-    ports::ledger::{LedgerReaderPort},
+    ports::ledger::LedgerReaderPort,
     services::command_handler::{handle_command, CommandError, CommandInput},
     testkit::fakes::{make_in_memory_ledger, InjectSsiConflicts, InjectVersionConflicts},
     AddComment, CommentVisibility,
@@ -55,7 +55,10 @@ async fn atdd_handler_happy_path() {
     let result = handle_command(&writer, &reader, input).await;
     assert!(result.is_ok(), "happy path must succeed: {result:?}");
     let outcome = result.unwrap();
-    assert_eq!(outcome.new_version, 1, "version must be 1 after first event");
+    assert_eq!(
+        outcome.new_version, 1,
+        "version must be 1 after first event"
+    );
 }
 
 /// AC2 idempotency: same (stream_id, command_id) twice → first outcome returned, no second event.
@@ -77,7 +80,7 @@ async fn atdd_handler_idempotency_dedup() {
     let cmd2 = AddComment {
         stream_id,
         command_id: fixed_command_id, // same command_id
-        comment_id: 2,               // different comment_id — proves dedup, not equality check
+        comment_id: 2,                // different comment_id — proves dedup, not equality check
         author_id: "human-atdd".to_owned(),
         body: "Second delivery of same command".to_owned(),
         reputation_score: Decimal::new(100, 0),
@@ -102,7 +105,10 @@ async fn atdd_handler_idempotency_dedup() {
     };
     let result2 = handle_command(&writer, &reader, input2).await.unwrap();
     // Must return first outcome — same version
-    assert_eq!(result2.new_version, 1, "idempotent delivery must return first outcome");
+    assert_eq!(
+        result2.new_version, 1,
+        "idempotent delivery must return first outcome"
+    );
 
     // Only one event should exist
     let events = reader.load_events(stream_id).await.unwrap();
@@ -125,7 +131,10 @@ async fn atdd_handler_ssi_conflict_retry_succeeds() {
         recorded_at: 1_719_400_000_000,
     };
     let result = handle_command(&writer, &reader, input).await;
-    assert!(result.is_ok(), "handler must succeed after retry: {result:?}");
+    assert!(
+        result.is_ok(),
+        "handler must succeed after retry: {result:?}"
+    );
 }
 
 /// AC3 exhausted retries: 3 SsiConflicts in a row → CommandError::Conflict.
@@ -165,5 +174,8 @@ async fn atdd_handler_version_conflict_reloads_fresh_state() {
         recorded_at: 1_719_400_000_000,
     };
     let result = handle_command(&writer, &reader, input).await;
-    assert!(result.is_ok(), "handler must recover from version conflict: {result:?}");
+    assert!(
+        result.is_ok(),
+        "handler must recover from version conflict: {result:?}"
+    );
 }

@@ -19,6 +19,9 @@ pub use ideapot_domain::{
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
 pub use ideapot_kernel::Uuid;
 
+// Re-export determinism port traits (adapters and composition root depend on application).
+pub use ports::determinism::{ClockPort, IdPort, RngPort};
+
 use ideapot_domain::comment_added_record_from_body;
 use ideapot_wire::CommentWire;
 

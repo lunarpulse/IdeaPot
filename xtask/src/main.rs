@@ -158,6 +158,18 @@ fn cmd_verify() -> i32 {
         "PC: gate registry rejects watermark drift",
         pc_gate_registry_watermark(),
     );
+    run(
+        "PC: panic adapter panics on clock call",
+        pc_panic_adapter_panics_on_clock(),
+    );
+    run(
+        "PC: frozen window never elapses",
+        pc_frozen_window_never_elapses(),
+    );
+    run(
+        "PC: replay rejects network call",
+        pc_replay_rejects_network_call(),
+    );
 
     println!();
     if failures > 0 {
@@ -631,6 +643,9 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: gate registry rejects pending entry past epic watermark",
         "PC: gate registry rejects implemented port without mutation suite",
         "PC: gate registry rejects watermark drift",
+        "PC: panic adapter panics on clock call",
+        "PC: frozen window never elapses",
+        "PC: replay rejects network call",
     ] {
         if !main_rs.contains(marker) {
             return Err(format!(
@@ -797,6 +812,63 @@ fn pc_gate_registry_watermark() -> Result<(), String> {
     let sprint = "development_status:\n  epic-1: done\n  epic-2: done\n";
     match crate::gates::check_watermark_consistency_from(sprint, 0) {
         Ok(()) => Err("gate registry watermark did NOT reject drift".to_string()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// PC: PanicClock must panic when called — proves the replay-path boundary fires (D29/NFR-4).
+///
+/// Inverted assertion: `Ok(())` → `Err("did NOT panic")`, panic caught → `Ok(())`.
+fn pc_panic_adapter_panics_on_clock() -> Result<(), String> {
+    use ideapot_application::ports::determinism::ClockPort;
+    use ideapot_application::testkit::panic_adapters::PanicClock;
+    let clock = PanicClock;
+    match std::panic::catch_unwind(|| clock.now_millis()) {
+        Ok(_) => {
+            Err("PanicClock::now_millis did NOT panic — replay-path boundary is absent".to_string())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// PC: FakeClock with freeze must make `has_window_elapsed` return false (D16 invariant).
+///
+/// Inverted assertion: returns `Err(...)` if `has_window_elapsed` returns `true` while frozen.
+fn pc_frozen_window_never_elapses() -> Result<(), String> {
+    use ideapot_application::ports::determinism::ClockPort;
+    use ideapot_application::testkit::determinism_fakes::FakeClock;
+    let clock = FakeClock::new(100_000);
+    clock.freeze();
+    // Use a window that would be elapsed if unfrozen (start=0, dur=1 → 0+1=1 <= 100_000).
+    if clock.has_window_elapsed(0, 1) {
+        Err(
+            "FakeClock::has_window_elapsed returned true while frozen — D16 invariant violated"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// PC: PanicLedgerWriter::append must panic — no writes on the replay path (D29/NFR-4).
+///
+/// Inverted assertion: `Ok(())` → `Err("did NOT panic")`, panic caught → `Ok(())`.
+fn pc_replay_rejects_network_call() -> Result<(), String> {
+    use ideapot_application::ports::ledger::LedgerWriterPort;
+    use ideapot_application::testkit::panic_adapters::PanicLedgerWriter;
+    use ideapot_kernel::Uuid;
+    let writer = PanicLedgerWriter;
+    let stream_id = Uuid::from_u128(0);
+    let command_id = Uuid::from_u128(1);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("tokio rt build failed: {e}"))?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.block_on(writer.append(stream_id, command_id, 0, vec![]))
+    })) {
+        Ok(_) => Err(
+            "PanicLedgerWriter::append did NOT panic — replay write boundary is absent".to_string(),
+        ),
         Err(_) => Ok(()),
     }
 }

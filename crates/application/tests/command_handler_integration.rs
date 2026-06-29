@@ -120,10 +120,12 @@ async fn handler_idempotency_same_command_twice() {
     };
     let r2 = handle_command(&writer, &reader, input2).await.unwrap();
     // First outcome returned — version stays at 1, not 2.
-    assert_eq!(r2.new_version, 1, "idempotent delivery must return first outcome");
     assert_eq!(
-        r2.sequence_numbers,
-        r1.sequence_numbers,
+        r2.new_version, 1,
+        "idempotent delivery must return first outcome"
+    );
+    assert_eq!(
+        r2.sequence_numbers, r1.sequence_numbers,
         "idempotent delivery must return first sequence numbers"
     );
 
@@ -199,7 +201,10 @@ async fn handler_retries_on_version_conflict() {
     )
     .await;
 
-    assert!(result.is_ok(), "must recover from version conflict: {result:?}");
+    assert!(
+        result.is_ok(),
+        "must recover from version conflict: {result:?}"
+    );
 }
 
 // ── Domain rejection propagates ────────────────────────────────────────────────

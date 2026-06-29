@@ -12,9 +12,7 @@
 #![cfg(feature = "atdd_red")]
 #![allow(clippy::unwrap_used)]
 
-use ideapot_domain::substrate::{
-    decide, evolve, initial_state, AddComment, CommentThreadState,
-};
+use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment, CommentThreadState};
 use ideapot_domain::DomainEvent;
 use ideapot_kernel::Decimal;
 use ideapot_kernel::Uuid;
@@ -109,7 +107,10 @@ fn atdd_version_increments_monotonically() {
         for event in events {
             evolve(&mut state, &event);
         }
-        assert_eq!(state.version, i, "version must equal fold count after {i} events");
+        assert_eq!(
+            state.version, i,
+            "version must equal fold count after {i} events"
+        );
     }
 }
 

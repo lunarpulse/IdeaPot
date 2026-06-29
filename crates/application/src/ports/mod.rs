@@ -3,8 +3,10 @@
 
 use crate::{DomainError, RecordedDomainEvent};
 
+pub mod determinism;
 pub mod ledger;
 
+pub use determinism::{ClockPort, IdPort, RngPort};
 pub use ledger::{
     AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
 };

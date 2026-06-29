@@ -29,8 +29,12 @@ fn test_actor() -> Actor {
     }
 }
 
-
-fn make_event(stream_id: Uuid, comment_id: u64, event_id: u64, recorded_at: i64) -> RecordedDomainEvent {
+fn make_event(
+    stream_id: Uuid,
+    comment_id: u64,
+    event_id: u64,
+    recorded_at: i64,
+) -> RecordedDomainEvent {
     let event = DomainEvent::CommentAdded(CommentAdded {
         comment_id,
         author_id: "conformance-tester".to_owned(),
@@ -162,9 +166,9 @@ async fn scenario_3_duplicate_command_id_returns_first_outcome<
 
     let first_outcome = match second_result {
         Err(LedgerWriteError::DuplicateCommand { first_outcome, .. }) => first_outcome,
-        other => panic!(
-            "scenario 3: duplicate command_id must yield DuplicateCommand, got {other:?}"
-        ),
+        other => {
+            panic!("scenario 3: duplicate command_id must yield DuplicateCommand, got {other:?}")
+        }
     };
 
     assert_eq!(

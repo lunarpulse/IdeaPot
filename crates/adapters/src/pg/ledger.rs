@@ -69,9 +69,7 @@ const PG_SERIALIZATION_FAILURE: &str = "40001";
 
 fn is_ssi_conflict(err: &sqlx::Error) -> bool {
     match err {
-        sqlx::Error::Database(db_err) => {
-            db_err.code().as_deref() == Some(PG_SERIALIZATION_FAILURE)
-        }
+        sqlx::Error::Database(db_err) => db_err.code().as_deref() == Some(PG_SERIALIZATION_FAILURE),
         _ => false,
     }
 }
@@ -81,9 +79,7 @@ const PG_UNIQUE_VIOLATION: &str = "23505";
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     match err {
-        sqlx::Error::Database(db_err) => {
-            db_err.code().as_deref() == Some(PG_UNIQUE_VIOLATION)
-        }
+        sqlx::Error::Database(db_err) => db_err.code().as_deref() == Some(PG_UNIQUE_VIOLATION),
         _ => false,
     }
 }
@@ -108,9 +104,11 @@ impl LedgerWriterPort for PgLedgerWriter {
         }
 
         // Begin SERIALIZABLE transaction.
-        let mut tx = self.pool.begin().await.map_err(|e| {
-            LedgerWriteError::StorageError(format!("begin transaction: {e}"))
-        })?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| LedgerWriteError::StorageError(format!("begin transaction: {e}")))?;
 
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .execute(&mut *tx)
@@ -221,8 +219,8 @@ impl LedgerWriterPort for PgLedgerWriter {
             let event_type = event_type_name(&recorded.event);
             let payload_bytes = recorded.header.payload.as_bytes().to_vec();
             let actor_kind_str = actor_kind_str(&recorded.header.actor.kind);
-            let metadata = build_metadata(&recorded.event)
-                .map_err(|e| LedgerWriteError::StorageError(e))?;
+            let metadata =
+                build_metadata(&recorded.event).map_err(|e| LedgerWriteError::StorageError(e))?;
 
             let row = sqlx::query(
                 "INSERT INTO events \

@@ -4462,9 +4462,11 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "ideapot-application",
  "ideapot-domain",
  "ideapot-kernel",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

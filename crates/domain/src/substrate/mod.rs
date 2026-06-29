@@ -216,7 +216,10 @@ mod tests {
             evolve(&mut s1, event);
             evolve(&mut s2, event);
         }
-        assert_eq!(s1, s2, "two independent folds of same events must yield identical state");
+        assert_eq!(
+            s1, s2,
+            "two independent folds of same events must yield identical state"
+        );
     }
 
     // (e) decide performs no I/O — structural proof: compiles without any port dep.
@@ -242,7 +245,10 @@ mod tests {
             for event in events {
                 evolve(&mut state, &event);
             }
-            assert_eq!(state.version, i, "version must equal event count after {i} events");
+            assert_eq!(
+                state.version, i,
+                "version must equal event count after {i} events"
+            );
         }
     }
 
