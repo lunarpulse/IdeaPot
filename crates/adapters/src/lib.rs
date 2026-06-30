@@ -10,7 +10,6 @@ pub mod llm;
 #[cfg(feature = "sandbox")]
 pub mod sandbox;
 
-pub mod comment_reference_stub;
 
 #[cfg(feature = "pg")]
 pub mod pg;

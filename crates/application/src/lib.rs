@@ -22,20 +22,8 @@ pub use ideapot_kernel::Uuid;
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
+pub use ports::identity::{IdentityPort, Principal};
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
 pub use projections::{CommentThreadSummary, ProjectionFold, REDUCER_VERSION};
-
-use ideapot_domain::comment_added_record_from_body;
-use ideapot_wire::CommentWire;
-
-/// Reference comment service used only for the layer-compose smoke path.
-pub struct CommentReferenceService;
-
-impl CommentReferenceService {
-    /// Convert a wire DTO into the Story 1.2 recorded reference event.
-    pub fn record(wire: &CommentWire) -> Result<RecordedDomainEvent, DomainError> {
-        comment_added_record_from_body(&wire.body)
-    }
-}

@@ -59,3 +59,14 @@ Tracking items deferred from reviews. Pre-existing, out-of-scope, or lower-prior
 ## Deferred from: code review of story-1.4 (2026-06-29)
 
 - **Signed SQL columns vs unsigned Rust projection fields** — `comment_count BIGINT` (Pg i64) backs `CommentThreadSummary.comment_count: u64`; `reducer_version INTEGER` (Pg i32) backs `reducer_version: u32` [`migrations/0002_projections.sql:18-21`]. Postgres has no unsigned integer types, so a count above i64::MAX or a version above i32::MAX would overflow on round-trip through the (deferred) Pg adapter. Unreachable today (reducer_version=1, comment counts small). Reconcile when the Pg projection adapter lands: bound-check on write or document the invariant. _[from: code review of 1-4-disposable-projections-drop-rebuild-byte-identical (2026-06-29)]_
+
+## Deferred from: Story 1.5a — wire envelope & forward-reserved event fields (2026-06-30)
+
+- **Wire→domain translation layer** — server-side mapping `CommentAddedWire` ↔ `CommentAdded` deferred until composition root lands. _[Story 1.7a+; architecture.md D31]_
+- **SSE transport implementation** — HTTP endpoint, `EventSource`, streaming over the `DurableFrame`/`EphemeralFrame` types defined here. → **Story 3.1** _[architecture.md AR-7, D45]_
+- **Real `IdentityPort` OIDC adapter** — `DevStubIdentity` is the only implementation until E4. → **Story 4.1** _[architecture.md D31]_
+- **Populating `ProvenanceCausation` fields** — causation event IDs, originator, DAG edges. → **Epic 5/10** _[epics.md]_
+- **Populating `CostAttribution` fields** — model_id, token_count. → **Epic 5/11** _[epics.md]_
+- **Populating `SourceCapability` fields** — source_ref for access inheritance. → **Epic 3/11** _[epics.md]_
+- **wasm32 `cargo check` for uuid `v4` feature** — `uuid` with `v4` feature requires a randomness source on `wasm32-unknown-unknown` (`js`, `rng-getrandom`, or `rng-rand`). Pre-existing issue from kernel's uuid dep (not introduced by 1.5a). Guard B (cargo tree analysis) passes; actual wasm compilation needs uuid `js` feature or narrower kernel uuid features. _[kernel/Cargo.toml; root Cargo.toml uuid features]_
+- **Pre-existing clippy `redundant_closure` in pg adapter** — `crates/adapters/src/pg/ledger.rs:223` has a `|e| LedgerWriteError::StorageError(e)` that clippy flags as redundant. Not introduced by 1.5a. _[adapters/src/pg/ledger.rs]_

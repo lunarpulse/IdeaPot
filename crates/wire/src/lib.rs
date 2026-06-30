@@ -1,17 +1,345 @@
-//! IdeaPot wire — contracts: DTOs, envelope, SSE tagged union (types only).
+// Wire is the serde boundary — serde_json::Value is legitimate here (not domain).
+//
+// The `disallowed-types` lint cannot be suppressed per struct/field for
+// `serde_json::Value`; the only effective scope is crate-level. This allow is
+// intentionally scoped to the serde boundary: any new `Value` (or other
+// disallowed-type) usage in this crate must be justified in review.
+#![allow(clippy::disallowed_types)]
 //!
-//! Dependencies: `kernel` only (adapter-free, domain-free).
+//! Internal crate dependency: `kernel` only (adapter-free, domain-free).
+//! External serde-boundary dependencies: `serde`, `serde_json`, `uuid`.
+//!
+//! This crate is the serde boundary: wire DTOs serialize with `serde_json`,
+//! distinct from the canonical codec in `kernel` which hashes `EventHeader.payload`.
+//! Wire→domain translation happens at the server/adapter boundary (not here).
+//!
+//! # Wire-format notes
+//!
+//! * `serde_json::Value` map keys are serialized in alphabetical order by
+//!   `serde_json`. Golden vectors assume this ordering.
+//! * `WireEnvelope<T>` derives `Eq` only when `T: Eq`. Payloads containing
+//!   `serde_json::Value` (e.g. `CommandWire`, `RecordedEventWire`) are `PartialEq`
+//!   only because `Value: !Eq` (floating-point NaN).
 
 pub use ideapot_kernel;
 
-/// Wire-level reference comment DTO.
-#[derive(Debug, Clone)]
-pub struct CommentWire {
-    pub body: String,
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+// ============================================================================
+// Wire envelope
+// ============================================================================
+
+/// Current wire envelope schema version.
+pub const WIRE_SCHEMA_VERSION: u32 = 1;
+
+/// Versioned wire envelope for all command/event payloads crossing crate boundaries.
+///
+/// The envelope is the over-the-wire representation, serialized with serde_json.
+/// It is DISTINCT from the canonical codec (kernel) — the canonical codec hashes
+/// EventHeader.payload; this envelope wraps the full event/command for transport.
+///
+/// `Eq` is derived conditionally: `WireEnvelope<T>: Eq` only when `T: Eq`.
+/// Envelopes carrying `serde_json::Value` payloads are therefore `PartialEq` only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WireEnvelope<T> {
+    pub schema_version: u32,
+    /// Envelope correlation identifier. Omitted from JSON when `None` is
+    /// serialized as `null` rather than skipped, to make the optional field
+    /// explicit for compact logging while keeping a stable top-level shape.
+    #[serde(default)]
+    pub command_id: Option<Uuid>,
+    pub kind: String,
+    pub payload: T,
+    /// Forward-reserved: causal chain + provenance metadata.
+    /// Initially None/empty. E5/E10 populate with causation event IDs, originating
+    /// comment/member references, and DAG node links.
+    #[serde(default, skip_serializing_if = "is_empty_provenance")]
+    pub provenance_causation: Option<ProvenanceCausation>,
+    /// Forward-reserved: cost attribution metadata.
+    /// Initially None/empty. E5/E11 populate with token counts, model IDs, prices.
+    #[serde(default, skip_serializing_if = "is_empty_cost")]
+    pub cost: Option<CostAttribution>,
+    /// Forward-reserved: source capability + ACL metadata.
+    /// Initially None/empty. E3/E11 populate with source refs and capability flags.
+    #[serde(default, skip_serializing_if = "is_empty_source_capability")]
+    pub source_capability: Option<SourceCapability>,
 }
 
-/// Envelope kind for wire-level routing.
-#[derive(Debug, Clone)]
-pub enum EnvelopeKind {
-    Comment(CommentWire),
+// ============================================================================
+// Forward-reserved field types (additive structs, NO serde(flatten), NO extra map)
+// ============================================================================
+
+/// Maximum number of causal predecessor event IDs accepted on the wire.
+///
+/// This is a defense-in-depth limit: a future producer sending an enormous
+/// causal chain could cause memory blow-up during deserialization before
+/// application limits apply. Enforcement at the server boundary is the
+/// responsibility of the wire→domain translator (Story 1.7a+).
+pub const MAX_CAUSE_EVENT_IDS: usize = 1024;
+
+/// Forward-reserved provenance/causation fields.
+/// Fields are additive-only after 1.5a. New fields use `#[serde(default)]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ProvenanceCausation {
+    /// IDs of causal predecessor events (DAG edges).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cause_event_ids: Vec<u64>,
+    /// Originating actor (comment author, agent, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub originator: Option<ActorWire>,
+}
+
+impl ProvenanceCausation {
+    /// Construct a `ProvenanceCausation` after enforcing the wire-side length
+    /// bound on `cause_event_ids`. Returns `None` if the bound is violated.
+    pub fn try_new(
+        cause_event_ids: Vec<u64>,
+        originator: Option<ActorWire>,
+    ) -> Option<Self> {
+        if cause_event_ids.len() > MAX_CAUSE_EVENT_IDS {
+            return None;
+        }
+        Some(Self {
+            cause_event_ids,
+            originator,
+        })
+    }
+}
+
+/// Forward-reserved cost attribution fields.
+/// Fields are additive-only after 1.5a. New fields use `#[serde(default)]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CostAttribution {
+    /// LLM model identifier used for this event/command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Token count (input + output) for this invocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_count: Option<u64>,
+}
+
+/// Forward-reserved source capability fields.
+/// Fields are additive-only after 1.5a. New fields use `#[serde(default)]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SourceCapability {
+    /// Source reference (URL, git ref, file path) for access inheritance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+}
+
+fn is_empty_provenance(pc: &Option<ProvenanceCausation>) -> bool {
+    pc.as_ref()
+        .is_none_or(|p| p.cause_event_ids.is_empty() && p.originator.is_none())
+}
+
+fn is_empty_cost(cost: &Option<CostAttribution>) -> bool {
+    cost.as_ref()
+        .is_none_or(|c| c.model_id.is_none() && c.token_count.is_none())
+}
+
+fn is_empty_source_capability(sc: &Option<SourceCapability>) -> bool {
+    sc.as_ref().is_none_or(|s| s.source_ref.is_none())
+}
+
+// ============================================================================
+// Wire DTOs (NounWire naming per CONVENTIONS.md Pattern-6)
+// ============================================================================
+
+/// Wire DTO for a comment event payload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommentAddedWire {
+    pub comment_id: u64,
+    pub author_id: String,
+    pub body: String,
+    /// Decimal as string on the wire (no float — architecture D11).
+    pub reputation_score: String,
+    pub parent_id: Option<u64>,
+    /// Visibility tag as a typed enum; wire values are PascalCase ("Public", ...).
+    pub visibility: CommentVisibilityWire,
+}
+
+/// Wire DTO for an actor (identity attribution).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActorWire {
+    /// Actor kind as a typed enum; wire values are PascalCase ("Human", ...).
+    pub kind: ActorKindWire,
+    pub id: String,
+}
+/// Wire DTO for a recorded event (the full over-the-wire event representation).
+///
+/// `payload` is `serde_json::Value` because the wire layer is format-agnostic
+/// over payload types. `Value` does NOT implement `Eq` (f64 NaN), so this type
+/// derives `PartialEq` only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RecordedEventWire {
+    pub event_id: u64,
+    pub stream_id: Uuid,
+    pub schema_version: u32,
+    pub actor: ActorWire,
+    pub recorded_at: i64,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "is_empty_provenance")]
+    pub provenance_causation: Option<ProvenanceCausation>,
+    #[serde(default, skip_serializing_if = "is_empty_cost")]
+    pub cost: Option<CostAttribution>,
+    #[serde(default, skip_serializing_if = "is_empty_source_capability")]
+    pub source_capability: Option<SourceCapability>,
+}
+
+/// Wire DTO for a command submission payload.
+///
+/// `command_id` lives on [`WireEnvelope`], not here — single ownership
+/// prevents disagreement between envelope and payload (preflight consensus).
+///
+/// `schema_version` and `kind` are duplicated here intentionally: the envelope's
+/// values are authoritative for routing/framing, while the inner payload values
+/// are authoritative for domain dispatch. Consumers MUST NOT silently merge
+/// them; the server-side translator (Story 1.7a+) validates the contract.
+///
+/// `payload` is `serde_json::Value` — derives `PartialEq` only (no `Eq`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommandWire {
+    pub schema_version: u32,
+    pub kind: String,
+    pub payload: serde_json::Value,
+}
+
+/// Actor kind on the wire.
+///
+/// Wire values are PascalCase to match the existing `kernel::hashchain::ActorKind`
+/// serialization. Unknown variants are rejected at deserialization time.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum ActorKindWire {
+    Human,
+    Agent,
+    System,
+}
+
+/// Comment visibility on the wire.
+///
+/// Wire values are PascalCase ("Public", "Internal", ...).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum CommentVisibilityWire {
+    Public,
+    Internal,
+    Private,
+}
+
+/// Presence state on the wire.
+///
+/// Wire values are snake_case ("viewing", "active", "ai_generating", ...).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceStateWire {
+    Viewing,
+    Active,
+    AiGenerating,
+    Away,
+    StaleGone,
+}
+
+// ============================================================================
+// SSE tagged union — types only, no transport (Story 3.1)
+// ============================================================================
+
+/// SSE tagged union — types only, no transport.
+///
+/// Architecture D45/AR-7: the wire SSE envelope is a tagged union.
+/// `DurableFrame` sets the SSE `id:` line for `Last-Event-ID` resume.
+/// `EphemeralFrame` has no `id:` — presence/generation tokens are not resumable.
+///
+/// The actual SSE endpoint lands in Story 3.1. This story defines only the types.
+/// Tag values are pinned with `#[serde(rename)]` to decouple the wire
+/// contract from Rust variant names. Renaming a variant without updating
+/// the rename attribute is a compile-time no-op but a wire-breaking change
+/// — golden vector tests catch this.
+///
+/// `SseFrame` derives `PartialEq` only because it may carry `RecordedEventWire`,
+/// whose `serde_json::Value` payload is `!Eq`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "frame_type")]
+pub enum SseFrame {
+    /// Durable event frame — sets SSE `id:` for `Last-Event-ID` resume.
+    #[serde(rename = "durable")]
+    Durable(DurableFrame),
+    /// Ephemeral frame — no SSE `id:`, not resumable.
+    #[serde(rename = "ephemeral")]
+    Ephemeral(EphemeralFrame),
+}
+
+/// A durable event delivered over SSE. Sets `id: {event_id}` on the SSE stream.
+///
+/// `event_id` here is the SSE reconnect cursor (authoritative for `Last-Event-ID`).
+/// `event.event_id` inside [`RecordedEventWire`] is the domain-level event identity.
+/// They carry the same value but serve different layers — the outer is transport,
+/// the inner is domain. Both are kept to avoid coupling the SSE layer to the
+/// event store's identity scheme.
+///
+/// Construct via [`DurableFrame::new`] to enforce the invariant that the two
+/// IDs match. `DurableFrame` derives `PartialEq` only because it carries a
+/// `RecordedEventWire` containing `serde_json::Value` (`!Eq`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DurableFrame {
+    /// SSE reconnect cursor — used as SSE `id:` for `Last-Event-ID` resume.
+    pub event_id: u64,
+    /// The full recorded event in wire format.
+    pub event: RecordedEventWire,
+}
+
+impl DurableFrame {
+    /// Construct a `DurableFrame`, asserting that the transport cursor equals
+    /// the domain event identity. Divergence is a programming error.
+    pub fn new(event_id: u64, event: RecordedEventWire) -> Self {
+        assert_eq!(
+            event_id, event.event_id,
+            "DurableFrame transport cursor must equal RecordedEventWire.event_id"
+        );
+        Self { event_id, event }
+    }
+}
+
+/// An ephemeral frame delivered over SSE. No `id:` — not resumable.
+/// Presence, generation tokens, conflict notices.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "ephemeral_kind")]
+pub enum EphemeralFrame {
+    /// Real-time presence update (viewing, active, away, etc.).
+    #[serde(rename = "presence")]
+    Presence(PresenceWire),
+    /// Streaming generation token (AI output in progress).
+    #[serde(rename = "generation_token")]
+    GenerationToken(GenerationTokenWire),
+    /// Real-time conflict notice (optimistic concurrency clash).
+    #[serde(rename = "conflict_notice")]
+    ConflictNotice(ConflictNoticeWire),
+}
+
+/// Wire DTO for a presence update.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PresenceWire {
+    pub actor: ActorWire,
+    /// Presence state as a typed enum; wire values are snake_case.
+    pub state: PresenceStateWire,
+    /// Optional region/context identifier. Omitted from JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
+}
+
+/// Wire DTO for a streaming generation token.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GenerationTokenWire {
+    pub token: String,
+    pub generation_id: String,
+}
+
+/// Wire DTO for an optimistic concurrency conflict notice.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConflictNoticeWire {
+    pub block_id: String,
+    pub expected_version: u64,
+    pub actual_version: u64,
 }
