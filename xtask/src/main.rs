@@ -170,6 +170,16 @@ fn cmd_verify() -> i32 {
         "PC: replay rejects network call",
         pc_replay_rejects_network_call(),
     );
+    run("PC: drop rebuild identical", pc_drop_rebuild_identical());
+    run("PC: reducer version nonzero", pc_reducer_version_nonzero());
+    run(
+        "PC: projection fold deterministic",
+        pc_projection_fold_deterministic(),
+    );
+    run(
+        "PC: projection nonempty after events",
+        pc_projection_nonempty_after_events(),
+    );
 
     println!();
     if failures > 0 {
@@ -646,6 +656,10 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: panic adapter panics on clock call",
         "PC: frozen window never elapses",
         "PC: replay rejects network call",
+        "PC: drop rebuild identical",
+        "PC: reducer version nonzero",
+        "PC: projection fold deterministic",
+        "PC: projection nonempty after events",
     ] {
         if !main_rs.contains(marker) {
             return Err(format!(
@@ -870,5 +884,150 @@ fn pc_replay_rejects_network_call() -> Result<(), String> {
             "PanicLedgerWriter::append did NOT panic — replay write boundary is absent".to_string(),
         ),
         Err(_) => Ok(()),
+    }
+}
+
+fn projection_fixture_event(
+    stream_id: ideapot_kernel::Uuid,
+    event_id: ideapot_kernel::hashchain::EventId,
+    author_id: &str,
+    recorded_at: i64,
+) -> ideapot_application::RecordedDomainEvent {
+    let event = ideapot_application::DomainEvent::CommentAdded(ideapot_application::CommentAdded {
+        comment_id: event_id,
+        author_id: author_id.to_owned(),
+        body: format!("projection fixture comment {event_id}"),
+        reputation_score: ideapot_kernel::Decimal::new(100, 0),
+        parent_id: None,
+        visibility: ideapot_application::CommentVisibility::Public,
+    });
+    let payload = ideapot_application::canonicalize(&event);
+    ideapot_application::RecordedDomainEvent {
+        header: ideapot_kernel::hashchain::EventHeader {
+            schema_version: 1,
+            event_id,
+            actor: ideapot_kernel::hashchain::Actor {
+                kind: ideapot_kernel::hashchain::ActorKind::Human,
+                id: "projection-pc".to_owned(),
+            },
+            recorded_at,
+            stream_id,
+            payload,
+        },
+        event,
+    }
+}
+
+fn projection_fixture_events(
+    stream_id: ideapot_kernel::Uuid,
+) -> Vec<ideapot_application::RecordedDomainEvent> {
+    vec![
+        projection_fixture_event(stream_id, 1, "alice", 1_719_400_000_001),
+        projection_fixture_event(stream_id, 2, "bob", 1_719_400_000_002),
+        projection_fixture_event(stream_id, 3, "alice", 1_719_400_000_003),
+    ]
+}
+
+fn pc_drop_rebuild_identical() -> Result<(), String> {
+    use ideapot_application::ports::{LedgerReaderPort, LedgerWriterPort};
+    use ideapot_application::ports::{ProjectionReaderPort, ProjectionWriterPort};
+    use ideapot_application::projections::{CommentThreadSummary, ProjectionFold};
+    use ideapot_application::testkit::fakes::make_in_memory_ledger;
+    use ideapot_application::testkit::projection_fakes::make_in_memory_projection;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("tokio rt build failed: {e}"))?;
+    rt.block_on(async {
+        let (ledger_writer, ledger_reader) = make_in_memory_ledger();
+        let (projection_writer, projection_reader) = make_in_memory_projection();
+        let stream_id = ideapot_kernel::Uuid::from_u128(1_401);
+        let events = projection_fixture_events(stream_id);
+
+        for (index, event) in events.iter().cloned().enumerate() {
+            ledger_writer
+                .append(
+                    stream_id,
+                    ideapot_kernel::Uuid::from_u128(9_000 + index as u128),
+                    index as u64,
+                    vec![event],
+                )
+                .await
+                .map_err(|e| format!("ledger append failed in projection PC: {e}"))?;
+        }
+
+        // Fold the events READ BACK from the ledger — the gate must exercise the
+        // ledger→fold round-trip (the source-of-truth rebuild path), not a local fixture.
+        let ledger_events = ledger_reader
+            .load_events(stream_id)
+            .await
+            .map_err(|e| format!("ledger read failed in projection PC: {e}"))?;
+
+        let summary = CommentThreadSummary::fold(stream_id, &ledger_events);
+        projection_writer
+            .upsert_comment_thread_summary(&summary)
+            .await
+            .map_err(|e| format!("projection upsert failed in projection PC: {e}"))?;
+        let original = projection_reader
+            .load_all_comment_thread_summaries()
+            .await
+            .map_err(|e| format!("projection read failed in projection PC: {e}"))?;
+
+        projection_writer
+            .drop_all_projections()
+            .await
+            .map_err(|e| format!("projection drop failed in projection PC: {e}"))?;
+        let rebuilt_summary = CommentThreadSummary::fold(stream_id, &ledger_events);
+        projection_writer
+            .upsert_comment_thread_summary(&rebuilt_summary)
+            .await
+            .map_err(|e| format!("projection rebuild upsert failed in projection PC: {e}"))?;
+        let rebuilt = projection_reader
+            .load_all_comment_thread_summaries()
+            .await
+            .map_err(|e| format!("projection rebuild read failed in projection PC: {e}"))?;
+
+        if original == rebuilt {
+            Ok(())
+        } else {
+            Err("drop→rebuild projection PC diverged".to_string())
+        }
+    })
+}
+
+fn pc_reducer_version_nonzero() -> Result<(), String> {
+    if ideapot_application::REDUCER_VERSION > 0 {
+        Ok(())
+    } else {
+        Err("REDUCER_VERSION is zero".to_string())
+    }
+}
+
+fn pc_projection_fold_deterministic() -> Result<(), String> {
+    use ideapot_application::projections::{CommentThreadSummary, ProjectionFold};
+
+    let stream_id = ideapot_kernel::Uuid::from_u128(1_402);
+    let events = projection_fixture_events(stream_id);
+    let first = CommentThreadSummary::fold(stream_id, &events);
+    let second = CommentThreadSummary::fold(stream_id, &events);
+
+    if first == second {
+        Ok(())
+    } else {
+        Err("projection fold returned different results for the same events".to_string())
+    }
+}
+
+fn pc_projection_nonempty_after_events() -> Result<(), String> {
+    use ideapot_application::projections::{CommentThreadSummary, ProjectionFold};
+
+    let stream_id = ideapot_kernel::Uuid::from_u128(1_403);
+    let events = projection_fixture_events(stream_id);
+    let summary = CommentThreadSummary::fold(stream_id, &events);
+
+    if summary.comment_count > 0 && !summary.author_ids.is_empty() {
+        Ok(())
+    } else {
+        Err("projection fold returned an empty/vacuous summary for nonempty events".to_string())
     }
 }

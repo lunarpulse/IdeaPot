@@ -4,6 +4,7 @@
 //! Dependencies: `domain`, `kernel`, `wire`.
 
 pub mod ports;
+pub mod projections;
 pub mod services;
 pub mod testkit;
 
@@ -21,6 +22,10 @@ pub use ideapot_kernel::Uuid;
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
+pub use ports::projection::{
+    ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
+};
+pub use projections::{CommentThreadSummary, ProjectionFold, REDUCER_VERSION};
 
 use ideapot_domain::comment_added_record_from_body;
 use ideapot_wire::CommentWire;

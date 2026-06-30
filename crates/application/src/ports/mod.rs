@@ -5,10 +5,14 @@ use crate::{DomainError, RecordedDomainEvent};
 
 pub mod determinism;
 pub mod ledger;
+pub mod projection;
 
 pub use determinism::{ClockPort, IdPort, RngPort};
 pub use ledger::{
     AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+};
+pub use projection::{
+    ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
 
 /// Port for the reference comment smoke path.
