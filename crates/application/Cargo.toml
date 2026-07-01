@@ -20,3 +20,7 @@ tracing = { workspace = true }
 ideapot-adapters = { workspace = true }
 ideapot-wire = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
+
+[[test]]
+name = "render_port"
+path = "tests/render_port.rs"

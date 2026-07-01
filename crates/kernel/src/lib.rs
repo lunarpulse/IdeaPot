@@ -5,6 +5,9 @@
 
 pub mod canonical;
 pub mod hashchain;
+pub mod epistemic;
+
+pub use epistemic::EpistemicTier;
 
 pub use rust_decimal::Decimal;
 pub use sha2;

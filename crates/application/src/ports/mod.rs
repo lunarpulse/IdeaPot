@@ -6,6 +6,7 @@ pub mod identity;
 pub mod ledger;
 pub mod notification;
 pub mod projection;
+pub mod render;
 
 pub use determinism::{ClockPort, IdPort, RngPort};
 pub use identity::{IdentityPort, Principal};
@@ -19,3 +20,8 @@ pub use notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
 };
+pub use render::{
+    ContentProvenance, ContentRenderPort, DiagramError,
+    RenderError, RenderInput, RenderedOutput,
+};
+pub use ideapot_kernel::EpistemicTier;

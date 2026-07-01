@@ -14,3 +14,4 @@ pub mod projection_fakes;
 pub mod panic_adapters;
 pub mod identity_stub;
 pub mod notification_stub;
+pub mod render_stub;

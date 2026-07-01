@@ -13,3 +13,6 @@ pub mod sandbox;
 
 #[cfg(feature = "pg")]
 pub mod pg;
+
+#[cfg(feature = "render")]
+pub mod render;

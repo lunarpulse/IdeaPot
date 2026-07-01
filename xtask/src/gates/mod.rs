@@ -125,7 +125,7 @@ pub const COMPLETED_THROUGH_EPIC: u8 = 0;
 /// The discoverability check locates a `#[test]` function whose name matches the
 /// `MutationEvidence::two_pole_test` string. A test that is renamed or deleted
 /// therefore red CI, because the name can no longer be found in the source tree.
-pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] = &["xtask/tests", "xtask/src/gates"];
+pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] = &["xtask/tests", "xtask/src/gates", "crates/adapters/tests"];
 
 /// The single registry. One row per `GateId`, one per line, epic-ordered.
 #[rustfmt::skip]
@@ -145,7 +145,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::DropRebuildIdentical, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "drop_rebuild_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "clock_rng_id_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "panic_adapter_two_pole_rejects_mutant" })) },
-    GateEntry { id: GateId::SanitizerBypassMutant, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::SanitizerBypassMutant, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "sanitizer_bypass_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Pending, suite: SuiteRequirement::None },
     // Epic 2 — pending
     GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },

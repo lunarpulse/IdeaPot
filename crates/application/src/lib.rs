@@ -19,6 +19,7 @@ pub use ideapot_domain::{
 // Re-export kernel types adapters need.
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
 pub use ideapot_kernel::Uuid;
+pub use ideapot_kernel::EpistemicTier;
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -29,5 +30,9 @@ pub use ports::projection::{
 pub use ports::notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
+};
+pub use ports::render::{
+    ContentProvenance, ContentRenderPort, DiagramError,
+    RenderError, RenderInput, RenderedOutput,
 };
 pub use projections::{CommentThreadSummary, ProjectionFold, REDUCER_VERSION};

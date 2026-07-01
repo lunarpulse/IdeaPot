@@ -10,6 +10,8 @@ llm = []
 sandbox = []
 pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
 acquisition = []
+# Render adapter (Story 1.6): feature-gated, SSR-only (Pattern 5).
+render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep:latex2mathml"]
 
 [dependencies]
 ideapot-application = { workspace = true }
@@ -21,6 +23,12 @@ serde_json = { workspace = true }
 sqlx = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+# render-gated
+pulldown-cmark = { version = "0.13", optional = true }
+ammonia = { version = "4.1", optional = true }
+syntect = { version = "5.3", optional = true, default-features = false, features = ["default-fancy"] }
+merman = { version = "0.7", optional = true, features = ["render"] }
+latex2mathml = { version = "0.2", optional = true }
 
 [dev-dependencies]
 # No ideapot-domain here — Guard A forbids adapters from depending on domain.
@@ -35,3 +43,13 @@ testcontainers-modules = { version = "0.11", features = ["postgres"] }
 name = "pg_ledger"
 path = "tests/pg_ledger.rs"
 required-features = ["pg"]
+
+[[test]]
+name = "sanitizer_two_pole"
+path = "tests/sanitizer_two_pole.rs"
+required-features = ["render"]
+
+[[test]]
+name = "render"
+path = "tests/render.rs"
+required-features = ["render"]
