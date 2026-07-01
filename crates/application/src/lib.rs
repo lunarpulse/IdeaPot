@@ -26,4 +26,8 @@ pub use ports::identity::{IdentityPort, Principal};
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
+pub use ports::notification::{
+    DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
+    NotificationPayload, NotificationPort,
+};
 pub use projections::{CommentThreadSummary, ProjectionFold, REDUCER_VERSION};

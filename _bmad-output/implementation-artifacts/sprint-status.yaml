@@ -59,7 +59,7 @@ development_status:
   1-3b-determinism-ports-clock-rng-id-freeze-primitive-the-replay-panic-adapter: done   # ATDD: P0
   1-4-disposable-projections-drop-rebuild-byte-identical: done   # ATDD: P0
   1-5a-wire-envelope-forward-reserved-event-fields: done
-  1-5b-data-driven-notification-contract: backlog
+  1-5b-data-driven-notification-contract: done
   1-6-shared-renderer-server-side-markdown-diagrams-to-sanitized-output: backlog   # ATDD: P1
   1-7a-design-tokens-3-view-shell-command-palette-skeleton-a11y-gate: backlog
   1-7b-session-list-home-entry-surface: backlog

@@ -70,3 +70,23 @@ Tracking items deferred from reviews. Pre-existing, out-of-scope, or lower-prior
 - **Populating `SourceCapability` fields** — source_ref for access inheritance. → **Epic 3/11** _[epics.md]_
 - **wasm32 `cargo check` for uuid `v4` feature** — `uuid` with `v4` feature requires a randomness source on `wasm32-unknown-unknown` (`js`, `rng-getrandom`, or `rng-rand`). Pre-existing issue from kernel's uuid dep (not introduced by 1.5a). Guard B (cargo tree analysis) passes; actual wasm compilation needs uuid `js` feature or narrower kernel uuid features. _[kernel/Cargo.toml; root Cargo.toml uuid features]_
 - **Pre-existing clippy `redundant_closure` in pg adapter** — `crates/adapters/src/pg/ledger.rs:223` has a `|e| LedgerWriteError::StorageError(e)` that clippy flags as redundant. Not introduced by 1.5a. _[adapters/src/pg/ledger.rs]_
+
+## Deferred from: Story 1.5b — data-driven notification contract (2026-06-30)
+
+This story defined the notification PAYLOAD CONTRACT only (the "capture-early" seam). All behavior lands at the first consumer (Story 3.5) — the "enforce" story.
+
+- **`NotificationPort` delivery-status FSM implementation** — the `Queued → Sent → Delivered → Confirmed → Failed` state machine, the real adapter (`adapters/notify`), and the conformance suite. → **Story 3.5** _[epics.md#Story-3.5]_
+- **`DeliveryFaultPort`** — drop/delay/reorder fault injection for the two-pole mutation gate (P1-B01/B02). → **Story 3.5** _[architecture.md D55]_
+- **`delivery_fault_seam_shared` gate registry entry** — seeded by 3.5; this story made no gate changes. → **Story 3.5**
+- **`migrations/0005_notify.sql`** — delivery-receipt facts as ledger rows. → **Story 3.5**
+- **Domain events `DeliveryConfirmed`/`DeliveryFailed`** — domain-level facts land alongside the adapter. → **Story 3.5**
+- **Notification wire DTOs** — port types carry no `serde` (Pattern-0); serialization is the adapter/wire layer's concern. → **Story 3.5 or 3.6**
+- **Notifications inbox / "While You Slept" recap** — aggregation of atomic per-recipient notifications is a read-side concern. → **Story 3.6**
+- **Lazy-consensus delivery-confirmation consumption** — E8 reads the `DeliveryConfirmed` events; only `Confirmed` satisfies the D9 consent gate. → **Epic 8**
+- **Frozen-window suppression gate** — suppresses notifications during frozen windows. → **Epic 11**
+
+## Deferred from: code review of 1-5b-data-driven-notification-contract (2026-06-30)
+
+- `StubNotificationPort` cannot return `Err(NotificationError)` — limits future error-path testing; consistent with `DevStubIdentity`'s always-succeeds pattern, real fault injection is `DeliveryFaultPort` territory. _[crates/application/src/testkit/notification_stub.rs:60]_
+- `NotificationBody::fields()` returns `&BTreeMap<String, FieldValue>`, leaking the internal collection type — an iterator-returning accessor would be a compatible follow-up. _[crates/application/src/ports/notification.rs:95]_
+- `NotificationKind::new` / `NotificationBody::with_field` accept empty strings/keys with no validation — not spec-required; likely belongs to the producing epic. _[crates/application/src/ports/notification.rs:36,86]_

@@ -4,6 +4,7 @@
 pub mod determinism;
 pub mod identity;
 pub mod ledger;
+pub mod notification;
 pub mod projection;
 
 pub use determinism::{ClockPort, IdPort, RngPort};
@@ -13,4 +14,8 @@ pub use ledger::{
 };
 pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
+};
+pub use notification::{
+    DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
+    NotificationPayload, NotificationPort,
 };
