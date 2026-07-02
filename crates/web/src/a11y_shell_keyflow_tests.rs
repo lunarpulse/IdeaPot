@@ -1,28 +1,19 @@
-//! SSR structural a11y assertions for the shell key flow (Story 1.7a, AC3).
-//!
-//! These render the shell / palette via Leptos SSR (`.to_html()`) and assert
-//! the accessibility floor: ARIA landmarks, command-palette dialog role,
-//! aria-live region, and that the registered navigation shortcuts appear in the
-//! command list. The xtask `A11yShellKeyflow` gate runs these via
-//! `cargo test -p ideapot-web --features ssr -- a11y_shell_keyflow`.
-
-use leptos::prelude::*;
+use dioxus::prelude::*;
 
 use crate::components::Shell;
 
-/// Render the shell inside a fresh reactive owner so `<For>` (the command list)
-/// has a scope to track keys under. The landmarks test does not strictly need
-/// this (its palette is closed), but every render uses it for uniformity.
 fn render_shell(initial_palette_open: bool) -> String {
-    let owner = Owner::new();
-    owner.set();
-    view! {
-        <Shell initial_palette_open=initial_palette_open/>
+    if initial_palette_open {
+        let mut vdom = VirtualDom::new(|| rsx! { Shell { initial_palette_open: true } });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    } else {
+        let mut vdom = VirtualDom::new(|| rsx! { Shell {} });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
     }
-    .to_html()
 }
 
-/// The shell renders all three ARIA landmarks (rail, document, convergence).
 #[test]
 fn a11y_shell_keyflow_landmarks() {
     let html = render_shell(false);
@@ -36,7 +27,6 @@ fn a11y_shell_keyflow_landmarks() {
     );
 }
 
-/// The shell carries an `aria-live="polite"` region for future announcements.
 #[test]
 fn a11y_shell_keyflow_live_region() {
     let html = render_shell(false);
@@ -46,8 +36,6 @@ fn a11y_shell_keyflow_live_region() {
     );
 }
 
-/// The command palette renders `role="dialog"` + `aria-modal="true"` when open,
-/// and lists every registered navigation shortcut (AC2 DoD rule, UX-DR27).
 #[test]
 fn a11y_shell_keyflow_palette_dialog_and_commands() {
     let html = render_shell(true);
@@ -59,7 +47,6 @@ fn a11y_shell_keyflow_palette_dialog_and_commands() {
         html.contains("aria-modal=\"true\""),
         "command palette missing aria-modal=true"
     );
-    // Registered navigation chords must appear in the rendered command list.
     for (shortcut, label) in [
         ("g h", "Go to Home"),
         ("g e", "Go to Document"),

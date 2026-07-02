@@ -1,0 +1,12 @@
+[application]
+name = "ideapot-server"
+default_platform = "fullstack"
+
+[web.app]
+title = "IdeaPot"
+
+[web.watcher]
+watch_path = ["crates"]
+
+[web.resource]
+tailwind_css = "style/tailwind.css"

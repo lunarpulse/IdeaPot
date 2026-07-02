@@ -4,28 +4,26 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
-leptos = { workspace = true }
-leptos_router = { workspace = true }
-leptos_meta = { workspace = true }
+dioxus = { workspace = true }
 # uuid — needs the `js` feature on wasm32 for v4 randomness (Task 0 WASM fix).
-# Declared as a direct dep so the `hydrate` feature can enable `uuid/js`.
+# Declared as a direct dep so the `web` feature can enable `uuid/js`.
 uuid = { workspace = true }
 
-# SSR-only
+# Server-only
 ideapot-application = { workspace = true, optional = true }
 
-# Hydrate-only
+# Web-only (WASM client)
 console_error_panic_hook = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList"], optional = true }
 js-sys = { version = "0.3", optional = true }
 
+[dev-dependencies]
+dioxus-ssr = "0.7"
+
 [features]
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "uuid/js"]
-ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:ideapot-application"]
+web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "uuid/js"]
+server = ["dioxus/server", "dep:ideapot-application"]

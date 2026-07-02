@@ -12,7 +12,7 @@
 
 @import "tailwindcss";
 
-/* Scan Leptos view! macros for class names. */
+/* Scan Dioxus rsx! macros for class names. */
 @source "../crates/web/src/**/*.rs";
 
 @theme {

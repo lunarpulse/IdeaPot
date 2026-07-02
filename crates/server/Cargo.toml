@@ -10,18 +10,22 @@ path = "src/main.rs"
 
 [dependencies]
 ideapot-web = { workspace = true }
-ideapot-application = { workspace = true }
-ideapot-adapters = { workspace = true, features = ["pg"] }
-leptos = { workspace = true }
-leptos_axum = { workspace = true, optional = true }
+dioxus = { workspace = true }
+
+# Server-only
+ideapot-application = { workspace = true, optional = true }
+ideapot-adapters = { workspace = true, features = ["pg"], optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [features]
-default = ["ssr"]
-ssr = [
-    "ideapot-web/ssr",
+default = ["server"]
+server = [
+    "dioxus/server",
+    "ideapot-web/server",
+    "dep:ideapot-application",
+    "dep:ideapot-adapters",
     "dep:axum",
     "dep:tokio",
-    "dep:leptos_axum",
 ]
+web = ["dioxus/web", "ideapot-web/web"]

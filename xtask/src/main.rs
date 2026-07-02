@@ -95,7 +95,7 @@ fn cmd_verify() -> i32 {
     );
     run(
         "Guard B (wasm-clean web)",
-        run_guard_b("crates/web/Cargo.toml", None, &["hydrate"]),
+        run_guard_b("crates/web/Cargo.toml", None, &["web"]),
     );
     run(
         "Domain dep-graph purity",
@@ -345,7 +345,7 @@ fn run_guard_a(manifest: Option<&str>, pkg: &str, forbidden_dep: &str) -> Result
 
 // ===========================================================================
 // Guard B: the `web` crate built for wasm32 must NOT reach `ideapot-adapters`
-// or (non-ssr) `ideapot-application`. (architecture.md lines 571–573.)
+// or (non-server) `ideapot-application`. (architecture.md lines 571–573.)
 //
 // In this VIRTUAL workspace `cargo tree -p ideapot-web --features` fails with
 // "cannot specify features for packages outside of workspace" — there is no
@@ -635,7 +635,7 @@ fn run_a11y_shell_keyflow() -> Result<(), String> {
         "--manifest-path",
         "crates/web/Cargo.toml",
         "--features",
-        "ssr",
+        "server",
         "--",
         "a11y_shell_keyflow",
     ])?;

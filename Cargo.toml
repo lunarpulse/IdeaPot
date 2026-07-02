@@ -28,11 +28,8 @@ ideapot-application = { path = "crates/application" }
 ideapot-adapters = { path = "crates/adapters" }
 ideapot-web = { path = "crates/web" }
 
-# Leptos ecosystem (pin 0.8.x — do NOT use 0.9-alpha)
-leptos = { version = "0.8" }
-leptos_axum = { version = "0.8" }
-leptos_router = { version = "0.8" }
-leptos_meta = { version = "0.8" }
+# Dioxus ecosystem (pin 0.7.x — do NOT use 0.8-alpha)
+dioxus = { version = "0.7", features = ["fullstack", "router"] }
 
 # Web / WASM
 wasm-bindgen = { version = "0.2" }
@@ -62,23 +59,6 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "macr
 rust_decimal = { version = "1", features = ["serde-str"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = { version = "0.11" }
-
-[[workspace.metadata.leptos]]
-name = "ideapot"
-bin-package = "ideapot-server"
-lib-package = "ideapot-web"
-output-name = "ideapot"
-site-root = "target/site"
-site-pkg-dir = "pkg"
-tailwind-input-file = "style/tailwind.css"
-assets-dir = "public"
-site-addr = "127.0.0.1:3000"
-reload-port = 3001
-bin-features = ["ssr"]
-lib-features = ["hydrate"]
-bin-default-features = false
-lib-default-features = false
-lib-profile-release = "wasm-release"
 
 [profile.wasm-release]
 inherits = "release"

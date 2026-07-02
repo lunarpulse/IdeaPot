@@ -109,19 +109,19 @@ _Two-round adversarial party-mode, ratified under the user's decision rule: **ch
 ### Technical preferences (user-confirmed)
 
 - **Core engine + local daemon language: Rust** — best fit for the decision ledger: reducer purity (D3), fixed-point/rational determinism + cross-platform byte-identical replay (D11), single-binary daemon (D5), append-only ledger on Postgres (D1), and signing (D7). Matches the builder's existing Rust expertise.
-- **Web UI: Leptos (Rust full-stack)** — isomorphic Rust web framework (fine-grained reactivity, SSR + hydration, server functions) on **Axum**. One language across the entire stack.
-- **Starter posture: official full-stack starter (not a heavyweight opinionated mega-starter, not bare-from-zero).** Use `cargo-leptos`'s official Axum SSR starter as the web/server foundation inside a Cargo workspace, then add the core-engine and daemon crates. Aligns with Winston's boring-tech preference and avoids the eject/removal cost of a JS mega-starter (T3/Redwood/Blitz are React/Node and incompatible with a Leptos+Rust stack anyway).
+- **Web UI: Dioxus (Rust full-stack)** — fullstack Rust web framework (fine-grained reactivity via signals, SSR + hydration, server functions, multi-platform target) on **Axum**. One language across the entire stack; the same codebase can target web, desktop, and mobile.
+- **Starter posture: official full-stack starter (not a heavyweight opinionated mega-starter, not bare-from-zero).** Use a Dioxus fullstack project (`dx new` or manual scaffold) as the web/server foundation inside a Cargo workspace, then add the core-engine and daemon crates. Aligns with Winston's boring-tech preference and avoids the eject/removal cost of a JS mega-starter (T3/Redwood/Blitz are React/Node and incompatible with a Dioxus+Rust stack anyway).
 
 ### Primary technology domain
 
-Full-stack Rust: a Leptos+Axum web/server application + a separate Rust daemon binary + a shared core-domain crate, all in one Cargo workspace.
+Full-stack Rust: a Dioxus+Axum web/server application + a separate Rust daemon binary + a shared core-domain crate, all in one Cargo workspace.
 
 ### Verified current versions (web-researched, June 2026)
 
 - **Rust** 1.96.0 stable.
-- **Leptos** 0.8.x stable (0.8.19; `leptos_axum`, `leptos_router` 0.8 series; `leptos-use` 0.18). 0.9.0-alpha (2026-05) is the next major in progress — **pin to the 0.8 stable series for v1.**
-- **cargo-leptos** — official build tool; Axum SSR starter template.
-- **Axum** 0.8.x (Tokio-native HTTP + WebSocket) — used by Leptos SSR; also hosts the multiplayer WS hub (NFR-1).
+- **Dioxus** 0.7.x stable (0.7.9; unified crate includes router, meta/head, SSR, server functions, Axum integration). 0.8.0-alpha.0 (2026-05) is the next major in progress — **pin to the 0.7 stable series for v1.**
+- **`dx` CLI** — official build tool (`dx serve`, `dx build`); hot-reload RSX, integrated Tailwind auto-detection, asset pipeline with `asset!()` macro.
+- **Axum** 0.8.x (Tokio-native HTTP + WebSocket) — used by Dioxus SSR; also hosts the multiplayer WS hub (NFR-1).
 - **tokio** 1.51.x LTS.
 - **PostgreSQL** 18 (generated columns, `uuidv7()` time-ordered IDs, RLS for ACL inheritance, logical decoding) — append-only ledger store (D1).
 - **sqlx** (raw, compile-time-checked queries; preferred over an ORM for an append-only ledger).
@@ -130,9 +130,9 @@ Full-stack Rust: a Leptos+Axum web/server application + a separate Rust daemon b
 - **genai** / `rig` for multi-provider LLM routing (cheap-acquisition / frontier-digestion, FR-28) — avoids rolling our own provider abstraction.
 - **Sigstore Rekor v2** (GA, Trillian-Tessera tile-backed) — reusable external transparency log for periodic checkpoint anchoring (D7), instead of building our own Merkle log.
 
-### Selected foundation: `cargo-leptos` Axum SSR starter, in a Cargo workspace
+### Selected foundation: Dioxus fullstack on Axum, in a Cargo workspace
 
-**Rationale.** A single-language full-stack lets the **event/fact types, reducer inputs, epistemic-status enum (D8), Change Proposal / Variant DTOs, and schema versions (D13)** live in one shared crate consumed by server, browser (WASM), and daemon — eliminating cross-tier schema drift by construction. Leptos SSR runs on Axum, so the server-authoritative backend (D5) and the web framework are the same process; Axum WebSockets carry presence + comment fan-out (NFR-1). The pure reducer, hash-chain, and fixed-point math (D1/D3/D11) live in the shared/server core crate — never in the browser — so WASM renders projections only, preserving the replay determinism contract.
+**Rationale.** A single-language full-stack lets the **event/fact types, reducer inputs, epistemic-status enum (D8), Change Proposal / Variant DTOs, and schema versions (D13)** live in one shared crate consumed by server, browser (WASM), and daemon — eliminating cross-tier schema drift by construction. Dioxus SSR runs on Axum, so the server-authoritative backend (D5) and the web framework are the same process; Axum WebSockets carry presence + comment fan-out (NFR-1). The pure reducer, hash-chain, and fixed-point math (D1/D3/D11) live in the shared/server core crate — never in the browser — so WASM renders projections only, preserving the replay determinism contract. Dioxus additionally provides a **multi-platform target** (web, desktop, mobile from one codebase), which preserves the option for a native desktop app alongside the daemon without a separate UI stack.
 
 **Proposed workspace layout (first implementation story = scaffold this):**
 
@@ -143,27 +143,27 @@ ideapot/                      # Cargo workspace
 │   │                         #   epistemic status (D8), DTOs, schema_version + upcasters (D13),
 │   │                         #   fixed-point consensus math (D11). no_std-friendly where possible.
 │   ├── ledger/               # append-only store on Postgres (sqlx), hash-chain + checkpoints (D1/D7)
-│   ├── server/               # Leptos SSR app + Axum: server fns, WS hub, OIDC, projections (D5)
-│   ├── web/                  # Leptos client (WASM) — UI projection only (signals)
+│   ├── server/               # Dioxus SSR app + Axum: server fns, WS hub, OIDC, projections (D5)
+│   ├── web/                  # Dioxus client (WASM) — UI projection only (signals)
 │   └── daemon/               # outbound capability worker: git/URL/bash acquisition,
 │                             #   LLM routing via genai (FR-28), per-device cred (D5)
 ├── Cargo.toml                # workspace
-└── ...                       # cargo-leptos config for the server+web crates
+└── Dioxus.toml               # dx CLI config for the fullstack server+web build
 ```
 
 **Initialization command (first implementation story):**
 
 ```bash
-# scaffold the Leptos+Axum SSR app, then restructure into the workspace above
-cargo install cargo-leptos
-cargo leptos new --git leptos-rs/start-axum   # official Axum SSR starter
+# scaffold the Dioxus+Axum fullstack app, then restructure into the workspace above
+cargo install dioxus-cli
+dx new ideapot                                # fullstack template with router + Tailwind
 # then: lift into a workspace and add core/, ledger/, daemon/ crates
 ```
 
 **Architectural decisions provided / implied by this foundation:**
 - **Language & runtime:** Rust 1.96; tokio async; WASM (browser) + native (server, daemon).
-- **Web/SSR:** Leptos 0.8.x + Axum; server functions as typed RPC; signals for reactive projection rendering.
-- **Styling:** **Tailwind CSS + DESIGN.md design tokens + hand-built components** (resolved by the `bmad-ux` pass, 2026-06-21 — supersedes the prior `[ASSUMPTION: Tailwind]`). Tailwind utility classes on cargo-leptos; the DESIGN.md tokens are the source of truth; **DaisyUI (and any heavyweight component library) is rejected** — its opinionated look would fight the bespoke editorial identity, so diff views, comment threads, the DAG canvas, and vote tokens are hand-built (consistent with the Leptos-ecosystem trade-off recorded below). Light/dark are token-driven. Fonts = **system-font stacks** (system serif for the document hero, `system-ui` for chrome, mono for code) with a **self-host webfont seam** to swap in licensed webfonts later without restructuring.
+- **Web/SSR:** Dioxus 0.7.x + Axum; server functions as typed RPC; signals for reactive projection rendering; type-safe enum-based routing.
+- **Styling:** **Tailwind CSS + DESIGN.md design tokens + hand-built components** (resolved by the `bmad-ux` pass, 2026-06-21 — supersedes the prior `[ASSUMPTION: Tailwind]`). Tailwind utility classes with Dioxus `dx` CLI auto-detection; the DESIGN.md tokens are the source of truth; **DaisyUI (and any heavyweight component library) is rejected** — its opinionated look would fight the bespoke editorial identity, so diff views, comment threads, the DAG canvas, and vote tokens are hand-built. Light/dark are token-driven. Fonts = **system-font stacks** (system serif for the document hero, `system-ui` for chrome, mono for code) with a **self-host webfont seam** to swap in licensed webfonts later without restructuring.
 - **Data:** PostgreSQL 18 + sqlx (raw, compile-time-checked); append-only ledger + projection tables in one transaction (D1).
 - **Determinism:** `rust_decimal` fixed-point in the core crate; float denied in the consensus path (D11).
 - **Code organization:** Cargo workspace with a shared `core` crate as the single source of domain types (D13).
@@ -171,11 +171,11 @@ cargo leptos new --git leptos-rs/start-axum   # official Axum SSR starter
 
 **Note:** Project initialization (scaffold + workspace restructure) should be the first implementation story.
 
-**Open trade-off (recorded):** Leptos has a smaller collaboration-UI component ecosystem than React; some rich-diff / comment-thread widgets will be hand-built. Accepted because IdeaPot has no free-text co-edit (D4) and the full-stack type-sharing benefit outweighs it. `[ASSUMPTION: revisit only if UI widget cost proves higher than expected.]`
+**Open trade-off (recorded):** Dioxus has a smaller collaboration-UI component ecosystem than React; some rich-diff / comment-thread widgets will be hand-built. Accepted because IdeaPot has no free-text co-edit (D4) and the full-stack type-sharing + multi-platform benefit outweighs it. `[ASSUMPTION: revisit only if UI widget cost proves higher than expected.]`
 
 ## Core Architectural Decisions
 
-_Step 4 extends the D1–D17 ledger with concrete, buildable decisions (D18–D34) on the Rust/Leptos foundation, under three cross-cutting design disciplines the user mandated — **SOLID, Hexagonal (Ports & Adapters), Functional Programming** — and two adversarial party-mode rounds (Winston, Amelia, Murat, Dr. Quinn, Mary), ratified under the standing rule: **choose per spec and long-term correctness over MVP-shortcut convenience.** The deepest result of round 2 is the concretization of D33 (Kernel/Constitution separation) into a buildable, capture-resistant, deterministically-replayable mechanism — the single highest-leverage decision in the architecture._
+_Step 4 extends the D1–D17 ledger with concrete, buildable decisions (D18–D34) on the Rust/Dioxus foundation, under three cross-cutting design disciplines the user mandated — **SOLID, Hexagonal (Ports & Adapters), Functional Programming** — and two adversarial party-mode rounds (Winston, Amelia, Murat, Dr. Quinn, Mary), ratified under the standing rule: **choose per spec and long-term correctness over MVP-shortcut convenience.** The deepest result of round 2 is the concretization of D33 (Kernel/Constitution separation) into a buildable, capture-resistant, deterministically-replayable mechanism — the single highest-leverage decision in the architecture._
 
 ### Decision Priority Analysis
 
@@ -229,8 +229,8 @@ ideapot/ (Cargo workspace)
   ├ adapters/      # ONE feature-gated crate to start: features = postgres, llm, keystore, presence,
   │                #   anchoring, acquisition. postgres/llm/anchoring are first graduation candidates
   │                #   (heavy/optional deps); split out on proven pressure.
-  ├ server/        # DRIVING adapter: Leptos SSR + Axum (HTTP/WS), composition root #1
-  ├ web/           # DRIVING adapter: Leptos WASM UI; features = ssr/hydrate split (non-negotiable)
+  ├ server/        # DRIVING adapter: Dioxus SSR + Axum (HTTP/WS), composition root #1
+  ├ web/           # DRIVING adapter: Dioxus WASM UI; features = server/web split (non-negotiable)
   └ daemon/        # composition root #2: in-boundary driven adapters + dial-out to server
 ```
 Build hygiene (Amelia): orphan-rule cost is real — domain types get **no foreign-trait derives**; adapters define `PgEventRow` etc. with `TryFrom<PgRow> for domain::Event`. `sqlx` offline mode (`SQLX_OFFLINE` + checked-in `.sqlx`) is mandatory for CI determinism. `async-trait` is the agreed dyn-dispatch mechanism (D30).
@@ -296,9 +296,9 @@ Capture-vector defenses (structural, not policy): minimum deliberation window (e
 - **D22 — Authorization = `AuthorizationPort` (app-layer) from recorded ACL-snapshot facts, with Postgres RLS as defense-in-depth.** The source-inherited grant (git/wiki) resolved at access time is recorded as an auditable, replayable fact; ACL resolution is an adapter. RLS backstops the commercial multi-tenant deployment.
 - **D23 — Identity = BYO-OIDC, with a recommended companion IdP (Authelia/Keycloak via compose) for OSS self-host; no in-process IdP.** Per-device daemon credentials are separate (D5); member continuity keyed to a stable subject id (D12/D15).
 - **D24 — Key custody behind `KeyStorePort`** (OS-keyring / age-encrypted file for self-host; cloud KMS for commercial) for the D7 signing key and D14 per-subject shred keys, with rotation/revocation (D15).
-- **D25 — Protocol.** Browser↔server: Leptos **server functions** (typed RPC) + **SSE (down) + POST (up)** (live projection/presence stream, versioned envelope D5; **refined from WebSocket by D45, 2026-06-21 — the daemon↔server WebSocket dial-out below is UNCHANGED**). Daemon↔server: a persistent WebSocket with the same envelope, typed capability-id, at-least-once + command-id idempotency, **daemon dials out** (firewall-friendly self-host). Errors: `thiserror` domain errors → stable-coded envelope variants; no internal detail crosses the trust boundary.
-- **D26 — Client rendering.** The browser renders projection deltas over **SSE** (Leptos signals; refined from WS by D45). Comment creation may render **optimistically in the UI** (append-only, D4) then reconcile against the server-confirmed event (command-id). Document **body is never optimistic in the UI** (no client-side speculative body rendering) — it changes only via a **server-authoritative single-writer** write. **[Refined by D43/D46, 2026-06-21: in a `cold` region that write is a **direct** edit (no change-proposal ceremony) guarded by **optimistic-concurrency control** — expected-version → 409 + rebase (D46), which is server-side conflict *detection*, NOT optimistic UI; a `settled` region retains the change-proposal→vote path.]**
-- **D27 — Packaging = single server binary + compose.** One server binary (Leptos SSR + Axum + WS hub + Postgres job workers + orchestrator). Self-host: docker-compose (server + Postgres + recommended OIDC companion); daemons install on in-boundary machines. Commercial: same image on container orchestration + managed Postgres + KMS. **The self-host installer is not an authority** (see D33.f).
+- **D25 — Protocol.** Browser↔server: Dioxus **server functions** (typed RPC) + **SSE (down) + POST (up)** (live projection/presence stream, versioned envelope D5; **refined from WebSocket by D45, 2026-06-21 — the daemon↔server WebSocket dial-out below is UNCHANGED**). Daemon↔server: a persistent WebSocket with the same envelope, typed capability-id, at-least-once + command-id idempotency, **daemon dials out** (firewall-friendly self-host). Errors: `thiserror` domain errors → stable-coded envelope variants; no internal detail crosses the trust boundary.
+- **D26 — Client rendering.** The browser renders projection deltas over **SSE** (Dioxus signals; refined from WS by D45). Comment creation may render **optimistically in the UI** (append-only, D4) then reconcile against the server-confirmed event (command-id). Document **body is never optimistic in the UI** (no client-side speculative body rendering) — it changes only via a **server-authoritative single-writer** write. **[Refined by D43/D46, 2026-06-21: in a `cold` region that write is a **direct** edit (no change-proposal ceremony) guarded by **optimistic-concurrency control** — expected-version → 409 + rebase (D46), which is server-side conflict *detection*, NOT optimistic UI; a `settled` region retains the change-proposal→vote path.]**
+- **D27 — Packaging = single server binary + compose.** One server binary (Dioxus SSR + Axum + WS hub + Postgres job workers + orchestrator). Self-host: docker-compose (server + Postgres + recommended OIDC companion); daemons install on in-boundary machines. Commercial: same image on container orchestration + managed Postgres + KMS. **The self-host installer is not an authority** (see D33.f).
 - **D28 — Observability & cost as facts.** `tracing` (stable) for structured logs/spans (shell only, never the domain — D30); OTel export feature-gated (crate not fully stable). LLM token/cost recorded as **ledger facts** beside the utterance (D2) → auditable, replayable, and driving FR-28 cost-aware routing. **Cost-ceiling extension (PRD FR-35):** the cost projection additionally feeds an optional **per-Round cost ceiling** (Session Config, pinned per Round via D6); when an open Round's projected cost crosses the ceiling the `session_director` **pauses convergence automation (D36) and raises an attention/epistemic-debt flag rather than fabricating a proposal or silently overspending** (NFR-5 trust > availability; D16). The ceiling reads the cost projection; it is never enforced by guessing.
 - **D35 — Content rendering port & sanitization boundary (`ContentRenderPort`; satisfies PRD FR-34, added in the 2026-06-21 `bmad-ux` reconciliation).** A **single shared renderer** behind a driven port renders markdown → **sanitized HTML** and diagrams → **static SVG**, performed **server-side** (consistent with D5 server-authoritative): the WASM client hydrates already-sanitized output and **never renders untrusted markdown itself**. The same port serves the document body, **Change Proposals, Variants, and Comments**, guaranteeing consistent fidelity across all four surfaces (PRD FR-34); Comments are first-class rich-markdown objects authored against the same renderer. **Untrusted comment markdown and diagrams are sanitized at this boundary — no script execution, no active content reaches another Member.** Likely adapter shape: `pulldown-cmark` (markdown) + an HTML sanitizer (e.g. `ammonia`) + a server-side diagram→SVG step (mermaid-class) + syntax highlighting + a math (KaTeX-class) pass, living in a feature-gated `adapters/render` member, owned via the `ContentRenderPort` trait in `application/ports/` (D31 dependency rule, ISP-narrow per the D18/D31 port conventions) and reachable only from the `ssr` tree (Pattern 5 — it never enters the WASM build). Only DAG interactivity (pan/zoom/time-scrub) is client-side; rendering is not. Conformance (D32): a sanitizer mutant that lets a `<script>`/event-handler through must **FAIL** the suite — no vacuous green.
 
@@ -370,7 +370,7 @@ Stateful ports require **three adapters** (narrowed mock + real-testcontainers +
 
 ### Decision Impact Analysis
 
-**Implementation sequence:** (1) workspace scaffold (D31) + domain crate purity lint + `ClockPort`/`RngPort`/`IdPort` + golden-master harness (D13/D29) — nothing is correct without the determinism substrate; (2) ledger + `LedgerWriter/Reader` with serialization-conflict surfacing (D1/D7, Port-Signature Discipline); (3) Decider + Process Manager skeleton (D30/D34); (4) constitution interpreter + Genesis/Amended events + folded==pinned self-check (D33/D33.a/D33.b) — the highest-leverage substrate, built before any feature consumes policy; (5) `JobQueuePort` + `ModelPort` thin-worker + redaction (D18/D19); (6) server (Leptos+Axum) + WS + auth (D5/D22/D23/D25/D27); (7) web projection rendering (D26). Conformance suites + chaos battery (D32/D29) accompany each port from its first commit.
+**Implementation sequence:** (1) workspace scaffold (D31) + domain crate purity lint + `ClockPort`/`RngPort`/`IdPort` + golden-master harness (D13/D29) — nothing is correct without the determinism substrate; (2) ledger + `LedgerWriter/Reader` with serialization-conflict surfacing (D1/D7, Port-Signature Discipline); (3) Decider + Process Manager skeleton (D30/D34); (4) constitution interpreter + Genesis/Amended events + folded==pinned self-check (D33/D33.a/D33.b) — the highest-leverage substrate, built before any feature consumes policy; (5) `JobQueuePort` + `ModelPort` thin-worker + redaction (D18/D19); (6) server (Dioxus+Axum) + WS + auth (D5/D22/D23/D25/D27); (7) web projection rendering (D26). Conformance suites + chaos battery (D32/D29) accompany each port from its first commit.
 
 **Cross-component dependencies:** D33's interpreter sits inside the D30 pure core and is gated by the D13 golden-master + the D33.b self-check; D18's redaction is a D30 pure transform feeding the D34 saga; D29's panic-adapter depends on the D31 narrow ports; the D33.e directional classifier depends on signed-direction types in the domain crate; D33.g telemetry depends on D8 epistemic status + D16 conservation. The constitution's `min_reducer_version` couples D33.b versioning to D13 reducer versioning — kept a subset check, not a cross-product.
 
@@ -435,7 +435,7 @@ A dedicated canonical codec (in `crates/kernel/src/canonical.rs` — a `kernel` 
 ### Pattern 5 — Crate Boundaries, Wire DTOs, Process Managers, Upcasters
 
 - **The wasm/native boundary is a crate boundary, not a feature flag.** Cargo feature unification is additive workspace-wide, so a transitive `ssr`/adapter dependency reachable from the WASM crate breaks the wasm32 build. Therefore: the **`adapters` crate exists only in the `ssr` dependency tree**, and the hydrate/WASM crate sees only the `domain` crate and a `wire`/`contracts` crate (DTOs shared by web + server, adapter-free).
-- **Wire DTOs are named `XxxWire`** (paired with the `PgXxxRow` storage DTOs) and live in the `wire`/`contracts` crate, so the domain types are never exposed to Leptos directly (which would force a `serde` derive and violate purity). Leptos server-fn transport serialization is a third, volatile layer distinct from both canonical hashing and wire DTOs; the wire envelope `{schema_version, command_id, kind, payload}` rides *inside* the server-fn payload, it is not replaced by the transport. Server-fn errors map `domain error → stable code → ServerFnError`.
+- **Wire DTOs are named `XxxWire`** (paired with the `PgXxxRow` storage DTOs) and live in the `wire`/`contracts` crate, so the domain types are never exposed to Dioxus directly (which would force a `serde` derive and violate purity). Dioxus server-fn transport serialization is a third, volatile layer distinct from both canonical hashing and wire DTOs; the wire envelope `{schema_version, command_id, kind, payload}` rides *inside* the server-fn payload, it is not replaced by the transport. Server-fn errors map `domain error → stable code → ServerFnError`.
 - **Process managers** are pure `react(event) -> Vec<Command>` functions in `crates/application/src/process/`; they dedupe on `event_id` and their state is a derived projection (not a separate ledger) (D34).
 - **Upcasters** use a registry keyed `(kind, from_version)` with chained application and frozen `XxxVN` structs in `crates/domain/src/upcasters/`. The `schema_version` field ships on every event/envelope from day one; the upcaster **infrastructure is deferred until the first real migration** ("field now, machine later" — Winston), at which point the D13 golden-replay gate applies.
 - **Error codes** are a single source of truth in `crates/domain/src/error/codes.rs` as `fn code(&self) -> &'static str` returning `SCREAMING_SNAKE` strings (e.g. `"COMMENT_NOT_FOUND"`); this namespace is separate from Postgres SQLSTATE numbers (Paige C3).
@@ -469,7 +469,7 @@ A rule lives where it can be enforced, not merely documented:
 ### Pattern 8 — Frontend & Process Consistency
 
 - **Optimistic-vs-authoritative boundary (kept as a rule, not UX detail):** comment creation may render optimistically (append-only, D4) then reconcile against the server-confirmed event by `command_id`; the **document body is never optimistic** — it changes only after a Change Proposal is applied server-side (single-writer, D4). Maintain this as an explicit table in `CONVENTIONS.md` so body-optimistic editing cannot leak in.
-- Leptos `Resource`/`Suspense` and signal mechanics are guidelines, not laws.
+- Dioxus `Resource`/`Suspense` and signal mechanics are guidelines, not laws.
 - The terms `effect-as-event` (D34), `actor`/agency (D15), and epistemic status (D8) are used consistently with the D1–D34 ledger; each appears with a one-line definition + example at first use.
 
 ### Enforcement summary — All AI agents MUST
@@ -556,9 +556,9 @@ ideapot/                              # Cargo workspace
     ├── adapters/                     # feature-gated; deps: ports + kernel + wire (NOT domain). Exists only in the ssr dependency tree.
     │   └── src/{pg, llm[emits cost fact; vendors the rustain StreamingProvider slice behind ModelPort — IdeaPot owns the D2 bundle bytes, D47/D48 fold], keystore[+provider keys/PATs D39; codex-keyring-store OS-keyring backend], presence[+UNLOGGED/transient-NOTIFY hosted D45], changefeed[D45 PgListener LISTEN/NOTIFY doorbell + seq-reconcile], notify, auth, anchoring[Rekor v1, D7], acquisition[+filesystem read-only D40], render[D35: md→sanitized HTML + diagram→SVG], mcp[D41 client, invocation deferred], health[D39 non-billable probe; reuses the vendored rustain connectivity_probe()]}/
     │       # sandbox/  — NEW feature-gated member (D47/D48): vendored codex-linux-sandbox + codex-sandboxing + codex-process-hardening behind CapabilitySandboxPort (bwrap/seccomp/Landlock); rama-free per ADR-A (codex_network_proxy hook cut); vendors ~20 codex-protocol types + codex-utils-absolute-path. daemon-only; never in the `pg`/server-only tree.
-    ├── server/                       # DRIVING adapter: Leptos SSR + Axum. composition root #1
+    ├── server/                       # DRIVING adapter: Dioxus SSR + Axum. composition root #1
     │   └── src/{main, bootstrap/assembly[+capability wiring], fns/, ws/[delta + presence], sse/[D45 single stream: Durable+Ephemeral frames, Last-Event-ID resume over HTTP/2], commands/[D45/D46 POST + expected-version + idempotency-key → 409 conflict], auth/, export route, setup route[D38 onboarding + Setup&Health]}.rs
-    ├── web/                          # DRIVING adapter: Leptos WASM, hand-built components (Tailwind + DESIGN.md tokens).
+    ├── web/                          # DRIVING adapter: Dioxus WASM, hand-built components (Tailwind + DESIGN.md tokens).
     │                                 #   3-view workspace: doc editor / convergence panel / Provenance DAG canvas (pan/zoom/time-scrub).
     │                                 #   deps: kernel + wire (+ application[ssr]-gated). download surface (F7). meets PRD NFR-6 (a11y).
     │                                 #   SSE consumer + Last-Event-ID resume (D45); side-by-side non-destructive conflict view + optimistic-rebase on 409 (D46).
@@ -570,11 +570,11 @@ ideapot/                              # Cargo workspace
 
 **Dependency rule (enforced by lint + CI):** `kernel ← wire ← {domain, ports} ← application ← {adapters, server, daemon, cli}`, with `web = kernel + wire (+ application under the ssr feature)`. The domain crate depends only on `kernel`; adapters depend on `ports`, not `domain`; composition roots (server/daemon/cli) are the only crates that see everything. **No `aggregates/X` imports `aggregates/Y`** — cross-boundary references go by ID + a shared `value/` VO. CI guards: (a) `web` built for `wasm32` links neither `adapters` nor `application`; (b) `cargo tree` shows `adapters → application` is one-way (no cycle via `testkit`).
 
-**Leptos honesty:** cargo-leptos compiles the app crate twice (wasm `hydrate`, native `ssr`); `#[server]` fn bodies call `application` under the `ssr` feature, so the real edge is `web[ssr] → application` and the wasm32 build excludes it. The build stays wasm-clean because `kernel`/`domain`/`wire` are structurally wasm-clean (Pattern 0 forbids time/rand/fs/net).
+**Dioxus honesty:** `dx` compiles the app crate twice (wasm `web` feature, native `server` feature); `#[server]` fn bodies call `application` under the `server` feature, so the real edge is `web[server] → application` and the wasm32 build excludes it. The build stays wasm-clean because `kernel`/`domain`/`wire` are structurally wasm-clean (Pattern 0 forbids time/rand/fs/net).
 
-**Web workspace (3-view) & accessibility (`bmad-ux`, 2026-06-21):** the session workspace is a **3-view model** — (1) Document editor (primary), (2) Convergence panel (proposals/variants/votes), (3) **Provenance DAG canvas** as a first-class third view (pan/zoom/time-scrub for decision archaeology) — all hand-built Leptos components on Tailwind + DESIGN.md tokens (no component library; consistent with the Leptos-ecosystem trade-off above). The web adapter must meet **PRD NFR-6**: keyboard-complete operation *including the DAG canvas*, WCAG AA contrast for load-bearing text and epistemic-tier badges, `prefers-reduced-motion`, ARIA live regions for WS projection deltas + presence, epistemic-tier/consensus state never encoded by color alone (redundant icon/label/shape), and text-alternatives for the DAG and embedded diagrams. Authority for the concrete targets = `ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md` (contrast targets) + `EXPERIENCE.md` (Accessibility Floor).
+**Web workspace (3-view) & accessibility (`bmad-ux`, 2026-06-21):** the session workspace is a **3-view model** — (1) Document editor (primary), (2) Convergence panel (proposals/variants/votes), (3) **Provenance DAG canvas** as a first-class third view (pan/zoom/time-scrub for decision archaeology) — all hand-built Dioxus components on Tailwind + DESIGN.md tokens (no component library). The web adapter must meet **PRD NFR-6**: keyboard-complete operation *including the DAG canvas*, WCAG AA contrast for load-bearing text and epistemic-tier badges, `prefers-reduced-motion`, ARIA live regions for WS projection deltas + presence, epistemic-tier/consensus state never encoded by color alone (redundant icon/label/shape), and text-alternatives for the DAG and embedded diagrams. Authority for the concrete targets = `ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md` (contrast targets) + `EXPERIENCE.md` (Accessibility Floor).
 
-**API boundaries:** browser↔server = Leptos server functions (typed RPC) + **SSE (down) + POST (up)** (projection deltas + presence, NFR-1; **refined from WebSocket by D45, 2026-06-21**). daemon↔server = persistent WebSocket, typed capability-id, daemon dials out (D5/D25) — **unchanged** (the daemon is not an SSE / `LISTEN-NOTIFY` participant). The wire envelope rides inside the server-fn payload; it is not the transport.
+**API boundaries:** browser↔server = Dioxus server functions (typed RPC) + **SSE (down) + POST (up)** (projection deltas + presence, NFR-1; **refined from WebSocket by D45, 2026-06-21**). daemon↔server = persistent WebSocket, typed capability-id, daemon dials out (D5/D25) — **unchanged** (the daemon is not an SSE / `LISTEN-NOTIFY` participant). The wire envelope rides inside the server-fn payload; it is not the transport.
 
 **Data boundaries:** `events` (append-only, the only source of truth, D1) ↔ projections (disposable cache, D20); idempotency via `processed_commands`; sensitive context crosses a boundary only post-redaction (D14/D18). The constitution lives in a content-addressed store keyed by hash (D33.b). Surrogate row PKs (`uuidv7()`) are hash-excluded; domain identity is app-minted and hashed (Pattern 3).
 
@@ -640,7 +640,7 @@ _Validation of the complete architecture (D1–D55, patterns P0–P8, project st
 - `consensus` location (application service vs domain) → unified as **domain fold logic** (removed the anemic-domain leak).
 - D33 constitution-as-data vs D6 round-open pin → coherent: `ConstitutionSnapshot` is frozen into `RoundOpened`, so the math reads one source.
 
-**Version compatibility.** Rust 1.96 · Leptos 0.8.x + Axum · PostgreSQL 18 · sqlx 0.9 · rust_decimal · ed25519-dalek · genai · Sigstore Rekor v2 — mutually compatible and version-pinned.
+**Version compatibility.** Rust 1.96 · Dioxus 0.7.x + Axum 0.8 · PostgreSQL 18 · sqlx 0.9 · rust_decimal · ed25519-dalek · genai · Sigstore Rekor v2 — mutually compatible and version-pinned.
 
 **Pattern & structure alignment.** Patterns P0–P8 (determinism keystone, canonical codec, hash chain, identity/time, idempotency, crate boundaries, naming, artifact strategy, frontend) directly support D1–D34; the rate-of-change crate structure (kernel/wire/domain/application/adapters/server/web/daemon/cli) enforces the dependency rule the patterns assume.
 
@@ -672,7 +672,7 @@ Critical decisions documented with versions; patterns comprehensive and lint/gol
 A focused UX reconciliation pass (following the `bmad-ux` workflow; spines `ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md` + `EXPERIENCE.md`, both `final`) folded the design rulings back into this architecture — all additive, no renumber of D1–D34 or the patterns:
 - **D35 added** — `ContentRenderPort` + sanitization boundary: a single shared renderer, server-side markdown→sanitized HTML + diagram→static SVG, no script execution. Satisfies the new **PRD FR-34**. New feature-gated `adapters/render` member + the port entry in `application/ports/` and the D31 inventory.
 - **`[ASSUMPTION: Tailwind]` resolved** — Tailwind CSS + DESIGN.md design tokens + hand-built components (DaisyUI rejected — would fight the bespoke editorial identity); system-font stacks + a self-host webfont seam (step-3 stack updated).
-- **web/ 3-view workspace recorded** — Document editor / Convergence panel / first-class Provenance DAG canvas (pan/zoom/time-scrub), all hand-built Leptos components (Architectural Boundaries note + the `web/` tree comment).
+- **web/ 3-view workspace recorded** — Document editor / Convergence panel / first-class Provenance DAG canvas (pan/zoom/time-scrub), all hand-built Dioxus components (Architectural Boundaries note + the `web/` tree comment).
 - **Accessibility** — the `web` adapter must meet the new **PRD NFR-6** (keyboard-complete incl. the DAG, WCAG AA, `prefers-reduced-motion`, ARIA live regions for projection deltas/presence, non-color-redundant epistemic/consensus encoding, DAG/diagram text-alternatives); authority = DESIGN.md contrast targets + EXPERIENCE.md Accessibility Floor.
 
 With these, **architecture ↔ PRD ↔ UX are now consistent.** `status` remains `complete`.
@@ -807,5 +807,5 @@ With these, **architecture ↔ PRD ↔ UX remain consistent through FR-1..46 + N
 
 **AI Agent Guidelines:** follow D1–D34 and Patterns P0–P8 exactly; respect the dependency rule and CI guards; treat the canonical codec, hash-chain preimage, and edge-minted identity/time rules as non-negotiable; consult `CONVENTIONS.md` + the living reference aggregate for anything the compiler can't enforce.
 
-**First Implementation Priority:** scaffold the Cargo workspace — `kernel`, `wire`, `domain` (with the reference aggregate + `tests/golden/`), `application` (ports + testkit), `adapters` (feature-gated), `server` (cargo-leptos Axum SSR), `web`, `daemon`, `cli`, plus `clippy.toml` deny-sets, `.sqlx/`, `xtask`, `migrations/0001_events.sql`, and the D29 golden/determinism CI harness. This scaffold story establishes every determinism and dependency-rule guard before feature work begins.
+**First Implementation Priority:** scaffold the Cargo workspace — `kernel`, `wire`, `domain` (with the reference aggregate + `tests/golden/`), `application` (ports + testkit), `adapters` (feature-gated), `server` (Dioxus fullstack + Axum SSR), `web`, `daemon`, `cli`, plus `clippy.toml` deny-sets, `.sqlx/`, `xtask`, `migrations/0001_events.sql`, and the D29 golden/determinism CI harness. This scaffold story establishes every determinism and dependency-rule guard before feature work begins.
 
