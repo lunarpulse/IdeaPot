@@ -32,9 +32,10 @@ impl CommandRegistry {
 }
 
 #[component]
-pub fn CommandPalette(open: Signal<bool>) -> Element {
+pub fn CommandPalette() -> Element {
     let registry = use_context::<CommandRegistry>();
-    let mut query = use_signal(|| String::new());
+    let mut chrome = use_context::<crate::routes::ChromeModal>();
+    let mut query = use_signal(String::new);
     let mut selected = use_signal(|| 0usize);
 
     let filtered_commands = move || {
@@ -50,19 +51,18 @@ pub fn CommandPalette(open: Signal<bool>) -> Element {
             .collect::<Vec<_>>()
     };
 
-    let mut close = move || open.set(false);
+    let mut close = move || chrome.close_palette();
 
     #[cfg(feature = "web")]
     {
         use std::cell::RefCell;
         use std::rc::Rc;
-        use wasm_bindgen::JsCast;
 
         let trigger: Rc<RefCell<Option<web_sys::HtmlElement>>> = Rc::new(RefCell::new(None));
         let mut was_open = use_signal(|| false);
         use_effect(move || {
-            let now_open = open();
-            if now_open && !was_open.peek() {
+            let now_open = chrome.is_palette_open();
+            if now_open && !*was_open.peek() {
                 *trigger.borrow_mut() = capture_active_element();
                 focus_palette_dialog();
             } else if !now_open && *was_open.peek() {
@@ -74,7 +74,7 @@ pub fn CommandPalette(open: Signal<bool>) -> Element {
         });
     }
 
-    if !open() {
+    if !chrome.is_palette_open() {
         return rsx! {};
     }
 

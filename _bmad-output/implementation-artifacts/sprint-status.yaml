@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-01
+last_updated: 2026-07-02
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -62,7 +62,7 @@ development_status:
   1-5b-data-driven-notification-contract: done
   1-6-shared-renderer-server-side-markdown-diagrams-to-sanitized-output: done   # ATDD: P1
   1-7a-design-tokens-3-view-shell-command-palette-skeleton-a11y-gate: done
-  1-7b-session-list-home-entry-surface: backlog
+  1-7b-session-list-home-entry-surface: done
   1-8-import-a-bmad-artifact-as-an-artifact: backlog   # ATDD: P1
   1-9-anchor-a-rich-markdown-comment-to-a-span-recorded-immutably: backlog   # ATDD: P1
   epic-1-retrospective: optional

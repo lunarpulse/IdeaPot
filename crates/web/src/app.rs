@@ -1,12 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::components::Shell;
-
-#[derive(Routable, Clone, PartialEq)]
-enum Route {
-    #[route("/")]
-    Home {},
-}
+use crate::routes::Route;
 
 #[component]
 pub fn App() -> Element {
@@ -15,9 +9,4 @@ pub fn App() -> Element {
         document::Title { "IdeaPot" }
         Router::<Route> {}
     }
-}
-
-#[component]
-fn Home() -> Element {
-    rsx! { Shell {} }
 }

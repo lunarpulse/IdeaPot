@@ -1,11 +1,26 @@
+//! Workspace shell — the `/session/:id` surface (refactored in Story 1.7b).
+//!
+//! Story 1.7a built the 3-view workspace. Story 1.7b extracts the shared
+//! header chrome into `AppHeader` (rendered by `AppLayout`), lifts the
+//! `CommandRegistry` and command palette to `AppLayout`, and turns the `g h`
+//! chord into real route navigation (`navigator().push(Route::Home {})`).
+//! This component now renders only workspace content: a density toolbar, the
+//! 4-column workspace, mobile sheets, and an aria-live region.
+//!
+//! Bug fix (Story 1.7b, Task 3 / Dev Note #12): the keyboard listener leaked
+//! via `closure.forget()`. Once routing unmounts `Shell`, that leaked listener
+//! kept firing against dropped `Signal`s. It is now stored in an
+//! `Rc<RefCell<Option<…>>>` and detached via `use_drop` on unmount.
+
 use dioxus::prelude::*;
 
-use crate::components::command_palette::{Command, CommandPalette, CommandRegistry};
+use crate::components::command_palette::{Command, CommandRegistry};
 use crate::components::consensus_rail::ConsensusRail;
 use crate::components::convergence_panel::ConvergencePanel;
 use crate::components::dag_view::DagView;
 use crate::components::document_view::DocumentView;
 use crate::components::outline_rail::OutlineRail;
+use crate::routes::{ChromeModal, Route};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActiveView {
@@ -26,81 +41,63 @@ pub enum SheetPanel {
 }
 
 #[component]
-pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
+pub fn Shell() -> Element {
     let active_view = use_signal(|| ActiveView::Document);
     let mut density = use_signal(|| Density::Clean);
-    let mut palette_open = use_signal(move || initial_palette_open);
-    let mut sheet_open = use_signal(|| None::<SheetPanel>);
-    let dark_mode = use_signal(|| false);
+    let mut chrome = use_context::<ChromeModal>();
 
-    let commands = use_signal(|| Vec::<Command>::new());
-    let registry = CommandRegistry::new(commands);
-    use_context_provider(|| registry);
-    register_nav_commands(&registry, active_view, palette_open);
+    // The registry is provided by `AppLayout`. `Shell` only registers the
+    // workspace page-local commands and deregisters them on unmount so the
+    // palette never shows ghost commands on the session-list home.
+    let registry = use_context::<CommandRegistry>();
+    register_nav_commands(&registry, active_view);
+    use_drop(move || {
+        for id in ["nav-home", "nav-document", "nav-dag", "nav-inbox", "nav-settings"] {
+            registry.deregister(id);
+        }
+    });
 
     #[cfg(feature = "web")]
-    setup_shell_keyboard(palette_open, active_view, sheet_open);
-    #[cfg(feature = "web")]
-    setup_theme(dark_mode);
+    setup_shell_keyboard(active_view, chrome);
 
+    // `open_sheet`/`close_sheet` route through the shared `ChromeModal`
+    // (Story 1.7b review fix) so opening a sheet always closes the command
+    // palette too, and vice versa — mutual exclusion by construction.
     let mut open_sheet = move |panel: SheetPanel| {
-        palette_open.set(false);
-        sheet_open.set(Some(panel));
+        chrome.open_sheet(panel);
     };
-    let mut close_sheet = move || sheet_open.set(None);
+    let mut close_sheet = move || chrome.close_sheet();
 
     rsx! {
-        div { class: "flex h-screen flex-col bg-surface-page font-ui text-ink",
-            // ---- global chrome ----
-            header { class: "flex items-center justify-between border-b border-rule px-4 py-2",
-                span { class: "text-ui-label text-ink", "IdeaPot" }
-                div { class: "flex items-center gap-3",
-                    button {
-                        r#type: "button",
-                        class: "text-ui text-ink-soft hover:text-ink",
-                        onclick: move |_| {
-                            density.with_mut(|d| {
-                                *d = match *d {
-                                    Density::Clean => Density::Work,
-                                    Density::Work => Density::Clean,
-                                }
-                            });
-                        },
-                        {match density() {
-                            Density::Clean => "Clean",
-                            Density::Work => "Work",
-                        }}
-                        " ⇄"
-                    }
-                    span { class: "text-ui-meta text-ink-faint", title: "Notifications (placeholder)",
-                        "○"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "text-ui text-ink-soft hover:text-ink",
-                        title: "Toggle light/dark theme",
-                        onclick: move |_| toggle_theme(dark_mode),
-                        {if dark_mode() { "☀" } else { "☾" }}
-                    }
-                    button {
-                        id: "command-palette-trigger",
-                        r#type: "button",
-                        class: "text-ui text-ink-soft hover:text-ink",
-                        title: "Open command palette (⌘K)",
-                        aria_expanded: "{palette_open}",
-                        aria_controls: "command-palette-dialog",
-                        onclick: move |_| {
-                            sheet_open.set(None);
-                            palette_open.set(true);
-                        },
-                        "⌘K"
-                    }
+        div { class: "flex h-full flex-col",
+            // Workspace-local toolbar (density is workspace-specific; shared
+            // chrome lives in `AppHeader`).
+            div { class: "flex items-center justify-between border-b border-rule px-4 py-1",
+                button {
+                    r#type: "button",
+                    class: "text-ui text-ink-soft hover:text-ink",
+                    title: "Toggle workspace density",
+                    onclick: move |_| {
+                        density.with_mut(|d| {
+                            *d = match *d {
+                                Density::Clean => Density::Work,
+                                Density::Work => Density::Clean,
+                            }
+                        });
+                    },
+                    {match density() {
+                        Density::Clean => "Clean",
+                        Density::Work => "Work",
+                    }}
+                    " ⇄"
+                }
+                span { class: "text-ui-meta text-ink-faint", title: "Notifications (placeholder)",
+                    "○"
                 }
             }
 
-            // ---- 4-column workspace ----
+            // 4-column workspace.
             div { class: "flex flex-1 overflow-hidden",
-                // Outline rail
                 nav {
                     aria_label: "Outline",
                     class: "hidden w-[212px] shrink-0 overflow-auto border-r border-rule lg:block",
@@ -118,7 +115,6 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                     }
                 }
 
-                // Document column or DAG lens
                 main {
                     class: "flex-1 overflow-auto p-doc-padding",
                     tabindex: "-1",
@@ -130,12 +126,10 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                     }
                 }
 
-                // Consensus rail
                 div { class: "hidden w-[14px] shrink-0 lg:block",
                     ConsensusRail {}
                 }
 
-                // Convergence panel
                 aside {
                     aria_label: "Convergence",
                     class: "hidden w-[332px] shrink-0 flex-col overflow-auto border-l border-rule lg:flex",
@@ -143,7 +137,7 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                 }
             }
 
-            // ---- bottom action bar (mobile only) ----
+            // Bottom action bar (mobile only).
             div { class: "flex items-center justify-around border-t border-rule py-2 md:hidden",
                 button {
                     r#type: "button",
@@ -163,8 +157,8 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                 }
             }
 
-            // ---- overlay sheets ----
-            if sheet_open() == Some(SheetPanel::Outline) {
+            // Overlay sheets.
+            if chrome.active_sheet() == Some(SheetPanel::Outline) {
                 div {
                     class: "fixed inset-0 z-40 bg-ink/40 md:bg-ink/20",
                     aria_hidden: "true",
@@ -188,7 +182,7 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                     OutlineRail {}
                 }
             }
-            if sheet_open() == Some(SheetPanel::Convergence) {
+            if chrome.active_sheet() == Some(SheetPanel::Convergence) {
                 div {
                     class: "fixed inset-0 z-40 bg-ink/40 md:bg-ink/20",
                     aria_hidden: "true",
@@ -213,20 +207,13 @@ pub fn Shell(#[props(default)] initial_palette_open: bool) -> Element {
                 }
             }
 
-            // ---- aria-live region ----
+            // aria-live region.
             div { aria_live: "polite", class: "sr-only" }
-
-            // ---- command palette ----
-            CommandPalette { open: palette_open }
         }
     }
 }
 
-fn register_nav_commands(
-    registry: &CommandRegistry,
-    mut active_view: Signal<ActiveView>,
-    palette_open: Signal<bool>,
-) {
+fn register_nav_commands(registry: &CommandRegistry, mut active_view: Signal<ActiveView>) {
     let go_document = Callback::new(move |_| {
         active_view.set(ActiveView::Document);
         focus_active_heading();
@@ -235,13 +222,16 @@ fn register_nav_commands(
         active_view.set(ActiveView::Dag);
         focus_active_heading();
     });
+    // `g h` performs real route navigation to the session-list home. Type-safe:
+    // `Route::Home {}` is compiler-checked. `navigator()` is valid here because
+    // `Shell` only renders inside the `Router` subtree (via `AppLayout`'s
+    // `Outlet`); the callback body runs on click/keypress, never during render.
     let go_home = Callback::new(move |_| {
-        active_view.set(ActiveView::Document);
+        navigator().push(Route::Home {});
     });
     let go_inbox = Callback::new(move |_: ()| {});
     let go_settings = Callback::new(move |_: ()| {});
 
-    let _ = palette_open;
     registry.register(Command {
         id: "nav-home",
         shortcut: "g h",
@@ -279,7 +269,7 @@ fn focus_active_heading() {
     use wasm_bindgen::JsCast;
     let Some(window) = web_sys::window() else { return };
     let Some(document) = window.document() else { return };
-    if let Ok(Some(heading)) = document.query_selector("main h1[tabindex=\"-1\"]") {
+    if let Ok(Some(heading)) = document.query_selector("main h1[tabindex=\"-1\"], main h2[tabindex=\"-1\"]") {
         if let Ok(el) = heading.dyn_into::<web_sys::HtmlElement>() {
             let _ = el.focus();
         }
@@ -300,46 +290,39 @@ fn focus_is_in_text_input() -> bool {
     }
 }
 
-#[cfg(feature = "web")]
-fn toggle_theme(mut dark_mode: Signal<bool>) {
-    let next = !*dark_mode.peek();
-    dark_mode.set(next);
-    apply_theme_class(next);
-    persist_theme(next);
-}
-
-#[cfg(not(feature = "web"))]
-fn toggle_theme(_dark_mode: Signal<bool>) {}
-
+/// Register `Shell`'s page-local keyboard chords: the `g`-prefix view switches
+/// (`g h` → home, `g e` → document, `g d` → DAG) and `Escape` to close any
+/// open overlay sheet. Global chords (`⌘K`, palette `Escape`) live on
+/// `AppLayout`.
+///
+/// The `Closure` + `Window` are stored in an `Rc<RefCell<Option<…>>>` so a
+/// `use_drop` hook detaches the listener when `Shell` unmounts (route change).
+/// We never `.forget()` — a leaked listener firing against dropped `Signal`s
+/// was the bug fixed by this story.
 #[cfg(feature = "web")]
 fn setup_shell_keyboard(
-    mut palette_open: Signal<bool>,
     mut active_view: Signal<ActiveView>,
-    mut sheet_open: Signal<Option<SheetPanel>>,
+    mut chrome: ChromeModal,
 ) {
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
 
     let last_g: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
 
+    type ListenerHandle =
+        Rc<RefCell<Option<(Closure<dyn FnMut(web_sys::KeyboardEvent)>, web_sys::Window)>>>;
+    let stored: ListenerHandle = Rc::new(RefCell::new(None));
+
     let closure = Closure::wrap(Box::new({
         let lg = last_g.clone();
         move |ev: web_sys::KeyboardEvent| {
             let key = ev.key();
 
-            if (ev.meta_key() || ev.ctrl_key()) && key == "k" {
-                ev.prevent_default();
-                sheet_open.set(None);
-                let current = *palette_open.peek();
-                palette_open.set(!current);
-                return;
-            }
-
             if key == "Escape" {
-                palette_open.set(false);
-                sheet_open.set(None);
+                chrome.close_sheet();
                 return;
             }
 
@@ -356,19 +339,19 @@ fn setup_shell_keyboard(
                 if now - t < 500.0 {
                     let matched = match key.as_str() {
                         "h" => {
-                            active_view.set(ActiveView::Document);
-                            sheet_open.set(None);
+                            navigator().push(Route::Home {});
+                            chrome.close_sheet();
                             true
                         }
                         "e" => {
                             active_view.set(ActiveView::Document);
-                            sheet_open.set(None);
+                            chrome.close_sheet();
                             focus_active_heading();
                             true
                         }
                         "d" => {
                             active_view.set(ActiveView::Dag);
-                            sheet_open.set(None);
+                            chrome.close_sheet();
                             focus_active_heading();
                             true
                         }
@@ -385,50 +368,20 @@ fn setup_shell_keyboard(
         }
     }) as Box<dyn FnMut(_)>);
 
-    let window = web_sys::window().unwrap();
+    let Some(window) = web_sys::window() else { return };
     let _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
-    closure.forget();
-}
 
-#[cfg(feature = "web")]
-fn setup_theme(mut dark_mode: Signal<bool>) {
-    let Some(window) = web_sys::window() else { return };
+    *stored.borrow_mut() = Some((closure, window.clone()));
 
-    let prefers_dark = window
-        .match_media("(prefers-color-scheme: dark)")
-        .ok()
-        .flatten()
-        .map(|mql| mql.matches())
-        .unwrap_or(false);
-
-    let stored = window
-        .local_storage()
-        .ok()
-        .flatten()
-        .and_then(|storage| storage.get_item("ideapot-theme").ok().flatten());
-    let dark = stored.as_deref() == Some("dark") || (stored.is_none() && prefers_dark);
-
-    dark_mode.set(dark);
-    apply_theme_class(dark);
-}
-
-#[cfg(feature = "web")]
-fn apply_theme_class(dark: bool) {
-    use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else { return };
-    let Some(document) = window.document() else { return };
-    let Some(root) = document.document_element() else { return };
-    let Ok(html) = root.dyn_into::<web_sys::HtmlElement>() else { return };
-    if dark {
-        let _ = html.class_list().add_1("dark");
-    } else {
-        let _ = html.class_list().remove_1("dark");
-    }
-}
-
-#[cfg(feature = "web")]
-fn persist_theme(dark: bool) {
-    let Some(window) = web_sys::window() else { return };
-    let Some(storage) = window.local_storage().ok().flatten() else { return };
-    let _ = storage.set_item("ideapot-theme", if dark { "dark" } else { "light" });
+    use_drop({
+        let stored = stored.clone();
+        move || {
+            if let Some((closure, window)) = stored.borrow_mut().take() {
+                let _ = window.remove_event_listener_with_callback(
+                    "keydown",
+                    closure.as_ref().unchecked_ref(),
+                );
+            }
+        }
+    });
 }

@@ -1,12 +1,16 @@
-//! UI component modules for the IdeaPot web shell (Story 1.7a).
+//! UI component modules for the IdeaPot web shell.
 
+pub mod app_header;
 pub mod command_palette;
 pub mod consensus_rail;
 pub mod convergence_panel;
 pub mod dag_view;
 pub mod document_view;
 pub mod outline_rail;
+pub mod session_list_home;
 pub mod shell;
 
-// Re-export the top-level shell so `ideapot_web::components::Shell` resolves.
+// Re-export the top-level components so `ideapot_web::components::Shell`
+// (etc.) resolve.
 pub use shell::Shell;
+pub use session_list_home::SessionListHome;
