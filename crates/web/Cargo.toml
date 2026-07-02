@@ -13,6 +13,9 @@ ideapot-wire = { workspace = true }
 leptos = { workspace = true }
 leptos_router = { workspace = true }
 leptos_meta = { workspace = true }
+# uuid — needs the `js` feature on wasm32 for v4 randomness (Task 0 WASM fix).
+# Declared as a direct dep so the `hydrate` feature can enable `uuid/js`.
+uuid = { workspace = true }
 
 # SSR-only
 ideapot-application = { workspace = true, optional = true }
@@ -20,7 +23,9 @@ ideapot-application = { workspace = true, optional = true }
 # Hydrate-only
 console_error_panic_hook = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
+web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList"], optional = true }
+js-sys = { version = "0.3", optional = true }
 
 [features]
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "uuid/js"]
 ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:ideapot-application"]

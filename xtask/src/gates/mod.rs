@@ -146,7 +146,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "clock_rng_id_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "panic_adapter_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::SanitizerBypassMutant, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "sanitizer_bypass_two_pole_rejects_mutant" })) },
-    GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Pending, suite: SuiteRequirement::None },
+    GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     // Epic 2 — pending
     GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::ConstitutionFoldedHashPinned, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },

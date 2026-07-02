@@ -2059,10 +2059,13 @@ dependencies = [
  "ideapot-application",
  "ideapot-kernel",
  "ideapot-wire",
+ "js-sys",
  "leptos",
  "leptos_meta",
  "leptos_router",
+ "uuid",
  "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

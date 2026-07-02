@@ -111,6 +111,7 @@ fn cmd_verify() -> i32 {
     );
     run("License headers", run_license_header_check());
     run("Gate registry consistency", run_gate_registry());
+    run("A11y shell keyflow", run_a11y_shell_keyflow());
 
     // --- meta-guard: positive-control files exist with expected markers ---
 
@@ -179,6 +180,10 @@ fn cmd_verify() -> i32 {
     run(
         "PC: projection nonempty after events",
         pc_projection_nonempty_after_events(),
+    );
+    run(
+        "PC: a11y shell keyflow rejects missing focus-ring",
+        pc_a11y_shell_keyflow(),
     );
 
     println!();
@@ -610,6 +615,141 @@ fn has_valid_header(content: &str) -> bool {
     let has_mods = head.contains("MODIFICATIONS.md");
     has_origin && has_spdx && has_mods
 }
+// ===========================================================================
+// A11y shell keyflow gate (Story 1.7a, AC3). Structural accessibility floor —
+// no browser needed. Asserts the CSS token floor (focus-ring, reduced-motion,
+// font-family seam, epistemic-badge tiers), that no component reads raw hex,
+// and (via the web crate's SSR test suite) the ARIA landmarks, command-palette
+// dialog role, and aria-live region. (UX-DR21/31, NFR-6.)
+// ===========================================================================
+fn run_a11y_shell_keyflow() -> Result<(), String> {
+    // 1. CSS structural floor — pure, fixture-testable (see pc_a11y_shell_keyflow).
+    let css = std::fs::read_to_string("style/tailwind.css")
+        .map_err(|e| format!("a11y gate: cannot read style/tailwind.css: {e}"))?;
+    assert_a11y_css_floor(&css)?;
+    // 2. No raw hex colors in component Rust source (UX-DR1; components read tokens).
+    scan_raw_hex_colors("crates/web/src")?;
+    // 3. SSR ARIA landmark / dialog / live-region checks live as web-crate tests.
+    let out = cargo(&[
+        "test",
+        "--manifest-path",
+        "crates/web/Cargo.toml",
+        "--features",
+        "ssr",
+        "--",
+        "a11y_shell_keyflow",
+    ])?;
+    if !out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "a11y shell keyflow SSR tests failed: {}",
+            if stdout.trim().is_empty() {
+                stderr.trim()
+            } else {
+                stdout.trim()
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// Pure structural check of the a11y CSS floor. Fixture-testable: the positive
+/// control feeds it a stylesheet missing the focus-ring rule and expects `Err`.
+fn assert_a11y_css_floor(css: &str) -> Result<(), String> {
+    if !css.contains(":focus-visible") || !css.contains("--color-focus-ring") {
+        return Err(
+            "focus-ring CSS rule (:focus-visible referencing --color-focus-ring) missing"
+                .to_string(),
+        );
+    }
+    if !css.contains("prefers-reduced-motion") {
+        return Err("prefers-reduced-motion media query missing".to_string());
+    }
+    for seam in ["--font-document", "--font-ui", "--font-mono"] {
+        if !css.contains(seam) {
+            return Err(format!("font-family seam {seam} missing from stylesheet"));
+        }
+    }
+    for tier in [
+        "human-verified",
+        "actively-approved",
+        "lazy-passed",
+        "machine-asserted",
+    ] {
+        if !css.contains(tier) {
+            return Err(format!("epistemic-badge tier '{tier}' missing from stylesheet"));
+        }
+    }
+    if !css.contains("dashed") {
+        return Err("machine-asserted dashed border (demotion by shape) missing".to_string());
+    }
+    Ok(())
+}
+
+/// Grep a source tree for raw 6-digit hex colors. The DESIGN.md palette is
+/// exclusively 6-digit (`#FAF8F3`); components must read tokens, never hex.
+/// Rust attributes (`#[derive]`, `#[cfg]`) never match: `#` is followed by `[`,
+/// not a hex digit, so the scan is attribute-safe by construction.
+fn scan_raw_hex_colors(dir: &str) -> Result<(), String> {
+    let mut violations = Vec::new();
+    scan_raw_hex(Path::new(dir), &mut violations);
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "raw hex colors forbidden in web component source; found at: {}",
+            violations.join(", ")
+        ))
+    }
+}
+
+fn scan_raw_hex(dir: &Path, violations: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_raw_hex(&path, violations);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for (i, line) in content.lines().enumerate() {
+                let trimmed = line.trim_start();
+                // Skip comment-only lines (doc `//!`, `//`, block `*`).
+                if trimmed.starts_with("//") || trimmed.starts_with('*') {
+                    continue;
+                }
+                if has_raw_hex_color(line) {
+                    violations.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+}
+
+/// True if the line contains a `#` followed by exactly 6 hex digits — the
+/// DESIGN.md color form. Longer/shorter hex runs are not colors.
+fn has_raw_hex_color(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = line[from..].find('#') {
+        let start = from + rel;
+        let after = &bytes[start + 1..];
+        let hex_count = after.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        let boundary = !bytes
+            .get(start + 1 + hex_count)
+            .is_some_and(|b| b.is_ascii_hexdigit());
+        if hex_count == 6 && boundary {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 
 // ===========================================================================
 // Positive controls — each proves a guard REDS on a planted violation.
@@ -660,6 +800,7 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: reducer version nonzero",
         "PC: projection fold deterministic",
         "PC: projection nonempty after events",
+        "PC: a11y shell keyflow rejects missing focus-ring",
     ] {
         if !main_rs.contains(marker) {
             return Err(format!(
@@ -1029,5 +1170,24 @@ fn pc_projection_nonempty_after_events() -> Result<(), String> {
         Ok(())
     } else {
         Err("projection fold returned an empty/vacuous summary for nonempty events".to_string())
+    }
+}
+
+/// PC: the a11y CSS-floor assertion must reject a stylesheet missing the
+/// focus-ring rule. Inverted: `Ok(())` → `Err("did NOT reject")`, `Err` → `Ok`.
+fn pc_a11y_shell_keyflow() -> Result<(), String> {
+    // A stylesheet with the seam/reduced-motion/tier tokens but NO `:focus-visible`
+    // rule — the single most important a11y pixel (UX-DR21). The assertion must red.
+    let bad_css = ":root { --font-document: serif; --font-ui: sans; --font-mono: mono; }\n\
+                   @media (prefers-reduced-motion: reduce) {}\n\
+                   .epistemic-badge.epistemic-tier--human-verified {}\n\
+                   .epistemic-badge.epistemic-tier--actively-approved {}\n\
+                   .epistemic-badge.epistemic-tier--lazy-passed {}\n\
+                   .epistemic-badge.epistemic-tier--machine-asserted { border-style: dashed; }\n";
+    match assert_a11y_css_floor(bad_css) {
+        Ok(()) => Err(
+            "a11y CSS floor did NOT reject a stylesheet missing the focus-ring rule".to_string(),
+        ),
+        Err(_) => Ok(()),
     }
 }

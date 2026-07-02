@@ -1,0 +1,332 @@
+/* ============================================================================
+ * IdeaPot — Tailwind v4 CSS-first stylesheet (Story 1.7a).
+ *
+ * Single source of truth: the DESIGN.md YAML frontmatter. Every color, font
+ * stack, spacing value and radius is compiled here. Components read tokens via
+ * `var(--color-*)` / Tailwind utilities — NEVER raw hex. (UX-DR1, AR-2.)
+ *
+ * Tailwind v4: no `tailwind.config.js`. `@theme` declares CSS custom properties
+ * that auto-generate utilities (`--color-surface-base` → `bg-surface-base`).
+ * Dark mode is a TOKEN SWAP — one identity, two registers. (UX-DR2.)
+ * ========================================================================== */
+
+@import "tailwindcss";
+
+/* Scan Leptos view! macros for class names. */
+@source "../crates/web/src/**/*.rs";
+
+@theme {
+  /* === Colors (light register — dark overrides in @layer base) === */
+  /* Surfaces */
+  --color-surface-page: #EDE6D9;
+  --color-surface-base: #FAF8F3;
+  --color-surface-raised: #F3EEE4;
+  --color-surface-card: #FAF8F3;
+  --color-surface-inset: #ECE4D6;
+  /* Ink */
+  --color-ink: #2B2A28;
+  --color-ink-soft: #6C6860;
+  --color-ink-faint: #9A938A;
+  --color-doc-ink: #33312D;
+  /* Rules / borders */
+  --color-rule: #E4DCCE;
+  --color-rule-strong: #D9D0BF;
+  /* Semantic / epistemic */
+  --color-trust: #3F6F66;
+  --color-accent: #B5654A;
+  --color-caution: #B0822C;
+  --color-conflict: #9B4A2F;
+  --color-presence: #7A4FB5;
+  --color-pending: #2F6699;
+  --color-focus-ring: #1A56DB;
+  /* Presence-identity palette */
+  --color-identity-hue-1: #7A4FB5;
+  --color-identity-hue-2: #B5407A;
+  --color-identity-hue-3: #4258C4;
+  --color-identity-hue-4: #C2611C;
+  --color-identity-hue-5: #B5364C;
+  --color-identity-hue-6: #8A5A3C;
+  /* Consensus / weight */
+  --color-weight-untrusted: #CFC4B0;
+  --color-dual-bar-naive: #6E7E8A;
+  --color-highlight-wash: #FBEFC9;
+  /* Badge-text legibility (AA >=4.5:1 on badge grounds) */
+  --color-caution-on-badge: #7E5B0F;
+  --color-machine-on-badge: #565249;
+  /* Code syntax */
+  --color-code-bg: #F4EFE6;
+  --color-code-kw: #9B4A2F;
+  --color-code-type: #3F6F66;
+  --color-code-str: #7A6A2F;
+  --color-code-com: #9A938A;
+  --color-code-fn: #6A4FB5;
+  --color-code-num: #A65C2E;
+
+  /* === Typography (webfont seam — system stacks default, swappable) === */
+  --font-document: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, Georgia, "Times New Roman", serif;
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* === Spacing (4px base) === */
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-10: 40px;
+  --spacing-gutter: 16px;
+  --spacing-doc-padding: 40px;
+  --spacing-panel-padding: 16px;
+  --spacing-rail-padding: 14px;
+  --reading-measure: 64ch;
+
+  /* === Border radius === */
+  --radius-sm: 4px;
+  --radius-DEFAULT: 7px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-full: 9999px;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-ui);
+    background-color: var(--color-surface-page);
+    color: var(--color-ink);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+  }
+
+  /* -------------------------------------------------------------------------
+   * Dark register — token swap via custom-property overrides.
+   * Activated by `prefers-color-scheme: dark` (system) OR a `.dark` class
+   * (manual toggle). `@layer base` wins over `@theme` defaults (theme layer is
+   * below base). Every `var(--color-*)` resolves to its dark value. (UX-DR2.)
+   *
+   * NOTE: `caution-on-badge` and `machine-on-badge` have NO separate dark
+   * values — in dark mode their badge text uses the dark counterpart of the
+   * border color (see epistemic-badge overrides in @layer components).
+   * ----------------------------------------------------------------------- */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-surface-page: #05070A;
+      --color-surface-base: #0D1117;
+      --color-surface-raised: #161B22;
+      --color-surface-card: #1C2128;
+      --color-surface-inset: #21262D;
+      --color-ink: #C9D1D9;
+      --color-ink-soft: #8B949E;
+      --color-ink-faint: #6E7681;
+      --color-doc-ink: #C9D1D9;
+      --color-rule: #30363D;
+      --color-rule-strong: #3D444D;
+      --color-trust: #3FB950;
+      --color-accent: #58E1FF;
+      --color-caution: #D29922;
+      --color-conflict: #F85149;
+      --color-presence: #BC8CFF;
+      --color-pending: #7AA2F7;
+      --color-focus-ring: #4D8DFF;
+      --color-identity-hue-1: #BC8CFF;
+      --color-identity-hue-2: #F08CB8;
+      --color-identity-hue-3: #9DB0FF;
+      --color-identity-hue-4: #F0A35C;
+      --color-identity-hue-5: #F0899B;
+      --color-identity-hue-6: #C9926A;
+      --color-weight-untrusted: #4A525E;
+      --color-dual-bar-naive: #7E8C9B;
+      --color-highlight-wash: #2C2C19;
+      --color-code-bg: #0A0D12;
+      --color-code-kw: #FF7B72;
+      --color-code-type: #79C0FF;
+      --color-code-str: #A5D6FF;
+      --color-code-com: #8B949E;
+      --color-code-fn: #D2A8FF;
+      --color-code-num: #79C0FF;
+    }
+  }
+
+  .dark {
+    --color-surface-page: #05070A;
+    --color-surface-base: #0D1117;
+    --color-surface-raised: #161B22;
+    --color-surface-card: #1C2128;
+    --color-surface-inset: #21262D;
+    --color-ink: #C9D1D9;
+    --color-ink-soft: #8B949E;
+    --color-ink-faint: #6E7681;
+    --color-doc-ink: #C9D1D9;
+    --color-rule: #30363D;
+    --color-rule-strong: #3D444D;
+    --color-trust: #3FB950;
+    --color-accent: #58E1FF;
+    --color-caution: #D29922;
+    --color-conflict: #F85149;
+    --color-presence: #BC8CFF;
+    --color-pending: #7AA2F7;
+    --color-focus-ring: #4D8DFF;
+    --color-identity-hue-1: #BC8CFF;
+    --color-identity-hue-2: #F08CB8;
+    --color-identity-hue-3: #9DB0FF;
+    --color-identity-hue-4: #F0A35C;
+    --color-identity-hue-5: #F0899B;
+    --color-identity-hue-6: #C9926A;
+    --color-weight-untrusted: #4A525E;
+    --color-dual-bar-naive: #7E8C9B;
+    --color-highlight-wash: #2C2C19;
+    --color-code-bg: #0A0D12;
+    --color-code-kw: #FF7B72;
+    --color-code-type: #79C0FF;
+    --color-code-str: #A5D6FF;
+    --color-code-com: #8B949E;
+    --color-code-fn: #D2A8FF;
+    --color-code-num: #79C0FF;
+  }
+
+  /* Focus ring — the single most important pixel. (UX-DR21, NFR-6.)
+   * 2px solid outline + 2px offset on :focus-visible. Never the default
+   * browser outline. Applied once; inherited by all interactive elements. */
+  *:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+  *:focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  /* prefers-reduced-motion — disable non-essential transitions. (NFR-6.) */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* ======================================================================
+   * Typography scale — the 8 DESIGN.md type scales. (UX-DR22 reading measure.)
+   * Document text uses the serif document stack; chrome uses system-ui.
+   * ================================================================== */
+  .text-display {
+    font-family: var(--font-document);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.07;
+    letter-spacing: -0.2px;
+  }
+  .text-doc-h2 {
+    font-family: var(--font-document);
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .text-doc-h3 {
+    font-family: var(--font-document);
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .text-doc-body {
+    font-family: var(--font-document);
+    font-size: 17px;
+    font-weight: 400;
+    line-height: 1.72;
+  }
+  .text-ui {
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+  }
+  .text-ui-label {
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: 0.9px;
+  }
+  .text-ui-meta {
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+  }
+  .text-mono {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.65;
+  }
+
+  /* ======================================================================
+   * Epistemic badge — visual styling for the Story 1.6 render contract.
+   * Targets `.epistemic-badge.epistemic-tier--{tier}` and the
+   * `data-epistemic-tier` attribute emitted by SharedRenderer. Reuses the
+   * contract; does NOT re-implement it. (UX-DR5, DESIGN.md Components.)
+   *
+   * Tiers:
+   *   human-verified / actively-approved → solid trust border + text.
+   *   lazy-passed                        → solid caution border + caution text.
+   *   machine-asserted                   → DASHED rule border (demotion by
+   *                                        shape), recessed inset ground.
+   * ================================================================== */
+  .epistemic-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    padding: 2px var(--spacing-2);
+    border-radius: var(--radius-sm);
+    border-width: 1px;
+    border-style: solid;
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .epistemic-badge.epistemic-tier--human-verified,
+  .epistemic-badge.epistemic-tier--actively-approved {
+    border-color: var(--color-trust);
+    color: var(--color-trust);
+    background-color: var(--color-surface-card);
+  }
+
+  .epistemic-badge.epistemic-tier--lazy-passed {
+    border-color: var(--color-caution);
+    color: var(--color-caution-on-badge);
+    background-color: var(--color-surface-card);
+  }
+
+  /* The ONLY dashed tier — demotion by shape. */
+  .epistemic-badge.epistemic-tier--machine-asserted {
+    border-color: var(--color-rule);
+    border-style: dashed;
+    color: var(--color-machine-on-badge);
+    background-color: var(--color-surface-inset);
+  }
+
+  /* Dark-mode badge text — badge-specific tokens have no dark value, so use
+   * the dark counterpart of the border color. (DESIGN.md note.) */
+  @media (prefers-color-scheme: dark) {
+    .epistemic-badge.epistemic-tier--lazy-passed {
+      color: var(--color-caution);
+    }
+    .epistemic-badge.epistemic-tier--machine-asserted {
+      color: var(--color-ink-soft);
+    }
+  }
+  .dark .epistemic-badge.epistemic-tier--lazy-passed {
+    color: var(--color-caution);
+  }
+  .dark .epistemic-badge.epistemic-tier--machine-asserted {
+    color: var(--color-ink-soft);
+  }
+}

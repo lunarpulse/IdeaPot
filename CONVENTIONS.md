@@ -83,3 +83,15 @@ epic, or a missing registry entry turns CI red.
 watermark for the highest fully-shipped epic. Bumping it is a named step in
 the epic closeout / retrospective ritual; `check_watermark_consistency()`
 reds if `sprint-status.yaml` and the const disagree.
+
+## Command Palette & Shortcut Registration
+
+The command palette (`⌘K`) is the keyboard center of gravity. Every primary
+action must be discoverable and executable from it.
+
+**Definition-of-Done rule (UX-DR27):** each later primary-action story MUST
+register its keyboard shortcut **and** its command-palette entry as part of its
+DoD. Register via `CommandRegistry` (Dioxus context) and deregister via
+`on_cleanup` on unmount. A primary action that lacks a palette entry fails
+review. Story 1.7a seeded the pattern with the navigation chords (`g h` / `g e`
+/ `g d` / `g i` / `g ,`); follow that registration shape.

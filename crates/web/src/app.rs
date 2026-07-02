@@ -6,6 +6,7 @@ use leptos_router::{
     components::{Route, Router, Routes},
     StaticSegment,
 };
+use crate::components::Shell;
 
 /// Server-side HTML shell wrapping the application.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -35,19 +36,17 @@ pub fn App() -> impl IntoView {
         <Stylesheet id="leptos" href="/pkg/ideapot.css"/>
         <Title text="IdeaPot"/>
         <Router>
-            <main>
-                <Routes fallback=|| "Page not found.".into_view()>
-                    <Route path=StaticSegment("") view=HomePage/>
-                </Routes>
-            </main>
+            <Routes fallback=|| view! { <main>"Page not found."</main> }.into_view()>
+                <Route path=StaticSegment("") view=WorkspaceShell/>
+            </Routes>
         </Router>
     }
 }
 
+/// Zero-prop route wrapper around [`Shell`] — leptos_router requires the route
+/// view to be callable with no arguments (`Fn<()>`); [`Shell`] takes an optional
+/// `initial_palette_open` prop, so it is wrapped here.
 #[component]
-fn HomePage() -> impl IntoView {
-    view! {
-        <h1>"IdeaPot"</h1>
-        <p>"Workspace scaffold ready."</p>
-    }
+fn WorkspaceShell() -> impl IntoView {
+    view! { <Shell/> }
 }
