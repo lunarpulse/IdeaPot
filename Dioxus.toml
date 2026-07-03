@@ -8,5 +8,3 @@ title = "IdeaPot"
 [web.watcher]
 watch_path = ["crates"]
 
-[web.resource]
-tailwind_css = "style/tailwind.css"

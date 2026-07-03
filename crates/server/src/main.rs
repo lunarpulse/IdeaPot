@@ -1,4 +1,5 @@
 use ideapot_web::app::App;
+#[cfg(feature = "server")]
 use ideapot_web::app_state::{init_app_state, AppState};
 
 #[cfg(feature = "server")]
