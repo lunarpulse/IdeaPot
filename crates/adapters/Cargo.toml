@@ -12,6 +12,8 @@ pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
 acquisition = []
 # Render adapter (Story 1.6): feature-gated, SSR-only (Pattern 5).
 render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep:latex2mathml"]
+# Local filesystem acquisition adapter (Story 1.8): feature-gated, server-only (Pattern 5).
+local_fs = ["dep:yaml-rust2", "dep:tokio"]
 
 [dependencies]
 ideapot-application = { workspace = true }
@@ -24,8 +26,10 @@ sqlx = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # render-gated
-pulldown-cmark = { version = "0.13", optional = true }
+pulldown-cmark = { workspace = true, optional = true, features = ["html"] }
 ammonia = { version = "4.1", optional = true }
+# local_fs-gated frontmatter parsing
+yaml-rust2 = { version = "0.10", optional = true }
 syntect = { version = "5.3", optional = true, default-features = false, features = ["default-fancy"] }
 merman = { version = "0.7", optional = true, features = ["render"] }
 latex2mathml = { version = "0.2", optional = true }

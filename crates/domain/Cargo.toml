@@ -10,6 +10,7 @@ atdd_red = []
 [dependencies]
 ideapot-kernel = { workspace = true }
 serde = { workspace = true }
+pulldown-cmark = { workspace = true, default-features = false }
 
 [dev-dependencies]
 ideapot-kernel = { workspace = true, features = ["test-utils"] }

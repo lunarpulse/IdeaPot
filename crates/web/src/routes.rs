@@ -30,6 +30,207 @@ use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::session_list_home::SessionListHome;
 use crate::components::shell::{Shell, SheetPanel};
 
+#[cfg(feature = "server")]
+use crate::app_state::app_state;
+#[cfg(feature = "server")]
+use ideapot_application::{
+    ports::acquisition::AcquisitionRequest,
+    projections::ProjectionFold,
+    services::artifact_handler::{handle_import_artifact, ArtifactCommandInput},
+    ArtifactSummary, ContentProvenance, DomainEvent, RenderInput, SourceKind,
+};
+#[cfg(feature = "server")]
+use ideapot_kernel::hashchain::{Actor, ActorKind};
+#[cfg(feature = "server")]
+use ideapot_kernel::Uuid;
+
+/// Server-rendered artifact payload delivered to the `Session` route.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct RenderedArtifact {
+    pub html: String,
+    pub title: String,
+    pub version: u32,
+    pub anchor_ids: Vec<String>,
+}
+
+/// Result returned by the import server function.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct ImportResult {
+    pub artifact_id: String,
+}
+
+/// Load and render an artifact from the ledger.
+#[server]
+pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, ServerFnError> {
+    let state = app_state();
+    let stream_id = Uuid::parse_str(&artifact_id)
+        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+
+    let events = state
+        .ledger_reader
+        .load_events(stream_id)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    let summary = ArtifactSummary::fold(stream_id, &events);
+
+    let (markdown_body, span_anchors) = events
+        .iter()
+        .rev()
+        .find_map(|recorded| match &recorded.event {
+            DomainEvent::ArtifactImported(evt) => {
+                Some((evt.markdown_body.clone(), evt.span_anchors.clone()))
+            }
+            DomainEvent::ArtifactVersionCreated(evt) => {
+                Some((evt.markdown_body.clone(), evt.span_anchors.clone()))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| ServerFnError::new("artifact not found"))?;
+
+    let rendered = state
+        .renderer
+        .render(RenderInput {
+            markdown: markdown_body,
+            provenance: ContentProvenance::Human,
+        })
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    let anchor_ids: Vec<String> = span_anchors
+        .iter()
+        .map(|anchor| anchor.anchor_id.clone())
+        .collect();
+    let html_with_anchors = inject_anchor_ids(&rendered.html, &anchor_ids);
+
+    Ok(RenderedArtifact {
+        html: html_with_anchors,
+        title: summary.title.unwrap_or_else(|| "Untitled".to_owned()),
+        version: summary.current_version.max(1),
+        anchor_ids,
+    })
+}
+
+/// Import a BMAD artifact from a local file path and return the artifact id.
+#[server]
+pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFnError> {
+    let state = app_state();
+    let stream_id = state.id_port.next_uuid();
+    let artifact_id = stream_id;
+    let command_id = state.id_port.next_uuid();
+    let event_id_start = state.id_port.next_event_id();
+    let recorded_at = state.clock_port.now_millis();
+
+    let result = handle_import_artifact(
+        state.ledger_writer.as_ref(),
+        state.ledger_reader.as_ref(),
+        state.acquisition.as_ref(),
+        ArtifactCommandInput {
+            stream_id,
+            command_id,
+            artifact_id,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "member".to_owned(),
+            },
+            event_id_start,
+            recorded_at,
+            source: AcquisitionRequest {
+                source_kind: SourceKind::LocalFile,
+                uri: file_path,
+            },
+        },
+    )
+    .await
+    .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    // Artifact idempotency: if the exact same command_id is replayed, return the same id.
+    let _ = result;
+    Ok(ImportResult {
+        artifact_id: artifact_id.to_string(),
+    })
+}
+
+/// Best-effort injection of `data-anchor-id` attributes into rendered block tags.
+/// Adds the attribute to the first opening tag of each top-level block element in
+/// document order until the anchor list is exhausted. Nested block tags receive no
+/// attribute.
+#[cfg(feature = "server")]
+fn inject_anchor_ids(html: &str, anchor_ids: &[String]) -> String {
+    let mut out = String::with_capacity(html.len() + anchor_ids.len() * 40);
+    let mut anchor_iter = anchor_ids.iter();
+    let mut in_tag = false;
+    let mut tag_name = String::new();
+    let mut chars = html.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '<' if !in_tag => {
+                out.push('<');
+                if chars.peek() == Some(&'/') {
+                    // Closing tag — pass through without tracking.
+                    continue;
+                }
+                in_tag = true;
+                tag_name.clear();
+            }
+            ' ' | '>' | '/' if in_tag && !tag_name.is_empty() => {
+                if is_block_tag(&tag_name) && c == ' ' {
+                    out.push(' ');
+                    if let Some(anchor) = anchor_iter.next() {
+                        out.push_str("data-anchor-id=\"");
+                        out.push_str(anchor);
+                        out.push_str("\" ");
+                    }
+                    in_tag = false;
+                    tag_name.clear();
+                } else if c == '>' {
+                    if is_block_tag(&tag_name) {
+                        if let Some(anchor) = anchor_iter.next() {
+                            out.push_str(" data-anchor-id=\"");
+                            out.push_str(anchor);
+                            out.push('"');
+                        }
+                    }
+                    out.push('>');
+                    in_tag = false;
+                    tag_name.clear();
+                } else {
+                    out.push(c);
+                }
+            }
+            c if in_tag && c.is_ascii_alphabetic() => {
+                tag_name.push(c);
+                out.push(c);
+            }
+            _ => {
+                if in_tag && !tag_name.is_empty() && c == ' ' {
+                    if is_block_tag(&tag_name) {
+                        out.push(' ');
+                        if let Some(anchor) = anchor_iter.next() {
+                            out.push_str("data-anchor-id=\"");
+                            out.push_str(anchor);
+                            out.push_str("\" ");
+                        }
+                    }
+                    tag_name.clear();
+                }
+                out.push(c);
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(feature = "server")]
+fn is_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "ul" | "ol" | "pre"
+            | "blockquote" | "table" | "hr"
+    )
+}
+
 #[derive(Routable, Clone, PartialEq)]
 pub enum Route {
     #[layout(AppLayout)]
@@ -146,14 +347,33 @@ impl ChromeModal {
 fn Home() -> Element {
     rsx! { SessionListHome {} }
 }
-/// Wraps `Shell` for the `/session/:id` route. The session id is accepted for
-/// type-safe route matching but not yet wired to any domain model — `Shell`
-/// renders placeholder workspace content regardless. Real session data
-/// arrives with Story 1.8 (artifact import).
+/// Wraps `Shell` for the `/session/:id` route. The id is a UUID artifact stream id.
 #[component]
 fn Session(id: String) -> Element {
-    let _ = id;
-    rsx! { Shell {} }
+    let resource = use_resource(use_reactive!(|id| async move {
+        load_artifact(id).await
+    }));
+
+    match &*resource.read_unchecked() {
+        Some(Ok(artifact)) => rsx! {
+            Shell {
+                title: artifact.title.clone(),
+                version: artifact.version,
+                html: artifact.html.clone(),
+                anchor_ids: artifact.anchor_ids.clone(),
+            }
+        },
+        Some(Err(e)) => rsx! {
+            main { class: "flex-1 overflow-auto p-doc-padding",
+                p { class: "text-doc-body text-ink", "Failed to load artifact: {e}" }
+            }
+        },
+        None => rsx! {
+            main { class: "flex-1 overflow-auto p-doc-padding",
+                p { class: "text-doc-body text-ink", "Loading artifact..." }
+            }
+        },
+    }
 }
 
 /// Global keyboard chords that must fire on every page: `⌘K` / `Ctrl-K`

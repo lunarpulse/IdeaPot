@@ -8,6 +8,7 @@ license.workspace = true
 rust_decimal = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }
+serde = { workspace = true }
 
 [features]
 test-utils = []

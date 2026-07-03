@@ -139,3 +139,22 @@ This story shipped the **structural** a11y floor (Option B — no browser): CSS 
 - `go_inbox`/`go_settings` remain empty no-op command callbacks, selectable in the palette while doing nothing. Unchanged from Story 1.7a. [crates/web/src/components/shell.rs — `register_nav_commands`]
 - `last_g` chord-timing (`now - t < 500.0`) has no guard against a backward system-clock jump. Unchanged from Story 1.7a; only the "h" arm's action changed in this diff. [crates/web/src/components/shell.rs — `setup_shell_keyboard`]
 - `focus_active_heading`'s selector now matches both `main h1[tabindex="-1"]` and `main h2[tabindex="-1"]`; `query_selector` returns the first DOM-order match, which could focus the wrong heading if both exist simultaneously. Low confidence — verify against `DocumentView`'s actual heading structure before treating as blocking. [crates/web/src/components/shell.rs — `focus_active_heading`]
+
+## Deferred from: code review of 1-8-import-a-bmad-artifact-as-an-artifact (2026-07-02, Group 1: Domain + Kernel)
+
+- `DomainError` missing `std::error::Error` impl — pre-existing across the domain crate, limits `?` ergonomics with error-handling frameworks. [crates/domain/src/lib.rs:31-54]
+- Grapheme cluster boundary in `preview_text` — `chars()` can split multi-codepoint graphemes at the 80-char limit; cosmetic, low impact. [crates/domain/src/artifact/mod.rs:371-378]
+- `decide` split into `decide_import`/`decide_reimport` rather than a single `decide(state, cmd)` dispatcher — spec says follow the reference pattern (`substrate/mod.rs`) which uses a single function, but two typed functions are a reasonable Rust deviation with no behavioral impact. [crates/domain/src/artifact/mod.rs:386-448]
+
+## Deferred from: code review of 1-8-import-a-bmad-artifact-as-an-artifact (2026-07-02, Groups 2+3)
+
+- Path traversal in `LocalFileAdapter` — no path validation, canonicalization, or sandboxing. By design for v1 (Dev Note 17: server-local-path only, self-hosting). Harden when browser-based file upload or remote acquisition lands (Epic 4). [crates/adapters/src/local_file.rs:43]
+- No file-size limit on `LocalFileAdapter` import — `tokio::fs::read` slurps entire file into memory. Add a configurable limit when real file access constraints land (Epic 4). [crates/adapters/src/local_file.rs:43]
+- Retry loop has no backoff/jitter — pre-existing pattern (identical to `command_handler.rs`, already deferred from 1-3a review). [crates/application/src/services/artifact_handler.rs:246]
+- Wire DTOs have no `From`/`TryFrom` domain conversion — deferred per Dev Note 5a/1.5a (wire→domain translation layer). [crates/wire/src/lib.rs:162-235]
+- `ArtifactSummary` returns nil/zero-filled summary for empty streams — matches existing `CommentThreadSummary` projection pattern. Revisit when consumer distinguishes "not found" from "empty stream." [crates/application/src/projections/artifact.rs:36]
+- Import command registered on every render — pre-existing pattern from 1.7a (already deferred). [crates/web/src/components/session_list_home.rs:120]
+- Placeholder session rows link to non-UUID ids — pre-existing from 1.7b; clicking them hits `load_artifact` which returns an error. Remove placeholders or disable links once real data is wired. [crates/web/src/components/session_list_home.rs:156]
+- Server functions leak internal error details to client — standard v1/dev pattern. Sanitize error messages for production. [crates/web/src/routes.rs:104,130,144]
+- Composition root (`AppState`) placed in `crates/web/src/app_state.rs` instead of spec-prescribed `crates/server/src/app_state.rs` — functionally correct (`#[cfg(feature = "server")]` gated) but a structural deviation. Move when the server crate gains real wiring. [crates/web/src/app_state.rs]
+- Global `i` shortcut may fire while typing in import dialog — command palette lifecycle issue from 1.7a; shortcut registration needs key-event scoping. [crates/web/src/components/session_list_home.rs:80]

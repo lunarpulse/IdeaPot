@@ -12,7 +12,7 @@
 #![cfg(feature = "atdd_red")]
 #![allow(clippy::unwrap_used)]
 
-use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment, CommentThreadState};
+use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment};
 use ideapot_domain::DomainEvent;
 use ideapot_kernel::Decimal;
 use ideapot_kernel::Uuid;
@@ -140,5 +140,6 @@ fn atdd_decide_returns_comment_added_event() {
             assert_eq!(ca.comment_id, 55);
             assert_eq!(ca.body, "check event shape");
         }
+        _ => panic!("expected CommentAdded event"),
     }
 }

@@ -40,8 +40,20 @@ pub enum SheetPanel {
     Convergence,
 }
 
+#[derive(Props, PartialEq, Clone)]
+pub struct ShellProps {
+    #[props(default)]
+    pub title: String,
+    #[props(default)]
+    pub version: u32,
+    #[props(default)]
+    pub html: String,
+    #[props(default)]
+    pub anchor_ids: Vec<String>,
+}
+
 #[component]
-pub fn Shell() -> Element {
+pub fn Shell(props: ShellProps) -> Element {
     let active_view = use_signal(|| ActiveView::Document);
     let mut density = use_signal(|| Density::Clean);
     let mut chrome = use_context::<ChromeModal>();
@@ -119,7 +131,12 @@ pub fn Shell() -> Element {
                     class: "flex-1 overflow-auto p-doc-padding",
                     tabindex: "-1",
                     if active_view() == ActiveView::Document {
-                        DocumentView {}
+                        DocumentView {
+                            title: props.title.clone(),
+                            version: props.version,
+                            html: props.html.clone(),
+                            anchor_ids: props.anchor_ids.clone(),
+                        }
                     }
                     if active_view() == ActiveView::Dag {
                         DagView {}

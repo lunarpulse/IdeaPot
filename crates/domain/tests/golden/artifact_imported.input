@@ -1,0 +1,7 @@
+# Reference artifact input for the ArtifactImported golden vector.
+# Strings in this file must stay NFC to avoid checkout-drift hash failures.
+# Source of truth for the reference event: crates/domain/src/lib.rs reference_artifact_imported().
+# Reference markdown body:
+# # Reference Artifact
+# 
+# Reference body paragraph.

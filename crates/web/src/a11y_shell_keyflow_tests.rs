@@ -17,6 +17,7 @@
 
 use dioxus::prelude::*;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
+use crate::components::document_view::DocumentView;
 use crate::components::session_list_home::SessionListHome;
 use crate::components::Shell;
 
@@ -61,6 +62,15 @@ enum EmptyHomeRoute {
 
 #[component]
 fn Root() -> Element {
+    let commands = use_signal(Vec::<crate::components::command_palette::Command>::new);
+    let registry = CommandRegistry::new(commands);
+    use_context_provider(|| registry);
+
+    let palette_open = use_signal(|| false);
+    let sheet_open = use_signal(|| None::<crate::components::shell::SheetPanel>);
+    let chrome_modal = crate::routes::ChromeModal::new(palette_open, sheet_open);
+    use_context_provider(|| chrome_modal);
+
     rsx! { SessionListHome { empty: true } }
 }
 
@@ -163,13 +173,13 @@ fn a11y_shell_keyflow_session_list_rows_and_links() {
 fn a11y_shell_keyflow_session_list_new_session_control() {
     let html = render_session_list_home(false);
     assert!(
-        html.contains("New session"),
-        "session-list home missing \"New session\" control"
+        html.contains("Import artifact"),
+        "session-list home missing \"Import artifact\" control"
     );
-    // Keyboard-accessible: it is an anchor with an href.
+    // Keyboard-accessible: it is a button (command palette also registers `i`).
     assert!(
-        html.contains("href=\"/session/new\""),
-        "\"New session\" control must be a focusable anchor"
+        html.contains("button"),
+        "\"Import artifact\" control must be a focusable button"
     );
 }
 
@@ -190,11 +200,31 @@ fn a11y_shell_keyflow_session_list_empty_state() {
         "empty state missing \"No sessions yet.\" copy"
     );
     assert!(
-        html.contains("Start one to explore and develop your ideas."),
+        html.contains("Import a BMAD artifact to start exploring and developing ideas."),
         "empty state missing prompt copy"
     );
     assert!(
-        html.contains("New session"),
-        "empty state must still show the \"New session\" control"
+        html.contains("Import artifact"),
+        "empty state must still show the \"Import artifact\" control"
     );
 }
+
+#[test]
+fn a11y_document_view_renders_artifact_content() {
+    let mut vdom = VirtualDom::new(|| rsx! {
+        DocumentView {
+            title: "Artifact Title".to_owned(),
+            version: 3,
+            html: "<p data-anchor-id=\"abc\">Paragraph</p>".to_owned(),
+            anchor_ids: vec!["abc".to_owned()],
+        }
+    });
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("<h1"), "document view must render an h1 title");
+    assert!(html.contains("Artifact Title"), "h1 must contain artifact title");
+    assert!(html.contains("data-anchor-ids=\"abc\""), "article must expose anchor ids");
+    assert!(html.contains("<p data-anchor-id=\"abc\">Paragraph</p>"), "rendered HTML body must be preserved");
+    assert!(html.contains("Version 3"), "version metadata must be visible");
+}
+

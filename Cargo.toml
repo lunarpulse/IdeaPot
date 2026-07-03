@@ -37,7 +37,7 @@ console_error_panic_hook = { version = "0.1" }
 
 # Server
 axum = { version = "0.8" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs"] }
 
 # Async
 async-trait = { version = "0.1" }
@@ -51,6 +51,9 @@ tracing = { version = "0.1" }
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
+
+# Markdown parsing
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # Database
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }

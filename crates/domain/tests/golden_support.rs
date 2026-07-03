@@ -123,7 +123,10 @@ impl VisibilityTag for CommentVisibility {
 /// (non-lexicographic) order and writes `None` fields as explicit nulls. This
 /// proves the golden vectors catch ordering and None-omission drift.
 fn mutant_event_bytes(event: &DomainEvent) -> Result<Vec<u8>, String> {
-    let DomainEvent::CommentAdded(comment) = event;
+    let comment = match event {
+        DomainEvent::CommentAdded(c) => c,
+        _ => panic!("expected CommentAdded"),
+    };
     let fields = vec![
         ("visibility", enum_bytes(comment.visibility.to_tag())),
         ("parent_id", null_bytes()),

@@ -249,14 +249,16 @@ fn golden_dir() -> std::path::PathBuf {
 /// parsed, so the source of truth remains the domain helper.
 fn reference_golden_input() -> String {
     let record = ideapot_domain::reference_recorded_comment_added();
-    let ideapot_domain::DomainEvent::CommentAdded(CommentAdded {
-        comment_id: _,
-        author_id: _,
-        body,
-        reputation_score,
-        parent_id,
-        visibility,
-    }) = record.event;
+    let (body, reputation_score, parent_id, visibility) = match &record.event {
+        ideapot_domain::DomainEvent::CommentAdded(CommentAdded {
+            body,
+            reputation_score,
+            parent_id,
+            visibility,
+            ..
+        }) => (body, reputation_score, parent_id, visibility),
+        _ => panic!("reference_golden_input expects CommentAdded"),
+    };
     format!(
         "# This file is human-readable documentation ONLY.\n\
          # The source of truth for the reference event is ideapot_domain::reference_recorded_comment_added().\n\

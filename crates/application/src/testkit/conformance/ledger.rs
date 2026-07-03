@@ -232,6 +232,7 @@ async fn scenario_4_ordering_is_by_stream_version_not_recorded_at<
                 ca.comment_id, expected_comment_id,
                 "scenario 4: events must be returned in stream_version order"
             ),
+            _ => panic!("scenario 4: only CommentAdded events are expected in this fixture"),
         }
     }
 }

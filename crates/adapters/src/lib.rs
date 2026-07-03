@@ -10,6 +10,8 @@ pub mod llm;
 #[cfg(feature = "sandbox")]
 pub mod sandbox;
 
+#[cfg(feature = "local_fs")]
+pub mod local_file;
 
 #[cfg(feature = "pg")]
 pub mod pg;

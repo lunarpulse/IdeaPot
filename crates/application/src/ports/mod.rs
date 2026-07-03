@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Port traits — the inward-facing contracts adapters implement.
 
+pub mod acquisition;
 pub mod determinism;
 pub mod identity;
 pub mod ledger;
@@ -23,5 +24,8 @@ pub use notification::{
 pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError,
     RenderError, RenderInput, RenderedOutput,
+};
+pub use acquisition::{
+    AcquisitionError, AcquisitionPort, AcquisitionRequest, AcquiredContent,
 };
 pub use ideapot_kernel::EpistemicTier;

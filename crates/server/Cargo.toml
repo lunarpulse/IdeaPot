@@ -12,6 +12,8 @@ path = "src/main.rs"
 ideapot-web = { workspace = true }
 dioxus = { workspace = true }
 
+ideapot-kernel = { workspace = true }
+
 # Server-only
 ideapot-application = { workspace = true, optional = true }
 ideapot-adapters = { workspace = true, features = ["pg"], optional = true }

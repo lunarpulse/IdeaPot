@@ -14,7 +14,8 @@
 
 use dioxus::prelude::*;
 
-use crate::routes::Route;
+use crate::components::command_palette::{Command, CommandRegistry};
+use crate::routes::{import_artifact, Route};
 
 /// One static placeholder session row. Real session data arrives with the
 /// artifact-import story (1.8) and the sessions domain model.
@@ -58,12 +59,34 @@ static PLACEHOLDER_SESSIONS: &[PlaceholderSession] = &[
 /// the empty state (used by tests; default is the populated list).
 #[component]
 pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
+    let registry = use_context::<CommandRegistry>();
+    let mut show_import_dialog = use_signal(|| false);
+    let import_path = use_signal(String::default);
+    let mut import_error = use_signal(Option::default);
+
+    let open_import_dialog = use_callback(move |()| {
+        show_import_dialog.set(true);
+    });
+    let close_import_dialog = use_callback(move |()| {
+        show_import_dialog.set(false);
+        import_error.set(None);
+    });
+
+    registry.register(Command {
+        id: "import-artifact",
+        shortcut: "i",
+        label: "Import BMAD artifact",
+        action: open_import_dialog,
+    });
+
+    use_drop(move || {
+        registry.deregister("import-artifact");
+    });
+
     rsx! {
         main {
             class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
             div { class: "mx-auto w-full max-w-3xl px-4 py-8",
-                // Focus lands here on page load — the entry surface's heading,
-                // not the `<main>` landmark (review fix, Story 1.7b).
                 h1 {
                     class: "text-display text-ink",
                     tabindex: "-1",
@@ -74,12 +97,12 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
                 if empty || PLACEHOLDER_SESSIONS.is_empty() {
                     p { class: "mt-3 text-ui text-ink-soft", "No sessions yet." }
                     p { class: "mt-1 text-ui text-ink-soft",
-                        "Start one to explore and develop your ideas."
+                        "Import a BMAD artifact to start exploring and developing ideas."
                     }
-                    NewSessionLink { class: "mt-6" }
+                    NewSessionLink { class: "mt-6", onclick: open_import_dialog }
                 } else {
                     div { class: "mt-6 flex justify-start",
-                        NewSessionLink { class: "" }
+                        NewSessionLink { class: "", onclick: open_import_dialog }
                     }
                     ul { class: "mt-4 flex flex-col gap-3",
                         for session in PLACEHOLDER_SESSIONS.iter() {
@@ -88,7 +111,6 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
                                     to: Route::Session { id: session.id.to_string() },
                                     class: "block rounded-DEFAULT border border-rule bg-surface-card p-4 transition-colors hover:bg-surface-raised",
                                     div { class: "grid grid-cols-1 gap-3 sm:grid-cols-[1fr_140px] sm:gap-4",
-                                        // Left column — title / subtitle / last-active.
                                         div { class: "min-w-0",
                                             h2 { class: "truncate text-doc-h3 text-ink",
                                                 {session.title}
@@ -100,10 +122,6 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
                                                 {session.last_active}
                                             }
                                         }
-                                        // Right column — reserved slots for future
-                                        // garnish (E3/E7/E8/E11). Empty now; the fixed
-                                        // 140px track reserves width so adding content
-                                        // later is additive, not a reflow.
                                         div { class: "hidden flex-col items-end justify-center gap-2 sm:flex",
                                             div { "data-slot": "status-slot", class: "h-3 w-full" }
                                             div { "data-slot": "garnish-slot", class: "h-3 w-full" }
@@ -116,12 +134,6 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
                     }
                 }
 
-                // Calm, factual live region for assistive tech. `format!` is
-                // required here — a plain string literal inside this
-                // `if`/`else` Rust-expression block is NOT an rsx template
-                // text position, so `{PLACEHOLDER_SESSIONS.len()}` would
-                // never interpolate (review fix, Story 1.7b: verified via SSR
-                // probe that it previously rendered the literal braces).
                 div { aria_live: "polite", class: "sr-only",
                     {if empty || PLACEHOLDER_SESSIONS.is_empty() {
                         "No sessions available.".to_string()
@@ -130,23 +142,102 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
                     }}
                 }
             }
+
+            if show_import_dialog() {
+                ImportDialog {
+                    path: import_path,
+                    error: import_error,
+                    on_close: close_import_dialog,
+                    on_import: move |path: String| {
+                        spawn(async move {
+                            match import_artifact(path).await {
+                                Ok(result) => {
+                                    navigator().push(Route::Session { id: result.artifact_id });
+                                }
+                                Err(e) => {
+                                    import_error.set(Some(e.to_string()));
+                                }
+                            }
+                        });
+                    },
+                }
+            }
         }
     }
 }
 
-/// The "New session" affordance. A placeholder link (no backend action): it
-/// navigates to the `/session/new` workspace placeholder through the
-/// type-safe `Route` enum (review fix, Story 1.7b: previously a raw `<a
-/// href>` with a dead `type="button"` attribute). Styled with the `trust`
-/// token, top-of-list / left-aligned (not a FAB).
+/// The primary action on the home page now triggers the import flow (Story 1.8).
+/// The previous placeholder `/session/new` route is retired; artifact IDs are
+/// UUIDs, so there is no collision with the string "new".
 #[component]
-fn NewSessionLink(class: String) -> Element {
+fn NewSessionLink(class: String, onclick: Callback<()>) -> Element {
     rsx! {
-        Link {
-            to: Route::Session { id: "new".to_string() },
+        button {
+            r#type: "button",
             class: "inline-block rounded-DEFAULT bg-trust px-4 py-2 text-ui font-semibold text-surface-base hover:opacity-90 {class}",
-            title: "Create a new session",
-            "+ New session"
+            title: "Import a BMAD artifact",
+            onclick: move |_| onclick.call(()),
+            "+ Import artifact"
+        }
+    }
+}
+
+/// Modal dialog for entering a server-side file path to import.
+#[component]
+fn ImportDialog(
+    path: Signal<String>,
+    error: Signal<Option<String>>,
+    on_close: Callback<()>,
+    on_import: Callback<String>,
+) -> Element {
+    let do_import = move |_| {
+        let p = path();
+        if p.trim().is_empty() {
+            error.set(Some("File path is required.".to_string()));
+            return;
+        }
+        on_import.call(p);
+    };
+
+    rsx! {
+        div {
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "Import BMAD artifact",
+            class: "fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4",
+            onclick: move |_| on_close.call(()),
+            div {
+                class: "w-full max-w-md rounded-DEFAULT border border-rule bg-surface-raised p-6 shadow-lg",
+                onclick: move |evt: Event<MouseData>| evt.stop_propagation(),
+                h2 { class: "text-doc-h3 text-ink", "Import BMAD artifact" }
+                p { class: "mt-2 text-ui text-ink-soft",
+                    "Enter the server-side path to a BMAD markdown file."
+                }
+                input {
+                    r#type: "text",
+                    value: "{path}",
+                    placeholder: "/home/user/docs/my-bmad-output.md",
+                    class: "mt-4 w-full rounded-DEFAULT border border-rule bg-surface-base p-2 text-ui text-ink",
+                    oninput: move |evt: Event<FormData>| path.set(evt.value().clone()),
+                }
+                if let Some(err) = error() {
+                    p { class: "mt-2 text-ui text-error", "{err}" }
+                }
+                div { class: "mt-4 flex justify-end gap-3",
+                    button {
+                        r#type: "button",
+                        class: "rounded-DEFAULT px-4 py-2 text-ui text-ink-soft hover:text-ink",
+                        onclick: move |_| on_close.call(()),
+                        "Cancel"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "rounded-DEFAULT bg-trust px-4 py-2 text-ui font-semibold text-surface-base hover:opacity-90",
+                        onclick: do_import,
+                        "Import"
+                    }
+                }
+            }
         }
     }
 }

@@ -159,6 +159,74 @@ pub struct CommentAddedWire {
     pub visibility: CommentVisibilityWire,
 }
 
+/// Wire DTO for an artifact-imported event payload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactImportedWire {
+    pub artifact_id: Uuid,
+    /// Hex-encoded SHA-256 of the raw source content.
+    pub content_hash: String,
+    pub markdown_body: String,
+    /// Frontmatter metadata extracted by the acquisition adapter.
+    pub metadata: std::collections::BTreeMap<String, String>,
+    pub source_ref: SourceRefWire,
+    pub span_anchors: Vec<SpanAnchorWire>,
+    pub title: Option<String>,
+    pub version_number: u32,
+}
+
+/// Wire DTO for an artifact-version-created event payload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactVersionCreatedWire {
+    pub artifact_id: Uuid,
+    /// Hex-encoded SHA-256 of the raw source content.
+    pub content_hash: String,
+    pub markdown_body: String,
+    /// Frontmatter metadata extracted by the acquisition adapter.
+    pub metadata: std::collections::BTreeMap<String, String>,
+    pub source_ref: SourceRefWire,
+    pub span_anchors: Vec<SpanAnchorWire>,
+    pub title: Option<String>,
+    pub version_number: u32,
+}
+
+/// Wire DTO for a source reference.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceRefWire {
+    pub kind: SourceKindWire,
+    pub uri: String,
+    /// Hex-encoded SHA-256 of the raw source content.
+    pub content_hash: String,
+}
+
+/// Source kind on the wire.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum SourceKindWire {
+    LocalFile,
+}
+
+/// Wire DTO for a span anchor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpanAnchorWire {
+    pub anchor_id: String,
+    pub block_type: BlockTypeWire,
+    pub content_preview: String,
+    pub offset: u64,
+}
+
+/// Block type on the wire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "level", rename_all = "PascalCase")]
+pub enum BlockTypeWire {
+    Heading { level: u8 },
+    Paragraph,
+    ListItem,
+    CodeFence,
+    Blockquote,
+    Table,
+    ThematicBreak,
+}
+
 /// Wire DTO for an actor (identity attribution).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActorWire {

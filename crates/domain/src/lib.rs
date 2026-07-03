@@ -10,13 +10,19 @@
 #![deny(clippy::unimplemented)]
 #![deny(clippy::unreachable)]
 
+pub mod artifact;
 pub mod substrate;
+pub use crate::artifact::{
+    ArtifactImported, ArtifactState, ArtifactVersionCreated, BlockType, ImportArtifact,
+    ReimportArtifact, SourceKind, SourceRef, SpanAnchor,
+};
 pub use ideapot_kernel;
 
 use ideapot_kernel::canonical::{sha256, CanonicalBytes, CanonicalEncode, CanonicalEncoder, Hash};
 use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader};
 use ideapot_kernel::Decimal;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Domain error — pure, no I/O.
 #[derive(Debug)]
@@ -25,6 +31,12 @@ pub enum DomainError {
     InvalidCommand(String),
     /// A comment with this ID already exists in the stream.
     DuplicateCommentId(u64),
+    /// Re-import of identical content hash was rejected.
+    NoChange,
+    /// Imported content must not be empty.
+    EmptyContent,
+    /// Imported content contains no anchorable structural blocks.
+    NoRenderableBlocks,
 }
 
 impl core::fmt::Display for DomainError {
@@ -33,6 +45,11 @@ impl core::fmt::Display for DomainError {
             Self::InvalidCommand(msg) => write!(f, "invalid command: {msg}"),
             Self::DuplicateCommentId(id) => {
                 write!(f, "duplicate comment id: {id}")
+            }
+            Self::NoChange => write!(f, "no change: content hash is identical"),
+            Self::EmptyContent => write!(f, "imported content must not be empty"),
+            Self::NoRenderableBlocks => {
+                write!(f, "no anchorable content found: document contains no structural blocks (headings, paragraphs, lists, etc.)")
             }
         }
     }
@@ -61,6 +78,8 @@ pub struct CommentAdded {
 /// Domain event vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DomainEvent {
+    ArtifactImported(ArtifactImported),
+    ArtifactVersionCreated(ArtifactVersionCreated),
     CommentAdded(CommentAdded),
 }
 
@@ -97,6 +116,8 @@ impl CanonicalEncode for DomainEvent {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         match self {
+            Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
+            Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
             Self::CommentAdded(event) => enc.field("CommentAdded", event),
         }
         enc.finish_map();
@@ -180,5 +201,131 @@ pub fn reference_comment_added_event_hash() -> Hash {
     event_hash(
         &genesis_prev_hash(),
         &reference_recorded_comment_added().header,
+    )
+}
+
+// ── Reference artifact events for golden vectors (Story 1.8) ─────────────────
+
+fn reference_artifact_markdown() -> String {
+    "# Reference Artifact\n\nReference body paragraph.".to_owned()
+}
+
+fn reference_artifact_source_ref(content_hash: Hash) -> SourceRef {
+    SourceRef {
+        kind: SourceKind::LocalFile,
+        uri: "/reference/path.md".to_owned(),
+        content_hash,
+    }
+}
+
+fn reference_artifact_metadata() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    map.insert("title".to_owned(), "Reference Artifact".to_owned());
+    map
+}
+
+pub fn reference_artifact_imported() -> ArtifactImported {
+    let markdown = reference_artifact_markdown();
+    ArtifactImported {
+        artifact_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+        content_hash: Hash::from_bytes([0xAB; 32]),
+        markdown_body: markdown.clone(),
+        metadata: reference_artifact_metadata(),
+        source_ref: reference_artifact_source_ref(Hash::from_bytes([0xAB; 32])),
+        span_anchors: crate::artifact::compute_span_anchors(&markdown),
+        title: Some("Reference Artifact".to_owned()),
+        version_number: 1,
+    }
+}
+
+pub fn reference_artifact_version_created() -> ArtifactVersionCreated {
+    let markdown = "# Reference Artifact\n\nUpdated reference body paragraph.".to_owned();
+    let mut metadata = reference_artifact_metadata();
+    metadata.insert("status".to_owned(), "draft".to_owned());
+    ArtifactVersionCreated {
+        artifact_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+        content_hash: Hash::from_bytes([0xCD; 32]),
+        markdown_body: markdown.clone(),
+        metadata,
+        source_ref: reference_artifact_source_ref(Hash::from_bytes([0xCD; 32])),
+        span_anchors: crate::artifact::compute_span_anchors(&markdown),
+        title: Some("Reference Artifact".to_owned()),
+        version_number: 2,
+    }
+}
+
+fn build_artifact_imported_record() -> RecordedDomainEvent {
+    let event = DomainEvent::ArtifactImported(reference_artifact_imported());
+    let payload = canonicalize(&event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: 1_000_001,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "human-7".to_owned(),
+            },
+            recorded_at: 1_719_400_000_000,
+            stream_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+            payload,
+        },
+        event,
+    }
+}
+
+fn build_artifact_version_created_record() -> RecordedDomainEvent {
+    let event = DomainEvent::ArtifactVersionCreated(reference_artifact_version_created());
+    let payload = canonicalize(&event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: 1_000_001,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "human-7".to_owned(),
+            },
+            recorded_at: 1_719_400_000_000,
+            stream_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+            payload,
+        },
+        event,
+    }
+}
+
+pub fn reference_recorded_artifact_imported() -> RecordedDomainEvent {
+    build_artifact_imported_record()
+}
+
+pub fn reference_recorded_artifact_version_created() -> RecordedDomainEvent {
+    build_artifact_version_created_record()
+}
+
+pub fn reference_artifact_imported_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_recorded_artifact_imported())
+}
+
+pub fn reference_artifact_version_created_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_recorded_artifact_version_created())
+}
+
+pub fn reference_artifact_imported_sha256() -> Hash {
+    sha256(&reference_artifact_imported_canonical_bytes())
+}
+
+pub fn reference_artifact_version_created_sha256() -> Hash {
+    sha256(&reference_artifact_version_created_canonical_bytes())
+}
+
+pub fn reference_artifact_imported_event_hash() -> Hash {
+    event_hash(
+        &genesis_prev_hash(),
+        &reference_recorded_artifact_imported().header,
+    )
+}
+
+pub fn reference_artifact_version_created_event_hash() -> Hash {
+    event_hash(
+        &genesis_prev_hash(),
+        &reference_recorded_artifact_version_created().header,
     )
 }

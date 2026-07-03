@@ -5,6 +5,7 @@
 //! ad-hoc bytes or `serde_json` output cannot enter the hash path by type.
 
 use crate::Decimal;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,6 +45,27 @@ impl CanonicalBytes {
 /// SHA-256 digest used by every canonical hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Hash([u8; 32]);
+
+impl Serialize for Hash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Hash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let hex_str = <String as Deserialize>::deserialize(deserializer)?;
+        let bytes = (0..hex_str.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .map_err(serde::de::Error::custom)?;
+        let arr: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("expected 64-char hex string (32 bytes)"))?;
+        Ok(Hash(arr))
+    }
+}
 
 impl Hash {
     /// Construct a Hash from a fixed-length digest slice. Public only because
@@ -312,6 +334,12 @@ impl CanonicalEncode for u64 {
     }
 }
 
+impl CanonicalEncode for u8 {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_u64(u64::from(*self));
+    }
+}
+
 impl CanonicalEncode for u32 {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_u64(u64::from(*self));
@@ -345,6 +373,35 @@ impl<T: CanonicalEncode> CanonicalEncode for Option<T> {
 
     fn is_absent(&self) -> bool {
         self.is_none()
+    }
+}
+
+impl<T: CanonicalEncode> CanonicalEncode for Vec<T> {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_array();
+        for item in self {
+            enc.element(item);
+        }
+        enc.finish_array();
+    }
+}
+
+impl<K: CanonicalEncode, V: CanonicalEncode> CanonicalEncode for BTreeMap<K, V> {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_array();
+        for (key, value) in self {
+            enc.begin_array();
+            enc.element(key);
+            enc.element(value);
+            enc.finish_array();
+        }
+        enc.finish_array();
+    }
+}
+
+impl CanonicalEncode for Hash {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_str(&self.to_string());
     }
 }
 

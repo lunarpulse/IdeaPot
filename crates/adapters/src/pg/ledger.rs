@@ -22,7 +22,7 @@ use ideapot_application::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    CommentAdded, DomainEvent, RecordedDomainEvent,
+    ArtifactImported, ArtifactVersionCreated, CommentAdded, DomainEvent, RecordedDomainEvent,
 };
 use ideapot_kernel::{
     canonical::CanonicalBytes,
@@ -220,7 +220,7 @@ impl LedgerWriterPort for PgLedgerWriter {
             let payload_bytes = recorded.header.payload.as_bytes().to_vec();
             let actor_kind_str = actor_kind_str(&recorded.header.actor.kind);
             let metadata =
-                build_metadata(&recorded.event).map_err(|e| LedgerWriteError::StorageError(e))?;
+                build_metadata(&recorded.event).map_err(LedgerWriteError::StorageError)?;
 
             let row = sqlx::query(
                 "INSERT INTO events \
@@ -433,6 +433,8 @@ async fn load_events_from_pool(
 fn event_type_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::CommentAdded(_) => "CommentAdded",
+        DomainEvent::ArtifactImported(_) => "ArtifactImported",
+        DomainEvent::ArtifactVersionCreated(_) => "ArtifactVersionCreated",
     }
 }
 
@@ -461,6 +463,16 @@ fn build_metadata(event: &DomainEvent) -> Result<serde_json::Value, String> {
                 .map_err(|e| format!("serialize CommentAdded metadata: {e}"))?;
             Ok(serde_json::json!({ "event": event_json }))
         }
+        DomainEvent::ArtifactImported(ai) => {
+            let event_json = serde_json::to_value(ai)
+                .map_err(|e| format!("serialize ArtifactImported metadata: {e}"))?;
+            Ok(serde_json::json!({ "event": event_json }))
+        }
+        DomainEvent::ArtifactVersionCreated(av) => {
+            let event_json = serde_json::to_value(av)
+                .map_err(|e| format!("serialize ArtifactVersionCreated metadata: {e}"))?;
+            Ok(serde_json::json!({ "event": event_json }))
+        }
     }
 }
 
@@ -469,14 +481,24 @@ fn reconstruct_event(
     event_type: &str,
     metadata: &serde_json::Value,
 ) -> Result<DomainEvent, String> {
+    let event_json = metadata
+        .get("event")
+        .ok_or("metadata missing 'event' field")?;
     match event_type {
         "CommentAdded" => {
-            let event_json = metadata
-                .get("event")
-                .ok_or("metadata missing 'event' field")?;
             let ca: CommentAdded = serde_json::from_value(event_json.clone())
                 .map_err(|e| format!("CommentAdded deserialize: {e}"))?;
             Ok(DomainEvent::CommentAdded(ca))
+        }
+        "ArtifactImported" => {
+            let ai: ArtifactImported = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("ArtifactImported deserialize: {e}"))?;
+            Ok(DomainEvent::ArtifactImported(ai))
+        }
+        "ArtifactVersionCreated" => {
+            let av: ArtifactVersionCreated = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("ArtifactVersionCreated deserialize: {e}"))?;
+            Ok(DomainEvent::ArtifactVersionCreated(av))
         }
         other => Err(format!("unknown event_type: {other}")),
     }

@@ -7,6 +7,7 @@
 //! The hash-chain is NOT computed in fakes; the port interface does not expose
 //! `event_hash`/`prev_hash`. Hash-chain correctness is a Pg-only integration concern.
 
+pub mod acquisition_stub;
 pub mod conformance;
 pub mod determinism_fakes;
 pub mod fakes;

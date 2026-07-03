@@ -8,6 +8,7 @@ license.workspace = true
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
 dioxus = { workspace = true }
+serde = { workspace = true }
 # uuid — needs the `js` feature on wasm32 for v4 randomness (Task 0 WASM fix).
 # Declared as a direct dep so the `web` feature can enable `uuid/js`.
 uuid = { workspace = true }
