@@ -51,7 +51,7 @@ story_location: "{project-root}/_bmad-output/implementation-artifacts"
 
 development_status:
   # Epic 1: Foundation — Determinism Spine & the Recorded Document
-  epic-1: in-progress
+  epic-1: done
   1-1a-workspace-scaffold-determinism-lints-the-layering-tracer: done
   1-1b-fail-closed-ci-gate-registry: done   # ATDD: P1
   1-2-canonical-serialization-codec-golden-vectors-per-stream-hash-chain: done   # ATDD: P0
@@ -65,7 +65,7 @@ development_status:
   1-7b-session-list-home-entry-surface: done
   1-8-import-a-bmad-artifact-as-an-artifact: done # ATDD: P1
   1-9-anchor-a-rich-markdown-comment-to-a-span-recorded-immutably: done   # ATDD: P1
-  epic-1-retrospective: optional
+  epic-1-retrospective: done
 
   # Epic 2: Constitution Interpreter
   epic-2: backlog
@@ -211,3 +211,25 @@ atdd_required:
   6-4-detect-conflicts-and-generate-variants: P1
   7-1-finite-vote-budget: P1
   7-4-partial-convergence-apply-agreed-carry-over-disputed: P1
+
+action_items:
+  - epic: 1
+    action: "Add target checks for wasm32-unknown-unknown and --features web check to CI"
+    owner: "Amelia"
+    status: open
+  - epic: 1
+    action: "Implement review rules for ATDD test creation to prevent speculative test drift"
+    owner: "Murat"
+    status: open
+  - epic: 1
+    action: "Set up Dioxus web-test and headless browser test runners"
+    owner: "Murat"
+    status: open
+  - epic: 1
+    action: "Implement Postgres projection adapter and Pg byte-identity validation in projection test suite"
+    owner: "Amelia"
+    status: open
+  - epic: 1
+    action: "Document Tailwind config constraints in CONVENTIONS.md"
+    owner: "Winston"
+    status: open
