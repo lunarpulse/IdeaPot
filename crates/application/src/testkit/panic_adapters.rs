@@ -37,7 +37,7 @@ use crate::{
         determinism::{ClockPort, IdPort, RngPort},
         ledger::{AppendResult, LedgerWriteError, LedgerWriterPort},
     },
-    RecordedDomainEvent,
+    EventWithMeta,
 };
 
 // ── PanicClock ────────────────────────────────────────────────────────────────
@@ -127,7 +127,7 @@ impl LedgerWriterPort for PanicLedgerWriter {
         _stream_id: Uuid,
         _command_id: Uuid,
         _expected_version: u64,
-        _events: Vec<RecordedDomainEvent>,
+        _events: Vec<EventWithMeta>,
     ) -> Result<AppendResult, LedgerWriteError> {
         panic!("LedgerWriterPort called on the replay path — determinism violation (NFR-4/D29)")
     }

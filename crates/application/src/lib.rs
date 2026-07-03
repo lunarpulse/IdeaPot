@@ -18,9 +18,40 @@ pub use ideapot_domain::{
         SourceRef, SpanAnchor,
     },
     canonicalize,
+    comment::{evolve as comment_evolve, initial_state as initial_comment_state},
     substrate::{AddComment, CommentThreadState},
-    CommentAdded, CommentVisibility, DomainError, DomainEvent, RecordedDomainEvent,
+    AnchorComment, CommentAdded, CommentAnchored, CommentState, CommentVisibility, DomainError,
+    DomainEvent, RecordedDomainEvent, Span, TextPositionSelector, TextQuoteSelector,
 };
+
+// Re-export the wire-boundary provenance type — the comment handler is the
+// first caller to populate it (Story 1.9).
+pub use ideapot_wire::ProvenanceCausation;
+
+/// Wraps a `RecordedDomainEvent` with optional forward-reserved provenance
+/// causation metadata for ledger writes (Story 1.9).
+///
+/// Introduced because `RecordedDomainEvent` (domain) cannot carry
+/// `ProvenanceCausation` (wire) without violating the dependency rule
+/// (`domain → kernel` only — architecture.md AR-4). `LedgerWriterPort::append()`
+/// accepts `Vec<EventWithMeta>`; existing callers wrap with `provenance: None`
+/// (backward-compatible). The comment handler is the first caller to pass
+/// `Some(ProvenanceCausation { .. })` — the first real population of the
+/// wire envelope's forward-reserved provenance field (from Story 1.5a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventWithMeta {
+    pub recorded: RecordedDomainEvent,
+    pub provenance: Option<ProvenanceCausation>,
+}
+
+impl From<RecordedDomainEvent> for EventWithMeta {
+    fn from(recorded: RecordedDomainEvent) -> Self {
+        Self {
+            recorded,
+            provenance: None,
+        }
+    }
+}
 
 // Re-export kernel types adapters need.
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};

@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use ideapot_application::ports::{
     acquisition::AcquisitionPort,
     determinism::{ClockPort, IdPort},
+    identity::IdentityPort,
     ledger::{LedgerReaderPort, LedgerWriterPort},
     render::ContentRenderPort,
 };
@@ -22,6 +23,7 @@ pub struct AppState {
     pub acquisition: Box<dyn AcquisitionPort>,
     pub id_port: Box<dyn IdPort>,
     pub clock_port: Box<dyn ClockPort>,
+    pub identity: Box<dyn IdentityPort>,
 }
 
 #[cfg(feature = "server")]
@@ -35,7 +37,9 @@ static STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 /// function invocation.
 #[cfg(feature = "server")]
 pub fn app_state() -> &'static Arc<AppState> {
-    STATE.get().expect("app_state must be initialized before serving")
+    STATE
+        .get()
+        .expect("app_state must be initialized before serving")
 }
 
 /// Initialize the application state. Must be called exactly once.

@@ -8,9 +8,11 @@ use crate::RecordedDomainEvent;
 use ideapot_kernel::Uuid;
 
 pub mod artifact;
+pub mod comment;
 pub mod comment_thread;
 
 pub use artifact::{ArtifactListSummary, ArtifactSummary};
+pub use comment::{ArtifactComments, CommentProjection, CommentSummary};
 pub use comment_thread::CommentThreadSummary;
 
 /// Current version of projection fold code. Bump on ANY change to fold logic.

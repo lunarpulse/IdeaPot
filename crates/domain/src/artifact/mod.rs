@@ -504,7 +504,9 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
             state.source_ref = Some(evt.source_ref.clone());
             state.span_anchors = evt.span_anchors.clone();
         }
-        _ => {}
+        DomainEvent::CommentAdded(_) | DomainEvent::CommentAnchored(_) => {
+            // Cross-aggregate event: this aggregate ignores comment events.
+        }
     }
 }
 

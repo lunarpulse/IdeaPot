@@ -10,3 +10,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
+[features]
+
+[dev-dependencies]
+serde_json = { workspace = true }

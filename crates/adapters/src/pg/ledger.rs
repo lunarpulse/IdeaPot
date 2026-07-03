@@ -22,13 +22,15 @@ use ideapot_application::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    ArtifactImported, ArtifactVersionCreated, CommentAdded, DomainEvent, RecordedDomainEvent,
+    ArtifactImported, ArtifactVersionCreated, CommentAdded, CommentAnchored, DomainEvent,
+    EventWithMeta, RecordedDomainEvent,
 };
 use ideapot_kernel::{
     canonical::CanonicalBytes,
     hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
     Uuid,
 };
+use ideapot_wire::ProvenanceCausation;
 
 // ── Adapter structs ───────────────────────────────────────────────────────────
 
@@ -94,7 +96,7 @@ impl LedgerWriterPort for PgLedgerWriter {
         stream_id: Uuid,
         command_id: Uuid,
         expected_version: u64,
-        events: Vec<RecordedDomainEvent>,
+        events: Vec<EventWithMeta>,
     ) -> Result<AppendResult, LedgerWriteError> {
         if events.is_empty() {
             return Ok(AppendResult {
@@ -207,7 +209,9 @@ impl LedgerWriterPort for PgLedgerWriter {
         let mut prev = tail_hash;
         let mut first_seq: Option<i64> = None;
 
-        for (offset, recorded) in events.iter().enumerate() {
+        for (offset, event_with_meta) in events.iter().enumerate() {
+            let recorded = &event_with_meta.recorded;
+            let provenance = event_with_meta.provenance.as_ref();
             let stream_version = expected_version + 1 + offset as u64;
 
             // Compute hash-chain link (Pattern-2).
@@ -219,8 +223,8 @@ impl LedgerWriterPort for PgLedgerWriter {
             let event_type = event_type_name(&recorded.event);
             let payload_bytes = recorded.header.payload.as_bytes().to_vec();
             let actor_kind_str = actor_kind_str(&recorded.header.actor.kind);
-            let metadata =
-                build_metadata(&recorded.event).map_err(LedgerWriteError::StorageError)?;
+            let metadata = build_metadata(&recorded.event, provenance)
+                .map_err(LedgerWriteError::StorageError)?;
 
             let row = sqlx::query(
                 "INSERT INTO events \
@@ -435,6 +439,7 @@ fn event_type_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CommentAdded(_) => "CommentAdded",
         DomainEvent::ArtifactImported(_) => "ArtifactImported",
         DomainEvent::ArtifactVersionCreated(_) => "ArtifactVersionCreated",
+        DomainEvent::CommentAnchored(_) => "CommentAnchored",
     }
 }
 
@@ -456,24 +461,32 @@ fn parse_actor_kind(s: &str) -> ActorKind {
 
 /// Store a JSON representation in metadata for event reconstruction on read.
 /// The canonical bytes in `payload` are for hash verification only.
-fn build_metadata(event: &DomainEvent) -> Result<serde_json::Value, String> {
-    match event {
-        DomainEvent::CommentAdded(ca) => {
-            let event_json = serde_json::to_value(ca)
-                .map_err(|e| format!("serialize CommentAdded metadata: {e}"))?;
-            Ok(serde_json::json!({ "event": event_json }))
-        }
-        DomainEvent::ArtifactImported(ai) => {
-            let event_json = serde_json::to_value(ai)
-                .map_err(|e| format!("serialize ArtifactImported metadata: {e}"))?;
-            Ok(serde_json::json!({ "event": event_json }))
-        }
-        DomainEvent::ArtifactVersionCreated(av) => {
-            let event_json = serde_json::to_value(av)
-                .map_err(|e| format!("serialize ArtifactVersionCreated metadata: {e}"))?;
-            Ok(serde_json::json!({ "event": event_json }))
+///
+/// `provenance` (Story 1.9) is embedded under a `"provenance"` key when
+/// non-empty. This is the first real population of `ProvenanceCausation` —
+/// the comment handler is the only caller that passes `Some`; the artifact
+/// handler passes `None` (backward-compatible).
+fn build_metadata(
+    event: &DomainEvent,
+    provenance: Option<&ProvenanceCausation>,
+) -> Result<serde_json::Value, String> {
+    let event_json = match event {
+        DomainEvent::CommentAdded(ca) => serde_json::to_value(ca),
+        DomainEvent::ArtifactImported(ai) => serde_json::to_value(ai),
+        DomainEvent::ArtifactVersionCreated(av) => serde_json::to_value(av),
+        DomainEvent::CommentAnchored(ca) => serde_json::to_value(ca),
+    }
+    .map_err(|e| format!("serialize {} metadata: {e}", event_type_name(event)))?;
+
+    let mut metadata = serde_json::json!({ "event": event_json });
+    if let Some(prov) = provenance {
+        if !prov.cause_event_ids.is_empty() || prov.originator.is_some() {
+            let prov_json = serde_json::to_value(prov)
+                .map_err(|e| format!("serialize provenance metadata: {e}"))?;
+            metadata["provenance"] = prov_json;
         }
     }
+    Ok(metadata)
 }
 
 /// Reconstruct a `DomainEvent` from the stored event_type and metadata JSON.
@@ -499,6 +512,11 @@ fn reconstruct_event(
             let av: ArtifactVersionCreated = serde_json::from_value(event_json.clone())
                 .map_err(|e| format!("ArtifactVersionCreated deserialize: {e}"))?;
             Ok(DomainEvent::ArtifactVersionCreated(av))
+        }
+        "CommentAnchored" => {
+            let ca: CommentAnchored = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("CommentAnchored deserialize: {e}"))?;
+            Ok(DomainEvent::CommentAnchored(ca))
         }
         other => Err(format!("unknown event_type: {other}")),
     }

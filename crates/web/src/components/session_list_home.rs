@@ -77,6 +77,7 @@ pub fn SessionListHome(#[props(default)] empty: bool) -> Element {
         shortcut: "i",
         label: "Import BMAD artifact",
         action: open_import_dialog,
+        disabled: use_signal(|| false),
     });
 
     use_drop(move || {

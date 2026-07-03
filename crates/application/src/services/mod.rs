@@ -3,3 +3,4 @@
 
 pub mod artifact_handler;
 pub mod command_handler;
+pub mod comment_handler;

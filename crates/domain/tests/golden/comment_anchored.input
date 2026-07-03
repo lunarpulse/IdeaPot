@@ -1,0 +1,12 @@
+# Reference comment input for the CommentAnchored golden vector.
+# Strings in this file must stay NFC to avoid checkout-drift hash failures.
+# Source of truth for the reference event: crates/domain/src/lib.rs reference_comment_anchored().
+# Reference fields:
+#   comment_id:  2222-0001-0000-0000-0000-0000-0000-0001
+#   artifact_id: aaaa-0001-0000-0000-0000-0000-0000-0001
+#   author_id:   human-7
+#   body:        This paragraph needs clarification.
+#   anchor.anchor_id: a1b2c3d4e5f6
+#   anchor.text_quote: exact="selected text here" prefix="some prefix context chars " suffix=" some suffix context chars"
+#   anchor.text_position: start=10 end=28
+#   parent_id:   None

@@ -313,6 +313,11 @@
     background-color: var(--color-surface-inset);
   }
 
+  /* Highlight for the currently focused comment anchor. (Story 1.9) */
+  .comment-anchor-highlight {
+    background-color: var(--color-highlight-wash);
+  }
+
   /* Dark-mode badge text — badge-specific tokens have no dark value, so use
    * the dark counterpart of the border color. (DESIGN.md note.) */
   @media (prefers-color-scheme: dark) {

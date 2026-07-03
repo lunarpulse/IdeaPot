@@ -117,8 +117,10 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
             state.version += 1;
             state.comment_ids.insert(ca.comment_id);
         }
-        DomainEvent::ArtifactImported(_) | DomainEvent::ArtifactVersionCreated(_) => {
-            // Cross-aggregate event: this substrate ignores artifact events.
+        DomainEvent::ArtifactImported(_)
+        | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::CommentAnchored(_) => {
+            // Cross-aggregate event: this substrate ignores artifact/comment events.
         }
     }
 }

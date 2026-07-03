@@ -1093,7 +1093,7 @@ fn pc_drop_rebuild_identical() -> Result<(), String> {
                     stream_id,
                     ideapot_kernel::Uuid::from_u128(9_000 + index as u128),
                     index as u64,
-                    vec![event],
+                    vec![ideapot_application::EventWithMeta::from(event)],
                 )
                 .await
                 .map_err(|e| format!("ledger append failed in projection PC: {e}"))?;

@@ -12,15 +12,24 @@
 //! kept firing against dropped `Signal`s. It is now stored in an
 //! `Rc<RefCell<Option<…>>>` and detached via `use_drop` on unmount.
 
+#[cfg(test)]
+use std::cell::RefCell;
+
 use dioxus::prelude::*;
 
 use crate::components::command_palette::{Command, CommandRegistry};
 use crate::components::consensus_rail::ConsensusRail;
 use crate::components::convergence_panel::ConvergencePanel;
 use crate::components::dag_view::DagView;
-use crate::components::document_view::DocumentView;
+use crate::components::document_view::{CommentSelection, DocumentView, SelectionInfo};
 use crate::components::outline_rail::OutlineRail;
 use crate::routes::{ChromeModal, Route};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SHELL_COMMENT_SELECTION: RefCell<Option<CommentSelection>> = RefCell::new(None);
+    pub(crate) static SHELL_INITIAL_SELECTION: RefCell<Option<SelectionInfo>> = RefCell::new(None);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActiveView {
@@ -50,6 +59,8 @@ pub struct ShellProps {
     pub html: String,
     #[props(default)]
     pub anchor_ids: Vec<String>,
+    #[props(default)]
+    pub artifact_id: String,
 }
 
 #[component]
@@ -58,19 +69,59 @@ pub fn Shell(props: ShellProps) -> Element {
     let mut density = use_signal(|| Density::Clean);
     let mut chrome = use_context::<ChromeModal>();
 
+    // Shared comment-selection state for Story 1.9. Provided here so both the
+    // document view (which writes the selection) and the convergence panel /
+    // composer (which reads it) can share one source of truth. Captured for
+    // tests so the SSR keyflow test can drive the selection signal directly.
+    #[cfg(test)]
+    let initial_selection = SHELL_INITIAL_SELECTION.with(|s| s.borrow().clone());
+    #[cfg(not(test))]
+    let initial_selection: Option<SelectionInfo> = None;
+    let comment_selection = use_signal(move || initial_selection);
+    let focused_anchor = use_signal(|| None::<String>);
+    let composer_open = use_signal(|| false);
+    let reload_comments = use_signal(|| 0u64);
+    let ctx = CommentSelection {
+        selection: comment_selection,
+        focused_anchor,
+        composer_open,
+        reload_comments,
+    };
+    #[cfg(test)]
+    SHELL_COMMENT_SELECTION.with(|s| *s.borrow_mut() = Some(ctx));
+    use_context_provider(|| ctx);
+
     // The registry is provided by `AppLayout`. `Shell` only registers the
     // workspace page-local commands and deregisters them on unmount so the
     // palette never shows ghost commands on the session-list home.
     let registry = use_context::<CommandRegistry>();
+    let mut comment_disabled = use_signal(|| true);
     register_nav_commands(&registry, active_view);
+    register_comment_command(
+        &registry,
+        comment_selection,
+        composer_open,
+        comment_disabled,
+    );
     use_drop(move || {
-        for id in ["nav-home", "nav-document", "nav-dag", "nav-inbox", "nav-settings"] {
+        for id in [
+            "nav-home",
+            "nav-document",
+            "nav-dag",
+            "nav-inbox",
+            "nav-settings",
+            "comment-on-selection",
+        ] {
             registry.deregister(id);
         }
     });
 
+    use_effect(move || {
+        comment_disabled.set(comment_selection.read().is_none());
+    });
+
     #[cfg(feature = "web")]
-    setup_shell_keyboard(active_view, chrome);
+    setup_shell_keyboard(active_view, chrome, registry);
 
     // `open_sheet`/`close_sheet` route through the shared `ChromeModal`
     // (Story 1.7b review fix) so opening a sheet always closes the command
@@ -150,7 +201,9 @@ pub fn Shell(props: ShellProps) -> Element {
                 aside {
                     aria_label: "Convergence",
                     class: "hidden w-[332px] shrink-0 flex-col overflow-auto border-l border-rule lg:flex",
-                    ConvergencePanel {}
+                    ConvergencePanel {
+                        artifact_id: props.artifact_id.clone(),
+                    }
                 }
             }
 
@@ -220,7 +273,9 @@ pub fn Shell(props: ShellProps) -> Element {
                             "✕"
                         }
                     }
-                    ConvergencePanel {}
+                    ConvergencePanel {
+                        artifact_id: props.artifact_id.clone(),
+                    }
                 }
             }
 
@@ -231,6 +286,18 @@ pub fn Shell(props: ShellProps) -> Element {
 }
 
 fn register_nav_commands(registry: &CommandRegistry, mut active_view: Signal<ActiveView>) {
+    // Deregister first so re-renders don't accumulate duplicate commands.
+    for id in [
+        "nav-home",
+        "nav-document",
+        "nav-dag",
+        "nav-inbox",
+        "nav-settings",
+    ] {
+        registry.deregister(id);
+    }
+
+    let always_enabled = use_signal(|| false);
     let go_document = Callback::new(move |_| {
         active_view.set(ActiveView::Document);
         focus_active_heading();
@@ -254,39 +321,74 @@ fn register_nav_commands(registry: &CommandRegistry, mut active_view: Signal<Act
         shortcut: "g h",
         label: "Go to Home",
         action: go_home,
+        disabled: always_enabled,
     });
     registry.register(Command {
         id: "nav-document",
         shortcut: "g e",
         label: "Go to Document",
         action: go_document,
+        disabled: always_enabled,
     });
     registry.register(Command {
         id: "nav-dag",
         shortcut: "g d",
         label: "Go to DAG",
         action: go_dag,
+        disabled: always_enabled,
     });
     registry.register(Command {
         id: "nav-inbox",
         shortcut: "g i",
         label: "Go to Inbox",
         action: go_inbox,
+        disabled: always_enabled,
     });
     registry.register(Command {
         id: "nav-settings",
         shortcut: "g ,",
         label: "Go to Settings",
         action: go_settings,
+        disabled: always_enabled,
+    });
+}
+
+fn register_comment_command(
+    registry: &CommandRegistry,
+    selection: Signal<Option<SelectionInfo>>,
+    mut composer_open: Signal<bool>,
+    disabled: Signal<bool>,
+) {
+    // Deregister first so re-renders don't accumulate duplicate commands.
+    registry.deregister("comment-on-selection");
+
+    let action = Callback::new(move |_| {
+        if selection.read().is_some() {
+            composer_open.set(true);
+        }
+    });
+
+    registry.register(Command {
+        id: "comment-on-selection",
+        shortcut: "c",
+        label: "Comment on selection",
+        action,
+        disabled,
     });
 }
 
 #[cfg(feature = "web")]
 fn focus_active_heading() {
     use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else { return };
-    let Some(document) = window.document() else { return };
-    if let Ok(Some(heading)) = document.query_selector("main h1[tabindex=\"-1\"], main h2[tabindex=\"-1\"]") {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    if let Ok(Some(heading)) =
+        document.query_selector("main h1[tabindex=\"-1\"], main h2[tabindex=\"-1\"]")
+    {
         if let Ok(el) = heading.dyn_into::<web_sys::HtmlElement>() {
             let _ = el.focus();
         }
@@ -298,9 +400,15 @@ fn focus_active_heading() {}
 
 #[cfg(feature = "web")]
 fn focus_is_in_text_input() -> bool {
-    let Some(window) = web_sys::window() else { return false };
-    let Some(document) = window.document() else { return false };
-    let Some(active) = document.active_element() else { return false };
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(document) = window.document() else {
+        return false;
+    };
+    let Some(active) = document.active_element() else {
+        return false;
+    };
     match active.tag_name().to_ascii_lowercase().as_str() {
         "input" | "textarea" | "select" => true,
         _ => active.get_attribute("contenteditable").is_some(),
@@ -320,6 +428,7 @@ fn focus_is_in_text_input() -> bool {
 fn setup_shell_keyboard(
     mut active_view: Signal<ActiveView>,
     mut chrome: ChromeModal,
+    registry: CommandRegistry,
 ) {
     use std::cell::Cell;
     use std::cell::RefCell;
@@ -351,6 +460,19 @@ fn setup_shell_keyboard(
             if key == "g" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key() {
                 lg.set(Some(now));
                 return;
+            }
+            if key == "c" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key() {
+                if let Some(cmd) = registry
+                    .commands()
+                    .into_iter()
+                    .find(|c| c.id == "comment-on-selection")
+                {
+                    if !*cmd.disabled.read() {
+                        cmd.action.call(());
+                        lg.set(None);
+                        return;
+                    }
+                }
             }
             if let Some(t) = lg.get() {
                 if now - t < 500.0 {
@@ -385,7 +507,9 @@ fn setup_shell_keyboard(
         }
     }) as Box<dyn FnMut(_)>);
 
-    let Some(window) = web_sys::window() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
     let _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
 
     *stored.borrow_mut() = Some((closure, window.clone()));

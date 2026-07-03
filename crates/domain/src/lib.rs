@@ -11,16 +11,21 @@
 #![deny(clippy::unreachable)]
 
 pub mod artifact;
+pub mod comment;
 pub mod substrate;
+pub mod value;
 pub use crate::artifact::{
     ArtifactImported, ArtifactState, ArtifactVersionCreated, BlockType, ImportArtifact,
     ReimportArtifact, SourceKind, SourceRef, SpanAnchor,
 };
+pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
+pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
 
 use ideapot_kernel::canonical::{sha256, CanonicalBytes, CanonicalEncode, CanonicalEncoder, Hash};
 use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader};
 use ideapot_kernel::Decimal;
+use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -31,12 +36,17 @@ pub enum DomainError {
     InvalidCommand(String),
     /// A comment with this ID already exists in the stream.
     DuplicateCommentId(u64),
+    /// A comment with this ID already exists in the stream (production Uuid aggregate).
+    DuplicateComment(ideapot_kernel::Uuid),
     /// Re-import of identical content hash was rejected.
     NoChange,
     /// Imported content must not be empty.
     EmptyContent,
     /// Imported content contains no anchorable structural blocks.
     NoRenderableBlocks,
+    /// The anchor_id does not exist on the target artifact's span_anchors.
+    /// Raised by the comment handler (not by `comment::decide`).
+    InvalidAnchor(String),
 }
 
 impl core::fmt::Display for DomainError {
@@ -46,10 +56,14 @@ impl core::fmt::Display for DomainError {
             Self::DuplicateCommentId(id) => {
                 write!(f, "duplicate comment id: {id}")
             }
+            Self::DuplicateComment(id) => write!(f, "duplicate comment: {id}"),
             Self::NoChange => write!(f, "no change: content hash is identical"),
             Self::EmptyContent => write!(f, "imported content must not be empty"),
             Self::NoRenderableBlocks => {
                 write!(f, "no anchorable content found: document contains no structural blocks (headings, paragraphs, lists, etc.)")
+            }
+            Self::InvalidAnchor(anchor_id) => {
+                write!(f, "invalid anchor: {anchor_id} does not exist on the artifact")
             }
         }
     }
@@ -81,6 +95,7 @@ pub enum DomainEvent {
     ArtifactImported(ArtifactImported),
     ArtifactVersionCreated(ArtifactVersionCreated),
     CommentAdded(CommentAdded),
+    CommentAnchored(CommentAnchored),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -119,6 +134,7 @@ impl CanonicalEncode for DomainEvent {
             Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
             Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
             Self::CommentAdded(event) => enc.field("CommentAdded", event),
+            Self::CommentAnchored(event) => enc.field("CommentAnchored", event),
         }
         enc.finish_map();
     }
@@ -327,5 +343,64 @@ pub fn reference_artifact_version_created_event_hash() -> Hash {
     event_hash(
         &genesis_prev_hash(),
         &reference_recorded_artifact_version_created().header,
+    )
+}
+
+// ── Reference comment events for golden vectors (Story 1.9) ──────────────────
+
+pub fn reference_comment_anchored() -> CommentAnchored {
+    CommentAnchored {
+        comment_id: Uuid::from_u128(0x2222_0001_0000_0000_0000_0000_0000_0001),
+        artifact_id: Uuid::from_u128(0xAAAA_0001_0000_0000_0000_0000_0000_0001),
+        author_id: "human-7".to_owned(),
+        body: "This paragraph needs clarification.".to_owned(),
+        anchor: Span {
+            anchor_id: "a1b2c3d4e5f6".to_owned(),
+            text_quote: TextQuoteSelector {
+                exact: "selected text here".to_owned(),
+                prefix: "some prefix context chars ".to_owned(),
+                suffix: " some suffix context chars".to_owned(),
+            },
+            text_position: TextPositionSelector { start: 10, end: 28 },
+        },
+        parent_id: None,
+    }
+}
+
+fn build_comment_anchored_record() -> RecordedDomainEvent {
+    let event = DomainEvent::CommentAnchored(reference_comment_anchored());
+    let payload = canonicalize(&event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: 1_000_001,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "human-7".to_owned(),
+            },
+            recorded_at: 1_719_400_000_000,
+            stream_id: ideapot_kernel::hashchain::REFERENCE_STREAM_ID,
+            payload,
+        },
+        event,
+    }
+}
+
+pub fn reference_recorded_comment_anchored() -> RecordedDomainEvent {
+    build_comment_anchored_record()
+}
+
+pub fn reference_comment_anchored_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_recorded_comment_anchored())
+}
+
+pub fn reference_comment_anchored_sha256() -> Hash {
+    sha256(&reference_comment_anchored_canonical_bytes())
+}
+
+pub fn reference_comment_anchored_event_hash() -> Hash {
+    event_hash(
+        &genesis_prev_hash(),
+        &reference_recorded_comment_anchored().header,
     )
 }

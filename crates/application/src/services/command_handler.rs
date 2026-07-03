@@ -18,7 +18,7 @@ use crate::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    RecordedDomainEvent,
+    EventWithMeta, RecordedDomainEvent,
 };
 use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment};
 use ideapot_domain::DomainEvent;
@@ -230,7 +230,12 @@ pub async fn handle_command(
 
         // Step 4 — append via the write port.
         match writer
-            .append(stream_id, command_id, expected_version, recorded)
+            .append(
+                stream_id,
+                command_id,
+                expected_version,
+                recorded.into_iter().map(EventWithMeta::from).collect(),
+            )
             .await
         {
             Ok(AppendResult {

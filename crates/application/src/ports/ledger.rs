@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use ideapot_kernel::Uuid;
 
-use crate::RecordedDomainEvent;
+use crate::{EventWithMeta, RecordedDomainEvent};
 
 // ── Outcome types ─────────────────────────────────────────────────────────────
 
@@ -116,7 +116,7 @@ pub trait LedgerWriterPort: Send + Sync {
         stream_id: Uuid,
         command_id: Uuid,
         expected_version: u64,
-        events: Vec<RecordedDomainEvent>,
+        events: Vec<EventWithMeta>,
     ) -> Result<AppendResult, LedgerWriteError>;
 
     /// Check if a command was already processed and return its first outcome.

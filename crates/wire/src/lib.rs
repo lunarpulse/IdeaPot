@@ -159,6 +159,49 @@ pub struct CommentAddedWire {
     pub visibility: CommentVisibilityWire,
 }
 
+// ── Story 1.9 — anchored-comment wire DTOs ───────────────────────────────────
+
+/// Wire DTO for a W3C Web Annotation `TextQuoteSelector` (Story 1.9, AC1/AC4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TextQuoteSelectorWire {
+    pub exact: String,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+/// Wire DTO for a W3C Web Annotation `TextPositionSelector` (Story 1.9, AC4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TextPositionSelectorWire {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Wire DTO for the W3C selector composite anchored to an artifact span
+/// (Story 1.9). Carries all three selector layers; the anchor identity is
+/// stable here — re-anchor/orphan transitions are deferred to Story 3.3.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommentAnchorWire {
+    /// `SpanAnchorId` (12-hex content-hash) from Story 1.8 — primary anchor.
+    pub anchor_id: String,
+    pub text_quote: TextQuoteSelectorWire,
+    pub text_position: TextPositionSelectorWire,
+}
+
+/// Wire DTO for a `CommentAnchored` event payload (Story 1.9, AC1/AC2).
+///
+/// `parent_id` is the thread seam — recorded on the wire but rendered as a
+/// flat list in 1.9 (threaded display is additive, out of scope here).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommentAnchoredWire {
+    pub comment_id: Uuid,
+    pub artifact_id: Uuid,
+    pub author_id: String,
+    pub body: String,
+    pub anchor: CommentAnchorWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+}
+
 /// Wire DTO for an artifact-imported event payload.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ArtifactImportedWire {

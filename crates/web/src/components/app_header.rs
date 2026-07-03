@@ -62,7 +62,9 @@ fn toggle_theme(_dark_mode: Signal<bool>) {}
 /// `ideapot-theme` localStorage value, then the OS `prefers-color-scheme`.
 #[cfg(feature = "web")]
 pub(crate) fn setup_theme(mut dark_mode: Signal<bool>) {
-    let Some(window) = web_sys::window() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
 
     let prefers_dark = window
         .match_media("(prefers-color-scheme: dark)")
@@ -84,11 +86,17 @@ pub(crate) fn setup_theme(mut dark_mode: Signal<bool>) {
 
 #[cfg(feature = "web")]
 fn apply_theme_class(dark: bool) {
-    let Some(window) = web_sys::window() else { return };
-    let Some(document) = window.document() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
     // `document_element` is the `<html>` element typed as `web_sys::Element`
     // (which owns `class_list`); no `HtmlElement` cast needed.
-    let Some(root) = document.document_element() else { return };
+    let Some(root) = document.document_element() else {
+        return;
+    };
     if dark {
         let _ = root.class_list().add_1("dark");
     } else {
@@ -98,7 +106,11 @@ fn apply_theme_class(dark: bool) {
 
 #[cfg(feature = "web")]
 fn persist_theme(dark: bool) {
-    let Some(window) = web_sys::window() else { return };
-    let Some(storage) = window.local_storage().ok().flatten() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(storage) = window.local_storage().ok().flatten() else {
+        return;
+    };
     let _ = storage.set_item("ideapot-theme", if dark { "dark" } else { "light" });
 }

@@ -22,7 +22,7 @@ use crate::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    RecordedDomainEvent,
+    EventWithMeta, RecordedDomainEvent,
 };
 
 // ── Shared storage ────────────────────────────────────────────────────────────
@@ -30,7 +30,7 @@ use crate::{
 /// Inner mutable state shared between writer and reader.
 struct LedgerStorage {
     /// Per-stream ordered event log; index = stream_version - 1.
-    events: HashMap<Uuid, Vec<RecordedDomainEvent>>,
+    events: HashMap<Uuid, Vec<EventWithMeta>>,
     /// Processed (stream_id, command_id) pairs for idempotency.
     processed: HashSet<(Uuid, Uuid)>,
     /// First AppendResult returned for each (stream_id, command_id).
@@ -113,7 +113,7 @@ impl LedgerWriterPort for InMemoryLedgerWriter {
         stream_id: Uuid,
         command_id: Uuid,
         expected_version: u64,
-        events: Vec<RecordedDomainEvent>,
+        events: Vec<EventWithMeta>,
     ) -> Result<AppendResult, LedgerWriteError> {
         let mut store = self.storage.lock();
 
@@ -221,7 +221,11 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         stream_id: Uuid,
     ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
         let store = self.storage.lock();
-        Ok(store.events.get(&stream_id).cloned().unwrap_or_default())
+        Ok(store
+            .events
+            .get(&stream_id)
+            .map(|events| events.iter().map(|e| e.recorded.clone()).collect())
+            .unwrap_or_default())
     }
 
     async fn load_events_from(
@@ -230,10 +234,26 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         after_version: u64,
     ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
         let store = self.storage.lock();
-        let all = store.events.get(&stream_id).cloned().unwrap_or_default();
+        let all: Vec<RecordedDomainEvent> = store
+            .events
+            .get(&stream_id)
+            .map(|events| events.iter().map(|e| e.recorded.clone()).collect())
+            .unwrap_or_default();
         // stream_version is 1-indexed (first event = version 1).
         // `after_version` means skip events with version <= after_version.
         let skip = after_version as usize;
         Ok(all.into_iter().skip(skip).collect())
+    }
+}
+
+impl InMemoryLedgerReader {
+    /// Test-only: load the full `EventWithMeta` (including provenance) for a
+    /// stream. Not part of `LedgerReaderPort` — the port contract intentionally
+    /// exposes only `RecordedDomainEvent`; provenance is a storage-adapter
+    /// concern (Pg persists it as event metadata). Tests use this to assert
+    /// the comment handler populated `ProvenanceCausation` correctly.
+    pub fn load_events_with_meta(&self, stream_id: Uuid) -> Vec<EventWithMeta> {
+        let store = self.storage.lock();
+        store.events.get(&stream_id).cloned().unwrap_or_default()
     }
 }

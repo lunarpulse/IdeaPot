@@ -6,6 +6,7 @@ pub struct Command {
     pub shortcut: &'static str,
     pub label: &'static str,
     pub action: Callback<()>,
+    pub disabled: Signal<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,8 +117,10 @@ pub fn CommandPalette() -> Element {
                     Key::Enter => {
                         ev.prevent_default();
                         if let Some(cmd) = filtered_commands().get(selected()) {
-                            cmd.action.call(());
-                            close();
+                            if !*cmd.disabled.read() {
+                                cmd.action.call(());
+                                close();
+                            }
                         }
                     }
                     Key::Character(ref c) if c == "j" => {
@@ -149,10 +152,17 @@ pub fn CommandPalette() -> Element {
                     li { key: "{cmd.id}",
                         button {
                             r#type: "button",
-                            class: "flex w-full items-center justify-between px-4 py-2 text-ui text-ink hover:bg-surface-inset",
+                            class: if *cmd.disabled.read() {
+                                "flex w-full items-center justify-between px-4 py-2 text-ui text-ink-faint"
+                            } else {
+                                "flex w-full items-center justify-between px-4 py-2 text-ui text-ink hover:bg-surface-inset"
+                            },
+                            disabled: *cmd.disabled.read(),
                             onclick: move |_| {
-                                cmd.action.call(());
-                                close();
+                                if !*cmd.disabled.read() {
+                                    cmd.action.call(());
+                                    close();
+                                }
                             },
                             span { "{cmd.label}" }
                             code { class: "text-ui-meta text-ink-soft",
@@ -169,8 +179,12 @@ pub fn CommandPalette() -> Element {
 #[cfg(feature = "web")]
 fn focus_palette_dialog() {
     use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else { return };
-    let Some(document) = window.document() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
     if let Ok(Some(input)) = document.query_selector("#command-palette-dialog input") {
         if let Ok(el) = input.dyn_into::<web_sys::HtmlElement>() {
             let _ = el.focus();
@@ -190,8 +204,12 @@ fn capture_active_element() -> Option<web_sys::HtmlElement> {
 #[cfg(feature = "web")]
 fn trap_tab_focus(shift: bool) -> bool {
     use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else { return false };
-    let Some(document) = window.document() else { return false };
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(document) = window.document() else {
+        return false;
+    };
     let Ok(Some(dialog)) = document.query_selector("#command-palette-dialog") else {
         return false;
     };

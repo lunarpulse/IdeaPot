@@ -2,6 +2,12 @@
 
 Tracking items deferred from reviews. Pre-existing, out-of-scope, or lower-priority work surfaced but not actioned in the originating story.
 
+## Deferred from: code review of 1-9-anchor-a-rich-markdown-comment-to-a-span-recorded-immutably (2026-07-03)
+
+- Rapid double-click on the comment composer's Post button could theoretically double-submit before the `disabled` attribute re-renders in the DOM — narrow UI race, standard debounce concern, not specific to this story's core contract. [`crates/web/src/components/comment_composer.rs:34-68`]
+- Provenance causation (`ProvenanceCausation`) is persisted to Pg JSONB metadata on write but never reconstructed by `LedgerReaderPort`/`reconstruct_event` — write-only today. Explicitly acknowledged as a "best-effort link" in the story's Dev Note 9; full DAG edges are Epic 10 (Story 10.1) scope. [`crates/adapters/src/pg/ledger.rs`]
+- `ProvenanceCausation` is not covered by the hash-chain — stored as plain JSON metadata, not canonicalized/hash-chained. Same Epic-10 deferral as the read-path gap above.
+
 ## Deferred from: code review of 1-1a-workspace-scaffold-determinism-lints-the-layering-tracer (2026-06-23)
 
 - Pattern-0 deny-set omits `std::fs::read_dir` and `std::time::SystemTime::elapsed` [`clippy.toml:5-23`] — faithfully implements the spec's exact clippy.toml block, which itself omits them; real determinism holes but a spec/architecture-level gap, not a deviation from the story contract. Resolve by updating the Pattern-0 spec then the deny-set.

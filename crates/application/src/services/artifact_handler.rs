@@ -15,8 +15,8 @@ use crate::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    AcquisitionError as AcqError, DomainError, DomainEvent, ImportArtifact, RecordedDomainEvent,
-    ReimportArtifact, SourceRef,
+    AcquisitionError as AcqError, DomainError, DomainEvent, EventWithMeta, ImportArtifact,
+    RecordedDomainEvent, ReimportArtifact, SourceRef,
 };
 
 // ── Command input ─────────────────────────────────────────────────────────────
@@ -281,7 +281,12 @@ async fn run_decide_append(
         )?;
 
         match writer
-            .append(stream_id, command_id, expected_version, recorded)
+            .append(
+                stream_id,
+                command_id,
+                expected_version,
+                recorded.into_iter().map(EventWithMeta::from).collect(),
+            )
             .await
         {
             Ok(AppendResult {
@@ -360,7 +365,12 @@ async fn run_reimport_decide_append(
         )?;
 
         match writer
-            .append(stream_id, command_id, expected_version, recorded)
+            .append(
+                stream_id,
+                command_id,
+                expected_version,
+                recorded.into_iter().map(EventWithMeta::from).collect(),
+            )
             .await
         {
             Ok(AppendResult {

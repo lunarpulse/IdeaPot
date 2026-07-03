@@ -28,19 +28,20 @@ use dioxus::prelude::*;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::session_list_home::SessionListHome;
-use crate::components::shell::{Shell, SheetPanel};
+use crate::components::shell::{SheetPanel, Shell};
 
 #[cfg(feature = "server")]
 use crate::app_state::app_state;
 #[cfg(feature = "server")]
 use ideapot_application::{
     ports::acquisition::AcquisitionRequest,
+    projections::comment::CommentProjection,
     projections::ProjectionFold,
     services::artifact_handler::{handle_import_artifact, ArtifactCommandInput},
-    ArtifactSummary, ContentProvenance, DomainEvent, RenderInput, SourceKind,
+    services::comment_handler::{handle_anchor_comment, CommentCommandInput},
+    ArtifactSummary, ContentProvenance, DomainEvent, RenderInput, SourceKind, Span,
+    TextPositionSelector, TextQuoteSelector,
 };
-#[cfg(feature = "server")]
-use ideapot_kernel::hashchain::{Actor, ActorKind};
 #[cfg(feature = "server")]
 use ideapot_kernel::Uuid;
 
@@ -57,6 +58,34 @@ pub struct RenderedArtifact {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct ImportResult {
     pub artifact_id: String,
+}
+
+/// Text-quote portion of a comment anchor (client/server serde payload).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct TextQuotePayload {
+    pub exact: String,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+/// Text-position portion of a comment anchor (client/server serde payload).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct TextPositionPayload {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// One rendered comment for the Convergence Panel (client/server serde payload).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct CommentPayload {
+    pub comment_id: String,
+    pub author_id: String,
+    pub body_html: String,
+    pub anchor_id: String,
+    pub text_quote: TextQuotePayload,
+    pub text_position: TextPositionPayload,
+    pub parent_id: Option<String>,
+    pub recorded_at: i64,
 }
 
 /// Load and render an artifact from the ledger.
@@ -114,6 +143,11 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
 #[server]
 pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFnError> {
     let state = app_state();
+    let principal = state
+        .identity
+        .current_principal()
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
     let stream_id = state.id_port.next_uuid();
     let artifact_id = stream_id;
     let command_id = state.id_port.next_uuid();
@@ -128,10 +162,7 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
             stream_id,
             command_id,
             artifact_id,
-            actor: Actor {
-                kind: ActorKind::Human,
-                id: "member".to_owned(),
-            },
+            actor: principal.actor,
             event_id_start,
             recorded_at,
             source: AcquisitionRequest {
@@ -148,6 +179,132 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
     Ok(ImportResult {
         artifact_id: artifact_id.to_string(),
     })
+}
+
+/// Post a new comment anchored to the given span.
+#[server]
+pub async fn post_comment(
+    artifact_id: String,
+    body: String,
+    anchor_id: String,
+    text_quote: TextQuotePayload,
+    text_position: TextPositionPayload,
+    parent_id: Option<String>,
+) -> Result<(), ServerFnError> {
+    let state = app_state();
+    let principal = state
+        .identity
+        .current_principal()
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+
+    let artifact_stream_id = Uuid::parse_str(&artifact_id)
+        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+    let comment_stream_id = Uuid::new_v5(&artifact_stream_id, b"comments");
+    let command_id = state.id_port.next_uuid();
+    let comment_id = state.id_port.next_uuid();
+    let recorded_at = state.clock_port.now_millis();
+    let event_id_start = state.id_port.next_event_id();
+
+    let parent_uuid = parent_id
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|e| ServerFnError::new(format!("invalid parent id: {e}")))?;
+
+    if text_position.start > text_position.end {
+        return Err(ServerFnError::new(
+            "invalid text position: start must not exceed end",
+        ));
+    }
+
+    let span = Span {
+        anchor_id,
+        text_quote: TextQuoteSelector {
+            exact: text_quote.exact,
+            prefix: text_quote.prefix,
+            suffix: text_quote.suffix,
+        },
+        text_position: TextPositionSelector {
+            start: text_position.start,
+            end: text_position.end,
+        },
+    };
+
+    let _ = handle_anchor_comment(
+        state.ledger_writer.as_ref(),
+        state.ledger_reader.as_ref(),
+        CommentCommandInput {
+            artifact_stream_id,
+            comment_stream_id,
+            command_id,
+            comment_id,
+            recorded_at,
+            event_id_start,
+            actor: principal.actor,
+        },
+        body,
+        span,
+        parent_uuid,
+    )
+    .await
+    .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    Ok(())
+}
+
+/// Load and render all comments for an artifact.
+#[server]
+pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, ServerFnError> {
+    let state = app_state();
+    let artifact_uuid = Uuid::parse_str(&artifact_id)
+        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+    let comment_stream_id = Uuid::new_v5(&artifact_uuid, b"comments");
+
+    let events = state
+        .ledger_reader
+        .load_events(comment_stream_id)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    let view =
+        CommentProjection::fold_with_renderer(comment_stream_id, &events, state.renderer.as_ref());
+
+    Ok(view
+        .comments
+        .into_iter()
+        .map(|c| CommentPayload {
+            comment_id: c.comment_id.to_string(),
+            author_id: c.author_id,
+            body_html: c.body_html,
+            anchor_id: c.anchor.anchor_id,
+            text_quote: TextQuotePayload {
+                exact: c.anchor.text_quote.exact.clone(),
+                prefix: c.anchor.text_quote.prefix.clone(),
+                suffix: c.anchor.text_quote.suffix.clone(),
+            },
+            text_position: TextPositionPayload {
+                start: c.anchor.text_position.start,
+                end: c.anchor.text_position.end,
+            },
+            parent_id: c.parent_id.map(|id| id.to_string()),
+            recorded_at: c.recorded_at,
+        })
+        .collect())
+}
+
+/// Render a comment body preview as sanitized HTML.
+#[server]
+pub async fn preview_comment(body: String) -> Result<String, ServerFnError> {
+    let state = app_state();
+    state
+        .renderer
+        .render(RenderInput {
+            markdown: body,
+            provenance: ContentProvenance::Human,
+        })
+        .map(|o| o.html)
+        .map_err(|e| ServerFnError::new(e.to_string()))
 }
 
 /// Best-effort injection of `data-anchor-id` attributes into rendered block tags.
@@ -226,8 +383,19 @@ fn inject_anchor_ids(html: &str, anchor_ids: &[String]) -> String {
 fn is_block_tag(name: &str) -> bool {
     matches!(
         name,
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "ul" | "ol" | "pre"
-            | "blockquote" | "table" | "hr"
+        "h1" | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "p"
+            | "li"
+            | "ul"
+            | "ol"
+            | "pre"
+            | "blockquote"
+            | "table"
+            | "hr"
     )
 }
 
@@ -301,7 +469,10 @@ pub(crate) struct ChromeModal {
 
 impl ChromeModal {
     pub(crate) fn new(palette_open: Signal<bool>, sheet_open: Signal<Option<SheetPanel>>) -> Self {
-        Self { palette_open, sheet_open }
+        Self {
+            palette_open,
+            sheet_open,
+        }
     }
 
     pub(crate) fn is_palette_open(&self) -> bool {
@@ -350,9 +521,7 @@ fn Home() -> Element {
 /// Wraps `Shell` for the `/session/:id` route. The id is a UUID artifact stream id.
 #[component]
 fn Session(id: String) -> Element {
-    let resource = use_resource(use_reactive!(|id| async move {
-        load_artifact(id).await
-    }));
+    let resource = use_resource(use_reactive!(|id| async move { load_artifact(id).await }));
 
     match &*resource.read_unchecked() {
         Some(Ok(artifact)) => rsx! {
@@ -361,6 +530,7 @@ fn Session(id: String) -> Element {
                 version: artifact.version,
                 html: artifact.html.clone(),
                 anchor_ids: artifact.anchor_ids.clone(),
+                artifact_id: id.clone(),
             }
         },
         Some(Err(e)) => rsx! {
