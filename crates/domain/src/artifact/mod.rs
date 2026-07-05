@@ -236,12 +236,12 @@ impl CanonicalEncode for ArtifactVersionCreated {
 /// Duplicate `(type, content)` pairs receive `-1`, `-2`, … suffixes by document order.
 pub fn compute_span_anchors(markdown_source: &str) -> Vec<SpanAnchor> {
     let parser = Parser::new_ext(markdown_source, Options::ENABLE_TABLES);
-    let mut iter: OffsetIter<'_> = parser.into_offset_iter();
+    let iter: OffsetIter<'_> = parser.into_offset_iter();
     let mut anchors = Vec::new();
     let mut stack: Vec<(BlockType, usize, String)> = Vec::new();
     let mut seen_base_ids: BTreeMap<String, usize> = BTreeMap::new();
 
-    while let Some((event, range)) = iter.next() {
+    for (event, range) in iter {
         match event {
             Event::Start(tag) => {
                 if let Some(block_type) = block_type_from_tag(&tag) {

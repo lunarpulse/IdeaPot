@@ -12,7 +12,7 @@ pub struct CommentComposerProps {
 #[component]
 pub fn CommentComposer(props: CommentComposerProps) -> Element {
     let ctx = use_context::<CommentSelection>();
-    let mut body = use_signal(|| String::new());
+    let mut body = use_signal(String::new);
     let mut active_tab = use_signal(|| "write".to_string());
     let mut is_posting = use_signal(|| false);
     let mut preview_error = use_signal(|| None::<String>);

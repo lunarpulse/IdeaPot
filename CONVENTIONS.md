@@ -95,3 +95,40 @@ DoD. Register via `CommandRegistry` (Dioxus context) and deregister via
 `on_cleanup` on unmount. A primary action that lacks a palette entry fails
 review. Story 1.7a seeded the pattern with the navigation chords (`g h` / `g e`
 / `g d` / `g i` / `g ,`); follow that registration shape.
+
+## Styling & Design Tokens
+
+The project uses **Tailwind v4** (CSS-first, no `tailwind.config.js`). The
+stylesheet at `style/tailwind.css` is the single declaration point; `@theme`
+block CSS custom properties auto-generate Tailwind utilities
+(`--color-surface-base` → `bg-surface-base`).
+
+**Source of truth:** the `colors:` and `typography:` YAML frontmatter in
+`_bmad-output/planning-artifacts/ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md`.
+The `@theme` block is compiled from it. If a token is missing from the CSS,
+fix the source — not the other way around.
+
+### Constraints (enforced)
+
+1. **No raw hex colors in component Rust source.** The `scan_raw_hex_colors`
+   xtask gate (run by `cargo xtask verify`) rejects any `#RRGGBB` literal in
+   `.rs` files under `crates/web/src/`. Components read tokens via
+   `var(--color-*)` or Tailwind utility classes — never inline hex. (UX-DR1,
+   AR-2.)
+
+2. **Focus ring is sacred.** The `:focus-visible` rule referencing
+   `--color-focus-ring` is enforced by the a11y CSS-floor gate
+   (`assert_a11y_css_floor`). Removing it reds CI. (UX-DR21, NFR-6.)
+
+3. **`@source` scan path.** Tailwind detects utility classes by scanning
+   `crates/web/src/**/*.rs` (the `@source` directive in `style/tailwind.css`).
+   A utility class used outside that path (or dynamically constructed) will
+   not be generated — use static class strings.
+
+4. **Token-swap dark mode.** Dark mode overrides `--color-*` custom properties
+   via `prefers-color-scheme` and a `.dark` class — one identity, two registers.
+   Never add dark-specific utility classes; swap the token value. (UX-DR2.)
+
+5. **Closed color palette.** Only DESIGN.md-declared colors appear in `@theme`.
+   The hex scanner enforces 6-digit `#RRGGBB` form (no 3-digit shorthand, no
+   CSS named colors). Adding a color requires updating DESIGN.md first.

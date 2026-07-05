@@ -58,8 +58,8 @@ gate_ids! {
     LicenseHeaderNotice,
     GateRegistryMeta,
     // Epic 1 — pending / pre-seeded in 1.3a
+    // LedgerPortConformance moved to Epic 3 (its two-pole mutant adapter depends on Pg infra that lands in 3.3).
     GoldenReplay,
-    LedgerPortConformance,
     DropRebuildIdentical,
     PortClockRngIdDeterminism,
     PanicAdapter,
@@ -71,9 +71,11 @@ gate_ids! {
     ConstitutionInterpreterDeterminism,
     ConstitutionAdmissibilityValidator,
     ConstitutionPolicyInputSourced,
-    // Epic 3+
+    // Epic 3 — pending (incl. LedgerPortConformance, moved from Epic 1)
     DeliveryFaultSeamShared,
     WsPactConsumerContract,
+    LedgerPortConformance,
+    // Epic 4+
     LedgerScanNoSecret,
     RedactionCanary,
     ModelportProviderCassette,
@@ -117,8 +119,10 @@ pub struct GateEntry {
 }
 
 /// CI-readable watermark: highest fully-shipped epic. Bumped by hand at epic
-/// closeout. At the end of story 1.1b Epic 1 is mid-flight, so this is `0`.
-pub const COMPLETED_THROUGH_EPIC: u8 = 0;
+/// closeout. Epic 1 closed out 2026-07-03 (13/13 stories done);
+/// `LedgerPortConformance` was moved to Epic 3 because its two-pole mutant
+/// adapter depends on Pg SSI infrastructure that lands in Story 3.3.
+pub const COMPLETED_THROUGH_EPIC: u8 = 1;
 
 /// Source paths scanned for discoverable two-pole tests.
 ///
@@ -140,8 +144,6 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::GateRegistryMeta, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     // Epic 1 — pending
     GateEntry { id: GateId::GoldenReplay, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "golden_replay_two_pole_rejects_mutant_encoder" })) },
-    // Pre-seeded in 1.3a — stays Pending until two-pole mutation evidence wired (P1-B02).
-    GateEntry { id: GateId::LedgerPortConformance, epic: 1, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::DropRebuildIdentical, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "drop_rebuild_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::PortClockRngIdDeterminism, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "clock_rng_id_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::PanicAdapter, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "panic_adapter_two_pole_rejects_mutant" })) },
@@ -155,6 +157,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::ConstitutionPolicyInputSourced, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     // Epic 3+
     GateEntry { id: GateId::DeliveryFaultSeamShared, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::LedgerPortConformance, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::WsPactConsumerContract, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::LedgerScanNoSecret, epic: 4, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::RedactionCanary, epic: 5, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
@@ -479,14 +482,18 @@ mod tests {
     }
 
     #[test]
-    fn b_u3_epic_complete_is_dormant_at_watermark_zero() {
+    fn b_u3_epic_complete_is_green_at_current_watermark() {
+        // The watermark pins the highest fully-shipped epic. Each epic closeout
+        // is a deliberate ceremony: bump the const, update this pin, and the
+        // assertion proves every registry entry at or under the watermark is
+        // Implemented with two-pole evidence where required.
         assert_eq!(
-            COMPLETED_THROUGH_EPIC, 0,
-            "story ships with the watermark at 0"
+            COMPLETED_THROUGH_EPIC, 1,
+            "watermark must match the highest fully-shipped epic; bump at closeout"
         );
         assert!(
             check_epic_complete(COMPLETED_THROUGH_EPIC).is_ok(),
-            "with watermark 0, epic-completeness is vacuously green (dormant, not guarding)"
+            "every registry entry at or under the watermark must be Implemented (Ports need Suite(Some))"
         );
     }
 
