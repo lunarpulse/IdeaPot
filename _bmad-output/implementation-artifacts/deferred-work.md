@@ -164,3 +164,9 @@ This story shipped the **structural** a11y floor (Option B — no browser): CSS 
 - Server functions leak internal error details to client — standard v1/dev pattern. Sanitize error messages for production. [crates/web/src/routes.rs:104,130,144]
 - Composition root (`AppState`) placed in `crates/web/src/app_state.rs` instead of spec-prescribed `crates/server/src/app_state.rs` — functionally correct (`#[cfg(feature = "server")]` gated) but a structural deviation. Move when the server crate gains real wiring. [crates/web/src/app_state.rs]
 - Global `i` shortcut may fire while typing in import dialog — command palette lifecycle issue from 1.7a; shortcut registration needs key-event scoping. [crates/web/src/components/session_list_home.rs:80]
+## Deferred from: code review of 2-1-constitution-as-data-model-shape-parameter-split (2026-07-05)
+
+- No validation of numeric parameter domains — negative weights, thresholds outside [0,1], backstop < active window are all representable. Deferred to Story 2.5 (static admissibility validator). [`crates/domain/src/constitution/mod.rs:36-104`]
+- No automated regeneration path for constitution golden vectors — throwaway test deleted; `cargo xtask regen-golden` only covers comment_added. Pre-existing tooling gap across all golden vector sets. [`crates/domain/tests/golden/`]
+- Pre-existing CI failures: `cargo xtask verify` WatermarkMismatch (COMPLETED_THROUGH_EPIC=0 vs epic-1: done) and `cargo clippy --workspace -- -D warnings` fails on `while_let_on_iterator` at `artifact/mod.rs:244`. Already tracked as sprint-status.yaml action items. [`xtask/src/gates/mod.rs`; `crates/domain/src/artifact/mod.rs:244`]
+- kernel CanonicalEncoder: Decimal scale check is `debug_assert` only (release builds skip it) and no assertion on duplicate map keys (`BTreeMap::insert` silently overwrites). Pre-existing kernel concerns, not introduced by this diff. [`crates/kernel/src/canonical.rs:148,181`]

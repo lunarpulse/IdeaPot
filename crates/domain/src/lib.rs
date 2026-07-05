@@ -12,6 +12,7 @@
 
 pub mod artifact;
 pub mod comment;
+pub mod constitution;
 pub mod substrate;
 pub mod value;
 pub use crate::artifact::{
@@ -19,6 +20,10 @@ pub use crate::artifact::{
     ReimportArtifact, SourceKind, SourceRef, SpanAnchor,
 };
 pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
+pub use crate::constitution::{
+    constitution_version, default_constitution_0, ApprovalPolicy, Constitution, GroundingFormula,
+    LazyConsensusPolicy, VoteBudgetPolicy, WeightFormula,
+};
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
 
@@ -403,4 +408,21 @@ pub fn reference_comment_anchored_event_hash() -> Hash {
         &genesis_prev_hash(),
         &reference_recorded_comment_anchored().header,
     )
+}
+
+// ── Reference constitution for golden vectors (Story 2.1) ────────────────────
+
+/// Reference constitution for the golden vector suite — the same
+/// `FOUNDER-POSITED, UNRATIFIED` seed used as the real bootstrap default
+/// (there is no separate "test-only" constitution; the seed IS the fixture).
+pub fn reference_constitution() -> Constitution {
+    constitution::default_constitution_0()
+}
+
+pub fn reference_constitution_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_constitution())
+}
+
+pub fn reference_constitution_sha256() -> Hash {
+    sha256(&reference_constitution_canonical_bytes())
 }

@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-03
+last_updated: 2026-07-05
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -68,8 +68,8 @@ development_status:
   epic-1-retrospective: done
 
   # Epic 2: Constitution Interpreter
-  epic-2: backlog
-  2-1-constitution-as-data-model-shape-parameter-split: backlog
+  epic-2: in-progress
+  2-1-constitution-as-data-model-shape-parameter-split: done
   2-2-deterministic-total-interpreter-the-folded-pinned-self-check: backlog   # ATDD: P1
   2-3-genesis-amended-events-content-addressed-store-version-axes: backlog   # ATDD: P1
   2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: backlog   # ATDD: P0
@@ -232,4 +232,12 @@ action_items:
   - epic: 1
     action: "Document Tailwind config constraints in CONVENTIONS.md"
     owner: "Winston"
+    status: open
+  - epic: 1
+    action: "Bump COMPLETED_THROUGH_EPIC to 1 in xtask/src/gates/mod.rs (epic-1 is done) and update the paired b_u3_epic_complete_is_dormant_at_watermark_zero test; currently fails cargo xtask verify's watermark-consistency gate"
+    owner: "unassigned"
+    status: open
+  - epic: 1
+    action: "Fix clippy::while_let_on_iterator in crates/domain/src/artifact/mod.rs:244 (compute_span_anchors); fails cargo clippy --workspace -- -D warnings (the real CI invocation)"
+    owner: "unassigned"
     status: open

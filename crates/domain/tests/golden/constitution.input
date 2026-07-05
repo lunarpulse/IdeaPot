@@ -1,0 +1,14 @@
+# This file is human-readable documentation ONLY.
+# The source of truth for the reference constitution is
+# ideapot_domain::reference_constitution() (== constitution::default_constitution_0()).
+# name=constitution_reference
+# status=FOUNDER-POSITED, UNRATIFIED
+# weight_formula=LinearV1 { w_evidence=0.25, w_intensity=0.25, w_relevance=0.25, w_expertise=0.25 }
+# grounding_formula=StepV1 { required_strength=0.5 }
+# approval_policy=ConsentV1 { threshold=0.75, quorum=0.5, supermajority_fallback=0.667 }
+# lazy_consensus_policy=OpportunityBasedV1 { active_window_ms=86400000, backstop_window_ms=172800000 }
+# vote_budget_policy=FixedPerRoundV1 { budget=100 }
+note=Constitution has no header/hash-chain wrapping (it is a value object, not
+an event) — the golden bytes are the canonical encoding of the Constitution
+map directly. Strings/keys in this file must stay NFC; the codec never
+normalizes macOS NFD input.

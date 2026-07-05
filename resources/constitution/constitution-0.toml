@@ -1,0 +1,43 @@
+# This file is non-authoritative reference only. The canonical source is
+# default_constitution_0() in domain (crates/domain/src/constitution/mod.rs).
+#
+# It documents the seed constitution's provenance and intent for human
+# readers. It is NEVER parsed at runtime — the domain function is the sole
+# source of truth (and the test oracle for `constitution_golden.rs`). If this
+# file and `default_constitution_0()` ever disagree, the domain function wins;
+# fix this file to match it, not the other way around.
+
+status = "FOUNDER-POSITED, UNRATIFIED"
+blast_radius = "total"
+
+[weight_formula]
+kind = "LinearV1"
+# Equal weights, sum to 1.0 — no signal is a priori privileged over another.
+w_evidence = "0.25"
+w_intensity = "0.25"
+w_relevance = "0.25"
+w_expertise = "0.25"
+
+[grounding_formula]
+kind = "StepV1"
+# Middle-of-range pass/fail threshold for source-grounding strength.
+required_strength = "0.5"
+
+[approval_policy]
+kind = "ConsentV1"
+# 75% consent to approve, 50% quorum to open a decision, 2/3 supermajority
+# override when the primary threshold is not met.
+threshold = "0.75"
+quorum = "0.5"
+supermajority_fallback = "0.667"
+
+[lazy_consensus_policy]
+kind = "OpportunityBasedV1"
+# 24h active window, 48h backstop window (milliseconds).
+active_window_ms = "86400000"
+backstop_window_ms = "172800000"
+
+[vote_budget_policy]
+kind = "FixedPerRoundV1"
+# 100 vote-points per round.
+budget = "100"
