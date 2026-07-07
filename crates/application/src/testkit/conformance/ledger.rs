@@ -125,7 +125,8 @@ async fn scenario_2_version_conflict_on_stale_expected_version<
     let cmd1 = Uuid::new_v4();
     let event1 = make_event(stream_id, 1, 1001, 1_719_400_000_000);
 
-    writer.append(stream_id, cmd1, 0, vec![event1.into()])
+    writer
+        .append(stream_id, cmd1, 0, vec![event1.into()])
         .await
         .expect("scenario 2: first append must succeed");
 
@@ -152,13 +153,15 @@ async fn scenario_3_duplicate_command_id_returns_first_outcome<
     let command_id = Uuid::new_v4();
     let event1 = make_event(stream_id, 1, 1001, 1_719_400_000_000);
 
-    let r1 = writer.append(stream_id, command_id, 0, vec![event1.into()])
+    let r1 = writer
+        .append(stream_id, command_id, 0, vec![event1.into()])
         .await
         .expect("scenario 3: first append must succeed");
 
     // Second delivery with the same command_id.
     let event_dup = make_event(stream_id, 2, 1002, 1_719_400_001_000);
-    let second_result = writer.append(stream_id, command_id, 1, vec![event_dup.into()])
+    let second_result = writer
+        .append(stream_id, command_id, 1, vec![event_dup.into()])
         .await;
 
     let first_outcome = match second_result {
@@ -208,7 +211,8 @@ async fn scenario_4_ordering_is_by_stream_version_not_recorded_at<
     for (i, &ts) in timestamps.iter().enumerate() {
         let cmd = Uuid::new_v4();
         let event = make_event(stream_id, (i + 1) as u64, 1000 + i as u64, ts);
-        writer.append(stream_id, cmd, i as u64, vec![event.into()])
+        writer
+            .append(stream_id, cmd, i as u64, vec![event.into()])
             .await
             .unwrap_or_else(|e| panic!("scenario 4: append {i} failed: {e:?}"));
     }
@@ -247,7 +251,8 @@ async fn scenario_5_append_with_correct_version_increments_version<
     for i in 0u64..5 {
         let cmd = Uuid::new_v4();
         let event = make_event(stream_id, i + 1, 2000 + i, base_ts + i as i64 * 1000);
-        let result = writer.append(stream_id, cmd, i, vec![event.into()])
+        let result = writer
+            .append(stream_id, cmd, i, vec![event.into()])
             .await
             .unwrap_or_else(|e| panic!("scenario 5: append {i} failed: {e:?}"));
 

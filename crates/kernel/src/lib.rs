@@ -4,8 +4,8 @@
 //! canonical codec plus per-stream event hash-chain primitives.
 
 pub mod canonical;
-pub mod hashchain;
 pub mod epistemic;
+pub mod hashchain;
 
 pub use epistemic::EpistemicTier;
 

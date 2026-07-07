@@ -6,8 +6,8 @@ use ideapot_domain::{
     ArtifactImported, ArtifactVersionCreated, BlockType, DomainEvent, SourceKind, SourceRef,
     SpanAnchor,
 };
-use ideapot_kernel::canonical::{sha256, CanonicalBytes, Hash, CANONICAL_VERSION};
-use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, ActorKind, EventHeader};
+use ideapot_kernel::canonical::{CanonicalBytes, Hash, CANONICAL_VERSION};
+use ideapot_kernel::hashchain::{ActorKind, EventHeader};
 
 const BYTE_HASH_MISMATCH: &str = "golden byte/hash mismatch";
 
@@ -66,7 +66,9 @@ fn assert_golden_replays(
 
     let expected_sha256 = vector.sha256_hex.trim();
     if actual_sha256.to_string() != expected_sha256 {
-        return Err(format!("{BYTE_HASH_MISMATCH}: sha256 differs for artifact reference"));
+        return Err(format!(
+            "{BYTE_HASH_MISMATCH}: sha256 differs for artifact reference"
+        ));
     }
 
     let expected_event_hash = vector.event_hash_hex.trim();
@@ -153,7 +155,10 @@ fn mutant_artifact_imported_bytes(artifact: &ArtifactImported) -> Vec<u8> {
     map_bytes_in_given_order(vec![
         ("version_number", u32_bytes(artifact.version_number)),
         ("title", null_bytes()),
-        ("span_anchors", mutant_span_anchors_bytes(&artifact.span_anchors)),
+        (
+            "span_anchors",
+            mutant_span_anchors_bytes(&artifact.span_anchors),
+        ),
         ("source_ref", mutant_source_ref_bytes(&artifact.source_ref)),
         ("metadata", mutant_metadata_bytes(&artifact.metadata)),
         ("markdown_body", str_bytes(&artifact.markdown_body)),
@@ -166,7 +171,10 @@ fn mutant_artifact_version_created_bytes(artifact: &ArtifactVersionCreated) -> V
     map_bytes_in_given_order(vec![
         ("version_number", u32_bytes(artifact.version_number)),
         ("title", null_bytes()),
-        ("span_anchors", mutant_span_anchors_bytes(&artifact.span_anchors)),
+        (
+            "span_anchors",
+            mutant_span_anchors_bytes(&artifact.span_anchors),
+        ),
         ("source_ref", mutant_source_ref_bytes(&artifact.source_ref)),
         ("metadata", mutant_metadata_bytes(&artifact.metadata)),
         ("markdown_body", str_bytes(&artifact.markdown_body)),
@@ -202,9 +210,12 @@ fn mutant_header_bytes(header: &EventHeader) -> Result<Vec<u8>, String> {
 fn mutant_source_ref_bytes(source_ref: &SourceRef) -> Vec<u8> {
     map_bytes_in_given_order(vec![
         ("uri", str_bytes(&source_ref.uri)),
-        ("kind", enum_bytes(match source_ref.kind {
-            SourceKind::LocalFile => "LocalFile",
-        })),
+        (
+            "kind",
+            enum_bytes(match source_ref.kind {
+                SourceKind::LocalFile => "LocalFile",
+            }),
+        ),
         ("content_hash", hash_bytes(&source_ref.content_hash)),
     ])
 }

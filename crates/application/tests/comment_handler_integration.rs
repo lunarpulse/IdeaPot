@@ -3,20 +3,18 @@
 //!
 use ideapot_application::{
     ports::ledger::{LedgerReaderPort, LedgerWriterPort},
-    projections::{comment::CommentProjection, ProjectionFold},
-    services::comment_handler::{
-        handle_anchor_comment, CommentCommandError, CommentCommandInput,
-    },
+    projections::comment::CommentProjection,
+    services::comment_handler::{handle_anchor_comment, CommentCommandError, CommentCommandInput},
     testkit::fakes::make_in_memory_ledger,
     testkit::render_stub::StubContentRenderPort,
     EventWithMeta,
 };
 use ideapot_domain::artifact::{
-    compute_span_anchors, evolve as artifact_evolve, initial_state as initial_artifact_state,
-    ImportArtifact, SourceKind, SourceRef,
+    compute_span_anchors, initial_state as initial_artifact_state, ImportArtifact, SourceKind,
+    SourceRef,
 };
 use ideapot_domain::value::{Span, TextPositionSelector, TextQuoteSelector};
-use ideapot_domain::{ArtifactImported, DomainEvent, RecordedDomainEvent};
+use ideapot_domain::{DomainEvent, RecordedDomainEvent};
 use ideapot_kernel::canonical::{sha256, CanonicalBytes, Hash};
 use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader};
 use ideapot_kernel::Uuid;
@@ -43,7 +41,7 @@ fn test_span(anchor_id: &str) -> Span {
 /// stream_id + the first span_anchor's anchor_id.
 async fn seed_artifact(
     writer: &ideapot_application::testkit::fakes::InMemoryLedgerWriter,
-    reader: &dyn LedgerReaderPort,
+    _reader: &dyn LedgerReaderPort,
 ) -> (Uuid, String) {
     let artifact_stream_id = Uuid::from_u128(0xAAAA_0001);
     let markdown = "# Reference Artifact\n\nReference body paragraph.";
@@ -127,7 +125,12 @@ async fn full_anchor_comment_flow_produces_event_in_comment_stream() {
     let comment_stream_id = Uuid::from_u128(0xCCCC_0001);
     let comment_id = Uuid::from_u128(0x2222_0001);
     let command_id = Uuid::from_u128(0xEEEE_0001);
-    let input = make_comment_input(artifact_stream_id, comment_stream_id, comment_id, command_id);
+    let input = make_comment_input(
+        artifact_stream_id,
+        comment_stream_id,
+        comment_id,
+        command_id,
+    );
 
     let result = handle_anchor_comment(
         &writer,
@@ -175,7 +178,15 @@ async fn handler_rejects_anchor_id_absent_from_artifact_span_anchors() {
     );
     let bogus_anchor = test_span("bogus_anchor_id_not_real");
 
-    let result = handle_anchor_comment(&writer, &reader, input, "nope".to_owned(), bogus_anchor, None).await;
+    let result = handle_anchor_comment(
+        &writer,
+        &reader,
+        input,
+        "nope".to_owned(),
+        bogus_anchor,
+        None,
+    )
+    .await;
 
     match result {
         Err(CommentCommandError::Domain(ideapot_domain::DomainError::InvalidAnchor(_))) => {}
@@ -194,7 +205,15 @@ async fn handler_rejects_comment_on_nonexistent_artifact() {
         Uuid::from_u128(0xEEEE_0003),
     );
 
-    let result = handle_anchor_comment(&writer, &reader, input, "x".to_owned(), test_span("any"), None).await;
+    let result = handle_anchor_comment(
+        &writer,
+        &reader,
+        input,
+        "x".to_owned(),
+        test_span("any"),
+        None,
+    )
+    .await;
     assert!(matches!(result, Err(CommentCommandError::ArtifactNotFound)));
 }
 
@@ -210,8 +229,12 @@ async fn idempotent_same_command_id_returns_first_outcome() {
     let command_id = Uuid::from_u128(0xEEEE_0004);
 
     let call = || {
-        let input =
-            make_comment_input(artifact_stream_id, comment_stream_id, comment_id, command_id);
+        let input = make_comment_input(
+            artifact_stream_id,
+            comment_stream_id,
+            comment_id,
+            command_id,
+        );
         handle_anchor_comment(
             &writer,
             &reader,
@@ -223,14 +246,20 @@ async fn idempotent_same_command_id_returns_first_outcome() {
     };
 
     let r1 = call().await.expect("first call should succeed");
-    let r2 = call().await.expect("second call should return idempotent result");
+    let r2 = call()
+        .await
+        .expect("second call should return idempotent result");
     assert_eq!(r1, r2, "idempotent outcomes must match");
 
     let events = reader
         .load_events(comment_stream_id)
         .await
         .expect("load events");
-    assert_eq!(events.len(), 1, "only one event must exist after duplicate submit");
+    assert_eq!(
+        events.len(),
+        1,
+        "only one event must exist after duplicate submit"
+    );
 }
 
 // ── AC2 — provenance causation populated ──────────────────────────────────────
@@ -248,9 +277,16 @@ async fn provenance_causation_links_comment_to_artifact_span() {
         Uuid::from_u128(0xEEEE_0005),
     );
 
-    handle_anchor_comment(&writer, &reader, input, "Provenance test.".to_owned(), test_span(&anchor_id), None)
-        .await
-        .expect("anchor comment should succeed");
+    handle_anchor_comment(
+        &writer,
+        &reader,
+        input,
+        "Provenance test.".to_owned(),
+        test_span(&anchor_id),
+        None,
+    )
+    .await
+    .expect("anchor comment should succeed");
 
     // The in-memory reader exposes EventWithMeta via load_events_with_meta
     // (test-only). The artifact seed emitted event_id=1; the comment's
@@ -261,7 +297,11 @@ async fn provenance_causation_links_comment_to_artifact_span() {
         .provenance
         .as_ref()
         .expect("comment event must carry ProvenanceCausation");
-    assert_eq!(prov.cause_event_ids, vec![1], "cause must be the artifact seed event_id");
+    assert_eq!(
+        prov.cause_event_ids,
+        vec![1],
+        "cause must be the artifact seed event_id"
+    );
     let originator = prov
         .originator
         .as_ref()
@@ -280,7 +320,8 @@ async fn artifact_handler_still_works_after_event_with_meta_migration() {
 
     let (writer, _reader) = make_in_memory_ledger();
     let markdown = "# Compat Test\n\nParagraph.";
-    let acquisition = AcquisitionStub::with_body_and_hash(markdown, hash_of_bytes(markdown.as_bytes()));
+    let acquisition =
+        AcquisitionStub::with_body_and_hash(markdown, hash_of_bytes(markdown.as_bytes()));
 
     let input = ArtifactCommandInput {
         stream_id: Uuid::from_u128(0xAAAA_F001),
@@ -319,9 +360,16 @@ async fn comment_projection_fold_with_renderer_renders_human_body() {
         Uuid::from_u128(0x2222_0006),
         Uuid::from_u128(0xEEEE_0006),
     );
-    handle_anchor_comment(&writer, &reader, input, "**bold** body".to_owned(), test_span(&anchor_id), None)
-        .await
-        .expect("anchor comment should succeed");
+    handle_anchor_comment(
+        &writer,
+        &reader,
+        input,
+        "**bold** body".to_owned(),
+        test_span(&anchor_id),
+        None,
+    )
+    .await
+    .expect("anchor comment should succeed");
 
     let events = reader
         .load_events(comment_stream_id)
@@ -340,7 +388,10 @@ async fn comment_projection_fold_with_renderer_renders_human_body() {
     let summary = &view.comments[0];
     assert_eq!(summary.author_id, "dev-stub-user");
     assert_eq!(summary.anchor.anchor_id, anchor_id);
-    assert!(!summary.body_html.is_empty(), "rendered HTML must not be empty");
+    assert!(
+        !summary.body_html.is_empty(),
+        "rendered HTML must not be empty"
+    );
 }
 
 // ── AC2 — parent_id (thread seam) carried through handler ────────────────────
@@ -359,9 +410,16 @@ async fn parent_id_thread_seam_carried_through_handler() {
         Uuid::from_u128(0xEEEE_0007),
     );
 
-    handle_anchor_comment(&writer, &reader, input, "reply".to_owned(), test_span(&anchor_id), Some(parent_id))
-        .await
-        .expect("anchor comment should succeed");
+    handle_anchor_comment(
+        &writer,
+        &reader,
+        input,
+        "reply".to_owned(),
+        test_span(&anchor_id),
+        Some(parent_id),
+    )
+    .await
+    .expect("anchor comment should succeed");
 
     let events = reader.load_events(comment_stream_id).await.expect("load");
     match &events[0].event {

@@ -204,12 +204,18 @@ mod tests {
         let view1 = CommentProjection::fold_with_renderer(stream_id, &events, &renderer);
         let view2 = CommentProjection::fold_with_renderer(stream_id, &events, &renderer);
 
-        assert_eq!(view1, view2, "identical inputs must produce identical views");
+        assert_eq!(
+            view1, view2,
+            "identical inputs must produce identical views"
+        );
         assert_eq!(view1.artifact_id, artifact_id);
         assert_eq!(view1.comments.len(), 2);
         assert_eq!(view1.comments[0].comment_id, Uuid::from_u128(0x2222_0001));
         assert_eq!(view1.comments[0].parent_id, None);
-        assert_eq!(view1.comments[1].parent_id, Some(Uuid::from_u128(0x2222_0001)));
+        assert_eq!(
+            view1.comments[1].parent_id,
+            Some(Uuid::from_u128(0x2222_0001))
+        );
         assert_eq!(view1.comments[0].anchor.anchor_id, "a1b2c3d4e5f6");
     }
 

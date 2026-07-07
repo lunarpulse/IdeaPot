@@ -101,16 +101,58 @@ impl SharedRenderer {
         // Safe SVG structural elements (mermaid output IS svg — user svg is also
         // allowed structurally, but without style/script/handlers).
         builder.add_tags(&[
-            "svg", "path", "circle", "rect", "g", "text", "line", "polyline", "polygon", "defs",
-            "use", "marker", "tspan", "ellipse", "title", "desc", "clipPath", "mask",
-            "linearGradient", "radialGradient", "stop", "pattern",
+            "svg",
+            "path",
+            "circle",
+            "rect",
+            "g",
+            "text",
+            "line",
+            "polyline",
+            "polygon",
+            "defs",
+            "use",
+            "marker",
+            "tspan",
+            "ellipse",
+            "title",
+            "desc",
+            "clipPath",
+            "mask",
+            "linearGradient",
+            "radialGradient",
+            "stop",
+            "pattern",
         ]);
 
         // MathML elements (incl. `mstyle`).
         builder.add_tags(&[
-            "math", "mi", "mo", "mn", "ms", "mtext", "mspace", "mrow", "mfrac", "msqrt",
-            "mroot", "msub", "msup", "msubsup", "munder", "mover", "munderover", "mtable",
-            "mtr", "mtd", "mfenced", "menclose", "mpadded", "mphantom", "mstyle", "semantics",
+            "math",
+            "mi",
+            "mo",
+            "mn",
+            "ms",
+            "mtext",
+            "mspace",
+            "mrow",
+            "mfrac",
+            "msqrt",
+            "mroot",
+            "msub",
+            "msup",
+            "msubsup",
+            "munder",
+            "mover",
+            "munderover",
+            "mtable",
+            "mtr",
+            "mtd",
+            "mfenced",
+            "menclose",
+            "mpadded",
+            "mphantom",
+            "mstyle",
+            "semantics",
             "annotation",
         ]);
 
@@ -136,23 +178,86 @@ impl SharedRenderer {
 
         // ── SVG element attributes (NO `style` — D4) ───────────────────────
         let svg_attrs: HashSet<&str> = [
-            "viewBox", "d", "fill", "stroke", "transform", "id", "width", "height", "x", "y",
-            "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "points", "font-size",
-            "text-anchor", "dominant-baseline", "stroke-width", "stroke-dasharray",
-            "stroke-linecap", "stroke-linejoin", "fill-opacity", "stroke-opacity", "opacity",
-            "font-family", "font-weight", "font-style", "text-decoration", "dx", "dy", "xmlns",
-            "xmlns:xlink", "preserveAspectRatio", "marker-end", "marker-start", "marker-mid",
-            "refX", "refY", "markerWidth", "markerHeight", "orient", "markerUnits", "clip-path",
-            "gradientUnits", "offset", "stop-color", "stop-opacity", "patternUnits",
+            "viewBox",
+            "d",
+            "fill",
+            "stroke",
+            "transform",
+            "id",
+            "width",
+            "height",
+            "x",
+            "y",
+            "cx",
+            "cy",
+            "r",
+            "rx",
+            "ry",
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "points",
+            "font-size",
+            "text-anchor",
+            "dominant-baseline",
+            "stroke-width",
+            "stroke-dasharray",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "fill-opacity",
+            "stroke-opacity",
+            "opacity",
+            "font-family",
+            "font-weight",
+            "font-style",
+            "text-decoration",
+            "dx",
+            "dy",
+            "xmlns",
+            "xmlns:xlink",
+            "preserveAspectRatio",
+            "marker-end",
+            "marker-start",
+            "marker-mid",
+            "refX",
+            "refY",
+            "markerWidth",
+            "markerHeight",
+            "orient",
+            "markerUnits",
+            "clip-path",
+            "gradientUnits",
+            "offset",
+            "stop-color",
+            "stop-opacity",
+            "patternUnits",
             "patternContentUnits",
         ]
         .into_iter()
         .collect();
 
         let svg_elements: &[&str] = &[
-            "svg", "path", "circle", "rect", "g", "text", "line", "polyline", "polygon", "defs",
-            "use", "marker", "tspan", "ellipse", "clipPath", "mask", "linearGradient",
-            "radialGradient", "stop", "pattern",
+            "svg",
+            "path",
+            "circle",
+            "rect",
+            "g",
+            "text",
+            "line",
+            "polyline",
+            "polygon",
+            "defs",
+            "use",
+            "marker",
+            "tspan",
+            "ellipse",
+            "clipPath",
+            "mask",
+            "linearGradient",
+            "radialGradient",
+            "stop",
+            "pattern",
         ];
         for elem in svg_elements {
             builder.add_tag_attributes(elem, svg_attrs.clone());
@@ -160,17 +265,57 @@ impl SharedRenderer {
 
         // ── MathML element attributes ─────────────────────────────────────
         let mathml_attrs: HashSet<&str> = [
-            "xmlns", "display", "displaystyle", "mathvariant", "mathsize", "lspace", "rspace",
-            "stretchy", "fence", "separator", "accent", "accentunder", "columnalign",
-            "rowalign", "columnspacing", "rowspacing", "open", "close", "separators", "encoding",
+            "xmlns",
+            "display",
+            "displaystyle",
+            "mathvariant",
+            "mathsize",
+            "lspace",
+            "rspace",
+            "stretchy",
+            "fence",
+            "separator",
+            "accent",
+            "accentunder",
+            "columnalign",
+            "rowalign",
+            "columnspacing",
+            "rowspacing",
+            "open",
+            "close",
+            "separators",
+            "encoding",
         ]
         .into_iter()
         .collect();
 
         let mathml_elements: &[&str] = &[
-            "math", "mi", "mo", "mn", "ms", "mtext", "mspace", "mrow", "mfrac", "msqrt",
-            "mroot", "msub", "msup", "msubsup", "munder", "mover", "munderover", "mtable",
-            "mtr", "mtd", "mfenced", "menclose", "mpadded", "mphantom", "mstyle", "semantics",
+            "math",
+            "mi",
+            "mo",
+            "mn",
+            "ms",
+            "mtext",
+            "mspace",
+            "mrow",
+            "mfrac",
+            "msqrt",
+            "mroot",
+            "msub",
+            "msup",
+            "msubsup",
+            "munder",
+            "mover",
+            "munderover",
+            "mtable",
+            "mtr",
+            "mtd",
+            "mfenced",
+            "menclose",
+            "mpadded",
+            "mphantom",
+            "mstyle",
+            "semantics",
             "annotation",
         ];
         for elem in mathml_elements {
@@ -580,10 +725,16 @@ fn fresh_nonce() -> String {
 /// Trusted-block sentinel markup. Both emission and replacement go through these
 /// helpers so the shape can never drift.
 fn div_sentinel(nonce: &str, idx: usize) -> String {
-    format!(r#"<div {ATTR}="{nonce}-{idx}"></div>"#, ATTR = TRUSTED_BLOCK_ATTR)
+    format!(
+        r#"<div {ATTR}="{nonce}-{idx}"></div>"#,
+        ATTR = TRUSTED_BLOCK_ATTR
+    )
 }
 fn span_sentinel(nonce: &str, idx: usize) -> String {
-    format!(r#"<span {ATTR}="{nonce}-{idx}"></span>"#, ATTR = TRUSTED_BLOCK_ATTR)
+    format!(
+        r#"<span {ATTR}="{nonce}-{idx}"></span>"#,
+        ATTR = TRUSTED_BLOCK_ATTR
+    )
 }
 
 /// Strip renderer-internal epistemic-badge class tokens from sanitized user

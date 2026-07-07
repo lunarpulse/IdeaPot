@@ -116,10 +116,7 @@ impl CanonicalEncode for CommentAnchored {
 ///   (this aggregate never imports `artifact::ArtifactState`).
 /// - Returns `DomainEvent`s (NOT `RecordedDomainEvent`s); the application
 ///   shell assembles headers after `decide` returns.
-pub fn decide(
-    state: &CommentState,
-    cmd: AnchorComment,
-) -> Result<Vec<DomainEvent>, DomainError> {
+pub fn decide(state: &CommentState, cmd: AnchorComment) -> Result<Vec<DomainEvent>, DomainError> {
     if cmd.body.trim().is_empty() {
         return Err(DomainError::InvalidCommand(
             "comment body must not be empty".into(),
@@ -153,9 +150,12 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
             state.artifact_id = ca.artifact_id;
             state.comment_ids.insert(ca.comment_id);
         }
-        DomainEvent::ArtifactImported(_)
+        DomainEvent::AnchorReceiptRecorded(_)
+        | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
-        | DomainEvent::CommentAdded(_) => {
+        | DomainEvent::CommentAdded(_)
+        | DomainEvent::ConstitutionAmended(_)
+        | DomainEvent::ConstitutionGenesis(_) => {
             // Cross-aggregate event: this aggregate ignores non-comment events.
         }
     }
@@ -164,6 +164,7 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

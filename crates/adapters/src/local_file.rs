@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use ideapot_application::ports::acquisition::{
-    AcquisitionError, AcquisitionPort, AcquisitionRequest, AcquiredContent,
+    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 use ideapot_kernel::canonical::Hash;
 use ideapot_kernel::sha2::{Digest, Sha256};
@@ -41,15 +41,13 @@ impl AcquisitionPort for LocalFileAdapter {
         source: AcquisitionRequest,
     ) -> Result<AcquiredContent, AcquisitionError> {
         let path = PathBuf::from(&source.uri);
-        let raw_bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    AcquisitionError::NotFound(source.uri.clone())
-                } else {
-                    AcquisitionError::ReadError(format!("{e}"))
-                }
-            })?;
+        let raw_bytes = tokio::fs::read(&path).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AcquisitionError::NotFound(source.uri.clone())
+            } else {
+                AcquisitionError::ReadError(format!("{e}"))
+            }
+        })?;
 
         let content_hash = sha256_bytes(&raw_bytes);
         let source_string = String::from_utf8(raw_bytes)
@@ -88,7 +86,9 @@ fn parse_frontmatter(source: &str) -> Result<(BTreeMap<String, String>, String),
     // Find the closing delimiter on its own line.
     let Some(end_idx) = after_first.find("\n---") else {
         // Also check if the content ends with --- (no trailing newline).
-        if after_first.ends_with("---") && (after_first.len() == 3 || after_first.as_bytes()[after_first.len() - 4] == b'\n') {
+        if after_first.ends_with("---")
+            && (after_first.len() == 3 || after_first.as_bytes()[after_first.len() - 4] == b'\n')
+        {
             let yaml_text = &after_first[..after_first.len() - 3];
             let body = String::new();
             let metadata = yaml_to_map(yaml_text)?;

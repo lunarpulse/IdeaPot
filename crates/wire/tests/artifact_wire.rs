@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use uuid::Uuid;
 use ideapot_wire::{
     ArtifactImportedWire, ArtifactVersionCreatedWire, BlockTypeWire, SourceKindWire, SourceRefWire,
     SpanAnchorWire,
 };
+use uuid::Uuid;
 
 fn sample_source_ref() -> SourceRefWire {
     SourceRefWire {
@@ -70,7 +70,8 @@ fn artifact_version_created_wire_round_trips() {
     };
 
     let json = serde_json::to_string(&original).expect("serialize");
-    let round_tripped: ArtifactVersionCreatedWire = serde_json::from_str(&json).expect("deserialize");
+    let round_tripped: ArtifactVersionCreatedWire =
+        serde_json::from_str(&json).expect("deserialize");
     assert_eq!(original, round_tripped);
 }
 

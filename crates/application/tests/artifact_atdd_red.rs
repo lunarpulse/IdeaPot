@@ -8,9 +8,11 @@
 #![cfg(feature = "atdd_red")]
 
 use ideapot_application::{
-    ports::acquisition::{AcquisitionRequest},
-    ports::ledger::{LedgerReaderPort},
-    services::artifact_handler::{handle_import_artifact, handle_reimport_artifact, ArtifactCommandInput},
+    ports::acquisition::AcquisitionRequest,
+    ports::ledger::LedgerReaderPort,
+    services::artifact_handler::{
+        handle_import_artifact, handle_reimport_artifact, ArtifactCommandInput,
+    },
     testkit::{
         acquisition_stub::AcquisitionStub,
         determinism_fakes::{FakeClock, FakeId},
@@ -39,7 +41,9 @@ fn cmd_input(stream_id: u128, command_id: u128, uri: &str, _body: &str) -> Artif
     }
 }
 
-fn make_fakes(body: &str) -> (
+fn make_fakes(
+    body: &str,
+) -> (
     ideapot_application::testkit::fakes::InMemoryLedgerWriter,
     ideapot_application::testkit::fakes::InMemoryLedgerReader,
     AcquisitionStub,
@@ -69,7 +73,10 @@ async fn p1_a01_full_import_flow_produces_artifact_in_ledger() {
     let result = handle_import_artifact(&writer, &reader, &acquisition, input)
         .await
         .expect("import handler should succeed");
-    assert!(!result.sequence_numbers.is_empty(), "event appended to ledger");
+    assert!(
+        !result.sequence_numbers.is_empty(),
+        "event appended to ledger"
+    );
 
     let stream_id = Uuid::from_u128(201);
     let events = reader.load_events(stream_id).await.expect("read events");
@@ -136,5 +143,9 @@ async fn p1_a03_idempotent_same_command_id_returns_first_outcome() {
     assert_eq!(first, second, "idempotent replay returns identical outcome");
 
     let events = reader.load_events(stream_id).await.expect("read events");
-    assert_eq!(events.len(), 1, "duplicate command must not append a new event");
+    assert_eq!(
+        events.len(),
+        1,
+        "duplicate command must not append a new event"
+    );
 }

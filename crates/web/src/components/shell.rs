@@ -27,8 +27,8 @@ use crate::routes::{ChromeModal, Route};
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static SHELL_COMMENT_SELECTION: RefCell<Option<CommentSelection>> = RefCell::new(None);
-    pub(crate) static SHELL_INITIAL_SELECTION: RefCell<Option<SelectionInfo>> = RefCell::new(None);
+    pub(crate) static SHELL_COMMENT_SELECTION: RefCell<Option<CommentSelection>> = const { RefCell::new(None) };
+    pub(crate) static SHELL_INITIAL_SELECTION: RefCell<Option<SelectionInfo>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

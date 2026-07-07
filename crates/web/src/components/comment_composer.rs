@@ -181,7 +181,11 @@ fn wrap_textarea_selection(prefix: &str, suffix: &str, body: &mut Signal<String>
         fallback(body);
         return;
     };
-    let Some(el) = document.query_selector("#comment-composer-body").ok().flatten() else {
+    let Some(el) = document
+        .query_selector("#comment-composer-body")
+        .ok()
+        .flatten()
+    else {
         fallback(body);
         return;
     };
@@ -209,7 +213,11 @@ fn wrap_textarea_selection(prefix: &str, suffix: &str, body: &mut Signal<String>
     let before = &text[..start];
     let selected = &text[start..end];
     let after = &text[end..];
-    let middle = if selected.is_empty() { "text" } else { selected };
+    let middle = if selected.is_empty() {
+        "text"
+    } else {
+        selected
+    };
 
     let new_text = format!("{before}{prefix}{middle}{suffix}{after}");
     let _ = js_sys::Reflect::set(

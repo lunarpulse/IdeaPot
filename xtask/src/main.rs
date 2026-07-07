@@ -194,6 +194,22 @@ fn cmd_verify() -> i32 {
         pc_constitution_interpreter_determinism(),
     );
     run(
+        "PC: constitution descent chain rejects broken lineage",
+        pc_constitution_descent_chain(),
+    );
+    run(
+        "PC: constitution temporal firewall rejects self-deal and past round",
+        pc_constitution_temporal_firewall(),
+    );
+    run(
+        "PC: constitution genesis tamper refused",
+        pc_constitution_genesis_tamper_refused(),
+    );
+    run(
+        "PC: constitution reducer subset rejects future requirement",
+        pc_constitution_reducer_subset_check(),
+    );
+    run(
         "PC: constitution CAS miss panics on absent hash",
         pc_constitution_cas_miss_panics(),
     );
@@ -819,6 +835,10 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: constitution folded==pinned self-check rejects perturbation",
         "PC: constitution interpreter determinism rejects mutant",
         "PC: constitution CAS miss panics on absent hash",
+        "PC: constitution descent chain rejects broken lineage",
+        "PC: constitution temporal firewall rejects self-deal and past round",
+        "PC: constitution genesis tamper refused",
+        "PC: constitution reducer subset rejects future requirement",
     ] {
         if !main_rs.contains(marker) {
             return Err(format!(
@@ -1282,6 +1302,205 @@ fn pc_constitution_interpreter_determinism() -> Result<(), String> {
         )
     } else {
         Ok(())
+    }
+}
+
+/// PC: descent verification must reject a planted broken parent link.
+///
+/// Inverted assertion: `Valid` on the broken chain ⇒ `Err("did NOT reject")`.
+fn pc_constitution_descent_chain() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, verify_descent, Constitution,
+        ConstitutionAmended, ConstitutionGenesis, DescentCheck, DescentVerificationInput,
+        GroundingFormula, VerifiedGenesis, VoteBudgetPolicy, REDUCER_VERSION,
+    };
+    use ideapot_kernel::canonical::Hash;
+    use ideapot_kernel::Decimal;
+
+    fn pc_amendment_from_parent(
+        parent: &Constitution,
+        constitution: Constitution,
+    ) -> ConstitutionAmended {
+        ConstitutionAmended {
+            parent_constitution_hash: constitution_version(parent),
+            new_constitution_hash: constitution_version(&constitution),
+            constitution,
+            min_reducer_version: REDUCER_VERSION,
+        }
+    }
+
+    fn pc_with_vote_budget(mut constitution: Constitution, budget: Decimal) -> Constitution {
+        constitution.vote_budget_policy = VoteBudgetPolicy::FixedPerRoundV1 { budget };
+        constitution
+    }
+
+    fn pc_with_grounding_strength(
+        mut constitution: Constitution,
+        required_strength: Decimal,
+    ) -> Constitution {
+        constitution.grounding_formula = GroundingFormula::StepV1 { required_strength };
+        constitution
+    }
+
+    let seed = default_constitution_0();
+    let first = pc_with_vote_budget(seed.clone(), Decimal::new(125, 0));
+    let second = pc_with_grounding_strength(first.clone(), Decimal::new(6, 1));
+    let mut broken = vec![
+        pc_amendment_from_parent(&seed, first.clone()),
+        pc_amendment_from_parent(&first, second),
+    ];
+    broken[1].parent_constitution_hash = Hash::from_bytes([0xA5; 32]);
+
+    let genesis = ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: [0x37; 32],
+        signature: [0x53; 64],
+        min_reducer_version: REDUCER_VERSION,
+    };
+
+    match verify_descent(
+        &VerifiedGenesis::from_verified(genesis),
+        &broken,
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 43),
+    ) {
+        DescentCheck::Broken(_) => Ok(()),
+        DescentCheck::Valid => {
+            Err("constitution descent verification did NOT reject a broken parent link".to_string())
+        }
+    }
+}
+
+/// PC: temporal firewall must reject self-deal and past-round amendments.
+///
+/// Inverted assertion: allowed self/past round ⇒ `Err("did NOT reject")`.
+fn pc_constitution_temporal_firewall() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, verify_descent, ConstitutionGenesis,
+        DescentCheck, DescentVerificationInput, VerifiedGenesis, REDUCER_VERSION,
+    };
+
+    let seed = default_constitution_0();
+    let genesis = VerifiedGenesis::from_verified(ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: [0x37; 32],
+        signature: [0x53; 64],
+        min_reducer_version: REDUCER_VERSION,
+    });
+
+    if verify_descent(
+        &genesis,
+        &[],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 43),
+    ) != DescentCheck::Valid
+    {
+        return Err("constitution temporal firewall rejected a benign next-round amendment".into());
+    }
+    if verify_descent(
+        &genesis,
+        &[],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 42),
+    ) == DescentCheck::Valid
+    {
+        return Err("constitution temporal firewall did NOT reject self-deal round".into());
+    }
+    if verify_descent(
+        &genesis,
+        &[],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 41),
+    ) == DescentCheck::Valid
+    {
+        return Err("constitution temporal firewall did NOT reject past round".into());
+    }
+    Ok(())
+}
+
+/// PC: genesis tampering must be refused by the real ed25519 verification seam.
+///
+/// Inverted assertion: tampered signature verifies ⇒ `Err("did NOT reject")`.
+fn pc_constitution_genesis_tamper_refused() -> Result<(), String> {
+    use ideapot_adapters::signing_key::{verify_genesis_event_bytes, DeterministicSigningKey};
+    use ideapot_application::ports::signing_key::SigningKeyPort;
+    use ideapot_domain::{
+        canonicalize, constitution_version, default_constitution_0, ConstitutionGenesis,
+        REDUCER_VERSION,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime for signing PC failed: {e}"))?;
+    let signing_key = DeterministicSigningKey::from_seed([0x42; 32]);
+    let seed = default_constitution_0();
+    let canonical_seed = canonicalize(&seed);
+    let public_key = rt
+        .block_on(signing_key.verifying_key())
+        .map_err(|e| format!("signing PC could not load verifying key: {e}"))?;
+    let signature = rt
+        .block_on(signing_key.sign(&canonical_seed))
+        .map_err(|e| format!("signing PC could not sign genesis bytes: {e}"))?;
+
+    let genesis = ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: public_key.0,
+        signature: signature.0,
+        min_reducer_version: REDUCER_VERSION,
+    };
+    verify_genesis_event_bytes(&canonical_seed, &genesis)
+        .map_err(|e| format!("signing PC valid genesis did not verify: {e:?}"))?;
+
+    let mut tampered = genesis;
+    tampered.signature[0] ^= 0x01;
+    if verify_genesis_event_bytes(&canonical_seed, &tampered).is_ok() {
+        Err("genesis verify_strict seam did NOT reject a tampered signature".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// PC: reducer subset check must reject a constitution requiring future fold code.
+///
+/// Inverted assertion: future reducer requirement accepted ⇒ `Err("did NOT reject")`.
+fn pc_constitution_reducer_subset_check() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, verify_descent, BreakKind,
+        ConstitutionGenesis, DescentCheck, DescentVerificationInput, VerifiedGenesis,
+        REDUCER_VERSION,
+    };
+
+    let seed = default_constitution_0();
+    let current = VerifiedGenesis::from_verified(ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: [0x37; 32],
+        signature: [0x53; 64],
+        min_reducer_version: REDUCER_VERSION,
+    });
+    if verify_descent(
+        &current,
+        &[],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 43),
+    ) != DescentCheck::Valid
+    {
+        return Err("constitution reducer subset rejected current reducer version".into());
+    }
+
+    let future = VerifiedGenesis::from_verified(ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: [0x37; 32],
+        signature: [0x53; 64],
+        min_reducer_version: REDUCER_VERSION + 1,
+    });
+    match verify_descent(
+        &future,
+        &[],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 43),
+    ) {
+        DescentCheck::Broken(BreakKind::ReducerVersionTooNew) => Ok(()),
+        DescentCheck::Broken(other) => Err(format!(
+            "constitution reducer subset rejected future version with wrong break kind: {other:?}"
+        )),
+        DescentCheck::Valid => {
+            Err("constitution reducer subset did NOT reject a future reducer version".into())
+        }
     }
 }
 

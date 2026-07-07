@@ -19,7 +19,8 @@ fn main() {
     {
         let (ledger_writer, ledger_reader) = make_in_memory_ledger();
         let renderer = StubContentRenderPort::new();
-        let acquisition = AcquisitionStub::with_body_and_hash("# Untitled\n\nBody.", Hash::from_bytes([0; 32]));
+        let acquisition =
+            AcquisitionStub::with_body_and_hash("# Untitled\n\nBody.", Hash::from_bytes([0; 32]));
         let id_port = FakeId::new(1, 1);
         let clock_port = FakeClock::new(0);
 

@@ -16,10 +16,10 @@
 use std::collections::BTreeMap;
 
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder, Hash};
+use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_kernel::Uuid;
 use pulldown_cmark::{Event, OffsetIter, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
-use ideapot_kernel::sha2::{Digest, Sha256};
 
 use crate::{DomainError, DomainEvent};
 
@@ -292,11 +292,7 @@ pub fn compute_span_anchors(markdown_source: &str) -> Vec<SpanAnchor> {
                 }
             }
             Event::Rule => {
-                let anchor_id = make_anchor_id(
-                    &BlockType::ThematicBreak,
-                    "",
-                    &mut seen_base_ids,
-                );
+                let anchor_id = make_anchor_id(&BlockType::ThematicBreak, "", &mut seen_base_ids);
                 anchors.push(SpanAnchor {
                     anchor_id,
                     block_type: BlockType::ThematicBreak,
@@ -313,7 +309,9 @@ pub fn compute_span_anchors(markdown_source: &str) -> Vec<SpanAnchor> {
 
 fn block_type_from_tag(tag: &Tag) -> Option<BlockType> {
     match tag {
-        Tag::Heading { level, .. } => Some(BlockType::Heading { level: heading_level_u8(level) }),
+        Tag::Heading { level, .. } => Some(BlockType::Heading {
+            level: heading_level_u8(level),
+        }),
         Tag::Paragraph => Some(BlockType::Paragraph),
         Tag::Item => Some(BlockType::ListItem),
         Tag::CodeBlock(_) => Some(BlockType::CodeFence),
@@ -462,21 +460,24 @@ pub fn decide_reimport(
     if span_anchors.is_empty() {
         return Err(DomainError::NoRenderableBlocks);
     }
-    let next_version = state.current_version_number.checked_add(1).ok_or_else(|| {
-        DomainError::InvalidCommand("version number overflow".into())
-    })?;
+    let next_version = state
+        .current_version_number
+        .checked_add(1)
+        .ok_or_else(|| DomainError::InvalidCommand("version number overflow".into()))?;
     let title = cmd.metadata.get("title").cloned();
 
-    Ok(vec![DomainEvent::ArtifactVersionCreated(ArtifactVersionCreated {
-        artifact_id: cmd.artifact_id,
-        content_hash: cmd.source_ref.content_hash,
-        markdown_body: cmd.markdown_body,
-        metadata: cmd.metadata,
-        source_ref: cmd.source_ref,
-        span_anchors,
-        title,
-        version_number: next_version,
-    })])
+    Ok(vec![DomainEvent::ArtifactVersionCreated(
+        ArtifactVersionCreated {
+            artifact_id: cmd.artifact_id,
+            content_hash: cmd.source_ref.content_hash,
+            markdown_body: cmd.markdown_body,
+            metadata: cmd.metadata,
+            source_ref: cmd.source_ref,
+            span_anchors,
+            title,
+            version_number: next_version,
+        },
+    )])
 }
 
 // ── Pure evolution function ─────────────────────────────────────────────────
@@ -504,7 +505,11 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
             state.source_ref = Some(evt.source_ref.clone());
             state.span_anchors = evt.span_anchors.clone();
         }
-        DomainEvent::CommentAdded(_) | DomainEvent::CommentAnchored(_) => {
+        DomainEvent::AnchorReceiptRecorded(_)
+        | DomainEvent::CommentAdded(_)
+        | DomainEvent::CommentAnchored(_)
+        | DomainEvent::ConstitutionAmended(_)
+        | DomainEvent::ConstitutionGenesis(_) => {
             // Cross-aggregate event: this aggregate ignores comment events.
         }
     }
@@ -579,7 +584,10 @@ mod tests {
     fn decide_import_rejects_empty_body() {
         let state = initial_state();
         let cmd = fixture_import_cmd("");
-        assert!(matches!(decide_import(&state, cmd), Err(DomainError::EmptyContent)));
+        assert!(matches!(
+            decide_import(&state, cmd),
+            Err(DomainError::EmptyContent)
+        ));
     }
 
     #[test]

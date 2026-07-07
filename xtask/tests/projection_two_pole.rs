@@ -73,7 +73,10 @@ fn reversed_order_mutant(stream_id: Uuid, events: &[RecordedDomainEvent]) -> Com
     CommentThreadSummary::fold(stream_id, &reversed)
 }
 
-fn first_recorded_at_mutant(stream_id: Uuid, events: &[RecordedDomainEvent]) -> CommentThreadSummary {
+fn first_recorded_at_mutant(
+    stream_id: Uuid,
+    events: &[RecordedDomainEvent],
+) -> CommentThreadSummary {
     // CODE mutant (not an input mutation): stands in for a fold whose only defect is a
     // wrong aggregation key — it records the FIRST event's recorded_at instead of the
     // last. Deterministic AND order-independent, so it stays divergent even if the real

@@ -6,7 +6,7 @@
 //! `serde_json` without data loss.
 
 use ideapot_wire::{
-    CommentAnchoredWire, CommentAnchorWire, TextPositionSelectorWire, TextQuoteSelectorWire,
+    CommentAnchorWire, CommentAnchoredWire, TextPositionSelectorWire, TextQuoteSelectorWire,
 };
 use uuid::Uuid;
 
@@ -39,21 +39,26 @@ fn comment_anchored_wire_round_trips() {
     let json = serde_json::to_string(&original).expect("serialize should succeed");
     let deserialized: CommentAnchoredWire =
         serde_json::from_str(&json).expect("deserialize should succeed");
-    assert_eq!(original, deserialized, "round-trip must preserve all fields");
+    assert_eq!(
+        original, deserialized,
+        "round-trip must preserve all fields"
+    );
 }
 
 #[test]
 fn comment_anchor_wire_all_selectors_round_trip() {
     let original = test_anchor_wire();
     let json = serde_json::to_string(&original).expect("serialize anchor");
-    let deserialized: CommentAnchorWire =
-        serde_json::from_str(&json).expect("deserialize anchor");
+    let deserialized: CommentAnchorWire = serde_json::from_str(&json).expect("deserialize anchor");
 
     assert_eq!(original, deserialized);
     assert_eq!(original.text_quote.exact, deserialized.text_quote.exact);
     assert_eq!(original.text_quote.prefix, deserialized.text_quote.prefix);
     assert_eq!(original.text_quote.suffix, deserialized.text_quote.suffix);
-    assert_eq!(original.text_position.start, deserialized.text_position.start);
+    assert_eq!(
+        original.text_position.start,
+        deserialized.text_position.start
+    );
     assert_eq!(original.text_position.end, deserialized.text_position.end);
 }
 
@@ -63,8 +68,7 @@ fn comment_anchored_wire_with_parent_id_round_trips() {
     original.parent_id = Some(Uuid::from_u128(0x3333_0001));
 
     let json = serde_json::to_string(&original).expect("serialize");
-    let deserialized: CommentAnchoredWire =
-        serde_json::from_str(&json).expect("deserialize");
+    let deserialized: CommentAnchoredWire = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(original.parent_id, deserialized.parent_id);
 }
 
@@ -80,8 +84,7 @@ fn comment_anchored_wire_none_parent_id_omitted() {
         "None parent_id must be omitted from JSON, got: {json}"
     );
 
-    let deserialized: CommentAnchoredWire =
-        serde_json::from_str(&json).expect("deserialize");
+    let deserialized: CommentAnchoredWire = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(deserialized.parent_id, None);
 }
 

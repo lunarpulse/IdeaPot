@@ -56,10 +56,7 @@ async fn new_kind_without_port_edit() {
         recorded.body.get("deadline_ms"),
         Some(&FieldValue::Integer(1_700_000_000_000))
     );
-    assert_eq!(
-        recorded.body.get("eligible"),
-        Some(&FieldValue::Bool(true))
-    );
+    assert_eq!(recorded.body.get("eligible"), Some(&FieldValue::Bool(true)));
     assert!(!recorded.body.is_empty());
 }
 
@@ -136,10 +133,7 @@ fn delivery_status_values_distinct() {
     assert_eq!(states.len(), 5, "exactly five delivery-status states");
     for i in 0..states.len() {
         for j in (i + 1)..states.len() {
-            assert_ne!(
-                states[i], states[j],
-                "FSM states must be pairwise distinct"
-            );
+            assert_ne!(states[i], states[j], "FSM states must be pairwise distinct");
         }
     }
 }

@@ -16,19 +16,22 @@
 use async_trait::async_trait;
 use sqlx::postgres::PgPool;
 use sqlx::Row;
+use std::str::FromStr;
 use tracing::instrument;
 
 use ideapot_application::{
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    ArtifactImported, ArtifactVersionCreated, CommentAdded, CommentAnchored, DomainEvent,
-    EventWithMeta, RecordedDomainEvent,
+    AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
+    CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
+    EventWithMeta, GroundingFormula, LazyConsensusPolicy, RecordedDomainEvent, VoteBudgetPolicy,
+    WeightFormula,
 };
 use ideapot_kernel::{
     canonical::CanonicalBytes,
     hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
-    Uuid,
+    Decimal, Uuid,
 };
 use ideapot_wire::ProvenanceCausation;
 
@@ -78,6 +81,7 @@ fn is_ssi_conflict(err: &sqlx::Error) -> bool {
 
 /// Postgres unique-violation SQLSTATE code.
 const PG_UNIQUE_VIOLATION: &str = "23505";
+const MAX_ANCHOR_RECEIPT_HEX_CHARS: usize = 16 * 1024;
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     match err {
@@ -400,13 +404,18 @@ async fn load_events_from_pool(
         let metadata: serde_json::Value = row.get("metadata");
         let schema_version: i32 = row.get("schema_version");
 
-        // Reconstruct domain event from metadata JSON (event_type discriminates).
+        // Reconstruct domain event from metadata JSON (event_type discriminates),
+        // then fail closed unless that reconstruction re-canonicalizes to the
+        // stored payload bytes. Metadata is non-authoritative.
         let domain_event = reconstruct_event(&event_type, &metadata).map_err(|e| {
             LedgerReadError::StorageError(format!("event reconstruction ({event_type}): {e}"))
         })?;
 
         let actor_kind = parse_actor_kind(&actor_kind_str);
         let payload = CanonicalBytes::from_storage(payload_bytes);
+        verify_reconstructed_event_payload(&event_type, &domain_event, &payload).map_err(|e| {
+            LedgerReadError::StorageError(format!("event payload integrity ({event_type}): {e}"))
+        })?;
 
         // event_id is not stored as a separate column; derive it from stream_version
         // for the port interface (Pattern-3). recorded_at is restored from the DB column.
@@ -436,10 +445,13 @@ async fn load_events_from_pool(
 
 fn event_type_name(event: &DomainEvent) -> &'static str {
     match event {
+        DomainEvent::AnchorReceiptRecorded(_) => "AnchorReceiptRecorded",
         DomainEvent::CommentAdded(_) => "CommentAdded",
         DomainEvent::ArtifactImported(_) => "ArtifactImported",
         DomainEvent::ArtifactVersionCreated(_) => "ArtifactVersionCreated",
         DomainEvent::CommentAnchored(_) => "CommentAnchored",
+        DomainEvent::ConstitutionAmended(_) => "ConstitutionAmended",
+        DomainEvent::ConstitutionGenesis(_) => "ConstitutionGenesis",
     }
 }
 
@@ -459,8 +471,319 @@ fn parse_actor_kind(s: &str) -> ActorKind {
     }
 }
 
+fn anchor_receipt_recorded_to_json(event: &AnchorReceiptRecorded) -> serde_json::Value {
+    serde_json::json!({
+        "anchor_kind": event.anchor_kind,
+        "receipt": fixed_bytes_to_hex(&event.receipt),
+        "target_hash": event.target_hash.to_string(),
+    })
+}
+
+fn constitution_genesis_to_json(event: &ConstitutionGenesis) -> serde_json::Value {
+    serde_json::json!({
+        "constitution_hash": event.constitution_hash.to_string(),
+        "min_reducer_version": event.min_reducer_version,
+        "public_key": fixed_bytes_to_hex(&event.public_key),
+        "signature": fixed_bytes_to_hex(&event.signature),
+    })
+}
+
+fn constitution_amended_to_json(event: &ConstitutionAmended) -> serde_json::Value {
+    serde_json::json!({
+        "constitution": constitution_to_json(&event.constitution),
+        "min_reducer_version": event.min_reducer_version,
+        "new_constitution_hash": event.new_constitution_hash.to_string(),
+        "parent_constitution_hash": event.parent_constitution_hash.to_string(),
+    })
+}
+
+fn constitution_to_json(constitution: &Constitution) -> serde_json::Value {
+    serde_json::json!({
+        "approval_policy": approval_policy_to_json(&constitution.approval_policy),
+        "grounding_formula": grounding_formula_to_json(&constitution.grounding_formula),
+        "lazy_consensus_policy": lazy_consensus_policy_to_json(&constitution.lazy_consensus_policy),
+        "vote_budget_policy": vote_budget_policy_to_json(&constitution.vote_budget_policy),
+        "weight_formula": weight_formula_to_json(&constitution.weight_formula),
+    })
+}
+
+fn weight_formula_to_json(formula: &WeightFormula) -> serde_json::Value {
+    match formula {
+        WeightFormula::LinearV1 {
+            w_evidence,
+            w_intensity,
+            w_relevance,
+            w_expertise,
+        } => serde_json::json!({
+            "LinearV1": {
+                "w_evidence": decimal_to_json(w_evidence),
+                "w_expertise": decimal_to_json(w_expertise),
+                "w_intensity": decimal_to_json(w_intensity),
+                "w_relevance": decimal_to_json(w_relevance),
+            }
+        }),
+    }
+}
+
+fn grounding_formula_to_json(formula: &GroundingFormula) -> serde_json::Value {
+    match formula {
+        GroundingFormula::StepV1 { required_strength } => serde_json::json!({
+            "StepV1": { "required_strength": decimal_to_json(required_strength) }
+        }),
+    }
+}
+
+fn approval_policy_to_json(policy: &ApprovalPolicy) -> serde_json::Value {
+    match policy {
+        ApprovalPolicy::ConsentV1 {
+            threshold,
+            quorum,
+            supermajority_fallback,
+        } => serde_json::json!({
+            "ConsentV1": {
+                "quorum": decimal_to_json(quorum),
+                "supermajority_fallback": decimal_to_json(supermajority_fallback),
+                "threshold": decimal_to_json(threshold),
+            }
+        }),
+    }
+}
+
+fn lazy_consensus_policy_to_json(policy: &LazyConsensusPolicy) -> serde_json::Value {
+    match policy {
+        LazyConsensusPolicy::OpportunityBasedV1 {
+            active_window_ms,
+            backstop_window_ms,
+        } => serde_json::json!({
+            "OpportunityBasedV1": {
+                "active_window_ms": decimal_to_json(active_window_ms),
+                "backstop_window_ms": decimal_to_json(backstop_window_ms),
+            }
+        }),
+    }
+}
+
+fn vote_budget_policy_to_json(policy: &VoteBudgetPolicy) -> serde_json::Value {
+    match policy {
+        VoteBudgetPolicy::FixedPerRoundV1 { budget } => serde_json::json!({
+            "FixedPerRoundV1": { "budget": decimal_to_json(budget) }
+        }),
+    }
+}
+
+fn decimal_to_json(value: &Decimal) -> serde_json::Value {
+    serde_json::Value::String(value.normalize().to_string())
+}
+
+fn anchor_receipt_recorded_from_json(
+    value: &serde_json::Value,
+) -> Result<AnchorReceiptRecorded, String> {
+    Ok(AnchorReceiptRecorded {
+        anchor_kind: parse_string_field(value, "anchor_kind")?,
+        receipt: parse_bounded_bytes_field(value, "receipt", MAX_ANCHOR_RECEIPT_HEX_CHARS)?,
+        target_hash: parse_hash_field(value, "target_hash")?,
+    })
+}
+
+fn constitution_genesis_from_json(
+    value: &serde_json::Value,
+) -> Result<ConstitutionGenesis, String> {
+    Ok(ConstitutionGenesis {
+        constitution_hash: parse_hash_field(value, "constitution_hash")?,
+        min_reducer_version: parse_u32_field(value, "min_reducer_version")?,
+        public_key: parse_fixed_bytes_field(value, "public_key")?,
+        signature: parse_fixed_bytes_field(value, "signature")?,
+    })
+}
+
+fn constitution_amended_from_json(
+    value: &serde_json::Value,
+) -> Result<ConstitutionAmended, String> {
+    Ok(ConstitutionAmended {
+        constitution: constitution_from_json(required_field(value, "constitution")?)?,
+        min_reducer_version: parse_u32_field(value, "min_reducer_version")?,
+        new_constitution_hash: parse_hash_field(value, "new_constitution_hash")?,
+        parent_constitution_hash: parse_hash_field(value, "parent_constitution_hash")?,
+    })
+}
+
+fn constitution_from_json(value: &serde_json::Value) -> Result<Constitution, String> {
+    Ok(Constitution {
+        approval_policy: approval_policy_from_json(required_field(value, "approval_policy")?)?,
+        grounding_formula: grounding_formula_from_json(required_field(
+            value,
+            "grounding_formula",
+        )?)?,
+        lazy_consensus_policy: lazy_consensus_policy_from_json(required_field(
+            value,
+            "lazy_consensus_policy",
+        )?)?,
+        vote_budget_policy: vote_budget_policy_from_json(required_field(
+            value,
+            "vote_budget_policy",
+        )?)?,
+        weight_formula: weight_formula_from_json(required_field(value, "weight_formula")?)?,
+    })
+}
+
+fn weight_formula_from_json(value: &serde_json::Value) -> Result<WeightFormula, String> {
+    let fields = required_field(value, "LinearV1")?;
+    Ok(WeightFormula::LinearV1 {
+        w_evidence: parse_decimal_field(fields, "w_evidence")?,
+        w_expertise: parse_decimal_field(fields, "w_expertise")?,
+        w_intensity: parse_decimal_field(fields, "w_intensity")?,
+        w_relevance: parse_decimal_field(fields, "w_relevance")?,
+    })
+}
+
+fn grounding_formula_from_json(value: &serde_json::Value) -> Result<GroundingFormula, String> {
+    let fields = required_field(value, "StepV1")?;
+    Ok(GroundingFormula::StepV1 {
+        required_strength: parse_decimal_field(fields, "required_strength")?,
+    })
+}
+
+fn approval_policy_from_json(value: &serde_json::Value) -> Result<ApprovalPolicy, String> {
+    let fields = required_field(value, "ConsentV1")?;
+    Ok(ApprovalPolicy::ConsentV1 {
+        quorum: parse_decimal_field(fields, "quorum")?,
+        supermajority_fallback: parse_decimal_field(fields, "supermajority_fallback")?,
+        threshold: parse_decimal_field(fields, "threshold")?,
+    })
+}
+
+fn lazy_consensus_policy_from_json(
+    value: &serde_json::Value,
+) -> Result<LazyConsensusPolicy, String> {
+    let fields = required_field(value, "OpportunityBasedV1")?;
+    Ok(LazyConsensusPolicy::OpportunityBasedV1 {
+        active_window_ms: parse_decimal_field(fields, "active_window_ms")?,
+        backstop_window_ms: parse_decimal_field(fields, "backstop_window_ms")?,
+    })
+}
+
+fn vote_budget_policy_from_json(value: &serde_json::Value) -> Result<VoteBudgetPolicy, String> {
+    let fields = required_field(value, "FixedPerRoundV1")?;
+    Ok(VoteBudgetPolicy::FixedPerRoundV1 {
+        budget: parse_decimal_field(fields, "budget")?,
+    })
+}
+
+fn required_field<'a>(
+    value: &'a serde_json::Value,
+    field: &str,
+) -> Result<&'a serde_json::Value, String> {
+    value
+        .get(field)
+        .ok_or_else(|| format!("metadata missing '{field}' field"))
+}
+
+fn parse_string_field(value: &serde_json::Value, field: &str) -> Result<String, String> {
+    required_field(value, field)?
+        .as_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| format!("{field} must be string"))
+}
+
+fn parse_bounded_bytes_field(
+    value: &serde_json::Value,
+    field: &str,
+    max_hex_chars: usize,
+) -> Result<Vec<u8>, String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be hex string"))?;
+    bytes_from_hex(raw, max_hex_chars)
+}
+
+fn parse_hash_field(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<ideapot_kernel::canonical::Hash, String> {
+    serde_json::from_value(required_field(value, field)?.clone())
+        .map_err(|e| format!("{field} hash deserialize: {e}"))
+}
+
+fn parse_u32_field(value: &serde_json::Value, field: &str) -> Result<u32, String> {
+    let raw = required_field(value, field)?
+        .as_u64()
+        .ok_or_else(|| format!("{field} must be u32"))?;
+    u32::try_from(raw).map_err(|_| format!("{field} exceeds u32"))
+}
+
+fn parse_decimal_field(value: &serde_json::Value, field: &str) -> Result<Decimal, String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be decimal string"))?;
+    Decimal::from_str(raw).map_err(|e| format!("{field} decimal parse: {e}"))
+}
+
+fn parse_fixed_bytes_field<const N: usize>(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<[u8; N], String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be hex string"))?;
+    fixed_bytes_from_hex(raw)
+}
+
+fn fixed_bytes_to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+fn bytes_from_hex(raw: &str, max_hex_chars: usize) -> Result<Vec<u8>, String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() > max_hex_chars {
+        return Err(format!(
+            "hex string too long: got {} chars, max {max_hex_chars}",
+            bytes.len()
+        ));
+    }
+    if !bytes.len().is_multiple_of(2) {
+        return Err(format!("expected even hex chars, got {}", bytes.len()));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let high = hex_nibble(pair[0])?;
+        let low = hex_nibble(pair[1])?;
+        out.push((high << 4) | low);
+    }
+    Ok(out)
+}
+
+fn fixed_bytes_from_hex<const N: usize>(raw: &str) -> Result<[u8; N], String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != N * 2 {
+        return Err(format!("expected {} hex chars, got {}", N * 2, bytes.len()));
+    }
+    let mut out = [0_u8; N];
+    for index in 0..N {
+        let high = hex_nibble(bytes[index * 2])?;
+        let low = hex_nibble(bytes[index * 2 + 1])?;
+        out[index] = (high << 4) | low;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(format!("invalid hex byte: {byte}")),
+    }
+}
+
 /// Store a JSON representation in metadata for event reconstruction on read.
-/// The canonical bytes in `payload` are for hash verification only.
+/// The canonical bytes in `payload` remain authoritative; read-side
+/// reconstruction must re-canonicalize and match them before returning an event.
 ///
 /// `provenance` (Story 1.9) is embedded under a `"provenance"` key when
 /// non-empty. This is the first real population of `ProvenanceCausation` —
@@ -471,10 +794,13 @@ fn build_metadata(
     provenance: Option<&ProvenanceCausation>,
 ) -> Result<serde_json::Value, String> {
     let event_json = match event {
+        DomainEvent::AnchorReceiptRecorded(ar) => Ok(anchor_receipt_recorded_to_json(ar)),
         DomainEvent::CommentAdded(ca) => serde_json::to_value(ca),
         DomainEvent::ArtifactImported(ai) => serde_json::to_value(ai),
         DomainEvent::ArtifactVersionCreated(av) => serde_json::to_value(av),
         DomainEvent::CommentAnchored(ca) => serde_json::to_value(ca),
+        DomainEvent::ConstitutionAmended(ca) => Ok(constitution_amended_to_json(ca)),
+        DomainEvent::ConstitutionGenesis(cg) => Ok(constitution_genesis_to_json(cg)),
     }
     .map_err(|e| format!("serialize {} metadata: {e}", event_type_name(event)))?;
 
@@ -498,6 +824,9 @@ fn reconstruct_event(
         .get("event")
         .ok_or("metadata missing 'event' field")?;
     match event_type {
+        "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
+            anchor_receipt_recorded_from_json(event_json)?,
+        )),
         "CommentAdded" => {
             let ca: CommentAdded = serde_json::from_value(event_json.clone())
                 .map_err(|e| format!("CommentAdded deserialize: {e}"))?;
@@ -518,6 +847,72 @@ fn reconstruct_event(
                 .map_err(|e| format!("CommentAnchored deserialize: {e}"))?;
             Ok(DomainEvent::CommentAnchored(ca))
         }
+        "ConstitutionAmended" => Ok(DomainEvent::ConstitutionAmended(
+            constitution_amended_from_json(event_json)?,
+        )),
+        "ConstitutionGenesis" => Ok(DomainEvent::ConstitutionGenesis(
+            constitution_genesis_from_json(event_json)?,
+        )),
         other => Err(format!("unknown event_type: {other}")),
+    }
+}
+
+fn verify_reconstructed_event_payload(
+    event_type: &str,
+    event: &DomainEvent,
+    payload: &CanonicalBytes,
+) -> Result<(), String> {
+    let reconstructed_payload = ideapot_application::canonicalize(event);
+    if reconstructed_payload.as_bytes() == payload.as_bytes() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{event_type} metadata diverges from stored canonical payload"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_receipt_hex_decode_is_bounded() {
+        let too_long_receipt = "00".repeat((MAX_ANCHOR_RECEIPT_HEX_CHARS / 2) + 1);
+        let metadata = serde_json::json!({
+            "event": {
+                "anchor_kind": "rekor",
+                "receipt": too_long_receipt,
+                "target_hash": ideapot_kernel::canonical::Hash::from_bytes([0x11; 32]),
+            }
+        });
+
+        let error = reconstruct_event("AnchorReceiptRecorded", &metadata)
+            .expect_err("oversized anchor receipt hex must be rejected before allocation");
+        assert!(
+            error.contains("hex string too long"),
+            "unexpected oversized receipt error: {error}"
+        );
+    }
+
+    #[test]
+    fn reconstructed_event_must_match_stored_payload() {
+        let event = DomainEvent::AnchorReceiptRecorded(AnchorReceiptRecorded {
+            anchor_kind: "rekor".to_owned(),
+            receipt: vec![0x01, 0x02],
+            target_hash: ideapot_kernel::canonical::Hash::from_bytes([0x22; 32]),
+        });
+        let mismatched_payload = CanonicalBytes::from_storage(vec![0x00]);
+
+        let error = verify_reconstructed_event_payload(
+            "AnchorReceiptRecorded",
+            &event,
+            &mismatched_payload,
+        )
+        .expect_err("metadata-derived event must not diverge from stored payload");
+        assert!(
+            error.contains("metadata diverges from stored canonical payload"),
+            "unexpected payload mismatch error: {error}"
+        );
     }
 }

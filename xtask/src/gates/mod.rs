@@ -151,7 +151,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::SanitizerBypassMutant, epic: 1, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "sanitizer_bypass_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     // Epic 2 — pending
-    GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_meta_loop_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionFoldedHashPinned, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_folded_pinned_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionInterpreterDeterminism, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_interpreter_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionAdmissibilityValidator, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },

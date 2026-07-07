@@ -17,7 +17,8 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-ideapot-adapters = { workspace = true }
+ideapot-adapters = { workspace = true, features = ["anchoring", "signing_key"] }
+ideapot-kernel = { workspace = true, features = ["test-utils"] }
 ideapot-wire = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 

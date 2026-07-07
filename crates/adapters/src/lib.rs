@@ -4,6 +4,12 @@
 //! Dependencies: `application`(ports) + `kernel` + `wire` (NOT `domain`).
 //! Each adapter family is a feature-gated module.
 
+#[cfg(feature = "anchoring")]
+pub mod anchoring;
+
+#[cfg(feature = "signing_key")]
+pub mod signing_key;
+
 #[cfg(feature = "llm")]
 pub mod llm;
 

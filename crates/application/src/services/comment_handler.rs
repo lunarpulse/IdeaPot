@@ -22,10 +22,10 @@ use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 use ideapot_kernel::Uuid;
 
 use crate::{
+    artifact_evolve, comment_evolve, initial_artifact_state, initial_comment_state,
     ports::ledger::{
         AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
     },
-    artifact_evolve, comment_evolve, initial_artifact_state, initial_comment_state,
     AnchorComment, DomainError, DomainEvent, EventWithMeta, RecordedDomainEvent, Span,
 };
 
@@ -89,7 +89,9 @@ pub enum CommentCommandError {
 impl core::fmt::Display for CommentCommandError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::ArtifactNotFound => write!(f, "artifact stream is empty — no artifact to comment on"),
+            Self::ArtifactNotFound => {
+                write!(f, "artifact stream is empty — no artifact to comment on")
+            }
             Self::Domain(e) => write!(f, "domain error: {e}"),
             Self::Conflict => write!(f, "serialization conflict after max retries"),
             Self::Storage(msg) => write!(f, "storage error: {msg}"),
@@ -140,7 +142,10 @@ pub async fn handle_anchor_comment(
     let command_id = input.command_id;
 
     // Step 0 — idempotency pre-check (Pattern-4).
-    match writer.lookup_idempotent(comment_stream_id, command_id).await {
+    match writer
+        .lookup_idempotent(comment_stream_id, command_id)
+        .await
+    {
         Ok(Some(first_outcome)) => {
             return Ok(CommentCommandResult {
                 new_version: first_outcome.new_version,
@@ -252,8 +257,8 @@ async fn run_decide_append(
             anchor: anchor.clone(),
             parent_id,
         };
-        let new_domain_events =
-            ideapot_domain::comment::decide(&comment_state, cmd).map_err(CommentCommandError::Domain)?;
+        let new_domain_events = ideapot_domain::comment::decide(&comment_state, cmd)
+            .map_err(CommentCommandError::Domain)?;
 
         if new_domain_events.len() != 1 {
             return Err(CommentCommandError::InvalidEventCount {
@@ -288,7 +293,12 @@ async fn run_decide_append(
 
         // Step 5 — append to the comment stream.
         match writer
-            .append(comment_stream_id, command_id, expected_version, events_with_meta)
+            .append(
+                comment_stream_id,
+                command_id,
+                expected_version,
+                events_with_meta,
+            )
             .await
         {
             Ok(AppendResult {

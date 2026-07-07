@@ -7,6 +7,7 @@
 //! - `PanicRng`   — impl `RngPort`
 //! - `PanicId`    — impl `IdPort`
 //! - `PanicLedgerWriter` — impl `LedgerWriterPort` (writes corrupt replay)
+//! - `PanicAnchoring` — impl `AnchoringPort` (external anchoring corrupts replay)
 //!
 //! `PanicLedgerReader` is intentionally absent: replay legitimately reads from
 //! the ledger to load the event stream. The replay byte-identity test (Task 4)
@@ -23,10 +24,10 @@
 //!
 //! ## async_trait note
 //!
-//! `LedgerWriterPort` is an `#[async_trait]` trait, so `PanicLedgerWriter`'s impl
-//! MUST use `#[async_trait]` and `async fn` signatures. The panic fires synchronously
-//! inside the async fn body before any `.await`. The other three panic-adapters
-//! implement SYNC traits — do NOT add `async_trait` to them.
+//! `LedgerWriterPort` and `AnchoringPort` are `#[async_trait]` traits, so their
+//! panic-adapter impls MUST use `#[async_trait]` and `async fn` signatures. The
+//! panic fires synchronously inside the async fn body before any `.await`. The
+//! other panic-adapters implement SYNC traits — do NOT add `async_trait` to them.
 
 use async_trait::async_trait;
 
@@ -34,6 +35,7 @@ use ideapot_kernel::{hashchain::EventId, Uuid};
 
 use crate::{
     ports::{
+        anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort},
         determinism::{ClockPort, IdPort, RngPort},
         ledger::{AppendResult, LedgerWriteError, LedgerWriterPort},
     },
@@ -116,8 +118,7 @@ impl IdPort for PanicId {
 /// `lookup_idempotent` on the replay path panics immediately.
 ///
 /// Uses `#[async_trait]` because `LedgerWriterPort` is an async trait. The panic
-/// fires synchronously in the body before any `.await` — this is the ONE
-/// panic-adapter that needs `async_trait`.
+/// fires synchronously in the body before any `.await`.
 pub struct PanicLedgerWriter;
 
 #[async_trait]
@@ -138,5 +139,22 @@ impl LedgerWriterPort for PanicLedgerWriter {
         _command_id: Uuid,
     ) -> Result<Option<AppendResult>, LedgerWriteError> {
         panic!("LedgerWriterPort::lookup_idempotent called on the replay path — determinism violation (NFR-4/D29)")
+    }
+}
+
+// ── PanicAnchoring ────────────────────────────────────────────────────────────
+
+/// Panic-adapter for `AnchoringPort`.
+///
+/// Replay must consume recorded anchoring receipt facts and must never call the
+/// external anchoring seam. Any call to this adapter indicates anchoring escaped
+/// onto the replay path, which is a determinism violation (NFR-4/D29).
+#[derive(Clone, Debug, Default)]
+pub struct PanicAnchoring;
+
+#[async_trait]
+impl AnchoringPort for PanicAnchoring {
+    async fn anchor(&self, _request: AnchorRequest) -> Result<AnchorReceipt, AnchoringError> {
+        panic!("AnchoringPort called on the replay path — determinism violation (NFR-4/D29)")
     }
 }

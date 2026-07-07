@@ -93,10 +93,7 @@ pub struct ProvenanceCausation {
 impl ProvenanceCausation {
     /// Construct a `ProvenanceCausation` after enforcing the wire-side length
     /// bound on `cause_event_ids`. Returns `None` if the bound is violated.
-    pub fn try_new(
-        cause_event_ids: Vec<u64>,
-        originator: Option<ActorWire>,
-    ) -> Option<Self> {
+    pub fn try_new(cause_event_ids: Vec<u64>, originator: Option<ActorWire>) -> Option<Self> {
         if cause_event_ids.len() > MAX_CAUSE_EVENT_IDS {
             return None;
         }

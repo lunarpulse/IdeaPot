@@ -424,7 +424,6 @@ impl CanonicalEncode for uuid::Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn repeated_encodes_are_byte_identical() {

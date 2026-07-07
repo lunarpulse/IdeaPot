@@ -23,7 +23,7 @@ use dioxus::prelude::*;
 use std::cell::Cell;
 
 thread_local! {
-    static CAPTURED_REGISTRY: Cell<Option<CommandRegistry>> = Cell::new(None);
+    static CAPTURED_REGISTRY: Cell<Option<CommandRegistry>> = const { Cell::new(None) };
 }
 
 /// Test-only component that invokes the registered `comment-on-selection`
@@ -49,8 +49,10 @@ fn CommandInvoker() -> Element {
 /// the transition.
 #[component]
 fn ComposerStateReader() -> Element {
-    let ctx = crate::components::shell::SHELL_COMMENT_SELECTION
-        .with(|s| s.borrow().expect("Shell should have created CommentSelection"));
+    let ctx = crate::components::shell::SHELL_COMMENT_SELECTION.with(|s| {
+        s.borrow()
+            .expect("Shell should have created CommentSelection")
+    });
     rsx! {
         div {
             "data-composer-open": "{*ctx.composer_open.read()}",

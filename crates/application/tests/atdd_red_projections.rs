@@ -8,7 +8,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use ideapot_application::{
-    ports::{ledger::LedgerReaderPort, projection::{ProjectionReaderPort, ProjectionWriterPort}},
+    ports::{
+        ledger::LedgerReaderPort,
+        projection::{ProjectionReaderPort, ProjectionWriterPort},
+    },
     projections::{comment_thread::CommentThreadSummary, ProjectionFold, REDUCER_VERSION},
     services::command_handler::{handle_command, CommandInput},
     testkit::{

@@ -55,5 +55,8 @@ impl std::error::Error for AcquisitionError {}
 /// Driven port for acquiring content from an external source.
 #[async_trait]
 pub trait AcquisitionPort: Send + Sync {
-    async fn acquire(&self, source: AcquisitionRequest) -> Result<AcquiredContent, AcquisitionError>;
+    async fn acquire(
+        &self,
+        source: AcquisitionRequest,
+    ) -> Result<AcquiredContent, AcquisitionError>;
 }

@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use ideapot_application::ports::render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
-use ideapot_application::EpistemicTier;
 use ideapot_application::testkit::render_stub::StubContentRenderPort;
+use ideapot_application::EpistemicTier;
 
 #[test]
 fn stub_records_calls() {
@@ -60,16 +60,17 @@ fn epistemic_tier_values_distinct() {
 
     let unique: HashSet<_> = tiers.iter().copied().collect();
 
-    assert_eq!(unique.len(), 4, "all four EpistemicTier variants must be distinct");
+    assert_eq!(
+        unique.len(),
+        4,
+        "all four EpistemicTier variants must be distinct"
+    );
     assert_eq!(tiers.len(), 4);
 }
 
 #[test]
 fn epistemic_tier_css_class_canonical() {
-    assert_eq!(
-        EpistemicTier::HumanVerified.css_class(),
-        "human-verified"
-    );
+    assert_eq!(EpistemicTier::HumanVerified.css_class(), "human-verified");
     assert_eq!(
         EpistemicTier::ActivelyApproved.css_class(),
         "actively-approved"

@@ -117,9 +117,12 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
             state.version += 1;
             state.comment_ids.insert(ca.comment_id);
         }
-        DomainEvent::ArtifactImported(_)
+        DomainEvent::AnchorReceiptRecorded(_)
+        | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
-        | DomainEvent::CommentAnchored(_) => {
+        | DomainEvent::CommentAnchored(_)
+        | DomainEvent::ConstitutionAmended(_)
+        | DomainEvent::ConstitutionGenesis(_) => {
             // Cross-aggregate event: this substrate ignores artifact/comment events.
         }
     }

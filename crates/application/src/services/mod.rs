@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Application-layer services — imperative shell around the pure domain core.
 
+pub mod anchoring;
 pub mod artifact_handler;
 pub mod command_handler;
 pub mod comment_handler;

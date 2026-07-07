@@ -14,14 +14,18 @@ pub use ideapot_domain::{
     artifact::{
         compute_span_anchors, decide_import, decide_reimport, evolve as artifact_evolve,
         initial_state as initial_artifact_state, ArtifactImported, ArtifactState,
-        ArtifactVersionCreated, BlockType, ImportArtifact, ReimportArtifact, SourceKind,
-        SourceRef, SpanAnchor,
+        ArtifactVersionCreated, BlockType, ImportArtifact, ReimportArtifact, SourceKind, SourceRef,
+        SpanAnchor,
     },
     canonicalize,
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
+    constitution_version,
     substrate::{AddComment, CommentThreadState},
-    AnchorComment, CommentAdded, CommentAnchored, CommentState, CommentVisibility, DomainError,
-    DomainEvent, RecordedDomainEvent, Span, TextPositionSelector, TextQuoteSelector,
+    AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
+    CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
+    ConstitutionState, DescentCheck, DescentVerificationInput, DomainError, DomainEvent,
+    GroundingFormula, LazyConsensusPolicy, RecordedDomainEvent, Span, TextPositionSelector,
+    TextQuoteSelector, VerifiedGenesis, VoteBudgetPolicy, WeightFormula,
 };
 
 // Re-export the wire-boundary provenance type — the comment handler is the
@@ -55,24 +59,28 @@ impl From<RecordedDomainEvent> for EventWithMeta {
 
 // Re-export kernel types adapters need.
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
-pub use ideapot_kernel::Uuid;
 pub use ideapot_kernel::EpistemicTier;
+pub use ideapot_kernel::Uuid;
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ports::acquisition::{
-    AcquisitionError, AcquisitionPort, AcquisitionRequest, AcquiredContent,
+    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
+pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
+pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
 pub use ports::identity::{IdentityPort, Principal};
-pub use ports::projection::{
-    ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
-};
 pub use ports::notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
 };
-pub use ports::render::{
-    ContentProvenance, ContentRenderPort, DiagramError,
-    RenderError, RenderInput, RenderedOutput,
+pub use ports::projection::{
+    ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
-pub use projections::{ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION};
+pub use ports::render::{
+    ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
+};
+pub use ports::signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
+pub use projections::{
+    ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
+};

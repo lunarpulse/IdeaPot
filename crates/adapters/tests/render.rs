@@ -8,39 +8,73 @@ use ideapot_application::ports::render::{ContentProvenance, ContentRenderPort, R
 use ideapot_application::EpistemicTier;
 
 fn render_human(md: &str) -> ideapot_application::ports::render::RenderedOutput {
-    SharedRenderer::new().render(RenderInput { markdown: md.to_string(), provenance: ContentProvenance::Human }).unwrap()
+    SharedRenderer::new()
+        .render(RenderInput {
+            markdown: md.to_string(),
+            provenance: ContentProvenance::Human,
+        })
+        .unwrap()
 }
 fn render_ai(md: &str, tier: EpistemicTier) -> ideapot_application::ports::render::RenderedOutput {
-    SharedRenderer::new().render(RenderInput { markdown: md.to_string(), provenance: ContentProvenance::AiDerived { tier } }).unwrap()
+    SharedRenderer::new()
+        .render(RenderInput {
+            markdown: md.to_string(),
+            provenance: ContentProvenance::AiDerived { tier },
+        })
+        .unwrap()
 }
 
 #[test]
 fn renders_markdown_to_html() {
     let output = render_human("# Title\n\nA **bold** and *italic* [link](https://example.com).");
     assert!(output.html.contains("<h1"), "heading must render");
-    assert!(output.html.contains("<strong>bold</strong>"), "bold must render");
-    assert!(output.html.contains("<em>italic</em>"), "italic must render");
-    assert!(output.html.contains("href=\"https://example.com\""), "link must render");
+    assert!(
+        output.html.contains("<strong>bold</strong>"),
+        "bold must render"
+    );
+    assert!(
+        output.html.contains("<em>italic</em>"),
+        "italic must render"
+    );
+    assert!(
+        output.html.contains("href=\"https://example.com\""),
+        "link must render"
+    );
 }
 
 #[test]
 fn renders_code_with_syntax_highlighting() {
     let output = render_human("```rust\nfn main() {}\n```");
-    assert!(output.html.contains("<pre"), "code block must render in a <pre>");
-    assert!(output.html.contains("<code"), "code block must render in a <code>");
+    assert!(
+        output.html.contains("<pre"),
+        "code block must render in a <pre>"
+    );
+    assert!(
+        output.html.contains("<code"),
+        "code block must render in a <code>"
+    );
 }
 
 #[test]
 fn strips_script_tags() {
     let output = render_human("# Hello\n<script>alert('xss')</script>");
-    assert!(!output.html.contains("<script"), "sanitizer must strip <script> tags");
-    assert!(!output.html.contains("alert("), "script body must not survive");
+    assert!(
+        !output.html.contains("<script"),
+        "sanitizer must strip <script> tags"
+    );
+    assert!(
+        !output.html.contains("alert("),
+        "script body must not survive"
+    );
 }
 
 #[test]
 fn strips_event_handlers() {
     let output = render_human("<img src=\"x.png\" onerror=\"alert(1)\">");
-    assert!(!output.html.contains("onerror"), "event handler attribute must be stripped");
+    assert!(
+        !output.html.contains("onerror"),
+        "event handler attribute must be stripped"
+    );
 }
 
 #[test]
@@ -54,22 +88,30 @@ fn strips_javascript_uris() {
 
 #[test]
 fn strips_svg_event_handlers() {
-    let output =
-        render_human("<svg onload=\"alert(1)\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg>");
-    assert!(!output.html.contains("onload"), "SVG onload handler must be stripped");
+    let output = render_human("<svg onload=\"alert(1)\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg>");
+    assert!(
+        !output.html.contains("onload"),
+        "SVG onload handler must be stripped"
+    );
 }
 
 #[test]
 fn strips_data_uris() {
     let output = render_human("<a href=\"data:text/html,<script>alert(1)</script>\">link</a>");
-    assert!(!output.html.contains("data:text/html"), "data URI must be stripped from href");
+    assert!(
+        !output.html.contains("data:text/html"),
+        "data URI must be stripped from href"
+    );
 }
 
 #[test]
 fn strips_event_handlers_case_insensitive() {
     let output = render_human("<DIV ONCLICK=\"alert(1)\">test</DIV>");
     let lower = output.html.to_lowercase();
-    assert!(!lower.contains("onclick"), "event handler attribute must be stripped case-insensitively");
+    assert!(
+        !lower.contains("onclick"),
+        "event handler attribute must be stripped case-insensitively"
+    );
 }
 
 #[test]
@@ -107,7 +149,9 @@ fn math_failure_degrades_to_placeholder() {
 fn ai_content_carries_epistemic_badge() {
     let output = render_ai("Some AI-drafted text.", EpistemicTier::MachineAsserted);
     assert!(
-        output.html.contains("data-epistemic-tier=\"machine-asserted\""),
+        output
+            .html
+            .contains("data-epistemic-tier=\"machine-asserted\""),
         "AI-derived content must carry the epistemic-tier attribute"
     );
 }
@@ -175,7 +219,9 @@ fn same_renderer_all_surfaces() {
             "every surface must go through the same sanitization"
         );
     }
-    assert!(proposal.html.contains("data-epistemic-tier=\"actively-approved\""));
+    assert!(proposal
+        .html
+        .contains("data-epistemic-tier=\"actively-approved\""));
     assert!(!body.html.contains("data-epistemic-tier"));
     assert!(!comment.html.contains("data-epistemic-tier"));
 }
@@ -184,10 +230,22 @@ fn same_renderer_all_surfaces() {
 fn user_cannot_forge_epistemic_badge() {
     let md = r#"<div class="epistemic-badge epistemic-tier--human-verified" data-epistemic-tier="human-verified">trust me</div>"#;
     let output = render_human(md);
-    assert!(!output.html.contains("epistemic-badge"), "forged badge container class must be scrubbed");
-    assert!(!output.html.contains("epistemic-tier--"), "forged tier class must be scrubbed");
-    assert!(!output.html.contains("data-epistemic-tier"), "forged badge attribute must be stripped");
-    assert!(output.html.contains("trust me"), "legitimate inner text must survive");
+    assert!(
+        !output.html.contains("epistemic-badge"),
+        "forged badge container class must be scrubbed"
+    );
+    assert!(
+        !output.html.contains("epistemic-tier--"),
+        "forged tier class must be scrubbed"
+    );
+    assert!(
+        !output.html.contains("data-epistemic-tier"),
+        "forged badge attribute must be stripped"
+    );
+    assert!(
+        output.html.contains("trust me"),
+        "legitimate inner text must survive"
+    );
 }
 
 #[test]
@@ -215,15 +273,27 @@ fn sentinel_forgery_cannot_duplicate_trusted_block() {
 #[test]
 fn currency_not_misparsed_as_math() {
     let output = render_human("It costs $5 and $6.");
-    assert!(!output.html.contains("<math"), "currency must not be rendered as math");
-    assert!(output.html.contains("$5"), "literal currency text must survive");
+    assert!(
+        !output.html.contains("<math"),
+        "currency must not be rendered as math"
+    );
+    assert!(
+        output.html.contains("$5"),
+        "literal currency text must survive"
+    );
 }
 
 #[test]
 fn escaped_dollar_is_literal() {
     let output = render_human(r"Price \$5 and math $x$.");
-    assert!(output.html.contains("$5"), "escaped dollar must render as a literal dollar");
-    assert!(output.html.contains("<math"), "real inline math ($x$) must still render");
+    assert!(
+        output.html.contains("$5"),
+        "escaped dollar must render as a literal dollar"
+    );
+    assert!(
+        output.html.contains("<math"),
+        "real inline math ($x$) must still render"
+    );
 }
 
 #[test]
@@ -231,6 +301,12 @@ fn trusted_svg_style_is_stripped() {
     // `style` is no longer in the SVG allowlist (D4); a user-supplied SVG style
     // must not survive sanitization.
     let output = render_human(r#"<svg><rect style="position:fixed" x="0"/></svg>"#);
-    assert!(!output.html.contains("position:fixed"), "SVG style attribute must be stripped");
-    assert!(output.html.contains("<svg"), "safe SVG structure must survive");
+    assert!(
+        !output.html.contains("position:fixed"),
+        "SVG style attribute must be stripped"
+    );
+    assert!(
+        output.html.contains("<svg"),
+        "safe SVG structure must survive"
+    );
 }

@@ -46,7 +46,9 @@ fn assert_golden_replays(
 
     let expected_sha256 = vector.sha256_hex.trim();
     if actual_sha256.to_string() != expected_sha256 {
-        return Err(format!("{BYTE_HASH_MISMATCH}: sha256 differs for comment reference"));
+        return Err(format!(
+            "{BYTE_HASH_MISMATCH}: sha256 differs for comment reference"
+        ));
     }
 
     let expected_event_hash = vector.event_hash_hex.trim();
@@ -120,7 +122,10 @@ fn mutant_comment_anchored_bytes(ca: &CommentAnchored) -> Vec<u8> {
 fn mutant_span_bytes(span: &Span) -> Vec<u8> {
     map_bytes_in_given_order(vec![
         ("text_quote", mutant_text_quote_bytes(&span.text_quote)),
-        ("text_position", mutant_text_position_bytes(&span.text_position)),
+        (
+            "text_position",
+            mutant_text_position_bytes(&span.text_position),
+        ),
         ("anchor_id", str_bytes(&span.anchor_id)),
     ])
 }

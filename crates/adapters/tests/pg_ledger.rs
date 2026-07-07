@@ -129,7 +129,9 @@ async fn pg_real_unique_constraint_dedup() {
 
     // Second append with same command_id — DB UNIQUE constraint fires.
     let event2 = make_test_event(stream_id, 2, 1002, command_id);
-    let result = writer.append(stream_id, command_id, 1, vec![event2.into()]).await;
+    let result = writer
+        .append(stream_id, command_id, 1, vec![event2.into()])
+        .await;
     assert!(
         matches!(result, Err(LedgerWriteError::DuplicateCommand { .. })),
         "expected DuplicateCommand, got {result:?}"
@@ -191,13 +193,15 @@ async fn pg_hash_chain_links_second_event() {
     let cmd1 = Uuid::new_v4();
     let event1 = make_test_event(stream_id, 1, 1001, cmd1);
     let hash1 = event_hash(&genesis_prev_hash(), &event1.header);
-    writer.append(stream_id, cmd1, 0, vec![event1.into()])
+    writer
+        .append(stream_id, cmd1, 0, vec![event1.into()])
         .await
         .unwrap();
 
     let cmd2 = Uuid::new_v4();
     let event2 = make_test_event(stream_id, 2, 1002, cmd2);
-    writer.append(stream_id, cmd2, 1, vec![event2.into()])
+    writer
+        .append(stream_id, cmd2, 1, vec![event2.into()])
         .await
         .unwrap();
 

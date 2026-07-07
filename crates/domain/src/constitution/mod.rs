@@ -103,6 +103,116 @@ pub struct Constitution {
     pub vote_budget_policy: VoteBudgetPolicy,
 }
 
+/// Genesis event for the constitution aggregate stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstitutionGenesis {
+    pub constitution_hash: Hash,
+    pub public_key: [u8; 32],
+    pub signature: [u8; 64],
+    pub min_reducer_version: u32,
+}
+
+/// Genesis event whose signature was verified by an edge/application verifier.
+///
+/// `from_verified` must only be called after ed25519 verification has succeeded
+/// over the raw canonical bytes that the genesis signature claims to cover.
+/// The domain descent walk consumes this explicit newtype so pure domain code
+/// never self-authenticates a genesis event from magic constants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedGenesis {
+    genesis: ConstitutionGenesis,
+}
+
+impl VerifiedGenesis {
+    /// Construct a verified genesis witness after prior raw-byte ed25519 verification.
+    pub fn from_verified(genesis: ConstitutionGenesis) -> Self {
+        Self { genesis }
+    }
+
+    pub fn genesis(&self) -> &ConstitutionGenesis {
+        &self.genesis
+    }
+}
+
+/// Inputs that are deliberately outside `ConstitutionAmended` event data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DescentVerificationInput {
+    pub reducer_version: u32,
+    pub ratifying_round: u64,
+    pub amended_round: u64,
+}
+
+impl DescentVerificationInput {
+    pub const fn new(reducer_version: u32, ratifying_round: u64, amended_round: u64) -> Self {
+        Self {
+            reducer_version,
+            ratifying_round,
+            amended_round,
+        }
+    }
+}
+
+/// Amendment event carrying the post-image constitution and lineage link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstitutionAmended {
+    pub parent_constitution_hash: Hash,
+    pub new_constitution_hash: Hash,
+    pub constitution: Constitution,
+    pub min_reducer_version: u32,
+}
+
+/// Folded aggregate state for the constitution stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstitutionState {
+    pub current_constitution: Constitution,
+    pub current_constitution_hash: Hash,
+    pub amendment_seq: u64,
+    pub min_reducer_version: u32,
+}
+
+/// Initial folded state before any constitution stream events are applied.
+pub fn initial_state() -> ConstitutionState {
+    let current_constitution = default_constitution_0();
+    let current_constitution_hash = constitution_version(&current_constitution);
+    ConstitutionState {
+        current_constitution,
+        current_constitution_hash,
+        amendment_seq: 0,
+        min_reducer_version: 0,
+    }
+}
+
+/// Apply one recorded domain event to the constitution aggregate state.
+pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Result<(), BreakKind> {
+    match event {
+        crate::DomainEvent::ConstitutionGenesis(genesis) => {
+            state.current_constitution = default_constitution_0();
+            state.current_constitution_hash = genesis.constitution_hash;
+            state.amendment_seq = 0;
+            state.min_reducer_version = genesis.min_reducer_version;
+            Ok(())
+        }
+        crate::DomainEvent::ConstitutionAmended(amended) => {
+            let Some(next_amendment_seq) = state.amendment_seq.checked_add(1) else {
+                return Err(BreakKind::AmendmentSequenceOverflow);
+            };
+            state.current_constitution = amended.constitution.clone();
+            state.current_constitution_hash = amended.new_constitution_hash;
+            state.amendment_seq = next_amendment_seq;
+            state.min_reducer_version = state.min_reducer_version.max(amended.min_reducer_version);
+            Ok(())
+        }
+        crate::DomainEvent::AnchorReceiptRecorded(_)
+        | crate::DomainEvent::ArtifactImported(_)
+        | crate::DomainEvent::ArtifactVersionCreated(_)
+        | crate::DomainEvent::CommentAdded(_)
+        | crate::DomainEvent::CommentAnchored(_) => {
+            // Cross-aggregate event: the constitution stream ignores it.
+            Ok(())
+        }
+    }
+}
+
 // ── Canonical encoding (Pattern 1: extern-tagged enums, alphabetical fields) ─
 //
 // Each SHAPE variant's payload is encoded as a nested map via a private
@@ -285,14 +395,59 @@ impl CanonicalEncode for Constitution {
     }
 }
 
+impl CanonicalEncode for ConstitutionGenesis {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("constitution_hash", &self.constitution_hash);
+        enc.field("min_reducer_version", &self.min_reducer_version);
+        enc.field("public_key", &FixedBytes(&self.public_key));
+        enc.field("signature", &FixedBytes(&self.signature));
+        enc.finish_map();
+    }
+}
+
+impl CanonicalEncode for ConstitutionAmended {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("constitution", &self.constitution);
+        enc.field("min_reducer_version", &self.min_reducer_version);
+        enc.field("new_constitution_hash", &self.new_constitution_hash);
+        enc.field("parent_constitution_hash", &self.parent_constitution_hash);
+        enc.finish_map();
+    }
+}
+
+struct FixedBytes<'a>(&'a [u8]);
+
+impl CanonicalEncode for FixedBytes<'_> {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_array();
+        for byte in self.0 {
+            enc.element(byte);
+        }
+        enc.finish_array();
+    }
+}
+
 // ── Interpreter version pin (D33.b) ────────────────────────────────────────
 
 /// Policy-eval-surface version. Distinct from `schema_version` (payload upcasters
-/// on `EventHeader`) and the future `reducer_version` (fold version, Story 2.3).
+/// on `EventHeader`) and `REDUCER_VERSION` (constitution fold-code version).
 /// A change to interpreter rounding, precedence, or semantics bumps THIS version;
-/// a SHAPE variant addition bumps `reducer_version` (Story 2.3), not this.
+/// a SHAPE variant addition bumps `REDUCER_VERSION`, not this.
 /// Part of the replay fingerprint: `decision = f(constitution_bytes, interpreter_version, policy_inputs)`.
 pub const INTERPRETER_VERSION: u32 = 1;
+
+/// Constitution fold-code version. Monotonic; bumped when the constitution fold
+/// or a SHAPE variant changes. Distinct from `INTERPRETER_VERSION` and the
+/// payload `schema_version` on `EventHeader`.
+pub const REDUCER_VERSION: u32 = 1;
+
+/// Replay subset check: current fold code must satisfy the constitution's
+/// declared minimum reducer version. No reducer × constitution × schema matrix.
+pub fn reducer_can_replay(min_reducer_version: u32) -> bool {
+    REDUCER_VERSION >= min_reducer_version
+}
 
 // ── Interpreter inputs & outputs (AC1) ─────────────────────────────────────
 
@@ -364,23 +519,21 @@ impl WeightFormula {
                 w_intensity,
                 w_relevance,
                 w_expertise,
-            } => {
-                w_evidence
-                    .checked_mul(ctx.evidence)
-                    .and_then(|a| {
-                        let b = w_intensity.checked_mul(ctx.intensity)?;
-                        a.checked_add(b)
-                    })
-                    .and_then(|ab| {
-                        let c = w_relevance.checked_mul(ctx.relevance)?;
-                        ab.checked_add(c)
-                    })
-                    .and_then(|abc| {
-                        let d = w_expertise.checked_mul(ctx.expertise)?;
-                        abc.checked_add(d)
-                    })
-                    .unwrap_or(Decimal::ZERO)
-            }
+            } => w_evidence
+                .checked_mul(ctx.evidence)
+                .and_then(|a| {
+                    let b = w_intensity.checked_mul(ctx.intensity)?;
+                    a.checked_add(b)
+                })
+                .and_then(|ab| {
+                    let c = w_relevance.checked_mul(ctx.relevance)?;
+                    ab.checked_add(c)
+                })
+                .and_then(|abc| {
+                    let d = w_expertise.checked_mul(ctx.expertise)?;
+                    abc.checked_add(d)
+                })
+                .unwrap_or(Decimal::ZERO),
         }
     }
 }
@@ -499,20 +652,99 @@ pub fn interpret(constitution: &Constitution, ctx: &PolicyContext) -> PolicyOutc
     }
 }
 
-// ── Genesis fold (AC2, identity fold for Story 2.2) ─────────────────────────
+// ── Genesis fold + descent verification (AC1/AC3) ───────────────────────────
 
-/// Fold the constitution from genesis.
-///
-/// In Story 2.2 there are no `ConstitutionAmended` events yet (Story 2.3), so
-/// this is the identity fold: returns `default_constitution_0()`.
-///
-/// Story 2.3 changes this signature to
-/// `fold_constitution_from_genesis(amendments: &[ConstitutionAmended]) -> Constitution`
-/// and implements the real fold over amendment deltas. The zero-arg form here
-/// avoids inventing a placeholder delta type that would collide with 2.3's real
-/// event type.
-pub fn fold_constitution_from_genesis() -> Constitution {
-    default_constitution_0()
+/// Descent verification outcome for a constitution lineage chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescentCheck {
+    Valid,
+    Broken(BreakKind),
+}
+
+/// Typed descent-chain break kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BreakKind {
+    ParentMismatch,
+    GenesisSignatureInvalid,
+    ContestedParent,
+    SelfRatification,
+    StoredHashMismatch,
+    ReducerVersionTooNew,
+    AmendmentSequenceOverflow,
+}
+
+/// Fold constitution content from the genesis seed through amendment post-images.
+pub fn fold_constitution_from_genesis(amendments: &[ConstitutionAmended]) -> Constitution {
+    amendments
+        .last()
+        .map_or_else(default_constitution_0, |amendment| {
+            amendment.constitution.clone()
+        })
+}
+
+/// Verify verified-genesis descent, parent hash lineage, reducer compatibility,
+/// and round temporal firewall for a constitution chain.
+pub fn verify_descent(
+    genesis: &VerifiedGenesis,
+    amendments: &[ConstitutionAmended],
+    input: DescentVerificationInput,
+) -> DescentCheck {
+    let genesis = genesis.genesis();
+    let genesis_constitution = default_constitution_0();
+    let mut prior_hash = constitution_version(&genesis_constitution);
+    if genesis.constitution_hash != prior_hash {
+        return DescentCheck::Broken(BreakKind::StoredHashMismatch);
+    }
+
+    let mut running_min_reducer_version = genesis.min_reducer_version;
+    if !reducer_can_replay_with(input.reducer_version, running_min_reducer_version) {
+        return DescentCheck::Broken(BreakKind::ReducerVersionTooNew);
+    }
+
+    let mut claimed_parents = Vec::with_capacity(amendments.len());
+    for amendment in amendments {
+        running_min_reducer_version =
+            running_min_reducer_version.max(amendment.min_reducer_version);
+        if !reducer_can_replay_with(input.reducer_version, running_min_reducer_version) {
+            return DescentCheck::Broken(BreakKind::ReducerVersionTooNew);
+        }
+
+        let computed_new_hash = constitution_version(&amendment.constitution);
+        if amendment.new_constitution_hash != computed_new_hash {
+            return DescentCheck::Broken(BreakKind::StoredHashMismatch);
+        }
+        if claimed_parents.contains(&amendment.parent_constitution_hash) {
+            return DescentCheck::Broken(BreakKind::ContestedParent);
+        }
+        claimed_parents.push(amendment.parent_constitution_hash);
+
+        if amendment.parent_constitution_hash != prior_hash {
+            return DescentCheck::Broken(BreakKind::ParentMismatch);
+        }
+        if amendment.parent_constitution_hash == amendment.new_constitution_hash {
+            return DescentCheck::Broken(BreakKind::SelfRatification);
+        }
+        prior_hash = amendment.new_constitution_hash;
+    }
+
+    if !temporal_firewall_allows(input.ratifying_round, input.amended_round) {
+        return DescentCheck::Broken(BreakKind::SelfRatification);
+    }
+
+    let folded = fold_constitution_from_genesis(amendments);
+    match constitution_self_check(&folded, prior_hash) {
+        SelfCheck::Match => DescentCheck::Valid,
+        SelfCheck::Poison { .. } => DescentCheck::Broken(BreakKind::StoredHashMismatch),
+    }
+}
+
+/// F4 temporal firewall: a round may ratify a future round, never itself/past.
+pub fn temporal_firewall_allows(ratifying_round: u64, amended_round: u64) -> bool {
+    amended_round > ratifying_round
+}
+
+fn reducer_can_replay_with(reducer_version: u32, min_reducer_version: u32) -> bool {
+    reducer_version >= min_reducer_version
 }
 
 // ── Self-check: folded_hash == pinned_hash (AC2, D33.b) ────────────────────
@@ -839,16 +1071,31 @@ mod tests {
     /// without updating this test, is caught.
     #[test]
     fn interpreter_version_and_semantics_golden_pin() {
-        assert_eq!(INTERPRETER_VERSION, 1_u32, "INTERPRETER_VERSION changed; update golden pin");
+        assert_eq!(
+            INTERPRETER_VERSION, 1_u32,
+            "INTERPRETER_VERSION changed; update golden pin"
+        );
         let seed = default_constitution_0();
         let ctx = reference_ctx();
         let outcome = interpret(&seed, &ctx);
         // Golden weight: 0.25*(0.8 + 0.6 + 0.7 + 0.9) = 0.25*3.0 = 0.75
         assert_eq!(outcome.weight, Decimal::new(75, 2), "weight semantic drift");
         assert!(outcome.grounding_passes, "grounding semantic drift");
-        assert_eq!(outcome.approval, ApprovalDecision::Approved, "approval semantic drift");
-        assert_eq!(outcome.vote_budget, Decimal::new(100, 0), "vote_budget semantic drift");
-        assert_eq!(outcome.lazy_window, LazyWindowState::Active, "lazy_window semantic drift");
+        assert_eq!(
+            outcome.approval,
+            ApprovalDecision::Approved,
+            "approval semantic drift"
+        );
+        assert_eq!(
+            outcome.vote_budget,
+            Decimal::new(100, 0),
+            "vote_budget semantic drift"
+        );
+        assert_eq!(
+            outcome.lazy_window,
+            LazyWindowState::Active,
+            "lazy_window semantic drift"
+        );
     }
 
     #[test]
@@ -1094,7 +1341,7 @@ mod tests {
     #[test]
     fn self_check_matches_when_folded_equals_pinned() {
         // Uses the real seed (Murat's condition), not a toy.
-        let folded = fold_constitution_from_genesis();
+        let folded = fold_constitution_from_genesis(&[]);
         let pinned = constitution_version(&default_constitution_0());
         assert_eq!(constitution_self_check(&folded, pinned), SelfCheck::Match);
     }
@@ -1123,7 +1370,148 @@ mod tests {
 
     #[test]
     fn fold_constitution_from_genesis_returns_default_seed() {
-        assert_eq!(fold_constitution_from_genesis(), default_constitution_0());
+        assert_eq!(
+            fold_constitution_from_genesis(&[]),
+            default_constitution_0()
+        );
+    }
+
+    // ── Story 2.3 Task 2: aggregate state reducer red tests ────────────────
+
+    #[test]
+    fn story_2_3_task_2_reducer_version_accepts_current_and_legacy_but_rejects_future() {
+        assert_eq!(REDUCER_VERSION, 1);
+        assert!(reducer_can_replay(REDUCER_VERSION));
+        assert!(reducer_can_replay(0));
+        assert!(!reducer_can_replay(REDUCER_VERSION + 1));
+    }
+
+    #[test]
+    fn story_2_3_task_2_initial_state_starts_at_seed_without_amendments() {
+        let state: ConstitutionState = initial_state();
+        let seed = default_constitution_0();
+
+        assert_eq!(state.current_constitution, seed);
+        assert_eq!(state.current_constitution_hash, constitution_version(&seed));
+        assert_eq!(state.amendment_seq, 0);
+        assert_eq!(state.min_reducer_version, 0);
+    }
+
+    #[test]
+    fn story_2_3_task_2_genesis_seeds_hash_and_min_reducer_version_without_amendment() {
+        let mut state = initial_state();
+        let seed = default_constitution_0();
+        let seed_hash = constitution_version(&seed);
+        let genesis = ConstitutionGenesis {
+            constitution_hash: seed_hash,
+            public_key: [7; 32],
+            signature: [11; 64],
+            min_reducer_version: REDUCER_VERSION,
+        };
+
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionGenesis(genesis),
+            ),
+            Ok(())
+        );
+
+        assert_eq!(state.current_constitution, seed);
+        assert_eq!(state.current_constitution_hash, seed_hash);
+        assert_eq!(state.amendment_seq, 0);
+        assert_eq!(state.min_reducer_version, REDUCER_VERSION);
+    }
+
+    #[test]
+    fn story_2_3_task_2_amended_advances_sequence_and_swaps_materialized_constitution() {
+        let mut state = initial_state();
+        let seed = default_constitution_0();
+        let seed_hash = constitution_version(&seed);
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionGenesis(ConstitutionGenesis {
+                    constitution_hash: seed_hash,
+                    public_key: [7; 32],
+                    signature: [11; 64],
+                    min_reducer_version: 0,
+                }),
+            ),
+            Ok(())
+        );
+        let amended = amended_real_seed_constitution();
+        let amended_hash = constitution_version(&amended);
+
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionAmended(ConstitutionAmended {
+                    parent_constitution_hash: seed_hash,
+                    new_constitution_hash: amended_hash,
+                    constitution: amended.clone(),
+                    min_reducer_version: REDUCER_VERSION,
+                }),
+            ),
+            Ok(())
+        );
+
+        assert_eq!(state.current_constitution, amended);
+        assert_eq!(state.current_constitution_hash, amended_hash);
+        assert_eq!(state.amendment_seq, 1);
+        assert_eq!(state.min_reducer_version, REDUCER_VERSION);
+    }
+
+    #[test]
+    fn story_2_3_task_2_amended_sequence_overflow_fails_closed() {
+        let mut state = initial_state();
+        state.amendment_seq = u64::MAX;
+        let original_hash = state.current_constitution_hash;
+        let amended = amended_real_seed_constitution();
+        let amended_hash = constitution_version(&amended);
+
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionAmended(ConstitutionAmended {
+                    parent_constitution_hash: original_hash,
+                    new_constitution_hash: amended_hash,
+                    constitution: amended,
+                    min_reducer_version: REDUCER_VERSION,
+                }),
+            ),
+            Err(BreakKind::AmendmentSequenceOverflow)
+        );
+        assert_eq!(state.amendment_seq, u64::MAX);
+        assert_eq!(state.current_constitution_hash, original_hash);
+    }
+
+    #[test]
+    fn story_2_3_task_2_cross_aggregate_domain_event_is_ignored() {
+        let mut state = initial_state();
+        let original_constitution = state.current_constitution.clone();
+        let original_hash = state.current_constitution_hash;
+        let original_amendment_seq = state.amendment_seq;
+        let original_min_reducer_version = state.min_reducer_version;
+
+        assert_eq!(
+            evolve(&mut state, &crate::reference_comment_added_payload()),
+            Ok(())
+        );
+
+        assert_eq!(state.current_constitution, original_constitution);
+        assert_eq!(state.current_constitution_hash, original_hash);
+        assert_eq!(state.amendment_seq, original_amendment_seq);
+        assert_eq!(state.min_reducer_version, original_min_reducer_version);
+    }
+
+    fn amended_real_seed_constitution() -> Constitution {
+        Constitution {
+            vote_budget_policy: VoteBudgetPolicy::FixedPerRoundV1 {
+                budget: Decimal::new(125, 0),
+            },
+            ..default_constitution_0()
+        }
     }
 
     // ── Story 2.2: CAS-miss resolver tests (AC3) ──────────────────────────

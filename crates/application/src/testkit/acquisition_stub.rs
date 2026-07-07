@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 
 use crate::ports::acquisition::{
-    AcquisitionError, AcquisitionPort, AcquisitionRequest, AcquiredContent,
+    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 use ideapot_kernel::canonical::Hash;
 
@@ -21,12 +21,16 @@ pub struct AcquisitionStub {
 impl AcquisitionStub {
     /// Create a stub that always returns the given content.
     pub fn new(content: AcquiredContent) -> Self {
-        Self { content: Ok(content) }
+        Self {
+            content: Ok(content),
+        }
     }
 
     /// Create a stub that always returns the given error.
     pub fn with_error(error: AcquisitionError) -> Self {
-        Self { content: Err(error) }
+        Self {
+            content: Err(error),
+        }
     }
 
     /// Convenience factory for a successful acquisition with the given body.

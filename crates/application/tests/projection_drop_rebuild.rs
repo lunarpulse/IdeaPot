@@ -7,7 +7,10 @@
 use std::collections::BTreeSet;
 
 use ideapot_application::{
-    ports::{ledger::LedgerReaderPort, projection::{ProjectionReaderPort, ProjectionWriterPort}},
+    ports::{
+        ledger::LedgerReaderPort,
+        projection::{ProjectionReaderPort, ProjectionWriterPort},
+    },
     projections::{comment_thread::CommentThreadSummary, ProjectionFold, REDUCER_VERSION},
     services::command_handler::{handle_command, CommandInput},
     testkit::{
@@ -305,7 +308,10 @@ async fn fold_correctness_last_recorded_at() {
     let events = ledger_reader.load_events(stream_id).await.unwrap();
     let summary = CommentThreadSummary::fold(stream_id, &events);
 
-    assert_eq!(summary.last_recorded_at, events.last().map(|event| event.header.recorded_at));
+    assert_eq!(
+        summary.last_recorded_at,
+        events.last().map(|event| event.header.recorded_at)
+    );
     assert_eq!(summary.comment_count, 3);
     assert_eq!(
         summary.author_ids,

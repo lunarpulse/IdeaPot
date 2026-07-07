@@ -100,13 +100,19 @@ fn p1_d03_reimport_creates_new_version_never_overwrites() {
     let body_v2 = "# Version 2\n\nUpdated.";
 
     let mut state = initial_state();
-    let import = decide_import(&state, import_cmd(id, body_v1, "/tmp/v.md", body_v1.as_bytes()))
-        .expect("import should succeed");
+    let import = decide_import(
+        &state,
+        import_cmd(id, body_v1, "/tmp/v.md", body_v1.as_bytes()),
+    )
+    .expect("import should succeed");
     evolve(&mut state, &import[0]);
     assert_eq!(state.current_version_number, 1);
 
-    let reimport = decide_reimport(&state, reimport_cmd(id, body_v2, "/tmp/v.md", body_v2.as_bytes()))
-        .expect("reimport should succeed");
+    let reimport = decide_reimport(
+        &state,
+        reimport_cmd(id, body_v2, "/tmp/v.md", body_v2.as_bytes()),
+    )
+    .expect("reimport should succeed");
     evolve(&mut state, &reimport[0]);
     assert_eq!(state.current_version_number, 2);
 
@@ -127,11 +133,17 @@ fn p1_d04_import_of_identical_content_is_rejected() {
     let body = "# Same\n\nSame.";
     let mut state = initial_state();
 
-    let import = decide_import(&state, import_cmd(id, body, "/tmp/same.md", body.as_bytes()))
-        .expect("import should succeed");
+    let import = decide_import(
+        &state,
+        import_cmd(id, body, "/tmp/same.md", body.as_bytes()),
+    )
+    .expect("import should succeed");
     evolve(&mut state, &import[0]);
 
-    let result = decide_reimport(&state, reimport_cmd(id, body, "/tmp/same.md", body.as_bytes()));
+    let result = decide_reimport(
+        &state,
+        reimport_cmd(id, body, "/tmp/same.md", body.as_bytes()),
+    );
     assert!(
         matches!(result, Err(ideapot_domain::DomainError::NoChange)),
         "identical content must be rejected with NoChange, got {result:?}"

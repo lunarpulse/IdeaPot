@@ -12,7 +12,7 @@ use ideapot_wire::{
     ActorKindWire, ActorWire, CommandWire, CommentAddedWire, CommentVisibilityWire,
     ConflictNoticeWire, CostAttribution, DurableFrame, EphemeralFrame, GenerationTokenWire,
     PresenceStateWire, PresenceWire, ProvenanceCausation, RecordedEventWire, SourceCapability,
-    SseFrame, WireEnvelope, WIRE_SCHEMA_VERSION, MAX_CAUSE_EVENT_IDS,
+    SseFrame, WireEnvelope, MAX_CAUSE_EVENT_IDS, WIRE_SCHEMA_VERSION,
 };
 use uuid::Uuid;
 
@@ -305,14 +305,15 @@ fn ephemeral_frame_tag_values_pinned() {
         region_id: None,
     }))
     .unwrap();
-    assert!(presence.contains(r#""ephemeral_kind":"presence""#), "{presence}");
+    assert!(
+        presence.contains(r#""ephemeral_kind":"presence""#),
+        "{presence}"
+    );
 
-    let generation = serde_json::to_string(&EphemeralFrame::GenerationToken(
-        GenerationTokenWire {
-            token: "t".into(),
-            generation_id: "g".into(),
-        },
-    ))
+    let generation = serde_json::to_string(&EphemeralFrame::GenerationToken(GenerationTokenWire {
+        token: "t".into(),
+        generation_id: "g".into(),
+    }))
     .unwrap();
     assert!(
         generation.contains(r#""ephemeral_kind":"generation_token""#),

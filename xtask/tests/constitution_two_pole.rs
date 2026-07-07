@@ -55,7 +55,7 @@ fn reference_constitution_sha256() -> ideapot_kernel::canonical::Hash {
 #[test]
 fn constitution_folded_pinned_two_pole_rejects_mutant() {
     // GREEN: real fold matches real pinned hash.
-    let folded = fold_constitution_from_genesis();
+    let folded = fold_constitution_from_genesis(&[]);
     let pinned = reference_constitution_sha256();
     assert_eq!(
         constitution_self_check(&folded, pinned),

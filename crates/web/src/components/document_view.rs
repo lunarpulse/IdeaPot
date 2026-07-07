@@ -197,11 +197,7 @@ fn capture_selection_info() -> Option<SelectionInfo> {
         .chars()
         .rev()
         .collect();
-    let suffix = full_text
-        .chars()
-        .skip(end_char as usize)
-        .take(32)
-        .collect();
+    let suffix = full_text.chars().skip(end_char as usize).take(32).collect();
 
     Some(SelectionInfo {
         anchor_id,

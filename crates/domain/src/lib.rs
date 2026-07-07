@@ -22,9 +22,12 @@ pub use crate::artifact::{
 pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
 pub use crate::constitution::{
     constitution_self_check, constitution_version, default_constitution_0,
-    fold_constitution_from_genesis, interpret, resolve_constitution, ApprovalDecision,
-    ApprovalPolicy, Constitution, GroundingFormula, LazyConsensusPolicy, LazyWindowState,
-    PolicyContext, PolicyOutcome, SelfCheck, VoteBudgetPolicy, WeightFormula, INTERPRETER_VERSION,
+    fold_constitution_from_genesis, interpret, reducer_can_replay, resolve_constitution,
+    temporal_firewall_allows, verify_descent, ApprovalDecision, ApprovalPolicy, BreakKind,
+    Constitution, ConstitutionAmended, ConstitutionGenesis, ConstitutionState, DescentCheck,
+    DescentVerificationInput, GroundingFormula, LazyConsensusPolicy, LazyWindowState,
+    PolicyContext, PolicyOutcome, SelfCheck, VerifiedGenesis, VoteBudgetPolicy, WeightFormula,
+    INTERPRETER_VERSION, REDUCER_VERSION,
 };
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
@@ -99,13 +102,24 @@ pub struct CommentAdded {
     pub visibility: CommentVisibility,
 }
 
+/// Recorded fact that an external anchor accepted a content hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchorReceiptRecorded {
+    pub target_hash: Hash,
+    pub anchor_kind: String,
+    pub receipt: Vec<u8>,
+}
+
 /// Domain event vocabulary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainEvent {
+    AnchorReceiptRecorded(AnchorReceiptRecorded),
     ArtifactImported(ArtifactImported),
     ArtifactVersionCreated(ArtifactVersionCreated),
     CommentAdded(CommentAdded),
     CommentAnchored(CommentAnchored),
+    ConstitutionAmended(ConstitutionAmended),
+    ConstitutionGenesis(ConstitutionGenesis),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -137,14 +151,27 @@ impl CanonicalEncode for CommentAdded {
     }
 }
 
+impl CanonicalEncode for AnchorReceiptRecorded {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("anchor_kind", &self.anchor_kind);
+        enc.field("receipt", &self.receipt);
+        enc.field("target_hash", &self.target_hash);
+        enc.finish_map();
+    }
+}
+
 impl CanonicalEncode for DomainEvent {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         match self {
+            Self::AnchorReceiptRecorded(event) => enc.field("AnchorReceiptRecorded", event),
             Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
             Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
             Self::CommentAdded(event) => enc.field("CommentAdded", event),
             Self::CommentAnchored(event) => enc.field("CommentAnchored", event),
+            Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
+            Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
         }
         enc.finish_map();
     }

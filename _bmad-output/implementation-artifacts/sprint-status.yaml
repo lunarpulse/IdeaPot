@@ -1,5 +1,5 @@
 # generated: 2026-06-23
-# last_updated: 2026-07-06
+# last_updated: 2026-07-07
 # project: IdeaPot
 # project_key: NOKEY
 # tracking_system: file-system
@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-06
+last_updated: 2026-07-07
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -71,7 +71,7 @@ development_status:
   epic-2: in-progress
   2-1-constitution-as-data-model-shape-parameter-split: done
   2-2-deterministic-total-interpreter-the-folded-pinned-self-check: done   # ATDD: P1
-  2-3-genesis-amended-events-content-addressed-store-version-axes: backlog   # ATDD: P1
+  2-3-genesis-amended-events-content-addressed-store-version-axes: done   # ATDD: P1
   2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: backlog   # ATDD: P0
   2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: backlog   # ATDD: P1
   epic-2-retrospective: optional
