@@ -72,7 +72,7 @@ development_status:
   2-1-constitution-as-data-model-shape-parameter-split: done
   2-2-deterministic-total-interpreter-the-folded-pinned-self-check: done   # ATDD: P1
   2-3-genesis-amended-events-content-addressed-store-version-axes: done   # ATDD: P1
-  2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: backlog   # ATDD: P0
+  2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: done   # ATDD: P0
   2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: backlog   # ATDD: P1
   epic-2-retrospective: optional
 

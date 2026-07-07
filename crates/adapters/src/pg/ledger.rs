@@ -25,8 +25,8 @@ use ideapot_application::{
     },
     AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
     CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
-    EventWithMeta, GroundingFormula, LazyConsensusPolicy, RecordedDomainEvent, VoteBudgetPolicy,
-    WeightFormula,
+    EventWithMeta, FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicySlice,
+    RecordedDomainEvent, RoundOpened, VoteBudgetPolicy, WeightFormula,
 };
 use ideapot_kernel::{
     canonical::CanonicalBytes,
@@ -452,6 +452,7 @@ fn event_type_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CommentAnchored(_) => "CommentAnchored",
         DomainEvent::ConstitutionAmended(_) => "ConstitutionAmended",
         DomainEvent::ConstitutionGenesis(_) => "ConstitutionGenesis",
+        DomainEvent::RoundOpened(_) => "RoundOpened",
     }
 }
 
@@ -504,6 +505,28 @@ fn constitution_to_json(constitution: &Constitution) -> serde_json::Value {
         "lazy_consensus_policy": lazy_consensus_policy_to_json(&constitution.lazy_consensus_policy),
         "vote_budget_policy": vote_budget_policy_to_json(&constitution.vote_budget_policy),
         "weight_formula": weight_formula_to_json(&constitution.weight_formula),
+    })
+}
+
+fn policy_slice_to_json(slice: &PolicySlice) -> serde_json::Value {
+    serde_json::json!({
+        "constitution": constitution_to_json(&slice.constitution),
+        "interpreter_version": slice.interpreter_version,
+    })
+}
+
+fn frozen_policy_inputs_to_json(inputs: &FrozenPolicyInputs) -> serde_json::Value {
+    serde_json::json!({
+        "blast_radius": decimal_to_json(&inputs.blast_radius),
+    })
+}
+
+fn round_opened_to_json(round: &RoundOpened) -> serde_json::Value {
+    serde_json::json!({
+        "constitution_version": round.constitution_version.to_string(),
+        "frozen_inputs": frozen_policy_inputs_to_json(&round.frozen_inputs),
+        "policy_slice": policy_slice_to_json(&round.policy_slice),
+        "round_id": round.round_id,
     })
 }
 
@@ -607,6 +630,28 @@ fn constitution_amended_from_json(
     })
 }
 
+fn round_opened_from_json(value: &serde_json::Value) -> Result<RoundOpened, String> {
+    Ok(RoundOpened {
+        constitution_version: parse_hash_field(value, "constitution_version")?,
+        frozen_inputs: frozen_policy_inputs_from_json(required_field(value, "frozen_inputs")?)?,
+        policy_slice: policy_slice_from_json(required_field(value, "policy_slice")?)?,
+        round_id: parse_uuid_field(value, "round_id")?,
+    })
+}
+
+fn policy_slice_from_json(value: &serde_json::Value) -> Result<PolicySlice, String> {
+    Ok(PolicySlice {
+        constitution: constitution_from_json(required_field(value, "constitution")?)?,
+        interpreter_version: parse_u32_field(value, "interpreter_version")?,
+    })
+}
+
+fn frozen_policy_inputs_from_json(value: &serde_json::Value) -> Result<FrozenPolicyInputs, String> {
+    Ok(FrozenPolicyInputs {
+        blast_radius: parse_decimal_field(value, "blast_radius")?,
+    })
+}
+
 fn constitution_from_json(value: &serde_json::Value) -> Result<Constitution, String> {
     Ok(Constitution {
         approval_policy: approval_policy_from_json(required_field(value, "approval_policy")?)?,
@@ -702,6 +747,11 @@ fn parse_hash_field(
 ) -> Result<ideapot_kernel::canonical::Hash, String> {
     serde_json::from_value(required_field(value, field)?.clone())
         .map_err(|e| format!("{field} hash deserialize: {e}"))
+}
+
+fn parse_uuid_field(value: &serde_json::Value, field: &str) -> Result<Uuid, String> {
+    serde_json::from_value(required_field(value, field)?.clone())
+        .map_err(|e| format!("{field} uuid deserialize: {e}"))
 }
 
 fn parse_u32_field(value: &serde_json::Value, field: &str) -> Result<u32, String> {
@@ -801,6 +851,7 @@ fn build_metadata(
         DomainEvent::CommentAnchored(ca) => serde_json::to_value(ca),
         DomainEvent::ConstitutionAmended(ca) => Ok(constitution_amended_to_json(ca)),
         DomainEvent::ConstitutionGenesis(cg) => Ok(constitution_genesis_to_json(cg)),
+        DomainEvent::RoundOpened(ro) => Ok(round_opened_to_json(ro)),
     }
     .map_err(|e| format!("serialize {} metadata: {e}", event_type_name(event)))?;
 
@@ -853,6 +904,9 @@ fn reconstruct_event(
         "ConstitutionGenesis" => Ok(DomainEvent::ConstitutionGenesis(
             constitution_genesis_from_json(event_json)?,
         )),
+        "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
+            event_json,
+        )?)),
         other => Err(format!("unknown event_type: {other}")),
     }
 }

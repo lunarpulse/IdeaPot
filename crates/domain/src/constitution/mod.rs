@@ -103,6 +103,16 @@ pub struct Constitution {
     pub vote_budget_policy: VoteBudgetPolicy,
 }
 
+/// Self-contained policy rule bundle pinned into `RoundOpened`.
+///
+/// The `constitution` field is the only rule source the round math reads.
+/// `interpreter_version` pins the evaluator surface into the replay fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicySlice {
+    pub constitution: Constitution,
+    pub interpreter_version: u32,
+}
+
 /// Genesis event for the constitution aggregate stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstitutionGenesis {
@@ -206,7 +216,8 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::ArtifactImported(_)
         | crate::DomainEvent::ArtifactVersionCreated(_)
         | crate::DomainEvent::CommentAdded(_)
-        | crate::DomainEvent::CommentAnchored(_) => {
+        | crate::DomainEvent::CommentAnchored(_)
+        | crate::DomainEvent::RoundOpened(_) => {
             // Cross-aggregate event: the constitution stream ignores it.
             Ok(())
         }
@@ -391,6 +402,15 @@ impl CanonicalEncode for Constitution {
         enc.field("lazy_consensus_policy", &self.lazy_consensus_policy);
         enc.field("vote_budget_policy", &self.vote_budget_policy);
         enc.field("weight_formula", &self.weight_formula);
+        enc.finish_map();
+    }
+}
+
+impl CanonicalEncode for PolicySlice {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("constitution", &self.constitution);
+        enc.field("interpreter_version", &self.interpreter_version);
         enc.finish_map();
     }
 }
@@ -649,6 +669,22 @@ pub fn interpret(constitution: &Constitution, ctx: &PolicyContext) -> PolicyOutc
         approval: constitution.approval_policy.decide(ctx),
         vote_budget: constitution.vote_budget_policy.budget(),
         lazy_window: constitution.lazy_consensus_policy.window_state(ctx),
+    }
+}
+
+impl PolicySlice {
+    /// Evaluate this pinned slice. Round math reads this wrapper, not the
+    /// provenance hash recorded beside it on `RoundOpened`.
+    pub fn interpret(&self, ctx: &PolicyContext) -> PolicyOutcome {
+        interpret(&self.constitution, ctx)
+    }
+}
+
+/// Extract the v1 policy slice from a constitution at round-open.
+pub fn extract_policy_slice(constitution: &Constitution) -> PolicySlice {
+    PolicySlice {
+        constitution: constitution.clone(),
+        interpreter_version: INTERPRETER_VERSION,
     }
 }
 

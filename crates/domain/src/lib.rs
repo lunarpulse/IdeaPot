@@ -13,6 +13,7 @@
 pub mod artifact;
 pub mod comment;
 pub mod constitution;
+pub mod deliberation;
 pub mod substrate;
 pub mod value;
 pub use crate::artifact::{
@@ -21,14 +22,15 @@ pub use crate::artifact::{
 };
 pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
 pub use crate::constitution::{
-    constitution_self_check, constitution_version, default_constitution_0,
+    constitution_self_check, constitution_version, default_constitution_0, extract_policy_slice,
     fold_constitution_from_genesis, interpret, reducer_can_replay, resolve_constitution,
     temporal_firewall_allows, verify_descent, ApprovalDecision, ApprovalPolicy, BreakKind,
     Constitution, ConstitutionAmended, ConstitutionGenesis, ConstitutionState, DescentCheck,
     DescentVerificationInput, GroundingFormula, LazyConsensusPolicy, LazyWindowState,
-    PolicyContext, PolicyOutcome, SelfCheck, VerifiedGenesis, VoteBudgetPolicy, WeightFormula,
-    INTERPRETER_VERSION, REDUCER_VERSION,
+    PolicyContext, PolicyOutcome, PolicySlice, SelfCheck, VerifiedGenesis, VoteBudgetPolicy,
+    WeightFormula, INTERPRETER_VERSION, REDUCER_VERSION,
 };
+pub use crate::deliberation::round::{open_round, FrozenPolicyInputs, RoundOpened};
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
 
@@ -38,6 +40,9 @@ use ideapot_kernel::Decimal;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub const ERR_ROUND_POISON: &str = "ROUND_POISON";
+pub const ERR_POLICY_SLICE_MISMATCH: &str = "POLICY_SLICE_MISMATCH";
 
 /// Domain error — pure, no I/O.
 #[derive(Debug)]
@@ -57,6 +62,10 @@ pub enum DomainError {
     /// The anchor_id does not exist on the target artifact's span_anchors.
     /// Raised by the comment handler (not by `comment::decide`).
     InvalidAnchor(String),
+    /// Folded constitution hash did not match the pinned round hash.
+    RoundPoison { folded: Hash, pinned: Hash },
+    /// Extracted policy slice hash did not match the pinned round hash.
+    PolicySliceMismatch { extracted: Hash, pinned: Hash },
 }
 
 impl core::fmt::Display for DomainError {
@@ -78,6 +87,14 @@ impl core::fmt::Display for DomainError {
                     "invalid anchor: {anchor_id} does not exist on the artifact"
                 )
             }
+            Self::RoundPoison { folded, pinned } => write!(
+                f,
+                "{ERR_ROUND_POISON}: folded constitution hash {folded} did not match pinned hash {pinned}"
+            ),
+            Self::PolicySliceMismatch { extracted, pinned } => write!(
+                f,
+                "{ERR_POLICY_SLICE_MISMATCH}: extracted policy slice hash {extracted} did not match pinned hash {pinned}"
+            ),
         }
     }
 }
@@ -120,6 +137,7 @@ pub enum DomainEvent {
     CommentAnchored(CommentAnchored),
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
+    RoundOpened(RoundOpened),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -172,6 +190,7 @@ impl CanonicalEncode for DomainEvent {
             Self::CommentAnchored(event) => enc.field("CommentAnchored", event),
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
+            Self::RoundOpened(event) => enc.field("RoundOpened", event),
         }
         enc.finish_map();
     }
@@ -457,4 +476,56 @@ pub fn reference_constitution_canonical_bytes() -> CanonicalBytes {
 
 pub fn reference_constitution_sha256() -> Hash {
     sha256(&reference_constitution_canonical_bytes())
+}
+
+// ── Reference round-open event for golden vectors (Story 2.4) ───────────────
+
+pub fn reference_round_opened() -> RoundOpened {
+    let constitution = reference_constitution();
+    RoundOpened {
+        round_id: Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0024),
+        policy_slice: extract_policy_slice(&constitution),
+        constitution_version: constitution_version(&constitution),
+        frozen_inputs: FrozenPolicyInputs {
+            blast_radius: Decimal::new(125, 2),
+        },
+    }
+}
+
+fn build_round_opened_record() -> RecordedDomainEvent {
+    let event = DomainEvent::RoundOpened(reference_round_opened());
+    let payload = canonicalize(&event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: 1_000_024,
+            actor: Actor {
+                kind: ActorKind::System,
+                id: "round-open-policy-pin-fixture".to_owned(),
+            },
+            recorded_at: 1_719_400_000_024,
+            stream_id: Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0024),
+            payload,
+        },
+        event,
+    }
+}
+
+pub fn reference_recorded_round_opened() -> RecordedDomainEvent {
+    build_round_opened_record()
+}
+
+pub fn reference_round_opened_canonical_bytes() -> CanonicalBytes {
+    canonicalize(&reference_recorded_round_opened())
+}
+
+pub fn reference_round_opened_sha256() -> Hash {
+    sha256(&reference_round_opened_canonical_bytes())
+}
+
+pub fn reference_round_opened_event_hash() -> Hash {
+    event_hash(
+        &genesis_prev_hash(),
+        &reference_recorded_round_opened().header,
+    )
 }

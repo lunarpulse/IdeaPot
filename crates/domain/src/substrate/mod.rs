@@ -122,7 +122,8 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
         | DomainEvent::ArtifactVersionCreated(_)
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
-        | DomainEvent::ConstitutionGenesis(_) => {
+        | DomainEvent::ConstitutionGenesis(_)
+        | DomainEvent::RoundOpened(_) => {
             // Cross-aggregate event: this substrate ignores artifact/comment events.
         }
     }

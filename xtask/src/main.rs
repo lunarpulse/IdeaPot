@@ -194,6 +194,10 @@ fn cmd_verify() -> i32 {
         pc_constitution_interpreter_determinism(),
     );
     run(
+        "PC: constitution policy input sourced rejects exclusive-read bypass",
+        pc_constitution_policy_input_sourced(),
+    );
+    run(
         "PC: constitution descent chain rejects broken lineage",
         pc_constitution_descent_chain(),
     );
@@ -834,6 +838,7 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: a11y shell keyflow rejects missing focus-ring",
         "PC: constitution folded==pinned self-check rejects perturbation",
         "PC: constitution interpreter determinism rejects mutant",
+        "PC: constitution policy input sourced rejects exclusive-read bypass",
         "PC: constitution CAS miss panics on absent hash",
         "PC: constitution descent chain rejects broken lineage",
         "PC: constitution temporal firewall rejects self-deal and past round",
@@ -1298,6 +1303,69 @@ fn pc_constitution_interpreter_determinism() -> Result<(), String> {
     if first == mutant_outcome {
         Err(
             "mutant weight formula produced IDENTICAL outcome — determinism check is vacuous"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// PC: a round decision must read the embedded policy slice, not external live rule state.
+///
+/// Inverted assertion: if the planted exclusive-read bypass does not diverge,
+/// the guard is vacuous and this PC fails.
+fn pc_constitution_policy_input_sourced() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, extract_policy_slice, resolve_constitution,
+        FrozenPolicyInputs, GroundingFormula, PolicyContext, RoundOpened,
+    };
+    use ideapot_kernel::{Decimal, Uuid};
+    use std::collections::HashMap;
+
+    let c1 = default_constitution_0();
+    let mut c2 = c1.clone();
+    c2.grounding_formula = GroundingFormula::StepV1 {
+        required_strength: Decimal::new(9, 1),
+    };
+    // The divergence proven below requires c1 and c2 to differ in the
+    // interpreted branch. If `default_constitution_0()` ever drifts to a 0.9
+    // grounding threshold, fail here loudly instead of the PC going vacuous.
+    if c1.grounding_formula == c2.grounding_formula {
+        return Err(
+            "c1 and c2 must differ in the interpreted branch for this PC to be non-vacuous"
+                .to_string(),
+        );
+    }
+    let pinned_hash = constitution_version(&c1);
+    let round = RoundOpened {
+        round_id: Uuid::from_u128(0x24),
+        policy_slice: extract_policy_slice(&c1),
+        constitution_version: pinned_hash,
+        frozen_inputs: FrozenPolicyInputs {
+            blast_radius: Decimal::new(125, 2),
+        },
+    };
+    let ctx = PolicyContext {
+        evidence: Decimal::new(8, 1),
+        intensity: Decimal::new(6, 1),
+        relevance: Decimal::new(7, 1),
+        expertise: Decimal::new(9, 1),
+        grounding_strength: Decimal::new(55, 2),
+        approvals: Decimal::new(8, 0),
+        participants: Decimal::new(10, 0),
+        electorate: Decimal::new(15, 0),
+        elapsed_ms: 50_000_000,
+    };
+
+    let pinned_outcome = round.policy_slice.interpret(&ctx);
+
+    let mut contaminated_live_store = HashMap::new();
+    contaminated_live_store.insert(round.constitution_version, c2);
+    let leaked_rule = resolve_constitution(&contaminated_live_store, round.constitution_version);
+    let leaked_outcome = ideapot_domain::interpret(leaked_rule, &ctx);
+    if pinned_outcome == leaked_outcome {
+        Err(
+            "exclusive-read bypass did NOT diverge — policy-input sourced PC is vacuous"
                 .to_string(),
         )
     } else {

@@ -19,13 +19,14 @@ pub use ideapot_domain::{
     },
     canonicalize,
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
-    constitution_version,
+    constitution_version, extract_policy_slice, open_round,
     substrate::{AddComment, CommentThreadState},
     AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
     CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
     ConstitutionState, DescentCheck, DescentVerificationInput, DomainError, DomainEvent,
-    GroundingFormula, LazyConsensusPolicy, RecordedDomainEvent, Span, TextPositionSelector,
-    TextQuoteSelector, VerifiedGenesis, VoteBudgetPolicy, WeightFormula,
+    FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicyContext, PolicyOutcome,
+    PolicySlice, RecordedDomainEvent, RoundOpened, Span, TextPositionSelector, TextQuoteSelector,
+    VerifiedGenesis, VoteBudgetPolicy, WeightFormula,
 };
 
 // Re-export the wire-boundary provenance type — the comment handler is the
