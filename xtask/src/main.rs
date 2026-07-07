@@ -185,6 +185,18 @@ fn cmd_verify() -> i32 {
         "PC: a11y shell keyflow rejects missing focus-ring",
         pc_a11y_shell_keyflow(),
     );
+    run(
+        "PC: constitution folded==pinned self-check rejects perturbation",
+        pc_constitution_folded_pinned(),
+    );
+    run(
+        "PC: constitution interpreter determinism rejects mutant",
+        pc_constitution_interpreter_determinism(),
+    );
+    run(
+        "PC: constitution CAS miss panics on absent hash",
+        pc_constitution_cas_miss_panics(),
+    );
 
     println!();
     if failures > 0 {
@@ -680,7 +692,9 @@ fn assert_a11y_css_floor(css: &str) -> Result<(), String> {
         "machine-asserted",
     ] {
         if !css.contains(tier) {
-            return Err(format!("epistemic-badge tier '{tier}' missing from stylesheet"));
+            return Err(format!(
+                "epistemic-badge tier '{tier}' missing from stylesheet"
+            ));
         }
     }
     if !css.contains("dashed") {
@@ -752,7 +766,6 @@ fn has_raw_hex_color(line: &str) -> bool {
     false
 }
 
-
 // ===========================================================================
 // Positive controls — each proves a guard REDS on a planted violation.
 // ===========================================================================
@@ -803,6 +816,9 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: projection fold deterministic",
         "PC: projection nonempty after events",
         "PC: a11y shell keyflow rejects missing focus-ring",
+        "PC: constitution folded==pinned self-check rejects perturbation",
+        "PC: constitution interpreter determinism rejects mutant",
+        "PC: constitution CAS miss panics on absent hash",
     ] {
         if !main_rs.contains(marker) {
             return Err(format!(
@@ -1190,6 +1206,101 @@ fn pc_a11y_shell_keyflow() -> Result<(), String> {
         Ok(()) => Err(
             "a11y CSS floor did NOT reject a stylesheet missing the focus-ring rule".to_string(),
         ),
+        Err(_) => Ok(()),
+    }
+}
+
+/// PC: perturbation of one parameter must cause the self-check to return `Poison`.
+///
+/// Inverted assertion: `Match` on a mutant ⇒ `Err("did NOT poison on perturbation")`,
+/// `Poison` ⇒ `Ok(())`.
+fn pc_constitution_folded_pinned() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_self_check, constitution_version, default_constitution_0, SelfCheck,
+        WeightFormula,
+    };
+    use ideapot_kernel::Decimal;
+
+    let real_pinned = constitution_version(&default_constitution_0());
+    let mut mutant = default_constitution_0();
+    mutant.weight_formula = WeightFormula::LinearV1 {
+        w_evidence: Decimal::new(26, 2), // 0.25 → 0.26
+        w_intensity: Decimal::new(25, 2),
+        w_relevance: Decimal::new(25, 2),
+        w_expertise: Decimal::new(25, 2),
+    };
+    match constitution_self_check(&mutant, real_pinned) {
+        SelfCheck::Poison { .. } => Ok(()),
+        SelfCheck::Match => Err(
+            "constitution self-check did NOT poison on perturbation — check is vacuous".to_string(),
+        ),
+    }
+}
+
+/// PC: real interpreter must be deterministic AND a mutant computation must diverge.
+///
+/// Inverted assertion: identical outcome from mutant ⇒ `Err("mutant was identical")`.
+fn pc_constitution_interpreter_determinism() -> Result<(), String> {
+    use ideapot_domain::{default_constitution_0, interpret, PolicyContext, WeightFormula};
+    use ideapot_kernel::Decimal;
+
+    let seed = default_constitution_0();
+    let ctx = PolicyContext {
+        evidence: Decimal::new(8, 1),
+        intensity: Decimal::new(6, 1),
+        relevance: Decimal::new(7, 1),
+        expertise: Decimal::new(9, 1),
+        grounding_strength: Decimal::new(7, 1),
+        approvals: Decimal::new(8, 0),
+        participants: Decimal::new(10, 0),
+        electorate: Decimal::new(15, 0),
+        elapsed_ms: 50_000_000,
+    };
+
+    // Determinism: same inputs → same output
+    let first = interpret(&seed, &ctx);
+    let second = interpret(&seed, &ctx);
+    if first != second {
+        return Err(
+            "interpreter is NOT deterministic — same inputs gave different outputs".to_string(),
+        );
+    }
+
+    // Mutant: different formula weights → must produce different outcome
+    let mut mutant = default_constitution_0();
+    mutant.weight_formula = WeightFormula::LinearV1 {
+        w_evidence: Decimal::new(40, 2),
+        w_intensity: Decimal::new(25, 2),
+        w_relevance: Decimal::new(25, 2),
+        w_expertise: Decimal::new(10, 2),
+    };
+    let mutant_outcome = interpret(&mutant, &ctx);
+    if first == mutant_outcome {
+        Err(
+            "mutant weight formula produced IDENTICAL outcome — determinism check is vacuous"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// PC: CAS miss must panic — never fall back to "current".
+///
+/// Inverted assertion: `catch_unwind` returning `Ok` ⇒ `Err("CAS miss did NOT panic")`.
+fn pc_constitution_cas_miss_panics() -> Result<(), String> {
+    use ideapot_domain::{constitution_version, default_constitution_0, resolve_constitution};
+    use ideapot_kernel::canonical::Hash;
+    use std::collections::HashMap;
+
+    let empty_store = HashMap::<Hash, ideapot_domain::Constitution>::new();
+    let absent_hash = constitution_version(&default_constitution_0());
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = resolve_constitution(&empty_store, absent_hash);
+    })) {
+        Ok(()) => {
+            Err("resolve_constitution CAS miss did NOT panic — silent drift possible".to_string())
+        }
         Err(_) => Ok(()),
     }
 }

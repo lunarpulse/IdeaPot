@@ -129,7 +129,8 @@ pub const COMPLETED_THROUGH_EPIC: u8 = 1;
 /// The discoverability check locates a `#[test]` function whose name matches the
 /// `MutationEvidence::two_pole_test` string. A test that is renamed or deleted
 /// therefore red CI, because the name can no longer be found in the source tree.
-pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] = &["xtask/tests", "xtask/src/gates", "crates/adapters/tests"];
+pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] =
+    &["xtask/tests", "xtask/src/gates", "crates/adapters/tests"];
 
 /// The single registry. One row per `GateId`, one per line, epic-ordered.
 #[rustfmt::skip]
@@ -151,8 +152,8 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::A11yShellKeyflow, epic: 1, kind: GateKind::CiGuard, status: GateStatus::Implemented, suite: SuiteRequirement::None },
     // Epic 2 — pending
     GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
-    GateEntry { id: GateId::ConstitutionFoldedHashPinned, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
-    GateEntry { id: GateId::ConstitutionInterpreterDeterminism, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::ConstitutionFoldedHashPinned, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_folded_pinned_two_pole_rejects_mutant" })) },
+    GateEntry { id: GateId::ConstitutionInterpreterDeterminism, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_interpreter_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionAdmissibilityValidator, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::ConstitutionPolicyInputSourced, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     // Epic 3+

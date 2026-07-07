@@ -21,8 +21,10 @@ pub use crate::artifact::{
 };
 pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
 pub use crate::constitution::{
-    constitution_version, default_constitution_0, ApprovalPolicy, Constitution, GroundingFormula,
-    LazyConsensusPolicy, VoteBudgetPolicy, WeightFormula,
+    constitution_self_check, constitution_version, default_constitution_0,
+    fold_constitution_from_genesis, interpret, resolve_constitution, ApprovalDecision,
+    ApprovalPolicy, Constitution, GroundingFormula, LazyConsensusPolicy, LazyWindowState,
+    PolicyContext, PolicyOutcome, SelfCheck, VoteBudgetPolicy, WeightFormula, INTERPRETER_VERSION,
 };
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
@@ -68,7 +70,10 @@ impl core::fmt::Display for DomainError {
                 write!(f, "no anchorable content found: document contains no structural blocks (headings, paragraphs, lists, etc.)")
             }
             Self::InvalidAnchor(anchor_id) => {
-                write!(f, "invalid anchor: {anchor_id} does not exist on the artifact")
+                write!(
+                    f,
+                    "invalid anchor: {anchor_id} does not exist on the artifact"
+                )
             }
         }
     }

@@ -170,3 +170,8 @@ This story shipped the **structural** a11y floor (Option B — no browser): CSS 
 - No automated regeneration path for constitution golden vectors — throwaway test deleted; `cargo xtask regen-golden` only covers comment_added. Pre-existing tooling gap across all golden vector sets. [`crates/domain/tests/golden/`]
 - Pre-existing CI failures (RESOLVED 2026-07-05): `COMPLETED_THROUGH_EPIC` bumped to 1; `LedgerPortConformance` moved from Epic 1 → Epic 3 (its two-pole mutant adapter depends on Pg SSI infra landing in Story 3.3); `while_let_on_iterator` converted to `for` in `compute_span_anchors`. All three resolved in the post-2-1-review cleanup.
 - kernel CanonicalEncoder: Decimal scale check is `debug_assert` only (release builds skip it) and no assertion on duplicate map keys (`BTreeMap::insert` silently overwrites). Pre-existing kernel concerns, not introduced by this diff. [`crates/kernel/src/canonical.rs:148,181`]
+
+## Deferred from: code review of story-2.2 (2026-07-06)
+
+- `LazyConsensusPolicy::window_state` silently accepts `active_window_ms >= backstop_window_ms`, making `Backstop` unreachable — no guard, undocumented precondition. Same root cause as the 2.1 review's "no validation of numeric parameter domains" entry (backstop < active window); Story 2.5's admissibility validator covers both. [`crates/domain/src/constitution/mod.rs:430-446`]
+- `ApprovalPolicy::decide` silently accepts `participants > electorate` (ratio > 1.0) without documenting the precondition — same Story 2.5 deferral as above. [`crates/domain/src/constitution/mod.rs:388-411`]
