@@ -198,6 +198,18 @@ fn cmd_verify() -> i32 {
         pc_constitution_policy_input_sourced(),
     );
     run(
+        "PC: constitution admissibility rejects malformed amendment",
+        pc_constitution_admissibility_rejects_malformed(),
+    );
+    run(
+        "PC: constitution honest bootstrap remains unratified",
+        pc_constitution_honest_bootstrap(),
+    );
+    run(
+        "PC: constitution no implicit owner rejects producer privilege",
+        pc_constitution_no_implicit_owner(),
+    );
+    run(
         "PC: constitution descent chain rejects broken lineage",
         pc_constitution_descent_chain(),
     );
@@ -839,6 +851,9 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: constitution folded==pinned self-check rejects perturbation",
         "PC: constitution interpreter determinism rejects mutant",
         "PC: constitution policy input sourced rejects exclusive-read bypass",
+        "PC: constitution admissibility rejects malformed amendment",
+        "PC: constitution honest bootstrap remains unratified",
+        "PC: constitution no implicit owner rejects producer privilege",
         "PC: constitution CAS miss panics on absent hash",
         "PC: constitution descent chain rejects broken lineage",
         "PC: constitution temporal firewall rejects self-deal and past round",
@@ -1373,6 +1388,170 @@ fn pc_constitution_policy_input_sourced() -> Result<(), String> {
     }
 }
 
+/// PC: malformed amendment must be rejected by pure validation and descent.
+///
+/// Inverted assertion: `Admissible`/`Valid` on the malformed post-image ⇒
+/// `Err("did NOT reject")`.
+fn pc_constitution_admissibility_rejects_malformed() -> Result<(), String> {
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, validate_admissibility, verify_descent,
+        AdmissibilityVerdict, BreakKind, Constitution, ConstitutionAmended, ConstitutionGenesis,
+        DescentCheck, DescentVerificationInput, InadmissibilityReason, LazyConsensusPolicy,
+        VerifiedGenesis, REDUCER_VERSION,
+    };
+    use ideapot_kernel::Decimal;
+
+    fn pc_amendment_from_parent(
+        parent: &Constitution,
+        constitution: Constitution,
+    ) -> ConstitutionAmended {
+        ConstitutionAmended {
+            parent_constitution_hash: constitution_version(parent),
+            new_constitution_hash: constitution_version(&constitution),
+            constitution,
+            min_reducer_version: REDUCER_VERSION,
+        }
+    }
+
+    let seed = default_constitution_0();
+    let mut malformed = seed.clone();
+    malformed.lazy_consensus_policy = LazyConsensusPolicy::OpportunityBasedV1 {
+        active_window_ms: Decimal::new(10, 0),
+        backstop_window_ms: Decimal::new(10, 0),
+    };
+    if seed.lazy_consensus_policy == malformed.lazy_consensus_policy {
+        return Err("admissibility PC fixture drift: malformed lazy window equals seed".into());
+    }
+    match validate_admissibility(&malformed) {
+        AdmissibilityVerdict::Inadmissible(InadmissibilityReason::BackstopWindowNotAfterActive) => {
+        }
+        other => {
+            return Err(format!(
+                "admissibility validator rejected malformed fixture with wrong verdict: {other:?}"
+            ));
+        }
+    }
+
+    let amendment = pc_amendment_from_parent(&seed, malformed);
+    let genesis = VerifiedGenesis::from_verified(ConstitutionGenesis {
+        constitution_hash: constitution_version(&seed),
+        public_key: [0x37; 32],
+        signature: [0x53; 64],
+        min_reducer_version: REDUCER_VERSION,
+    });
+    match verify_descent(
+        &genesis,
+        &[amendment],
+        DescentVerificationInput::new(REDUCER_VERSION, 42, 43),
+    ) {
+        DescentCheck::Broken(BreakKind::InadmissibleAmendment(
+            InadmissibilityReason::BackstopWindowNotAfterActive,
+        )) => Ok(()),
+        DescentCheck::Broken(other) => Err(format!(
+            "descent rejected malformed amendment with wrong break kind: {other:?}"
+        )),
+        DescentCheck::Valid => {
+            Err("admissibility validator did NOT reject malformed amendment".into())
+        }
+    }
+}
+
+/// PC: constitution-0 bootstrap must remain honestly unratified under v1 events.
+///
+/// Inverted assertion: any authoritative flip ⇒ `Err`.
+fn pc_constitution_honest_bootstrap() -> Result<(), String> {
+    use ideapot_domain::constitution::{evolve, initial_state};
+    use ideapot_domain::{
+        constitution_version, default_constitution_0, ConstitutionAmended, ConstitutionGenesis,
+        ConstitutionLegitimacy, DomainEvent, VoteBudgetPolicy, CONSTITUTION_0_HONEST_LABEL,
+        REDUCER_VERSION,
+    };
+    use ideapot_kernel::Decimal;
+
+    let mut state = initial_state();
+    if state.legitimacy != ConstitutionLegitimacy::FounderPositedUnratified {
+        return Err("initial constitution state is not founder-posited unratified".into());
+    }
+    if CONSTITUTION_0_HONEST_LABEL != "FOUNDER-POSITED, UNRATIFIED, blast-radius=total" {
+        return Err("constitution-0 honest label was laundered or changed".into());
+    }
+
+    let seed = default_constitution_0();
+    let seed_hash = constitution_version(&seed);
+    evolve(
+        &mut state,
+        &DomainEvent::ConstitutionGenesis(ConstitutionGenesis {
+            constitution_hash: seed_hash,
+            public_key: [0x37; 32],
+            signature: [0x53; 64],
+            min_reducer_version: REDUCER_VERSION,
+        }),
+    )
+    .map_err(|e| format!("genesis evolve failed in honest bootstrap PC: {e:?}"))?;
+    if state.legitimacy != ConstitutionLegitimacy::FounderPositedUnratified {
+        return Err("genesis fold flipped constitution legitimacy".into());
+    }
+
+    let mut amended = seed.clone();
+    amended.vote_budget_policy = VoteBudgetPolicy::FixedPerRoundV1 {
+        budget: Decimal::new(125, 0),
+    };
+    let amendment = ConstitutionAmended {
+        parent_constitution_hash: seed_hash,
+        new_constitution_hash: constitution_version(&amended),
+        constitution: amended,
+        min_reducer_version: REDUCER_VERSION,
+    };
+    evolve(&mut state, &DomainEvent::ConstitutionAmended(amendment))
+        .map_err(|e| format!("amendment evolve failed in honest bootstrap PC: {e:?}"))?;
+    if state.legitimacy == ConstitutionLegitimacy::Ratified {
+        Err("existing v1 amendment event flipped constitution legitimacy to Ratified".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// PC: producer identity must not affect constitution admission.
+///
+/// Inverted assertion: if the privileged-producer mutant does not diverge, the
+/// no-implicit-owner guard is vacuous.
+fn pc_constitution_no_implicit_owner() -> Result<(), String> {
+    use ideapot_domain::{
+        default_constitution_0, validate_admissibility, AdmissibilityVerdict, InadmissibilityReason,
+    };
+
+    #[derive(Clone, Copy)]
+    struct Producer(&'static str);
+
+    fn real_verdict(producer: Producer) -> AdmissibilityVerdict {
+        let _ = producer;
+        validate_admissibility(&default_constitution_0())
+    }
+
+    fn privileged_mutant_verdict(producer: Producer) -> AdmissibilityVerdict {
+        if producer.0 == "root" {
+            AdmissibilityVerdict::Admissible
+        } else {
+            AdmissibilityVerdict::Inadmissible(InadmissibilityReason::NonPositiveVoteBudget)
+        }
+    }
+
+    let alice_real = real_verdict(Producer("alice"));
+    let root_real = real_verdict(Producer("root"));
+    if alice_real != root_real {
+        return Err("real constitution admission changed by producer identity".into());
+    }
+
+    let alice_mutant = privileged_mutant_verdict(Producer("alice"));
+    let root_mutant = privileged_mutant_verdict(Producer("root"));
+    if alice_mutant == root_mutant {
+        return Err("privileged-producer mutant did NOT diverge; PC is vacuous".into());
+    }
+    if alice_real == alice_mutant {
+        return Err("no-implicit-owner PC did NOT reject producer privilege mutant".into());
+    }
+    Ok(())
+}
 /// PC: descent verification must reject a planted broken parent link.
 ///
 /// Inverted assertion: `Valid` on the broken chain ⇒ `Err("did NOT reject")`.

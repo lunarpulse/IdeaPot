@@ -1,5 +1,5 @@
 # generated: 2026-06-23
-# last_updated: 2026-07-07
+# last_updated: 2026-07-08
 # project: IdeaPot
 # project_key: NOKEY
 # tracking_system: file-system
@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-07
+last_updated: 2026-07-08
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -73,7 +73,7 @@ development_status:
   2-2-deterministic-total-interpreter-the-folded-pinned-self-check: done   # ATDD: P1
   2-3-genesis-amended-events-content-addressed-store-version-axes: done   # ATDD: P1
   2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: done   # ATDD: P0
-  2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: backlog   # ATDD: P1
+  2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: done   # ATDD: P1
   epic-2-retrospective: optional
 
   # Epic 3: Live Multiplayer, Presence, Access & Delivery

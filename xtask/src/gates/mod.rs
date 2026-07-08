@@ -122,7 +122,7 @@ pub struct GateEntry {
 /// closeout. Epic 1 closed out 2026-07-03 (13/13 stories done);
 /// `LedgerPortConformance` was moved to Epic 3 because its two-pole mutant
 /// adapter depends on Pg SSI infrastructure that lands in Story 3.3.
-pub const COMPLETED_THROUGH_EPIC: u8 = 1;
+pub const COMPLETED_THROUGH_EPIC: u8 = 2;
 
 /// Source paths scanned for discoverable two-pole tests.
 ///
@@ -154,7 +154,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::FirstRealPortProvesMetaLoop, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_meta_loop_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionFoldedHashPinned, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_folded_pinned_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionInterpreterDeterminism, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_interpreter_two_pole_rejects_mutant" })) },
-    GateEntry { id: GateId::ConstitutionAdmissibilityValidator, epic: 2, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::ConstitutionAdmissibilityValidator, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_admissibility_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionPolicyInputSourced, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_policy_input_sourced_two_pole_rejects_mutant" })) },
     // Epic 3+
     GateEntry { id: GateId::DeliveryFaultSeamShared, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
@@ -489,7 +489,7 @@ mod tests {
         // assertion proves every registry entry at or under the watermark is
         // Implemented with two-pole evidence where required.
         assert_eq!(
-            COMPLETED_THROUGH_EPIC, 1,
+            COMPLETED_THROUGH_EPIC, 2,
             "watermark must match the highest fully-shipped epic; bump at closeout"
         );
         assert!(

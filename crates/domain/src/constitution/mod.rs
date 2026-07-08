@@ -25,6 +25,12 @@
 //! adds the aggregate wrapper, the content-addressed store, and the monotonic
 //! version axes around this value object.
 
+pub mod admissibility;
+
+pub use admissibility::{validate_admissibility, AdmissibilityVerdict, InadmissibilityReason};
+
+pub const CONSTITUTION_0_HONEST_LABEL: &str = "FOUNDER-POSITED, UNRATIFIED, blast-radius=total";
+
 use ideapot_kernel::canonical::{sha256, CanonicalEncode, CanonicalEncoder, Hash};
 use ideapot_kernel::Decimal;
 
@@ -45,14 +51,17 @@ pub enum WeightFormula {
 impl WeightFormula {
     /// Sum of the linear coefficients. A pure per-variant helper (not a
     /// generic evaluator) used to sanity-check formula parameters.
-    pub fn coefficient_sum(&self) -> Decimal {
+    pub fn coefficient_sum(&self) -> Option<Decimal> {
         match self {
             Self::LinearV1 {
                 w_evidence,
                 w_intensity,
                 w_relevance,
                 w_expertise,
-            } => *w_evidence + *w_intensity + *w_relevance + *w_expertise,
+            } => w_evidence
+                .checked_add(*w_intensity)
+                .and_then(|sum| sum.checked_add(*w_relevance))
+                .and_then(|sum| sum.checked_add(*w_expertise)),
         }
     }
 }
@@ -171,6 +180,24 @@ pub struct ConstitutionAmended {
     pub min_reducer_version: u32,
 }
 
+/// Runtime-authoritative legitimacy label for the folded constitution state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstitutionLegitimacy {
+    /// FOUNDER-POSITED, UNRATIFIED, blast-radius=total (D33.f, stamped per D8).
+    FounderPositedUnratified,
+    /// Reserved for a first-ratification meta-convergence event (Epic 7 / v2).
+    Ratified,
+}
+
+impl core::fmt::Display for ConstitutionLegitimacy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::FounderPositedUnratified => f.write_str(CONSTITUTION_0_HONEST_LABEL),
+            Self::Ratified => f.write_str("RATIFIED"),
+        }
+    }
+}
+
 /// Folded aggregate state for the constitution stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstitutionState {
@@ -178,6 +205,7 @@ pub struct ConstitutionState {
     pub current_constitution_hash: Hash,
     pub amendment_seq: u64,
     pub min_reducer_version: u32,
+    pub legitimacy: ConstitutionLegitimacy,
 }
 
 /// Initial folded state before any constitution stream events are applied.
@@ -189,6 +217,7 @@ pub fn initial_state() -> ConstitutionState {
         current_constitution_hash,
         amendment_seq: 0,
         min_reducer_version: 0,
+        legitimacy: ConstitutionLegitimacy::FounderPositedUnratified,
     }
 }
 
@@ -200,6 +229,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
             state.current_constitution_hash = genesis.constitution_hash;
             state.amendment_seq = 0;
             state.min_reducer_version = genesis.min_reducer_version;
+            state.legitimacy = ConstitutionLegitimacy::FounderPositedUnratified;
             Ok(())
         }
         crate::DomainEvent::ConstitutionAmended(amended) => {
@@ -707,6 +737,7 @@ pub enum BreakKind {
     StoredHashMismatch,
     ReducerVersionTooNew,
     AmendmentSequenceOverflow,
+    InadmissibleAmendment(InadmissibilityReason),
 }
 
 /// Fold constitution content from the genesis seed through amendment post-images.
@@ -726,10 +757,18 @@ pub fn verify_descent(
     input: DescentVerificationInput,
 ) -> DescentCheck {
     let genesis = genesis.genesis();
+    // The genesis event carries only a hash today (no constitution body),
+    // so we validate the hard-coded seed constant here until a content-bearing
+    // genesis event is introduced.
     let genesis_constitution = default_constitution_0();
-    let mut prior_hash = constitution_version(&genesis_constitution);
-    if genesis.constitution_hash != prior_hash {
+    let genesis_constitution_hash = constitution_version(&genesis_constitution);
+    if genesis.constitution_hash != genesis_constitution_hash {
         return DescentCheck::Broken(BreakKind::StoredHashMismatch);
+    }
+    if let AdmissibilityVerdict::Inadmissible(reason) =
+        validate_admissibility(&genesis_constitution)
+    {
+        return DescentCheck::Broken(BreakKind::InadmissibleAmendment(reason));
     }
 
     let mut running_min_reducer_version = genesis.min_reducer_version;
@@ -738,6 +777,7 @@ pub fn verify_descent(
     }
 
     let mut claimed_parents = Vec::with_capacity(amendments.len());
+    let mut prior_hash = genesis_constitution_hash;
     for amendment in amendments {
         running_min_reducer_version =
             running_min_reducer_version.max(amendment.min_reducer_version);
@@ -749,6 +789,12 @@ pub fn verify_descent(
         if amendment.new_constitution_hash != computed_new_hash {
             return DescentCheck::Broken(BreakKind::StoredHashMismatch);
         }
+        if let AdmissibilityVerdict::Inadmissible(reason) =
+            validate_admissibility(&amendment.constitution)
+        {
+            return DescentCheck::Broken(BreakKind::InadmissibleAmendment(reason));
+        }
+
         if claimed_parents.contains(&amendment.parent_constitution_hash) {
             return DescentCheck::Broken(BreakKind::ContestedParent);
         }
@@ -884,7 +930,10 @@ mod tests {
     #[test]
     fn constitution_constructs_with_valid_decimal_parameters() {
         let c = sample();
-        assert_eq!(c.weight_formula.coefficient_sum(), Decimal::new(100, 2));
+        assert_eq!(
+            c.weight_formula.coefficient_sum(),
+            Some(Decimal::new(100, 2))
+        );
         assert_eq!(
             c.vote_budget_policy,
             VoteBudgetPolicy::FixedPerRoundV1 {
@@ -1046,7 +1095,10 @@ mod tests {
     #[test]
     fn weight_formula_linear_v1_coefficients_sum_to_one() {
         let c = default_constitution_0();
-        assert_eq!(c.weight_formula.coefficient_sum(), Decimal::new(100, 2));
+        assert_eq!(
+            c.weight_formula.coefficient_sum(),
+            Some(Decimal::new(100, 2))
+        );
     }
 
     // ── AC3: no-DSL structural discipline ───────────────────────────────────
@@ -1409,6 +1461,56 @@ mod tests {
         assert_eq!(
             fold_constitution_from_genesis(&[]),
             default_constitution_0()
+        );
+    }
+
+    #[test]
+    fn atdd_ac2_bootstrap_label_is_honest_and_existing_events_do_not_ratify() {
+        let mut state = initial_state();
+        assert_eq!(
+            CONSTITUTION_0_HONEST_LABEL,
+            "FOUNDER-POSITED, UNRATIFIED, blast-radius=total"
+        );
+        assert_eq!(
+            state.legitimacy,
+            ConstitutionLegitimacy::FounderPositedUnratified
+        );
+
+        let seed = default_constitution_0();
+        let seed_hash = constitution_version(&seed);
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionGenesis(ConstitutionGenesis {
+                    constitution_hash: seed_hash,
+                    public_key: [0x37; 32],
+                    signature: [0x53; 64],
+                    min_reducer_version: REDUCER_VERSION,
+                }),
+            ),
+            Ok(())
+        );
+        let amended = Constitution {
+            vote_budget_policy: VoteBudgetPolicy::FixedPerRoundV1 {
+                budget: Decimal::new(125, 0),
+            },
+            ..seed
+        };
+        assert_eq!(
+            evolve(
+                &mut state,
+                &crate::DomainEvent::ConstitutionAmended(ConstitutionAmended {
+                    parent_constitution_hash: seed_hash,
+                    new_constitution_hash: constitution_version(&amended),
+                    constitution: amended,
+                    min_reducer_version: REDUCER_VERSION,
+                }),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            state.legitimacy,
+            ConstitutionLegitimacy::FounderPositedUnratified
         );
     }
 

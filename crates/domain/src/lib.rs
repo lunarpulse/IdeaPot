@@ -24,11 +24,13 @@ pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
 pub use crate::constitution::{
     constitution_self_check, constitution_version, default_constitution_0, extract_policy_slice,
     fold_constitution_from_genesis, interpret, reducer_can_replay, resolve_constitution,
-    temporal_firewall_allows, verify_descent, ApprovalDecision, ApprovalPolicy, BreakKind,
-    Constitution, ConstitutionAmended, ConstitutionGenesis, ConstitutionState, DescentCheck,
-    DescentVerificationInput, GroundingFormula, LazyConsensusPolicy, LazyWindowState,
-    PolicyContext, PolicyOutcome, PolicySlice, SelfCheck, VerifiedGenesis, VoteBudgetPolicy,
-    WeightFormula, INTERPRETER_VERSION, REDUCER_VERSION,
+    temporal_firewall_allows, validate_admissibility, verify_descent, AdmissibilityVerdict,
+    ApprovalDecision, ApprovalPolicy, BreakKind, Constitution, ConstitutionAmended,
+    ConstitutionGenesis, ConstitutionLegitimacy, ConstitutionState, DescentCheck,
+    DescentVerificationInput, GroundingFormula, InadmissibilityReason, LazyConsensusPolicy,
+    LazyWindowState, PolicyContext, PolicyOutcome, PolicySlice, SelfCheck, VerifiedGenesis,
+    VoteBudgetPolicy, WeightFormula, CONSTITUTION_0_HONEST_LABEL, INTERPRETER_VERSION,
+    REDUCER_VERSION,
 };
 pub use crate::deliberation::round::{open_round, FrozenPolicyInputs, RoundOpened};
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
