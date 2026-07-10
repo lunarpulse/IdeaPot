@@ -68,13 +68,13 @@ development_status:
   epic-1-retrospective: done
 
   # Epic 2: Constitution Interpreter
-  epic-2: in-progress
+  epic-2: done
   2-1-constitution-as-data-model-shape-parameter-split: done
   2-2-deterministic-total-interpreter-the-folded-pinned-self-check: done   # ATDD: P1
   2-3-genesis-amended-events-content-addressed-store-version-axes: done   # ATDD: P1
   2-4-roundopened-policy-slice-pin-event-sourced-policy-inputs: done   # ATDD: P0
   2-5-static-admissibility-validator-honest-bootstrap-no-implicit-owner: done   # ATDD: P1
-  epic-2-retrospective: optional
+  epic-2-retrospective: done
 
   # Epic 3: Live Multiplayer, Presence, Access & Delivery
   epic-3: backlog
@@ -228,7 +228,7 @@ action_items:
   - epic: 1
     action: "Implement Postgres projection adapter and Pg byte-identity validation in projection test suite"
     owner: "Amelia"
-    status: open
+    status: done
   - epic: 1
     action: "Document Tailwind config constraints in CONVENTIONS.md"
     owner: "Winston"
@@ -240,4 +240,40 @@ action_items:
   - epic: 1
     action: "Fix clippy::while_let_on_iterator in crates/domain/src/artifact/mod.rs:244 (compute_span_anchors); fails cargo clippy --workspace -- -D warnings (the real CI invocation)"
     owner: "unassigned"
+    status: done
+  - epic: 2
+    action: "Adopt preflight Code-Review-Crew as standard practice for every Epic 3 story"
+    owner: "Winston"
+    status: open
+  - epic: 2
+    action: "Dev Agent Record honesty rule: no 'passed first attempt' claim without attached verification-command output; clippy/fmt state machine-verified before a story enters review"
+    owner: "Amelia"
+    status: open
+  - epic: 2
+    action: "Add checked-arithmetic lint/CI gate banning unchecked Decimal +/*/div in domain totality functions (recurred 2.2 to 2.5)"
+    owner: "Winston"
+    status: open
+  - epic: 2
+    action: "Add anti-vacuous meta-gate (mutation-style) catching self-comparing/tautological test assertions (2.4/2.5 vacuous poles)"
+    owner: "Murat"
+    status: open
+  - epic: 2
+    action: "Fix golden-regen tooling to cover all event vectors, not just comment_added"
+    owner: "Amelia"
+    status: open
+  - epic: 2
+    action: "Convert projection/anchoring wildcard match arms to exhaustive matches before Epic 3 adds event variants (RoundOpened silently swallowed)"
+    owner: "Amelia"
+    status: done
+  - epic: 2
+    action: "Add Guard B CI gate enforcing adapter non-reachability from wasm"
+    owner: "Winston"
+    status: open
+  - epic: 2
+    action: "Implement ATDD review rules scoped to the Epic 3 test surface (carried from Epic 1)"
+    owner: "Murat"
+    status: open
+  - epic: 2
+    action: "Hold Epic 3 planning-review before Story 3.4: confirm AuthorizationPort derives access from source ACL with no owner/admin/role concept (no-implicit-owner, D33.f)"
+    owner: "Winston"
     status: done

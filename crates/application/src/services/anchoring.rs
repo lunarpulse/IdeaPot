@@ -28,9 +28,18 @@ where
 {
     Ok(events
         .iter()
+        // Kept EXHAUSTIVE (no `_` wildcard) so a newly added `DomainEvent` variant
+        // (e.g. Epic 3 presence/delivery events) is a compile error here, forcing a
+        // deliberate decision rather than being silently dropped from the replay.
         .filter_map(|event| match event {
             DomainEvent::AnchorReceiptRecorded(recorded) => Some(recorded.clone()),
-            _ => None,
+            DomainEvent::ArtifactImported(_)
+            | DomainEvent::ArtifactVersionCreated(_)
+            | DomainEvent::CommentAdded(_)
+            | DomainEvent::CommentAnchored(_)
+            | DomainEvent::ConstitutionAmended(_)
+            | DomainEvent::ConstitutionGenesis(_)
+            | DomainEvent::RoundOpened(_) => None,
         })
         .collect())
 }

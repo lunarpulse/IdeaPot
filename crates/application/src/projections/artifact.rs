@@ -66,7 +66,16 @@ impl ProjectionFold for ArtifactSummary {
                     summary.last_imported_at = recorded.header.recorded_at;
                     summary.content_hash = evt.content_hash;
                 }
-                _ => {}
+                // Intentionally ignored by this projection. Kept EXHAUSTIVE (no `_`
+                // wildcard) so a newly added `DomainEvent` variant (e.g. Epic 3 presence/
+                // delivery events) is a compile error here, forcing a deliberate
+                // track-or-ignore decision rather than being silently swallowed.
+                DomainEvent::AnchorReceiptRecorded(_)
+                | DomainEvent::CommentAdded(_)
+                | DomainEvent::CommentAnchored(_)
+                | DomainEvent::ConstitutionAmended(_)
+                | DomainEvent::ConstitutionGenesis(_)
+                | DomainEvent::RoundOpened(_) => {}
             }
         }
 

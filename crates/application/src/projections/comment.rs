@@ -88,7 +88,10 @@ fn fold_inner(
         if recorded.header.stream_id != stream_id {
             continue;
         }
-        #[allow(unreachable_patterns, clippy::single_match)]
+        // Partial view: this projection tracks only `CommentAnchored`. Kept EXHAUSTIVE (no
+        // `_` wildcard) so a newly added `DomainEvent` variant (e.g. Epic 3 presence/
+        // delivery events) is a compile error here, forcing a deliberate track-or-ignore
+        // decision rather than being silently swallowed (disaster-prevention flag 13).
         match &recorded.event {
             DomainEvent::CommentAnchored(ca) => {
                 view.artifact_id = ca.artifact_id;
@@ -102,7 +105,14 @@ fn fold_inner(
                     recorded_at: recorded.header.recorded_at,
                 });
             }
-            _ => {}
+            // Intentionally ignored by this projection.
+            DomainEvent::AnchorReceiptRecorded(_)
+            | DomainEvent::ArtifactImported(_)
+            | DomainEvent::ArtifactVersionCreated(_)
+            | DomainEvent::CommentAdded(_)
+            | DomainEvent::ConstitutionAmended(_)
+            | DomainEvent::ConstitutionGenesis(_)
+            | DomainEvent::RoundOpened(_) => {}
         }
     }
 

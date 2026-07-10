@@ -38,14 +38,12 @@ impl ProjectionFold for CommentThreadSummary {
                 continue;
             }
 
-            // Catch-all: skip event variants this projection doesn't track. Projections are
+            // Partial view: this projection tracks only `CommentAdded`. Projections are
             // partial views — they must gracefully ignore unrelated event types and never
-            // panic (disaster-prevention flag 13). On today's single-variant enum the
-            // wildcard is unreachable (`unreachable_patterns`) and a one-arm-plus-empty
-            // default match trips `clippy::single_match`; both are allowed here (CI runs
-            // clippy `-D warnings`). The catch-all becomes reachable — and load-bearing —
-            // the moment a second `DomainEvent` variant is added.
-            #[allow(unreachable_patterns, clippy::single_match)]
+            // panic (disaster-prevention flag 13). The match is kept EXHAUSTIVE (no `_`
+            // wildcard) on purpose: a newly added `DomainEvent` variant — e.g. Epic 3
+            // presence/delivery events — is a compile error here, forcing a deliberate
+            // track-or-ignore decision instead of being silently swallowed.
             match &recorded.event {
                 DomainEvent::CommentAdded(comment) => {
                     let _schema_version = recorded.header.schema_version;
@@ -53,7 +51,14 @@ impl ProjectionFold for CommentThreadSummary {
                     summary.last_recorded_at = Some(recorded.header.recorded_at);
                     summary.author_ids.insert(comment.author_id.clone());
                 }
-                _ => {}
+                // Intentionally ignored by this projection.
+                DomainEvent::AnchorReceiptRecorded(_)
+                | DomainEvent::ArtifactImported(_)
+                | DomainEvent::ArtifactVersionCreated(_)
+                | DomainEvent::CommentAnchored(_)
+                | DomainEvent::ConstitutionAmended(_)
+                | DomainEvent::ConstitutionGenesis(_)
+                | DomainEvent::RoundOpened(_) => {}
             }
         }
 
