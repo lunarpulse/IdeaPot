@@ -10,7 +10,7 @@
 //! Hash-chain is NOT computed here; the port interface does not expose
 //! `event_hash`/`prev_hash`. Hash correctness is a Pg integration concern.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,8 +19,13 @@ use parking_lot::Mutex;
 use ideapot_kernel::Uuid;
 
 use crate::{
-    ports::ledger::{
-        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+    ports::{
+        ledger::{
+            AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+        },
+        realtime::{
+            EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, SequencedEvent,
+        },
     },
     EventWithMeta, RecordedDomainEvent,
 };
@@ -31,6 +36,8 @@ use crate::{
 struct LedgerStorage {
     /// Per-stream ordered event log; index = stream_version - 1.
     events: HashMap<Uuid, Vec<EventWithMeta>>,
+    /// Global commit order for realtime replay.
+    global_events: Vec<SequencedEvent>,
     /// Processed (stream_id, command_id) pairs for idempotency.
     processed: HashSet<(Uuid, Uuid)>,
     /// First AppendResult returned for each (stream_id, command_id).
@@ -47,6 +54,7 @@ impl LedgerStorage {
     fn new() -> Self {
         Self {
             events: HashMap::new(),
+            global_events: Vec::new(),
             processed: HashSet::new(),
             first_outcomes: HashMap::new(),
             next_sequence: 1,
@@ -172,18 +180,35 @@ impl LedgerWriterPort for InMemoryLedgerWriter {
             });
         }
 
-        // Assign sequence numbers — do this before mutably borrowing events.
+        // Assign global sequence numbers and retain both per-stream and global views.
         let mut sequence_numbers = Vec::with_capacity(events.len());
-        for _ in &events {
-            sequence_numbers.push(store.next_sequence);
+        let mut stream_events_to_append = Vec::with_capacity(events.len());
+        for (offset, event) in events.into_iter().enumerate() {
+            let sequence_number = store.next_sequence;
             store.next_sequence += 1;
+            sequence_numbers.push(sequence_number);
+
+            let cursor = u64::try_from(sequence_number).map_err(|_| {
+                LedgerWriteError::StorageError("negative sequence number".to_owned())
+            })?;
+            let offset = u64::try_from(offset)
+                .map_err(|_| LedgerWriteError::StorageError("event offset overflow".to_owned()))?;
+            let stream_version = current_version
+                .checked_add(offset)
+                .and_then(|version| version.checked_add(1))
+                .ok_or_else(|| {
+                    LedgerWriteError::StorageError("stream version overflow".to_owned())
+                })?;
+            store.global_events.push(SequencedEvent {
+                cursor,
+                stream_version,
+                recorded: event.recorded.clone(),
+            });
+            stream_events_to_append.push(event);
         }
 
-        // Now append events to the stream.
         let stream_events = store.events.entry(stream_id).or_default();
-        for event in events {
-            stream_events.push(event);
-        }
+        stream_events.extend(stream_events_to_append);
         let new_version = stream_events.len() as u64;
 
         let result = AppendResult {
@@ -243,6 +268,57 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         // `after_version` means skip events with version <= after_version.
         let skip = after_version as usize;
         Ok(all.into_iter().skip(skip).collect())
+    }
+}
+
+fn stream_heads(
+    events: &[SequencedEvent],
+    through_cursor: u64,
+    scope: &EventScope,
+) -> BTreeMap<Uuid, u64> {
+    let mut heads = BTreeMap::new();
+    for event in events.iter().filter(|event| {
+        event.cursor <= through_cursor && scope.includes(event.recorded.header.stream_id)
+    }) {
+        heads
+            .entry(event.recorded.header.stream_id)
+            .and_modify(|version: &mut u64| *version = (*version).max(event.stream_version))
+            .or_insert(event.stream_version);
+    }
+    heads
+}
+
+#[async_trait]
+impl RealtimeEventReaderPort for InMemoryLedgerReader {
+    async fn load_events_after_global(
+        &self,
+        after_cursor: u64,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, RealtimeReadError> {
+        let store = self.storage.lock();
+        let watermark = store
+            .next_sequence
+            .checked_sub(1)
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(0);
+        let events = store
+            .global_events
+            .iter()
+            .filter(|event| {
+                event.cursor > after_cursor
+                    && event.cursor <= watermark
+                    && scope.includes(event.recorded.header.stream_id)
+            })
+            .cloned()
+            .collect();
+
+        Ok(ReplayBatch {
+            after_cursor,
+            watermark,
+            events,
+            stream_versions_before: stream_heads(&store.global_events, after_cursor, scope),
+            stream_versions_at_watermark: stream_heads(&store.global_events, watermark, scope),
+        })
     }
 }
 

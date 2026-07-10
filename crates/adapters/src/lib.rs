@@ -4,6 +4,11 @@
 //! Dependencies: `application`(ports) + `kernel` + `wire` (NOT `domain`).
 //! Each adapter family is a feature-gated module.
 
+pub mod event_wire;
+
+#[cfg(feature = "pg")]
+pub mod changefeed;
+
 #[cfg(feature = "anchoring")]
 pub mod anchoring;
 

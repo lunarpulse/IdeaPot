@@ -379,34 +379,25 @@ pub enum SseFrame {
     Ephemeral(EphemeralFrame),
 }
 
-/// A durable event delivered over SSE. Sets `id: {event_id}` on the SSE stream.
+/// A durable event delivered over SSE. Sets `id: {cursor}` on the SSE stream.
 ///
-/// `event_id` here is the SSE reconnect cursor (authoritative for `Last-Event-ID`).
-/// `event.event_id` inside [`RecordedEventWire`] is the domain-level event identity.
-/// They carry the same value but serve different layers — the outer is transport,
-/// the inner is domain. Both are kept to avoid coupling the SSE layer to the
-/// event store's identity scheme.
+/// `cursor` is the global, commit-safe delivery order used by `Last-Event-ID`.
+/// `event.event_id` is the domain event identity. They are deliberately
+/// independent: one SSE stream multiplexes events from many domain streams.
 ///
-/// Construct via [`DurableFrame::new`] to enforce the invariant that the two
-/// IDs match. `DurableFrame` derives `PartialEq` only because it carries a
+/// `DurableFrame` derives `PartialEq` only because it carries a
 /// `RecordedEventWire` containing `serde_json::Value` (`!Eq`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DurableFrame {
-    /// SSE reconnect cursor — used as SSE `id:` for `Last-Event-ID` resume.
-    pub event_id: u64,
+    /// Global commit-safe delivery cursor used as the SSE `id:` value.
+    pub cursor: u64,
     /// The full recorded event in wire format.
     pub event: RecordedEventWire,
 }
 
 impl DurableFrame {
-    /// Construct a `DurableFrame`, asserting that the transport cursor equals
-    /// the domain event identity. Divergence is a programming error.
-    pub fn new(event_id: u64, event: RecordedEventWire) -> Self {
-        assert_eq!(
-            event_id, event.event_id,
-            "DurableFrame transport cursor must equal RecordedEventWire.event_id"
-        );
-        Self { event_id, event }
+    pub fn new(cursor: u64, event: RecordedEventWire) -> Self {
+        Self { cursor, event }
     }
 }
 

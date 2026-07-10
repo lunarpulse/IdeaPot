@@ -24,6 +24,12 @@ pub struct AppState {
     pub id_port: Box<dyn IdPort>,
     pub clock_port: Box<dyn ClockPort>,
     pub identity: Box<dyn IdentityPort>,
+    /// Server-owned callback fired after a command commits one durable event.
+    ///
+    /// Receives the event store's global delivery cursor, never a per-stream
+    /// version or domain event id. The web crate owns only this opaque seam;
+    /// `crates/server` supplies the concrete realtime fanout.
+    pub durable_doorbell: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 #[cfg(feature = "server")]

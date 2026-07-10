@@ -57,6 +57,11 @@ path = "tests/pg_ledger.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "changefeed"
+path = "tests/changefeed.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "pg_constitution_store"
 path = "tests/pg_constitution_store.rs"
 required-features = ["pg"]

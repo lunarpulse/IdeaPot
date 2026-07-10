@@ -510,12 +510,14 @@ fn cause_event_ids_length_bound() {
 // ============================================================================
 
 #[test]
-#[should_panic(expected = "DurableFrame transport cursor must equal RecordedEventWire.event_id")]
-fn durable_frame_rejects_divergent_ids() {
-    let mut event = recorded_event();
-    event.event_id = 99;
-    // event_id mismatch (outer 9, inner 99) must panic in debug/constructor.
-    let _ = DurableFrame::new(9, event);
+fn durable_frame_cursor_is_independent_from_domain_event_id() {
+    let event = recorded_event();
+    let frame = DurableFrame::new(41, event);
+
+    assert_eq!(frame.cursor, 41);
+    assert_eq!(frame.event.event_id, 9);
+    let json = serde_json::to_string(&frame).unwrap();
+    assert!(json.contains(r#""cursor":41"#), "{json}");
 }
 
 // ============================================================================
@@ -536,7 +538,7 @@ fn golden_wire_envelope() {
 
 #[test]
 fn golden_durable_frame() {
-    let frame = SseFrame::Durable(DurableFrame::new(9, recorded_event()));
+    let frame = SseFrame::Durable(DurableFrame::new(41, recorded_event()));
     let json = serde_json::to_string(&frame).unwrap();
     assert_eq!(
         json,

@@ -1,5 +1,5 @@
 # generated: 2026-06-23
-# last_updated: 2026-07-08
+# last_updated: 2026-07-10
 # project: IdeaPot
 # project_key: NOKEY
 # tracking_system: file-system
@@ -43,7 +43,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-08
+last_updated: 2026-07-10
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
@@ -77,8 +77,8 @@ development_status:
   epic-2-retrospective: done
 
   # Epic 3: Live Multiplayer, Presence, Access & Delivery
-  epic-3: backlog
-  3-1-real-time-projection-transport-sse-down-post-up-last-event-id-resume: backlog   # ATDD: P1
+  epic-3: in-progress
+  3-1-real-time-projection-transport-sse-down-post-up-last-event-id-resume: done   # ATDD: P1
   3-2-ephemeral-presence-honest-decaying-states-never-in-the-ledger: backlog   # ATDD: P0
   3-3-optimistic-concurrency-non-destructive-conflict-resolution: backlog   # ATDD: P1
   3-4-source-inherited-access-boundaries: backlog   # ATDD: P1

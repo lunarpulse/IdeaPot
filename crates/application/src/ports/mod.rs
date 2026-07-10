@@ -3,18 +3,25 @@
 
 pub mod acquisition;
 pub mod anchoring;
+pub mod authorization_filter;
+pub mod change_feed;
 pub mod constitution_store;
+pub mod delivery_fault;
 pub mod determinism;
 pub mod identity;
 pub mod ledger;
 pub mod notification;
 pub mod projection;
+pub mod realtime;
 pub mod render;
 pub mod signing_key;
 
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
+pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};
+pub use change_feed::{ChangeDoorbell, ChangeFeedError, ChangeFeedPort};
 pub use constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
+pub use delivery_fault::{DeliveryAttempt, DeliveryFault, DeliveryFaultPort};
 pub use determinism::{ClockPort, IdPort, RngPort};
 pub use ideapot_kernel::EpistemicTier;
 pub use identity::{IdentityPort, Principal};
@@ -27,6 +34,10 @@ pub use notification::{
 };
 pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
+};
+pub use realtime::{
+    EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, ReplayGapError,
+    SequencedEvent,
 };
 pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,

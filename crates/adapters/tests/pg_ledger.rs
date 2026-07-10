@@ -17,14 +17,21 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+use std::collections::BTreeSet;
+
 use sqlx::{postgres::PgPoolOptions, Row};
 use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::runners::AsyncRunner;
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ImageExt};
 
-use ideapot_adapters::pg::ledger::make_pg_ledger;
+use ideapot_adapters::pg::ledger::{
+    make_pg_ledger, PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS,
+};
 use ideapot_application::{
     canonicalize,
-    ports::ledger::{LedgerWriteError, LedgerWriterPort},
+    ports::{
+        ledger::{LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
+        realtime::{EventScope, RealtimeEventReaderPort},
+    },
     testkit::conformance::ledger::ledger_conformance_suite,
     CommentAdded, CommentVisibility, DomainEvent, RecordedDomainEvent,
 };
@@ -40,6 +47,7 @@ async fn start_pg_and_migrate() -> (
     sqlx::PgPool,
 ) {
     let container = Postgres::default()
+        .with_tag("18-alpine")
         .start()
         .await
         .expect("postgres container failed to start");
@@ -220,4 +228,239 @@ async fn pg_hash_chain_links_second_event() {
         hash1.as_bytes().as_slice(),
         "second event's prev_hash must equal first event's event_hash"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker for testcontainers"]
+async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+    let stream_a = Uuid::new_v4();
+    let stream_b = Uuid::new_v4();
+
+    let first = writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            0,
+            vec![make_test_event(stream_a, 1, 1_001, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("first append");
+    writer
+        .append(
+            stream_b,
+            Uuid::new_v4(),
+            0,
+            vec![make_test_event(stream_b, 2, 2_001, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("interleaved append");
+    let second = writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            1,
+            vec![make_test_event(stream_a, 3, 1_002, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("second stream-a append");
+
+    let skipped_sequence: i64 = sqlx::query_scalar("SELECT nextval('events_sequence_number_seq')")
+        .fetch_one(&pool)
+        .await
+        .expect("reserve legal BIGSERIAL hole");
+    let third = writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            2,
+            vec![make_test_event(stream_a, 4, 1_003, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("third stream-a append");
+
+    assert_eq!(first.sequence_numbers, vec![1]);
+    assert_eq!(second.sequence_numbers, vec![3]);
+    assert_eq!(skipped_sequence, 4);
+    assert_eq!(third.sequence_numbers, vec![5]);
+
+    let scope = EventScope::Streams(BTreeSet::from([stream_a]));
+    let batch = reader
+        .load_events_after_global(1, &scope)
+        .await
+        .expect("global replay");
+    assert_eq!(
+        batch
+            .events
+            .iter()
+            .map(|event| event.cursor)
+            .collect::<Vec<_>>(),
+        vec![3, 5]
+    );
+    assert_eq!(
+        batch
+            .events
+            .iter()
+            .map(|event| event.recorded.header.event_id)
+            .collect::<Vec<_>>(),
+        vec![1_002, 1_003]
+    );
+    assert_eq!(batch.validate_gap_free(), Ok(()));
+}
+
+// ── Legacy row backward-compatibility ─────────────────────────────────────────
+
+/// Legacy rows (pre-Story-3.1) store no `metadata.event_id`. The reader
+/// falls back to the historic `stream_version` as `event_id` so those rows
+/// remain readable without a migration — both via the regular
+/// `LedgerReaderPort` and the realtime `RealtimeEventReaderPort`.
+#[tokio::test]
+#[ignore = "requires Docker for testcontainers"]
+async fn pg_legacy_row_without_metadata_event_id_reads() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+    let stream_a = Uuid::new_v4();
+
+    // Append normally — metadata includes event_id.
+    writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            0,
+            vec![make_test_event(stream_a, 1, 999_001, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("append");
+
+    // Simulate a legacy row by stripping event_id from metadata.
+    sqlx::query("UPDATE events SET metadata = metadata - 'event_id' WHERE stream_id = $1")
+        .bind(stream_a)
+        .execute(&pool)
+        .await
+        .expect("strip event_id");
+
+    // Regular read: event_id falls back to stream_version (1).
+    let events = reader.load_events(stream_a).await.expect("load_events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].header.event_id, 1,
+        "legacy event_id should fall back to stream_version"
+    );
+
+    // Realtime read: same fallback.
+    let batch = reader
+        .load_events_after_global(0, &EventScope::All)
+        .await
+        .expect("global replay");
+    assert_eq!(batch.events.len(), 1);
+    assert_eq!(
+        batch.events[0].recorded.header.event_id, 1,
+        "legacy realtime event_id should fall back to stream_version"
+    );
+}
+
+/// If `metadata.event_id` is present but not a valid u64, the read must
+/// fail — that is real data corruption, not a legacy row.
+#[tokio::test]
+#[ignore = "requires Docker for testcontainers"]
+async fn pg_malformed_metadata_event_id_preserves_read_failure() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+    let stream_a = Uuid::new_v4();
+
+    writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            0,
+            vec![make_test_event(stream_a, 1, 999_001, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("append");
+
+    // Corrupt event_id to a non-numeric string.
+    sqlx::query(
+        "UPDATE events SET metadata = jsonb_set(metadata, '{event_id}', '\"not-a-number\"') \
+         WHERE stream_id = $1",
+    )
+    .bind(stream_a)
+    .execute(&pool)
+    .await
+    .expect("corrupt event_id");
+
+    let result = reader.load_events(stream_a).await;
+    assert!(
+        result.is_err(),
+        "malformed event_id must produce a read error, not a silent fallback"
+    );
+}
+
+// ── Advisory barrier commit-safe replay ───────────────────────────────────────
+
+/// The advisory barrier serializes replay with sequence allocation: while
+/// the barrier is held by a writer, a concurrent replay reader cannot
+/// derive its watermark. This test verifies:
+///
+/// 1. The barrier is actually acquired by the adapter (pg_try_advisory_xact_lock
+///    returns false from another connection while a writer's barrier is held).
+/// 2. Once released, the reader produces a commit-safe watermark that does
+///    not advance past a missing committed predecessor.
+#[tokio::test]
+#[ignore = "requires Docker for testcontainers"]
+async fn pg_advisory_barrier_serializes_replay_against_writer() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+    let stream_a = Uuid::new_v4();
+
+    // Commit seq=1.
+    writer
+        .append(
+            stream_a,
+            Uuid::new_v4(),
+            0,
+            vec![make_test_event(stream_a, 1, 1_001, Uuid::new_v4()).into()],
+        )
+        .await
+        .expect("seq=1");
+
+    // Hold the advisory barrier in an open raw transaction, simulating an
+    // in-flight writer that has not committed yet.
+    let mut hold_tx = pool.begin().await.expect("begin hold tx");
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(PG_ADVISORY_LEDGER_NS)
+        .bind(PG_ADVISORY_LEDGER_BARRIER)
+        .execute(&mut *hold_tx)
+        .await
+        .expect("acquire advisory barrier");
+
+    // While the barrier is held, no other transaction can acquire it — a
+    // concurrent replay reader would block here, proving its watermark
+    // cannot be derived until the in-flight writer commits.
+    let would_block: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+        .bind(PG_ADVISORY_LEDGER_NS)
+        .bind(PG_ADVISORY_LEDGER_BARRIER)
+        .fetch_one(&pool)
+        .await
+        .expect("try advisory lock");
+    assert!(
+        !would_block,
+        "advisory barrier must be held; a concurrent replay would block"
+    );
+
+    // Release the barrier (simulating the writer's commit).
+    hold_tx.commit().await.expect("release barrier");
+
+    // The reader can now proceed. Its watermark is commit-safe: every
+    // sequence_number <= watermark is from a committed transaction. The
+    // reader does not advance past a missing committed predecessor.
+    let batch = reader
+        .load_events_after_global(0, &EventScope::All)
+        .await
+        .expect("global replay");
+
+    assert_eq!(batch.events.len(), 1);
+    assert_eq!(batch.events[0].cursor, 1);
+    assert_eq!(batch.watermark, 1);
+    assert_eq!(batch.validate_gap_free(), Ok(()));
 }

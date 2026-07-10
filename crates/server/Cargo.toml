@@ -16,18 +16,25 @@ ideapot-kernel = { workspace = true }
 
 # Server-only
 ideapot-application = { workspace = true, optional = true }
+ideapot-wire = { workspace = true, optional = true }
 ideapot-adapters = { workspace = true, features = ["pg"], optional = true }
 axum = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
+sqlx = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = ["server"]
+atdd_red = []
 server = [
     "dioxus/server",
     "ideapot-web/server",
     "dep:ideapot-application",
     "dep:ideapot-adapters",
+    "dep:ideapot-wire",
+    "dep:serde_json",
     "dep:axum",
     "dep:tokio",
+    "dep:sqlx",
 ]
 web = ["dioxus/web", "ideapot-web/web"]

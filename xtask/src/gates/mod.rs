@@ -73,6 +73,9 @@ gate_ids! {
     ConstitutionPolicyInputSourced,
     // Epic 3 — pending (incl. LedgerPortConformance, moved from Epic 1)
     DeliveryFaultSeamShared,
+    LastEventIdGapFree,
+    NotifyMissedRecovery,
+    ConvergenceUnderLoss,
     WsPactConsumerContract,
     LedgerPortConformance,
     // Epic 4+
@@ -157,7 +160,10 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::ConstitutionAdmissibilityValidator, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_admissibility_two_pole_rejects_mutant" })) },
     GateEntry { id: GateId::ConstitutionPolicyInputSourced, epic: 2, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "constitution_policy_input_sourced_two_pole_rejects_mutant" })) },
     // Epic 3+
-    GateEntry { id: GateId::DeliveryFaultSeamShared, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
+    GateEntry { id: GateId::DeliveryFaultSeamShared, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "delivery_fault_seam_shared_two_pole_records_real_fault_port_drops" })) },
+    GateEntry { id: GateId::LastEventIdGapFree, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "last_event_id_gap_free_two_pole_rejects_skipped_committed_event" })) },
+    GateEntry { id: GateId::NotifyMissedRecovery, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "notify_missed_recovery_two_pole_reconciles_store_truth_not_doorbell_cursor" })) },
+    GateEntry { id: GateId::ConvergenceUnderLoss, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "convergence_under_loss_two_pole_rejects_an_omitted_replay_event" })) },
     GateEntry { id: GateId::LedgerPortConformance, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::WsPactConsumerContract, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::LedgerScanNoSecret, epic: 4, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
@@ -639,5 +645,37 @@ mod tests {
             check_watermark_consistency_from("not: valid: structure: %%%", 0).is_err(),
             "unparseable sprint-status must RED (fail-closed)"
         );
+    }
+
+    #[test]
+    fn b_i4_realtime_invariants_have_distinct_implemented_gate_rows() {
+        let realtime_ids = [
+            GateId::LastEventIdGapFree,
+            GateId::NotifyMissedRecovery,
+            GateId::ConvergenceUnderLoss,
+        ];
+        let distinct: HashSet<GateId> = realtime_ids.into_iter().collect();
+        assert_eq!(
+            distinct.len(),
+            3,
+            "realtime invariants must not share a gate row"
+        );
+
+        for id in realtime_ids
+            .into_iter()
+            .chain([GateId::DeliveryFaultSeamShared])
+        {
+            let entry = REGISTRY
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap_or_else(|| panic!("missing realtime gate row: {id:?}"));
+            assert_eq!(entry.epic, 3);
+            assert_eq!(entry.status, GateStatus::Implemented);
+            assert!(matches!(
+                entry.suite,
+                SuiteRequirement::Suite(Some(MutationEvidence { .. }))
+            ));
+        }
+        assert_eq!(COMPLETED_THROUGH_EPIC, 2);
     }
 }

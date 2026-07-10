@@ -14,14 +14,22 @@
 #![allow(clippy::disallowed_methods)]
 
 use async_trait::async_trait;
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use tracing::instrument;
 
+use crate::event_wire::{domain_event_payload, event_type_name};
+
 use ideapot_application::{
-    ports::ledger::{
-        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+    ports::{
+        ledger::{
+            AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+        },
+        realtime::{
+            EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, SequencedEvent,
+        },
     },
     AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
     CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
@@ -43,6 +51,7 @@ pub struct PgLedgerWriter {
 }
 
 /// Postgres read adapter — implements `LedgerReaderPort`.
+#[derive(Clone)]
 pub struct PgLedgerReader {
     pool: PgPool,
 }
@@ -82,6 +91,21 @@ fn is_ssi_conflict(err: &sqlx::Error) -> bool {
 /// Postgres unique-violation SQLSTATE code.
 const PG_UNIQUE_VIOLATION: &str = "23505";
 const MAX_ANCHOR_RECEIPT_HEX_CHARS: usize = 16 * 1024;
+/// Advisory-lock key pair for the global ledger commit-safe barrier.
+///
+/// Both `PgLedgerWriter::append` (before BIGSERIAL sequence allocation) and
+/// `load_events_after_global` (before watermark snapshot, held through the
+/// replay read) acquire `pg_advisory_xact_lock` on this key pair. This is
+/// the in-scope correctness protocol: it serializes sequence allocation
+/// against replay so a lower BIGSERIAL sequence cannot commit after the
+/// reader derived its watermark.
+///
+/// The transaction-snapshot `xmin` captured during replay records the MVCC
+/// horizon at which the watermark was taken — protocol evidence — but is
+/// **not** standalone proof of safety; the advisory barrier is the mechanism
+/// that blocks concurrent writers.
+pub const PG_ADVISORY_LEDGER_NS: i32 = 0x1DEA;
+pub const PG_ADVISORY_LEDGER_BARRIER: i32 = 1;
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     match err {
@@ -120,6 +144,21 @@ impl LedgerWriterPort for PgLedgerWriter {
             .execute(&mut *tx)
             .await
             .map_err(|e| LedgerWriteError::StorageError(format!("set serializable: {e}")))?;
+
+        // Acquire the global advisory commit-safe barrier before durable
+        // sequence allocation. The replay reader holds this same
+        // transaction-scoped lock while it derives its watermark and reads
+        // the replay batch, so our INSERT cannot interleave with a
+        // watermark query — the reader's MAX(sequence_number) is always
+        // taken from a state where every allocated sequence is committed.
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                LedgerWriteError::StorageError(format!("acquire advisory barrier: {e}"))
+            })?;
 
         // Step 1 — In-transaction dedup check (Pattern-4).
         let dup_row = sqlx::query(
@@ -227,8 +266,8 @@ impl LedgerWriterPort for PgLedgerWriter {
             let event_type = event_type_name(&recorded.event);
             let payload_bytes = recorded.header.payload.as_bytes().to_vec();
             let actor_kind_str = actor_kind_str(&recorded.header.actor.kind);
-            let metadata = build_metadata(&recorded.event, provenance)
-                .map_err(LedgerWriteError::StorageError)?;
+            let metadata =
+                build_metadata(recorded, provenance).map_err(LedgerWriteError::StorageError)?;
 
             let row = sqlx::query(
                 "INSERT INTO events \
@@ -363,6 +402,188 @@ impl LedgerReaderPort for PgLedgerReader {
     }
 }
 
+#[async_trait]
+impl RealtimeEventReaderPort for PgLedgerReader {
+    async fn load_events_after_global(
+        &self,
+        after_cursor: u64,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, RealtimeReadError> {
+        let after_cursor_sql = i64::try_from(after_cursor)
+            .map_err(|_| RealtimeReadError::Storage("cursor exceeds BIGINT".to_owned()))?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| RealtimeReadError::Storage(format!("begin replay: {error}")))?;
+
+        // Acquire the global advisory commit-safe barrier before deriving
+        // the watermark and hold it through the entire replay read. This
+        // replaces the historic `LOCK TABLE events IN SHARE MODE`: the
+        // advisory lock serializes only participants (writers + replay
+        // readers) rather than blocking all table access, while still
+        // preventing a lower BIGSERIAL sequence from committing after the
+        // watermark was derived.
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| {
+                RealtimeReadError::Storage(format!("acquire advisory replay barrier: {error}"))
+            })?;
+
+        let watermark_row = sqlx::query(
+            "WITH snapshot_boundary AS MATERIALIZED ( \
+                 SELECT pg_current_snapshot() AS snapshot \
+             ) \
+             SELECT pg_snapshot_xmin(snapshot)::text AS snapshot_xmin, \
+                    (SELECT COALESCE(MAX(sequence_number), 0)::bigint FROM events) AS watermark \
+             FROM snapshot_boundary",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| {
+            RealtimeReadError::Storage(format!("derive commit-safe watermark: {error}"))
+        })?;
+        let snapshot_xmin: String = watermark_row.get("snapshot_xmin");
+        tracing::debug!(
+            snapshot_xmin = %snapshot_xmin,
+            "replay watermark derived under advisory barrier (xmin is protocol evidence, not standalone safety proof)"
+        );
+        let watermark_sql: i64 = watermark_row.get("watermark");
+        let watermark = u64::try_from(watermark_sql)
+            .map_err(|_| RealtimeReadError::Storage("negative replay watermark".to_owned()))?;
+
+        let stream_ids = match scope {
+            EventScope::All => None,
+            EventScope::Streams(stream_ids) => Some(stream_ids.iter().copied().collect::<Vec<_>>()),
+        };
+
+        let event_rows = match stream_ids.as_deref() {
+            Some([]) => Vec::new(),
+            Some(stream_ids) => sqlx::query(
+                "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
+                        actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                 FROM events \
+                 WHERE sequence_number > $1 AND sequence_number <= $2 \
+                   AND stream_id = ANY($3) \
+                 ORDER BY sequence_number ASC",
+            )
+            .bind(after_cursor_sql)
+            .bind(watermark_sql)
+            .bind(stream_ids)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|error| {
+                RealtimeReadError::Storage(format!("load scoped global replay: {error}"))
+            })?,
+            None => sqlx::query(
+                "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
+                        actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                 FROM events \
+                 WHERE sequence_number > $1 AND sequence_number <= $2 \
+                 ORDER BY sequence_number ASC",
+            )
+            .bind(after_cursor_sql)
+            .bind(watermark_sql)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|error| RealtimeReadError::Storage(format!("load global replay: {error}")))?,
+        };
+
+        let head_rows = match stream_ids.as_deref() {
+            Some([]) => Vec::new(),
+            Some(stream_ids) => sqlx::query(
+                "SELECT stream_id, \
+                        MAX(stream_version) FILTER (WHERE sequence_number <= $1)::bigint \
+                            AS before_version, \
+                        MAX(stream_version) FILTER (WHERE sequence_number <= $2)::bigint \
+                            AS watermark_version \
+                 FROM events \
+                 WHERE sequence_number <= $2 AND stream_id = ANY($3) \
+                 GROUP BY stream_id",
+            )
+            .bind(after_cursor_sql)
+            .bind(watermark_sql)
+            .bind(stream_ids)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|error| {
+                RealtimeReadError::Storage(format!("load scoped replay heads: {error}"))
+            })?,
+            None => sqlx::query(
+                "SELECT stream_id, \
+                        MAX(stream_version) FILTER (WHERE sequence_number <= $1)::bigint \
+                            AS before_version, \
+                        MAX(stream_version) FILTER (WHERE sequence_number <= $2)::bigint \
+                            AS watermark_version \
+                 FROM events \
+                 WHERE sequence_number <= $2 \
+                 GROUP BY stream_id",
+            )
+            .bind(after_cursor_sql)
+            .bind(watermark_sql)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|error| RealtimeReadError::Storage(format!("load replay heads: {error}")))?,
+        };
+
+        // All reads complete under the advisory barrier; release it.
+        transaction.commit().await.map_err(|error| {
+            RealtimeReadError::Storage(format!("commit replay transaction: {error}"))
+        })?;
+
+        let mut events = Vec::with_capacity(event_rows.len());
+        for row in &event_rows {
+            let cursor_sql: i64 = row.get("sequence_number");
+            let stream_version_sql: i64 = row.get("stream_version");
+            events.push(SequencedEvent {
+                cursor: u64::try_from(cursor_sql).map_err(|_| {
+                    RealtimeReadError::Storage("negative event sequence number".to_owned())
+                })?,
+                stream_version: u64::try_from(stream_version_sql).map_err(|_| {
+                    RealtimeReadError::Storage("negative stream version".to_owned())
+                })?,
+                recorded: decode_recorded_row(row)
+                    .map_err(|error| RealtimeReadError::Storage(error.to_string()))?,
+            });
+        }
+
+        let mut stream_versions_before = BTreeMap::new();
+        let mut stream_versions_at_watermark = BTreeMap::new();
+        for row in &head_rows {
+            let stream_id: Uuid = row.get("stream_id");
+            if let Some(version) = row.get::<Option<i64>, _>("before_version") {
+                stream_versions_before.insert(
+                    stream_id,
+                    u64::try_from(version).map_err(|_| {
+                        RealtimeReadError::Storage("negative prior stream version".to_owned())
+                    })?,
+                );
+            }
+            if let Some(version) = row.get::<Option<i64>, _>("watermark_version") {
+                stream_versions_at_watermark.insert(
+                    stream_id,
+                    u64::try_from(version).map_err(|_| {
+                        RealtimeReadError::Storage("negative watermark stream version".to_owned())
+                    })?,
+                );
+            }
+        }
+
+        Ok(ReplayBatch {
+            after_cursor,
+            watermark,
+            events,
+            stream_versions_before,
+            stream_versions_at_watermark,
+        })
+    }
+}
+
 async fn load_events_from_pool(
     pool: &PgPool,
     stream_id: Uuid,
@@ -370,7 +591,7 @@ async fn load_events_from_pool(
 ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
     let rows = if let Some(after) = after_version {
         sqlx::query(
-            "SELECT stream_version, schema_version, event_type, actor_kind, actor_id, \
+            "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
              FROM events WHERE stream_id = $1 AND stream_version > $2 \
@@ -383,7 +604,7 @@ async fn load_events_from_pool(
         .map_err(|e| LedgerReadError::StorageError(format!("load_events_from: {e}")))?
     } else {
         sqlx::query(
-            "SELECT stream_version, schema_version, event_type, actor_kind, actor_id, \
+            "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
              FROM events WHERE stream_id = $1 \
@@ -395,66 +616,67 @@ async fn load_events_from_pool(
         .map_err(|e| LedgerReadError::StorageError(format!("load_events: {e}")))?
     };
 
-    let mut result = Vec::with_capacity(rows.len());
-    for row in rows {
-        let event_type: String = row.get("event_type");
-        let actor_kind_str: String = row.get("actor_kind");
-        let actor_id: String = row.get("actor_id");
-        let payload_bytes: Vec<u8> = row.get("payload");
-        let metadata: serde_json::Value = row.get("metadata");
-        let schema_version: i32 = row.get("schema_version");
+    rows.iter().map(decode_recorded_row).collect()
+}
 
-        // Reconstruct domain event from metadata JSON (event_type discriminates),
-        // then fail closed unless that reconstruction re-canonicalizes to the
-        // stored payload bytes. Metadata is non-authoritative.
-        let domain_event = reconstruct_event(&event_type, &metadata).map_err(|e| {
-            LedgerReadError::StorageError(format!("event reconstruction ({event_type}): {e}"))
-        })?;
+fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, LedgerReadError> {
+    let event_type: String = row.get("event_type");
+    let actor_kind_raw: String = row.get("actor_kind");
+    let actor_id: String = row.get("actor_id");
+    let payload_bytes: Vec<u8> = row.get("payload");
+    let metadata: serde_json::Value = row.get("metadata");
+    let schema_version: i32 = row.get("schema_version");
+    let schema_version = u32::try_from(schema_version).map_err(|_| {
+        LedgerReadError::StorageError(format!("negative schema version for {event_type}"))
+    })?;
+    let stream_version_sql: i64 = row.get("stream_version");
 
-        let actor_kind = parse_actor_kind(&actor_kind_str);
-        let payload = CanonicalBytes::from_storage(payload_bytes);
-        verify_reconstructed_event_payload(&event_type, &domain_event, &payload).map_err(|e| {
-            LedgerReadError::StorageError(format!("event payload integrity ({event_type}): {e}"))
-        })?;
+    // Metadata is non-authoritative: reconstruct the typed event, then verify
+    // its canonical bytes against the hash-bound payload column.
+    let domain_event = reconstruct_event(&event_type, &metadata).map_err(|error| {
+        LedgerReadError::StorageError(format!("event reconstruction ({event_type}): {error}"))
+    })?;
+    let payload = CanonicalBytes::from_storage(payload_bytes);
+    verify_reconstructed_event_payload(&event_type, &domain_event, &payload).map_err(|error| {
+        LedgerReadError::StorageError(format!("event payload integrity ({event_type}): {error}"))
+    })?;
+    let event_id = match metadata.get("event_id") {
+        None | Some(serde_json::Value::Null) => {
+            // Legacy rows (pre-Story-3.1) store no metadata.event_id.
+            // Fall back to the historic stream_version so those rows
+            // remain readable without a migration.
+            u64::try_from(stream_version_sql).map_err(|_| {
+                LedgerReadError::StorageError(format!(
+                    "negative stream version for legacy event_id ({event_type})"
+                ))
+            })?
+        }
+        Some(value) => value.as_u64().ok_or_else(|| {
+            // event_id is present but malformed (not a u64) — real
+            // corruption, preserve the failure.
+            LedgerReadError::StorageError(format!(
+                "metadata event_id malformed for {event_type}: {value}"
+            ))
+        })?,
+    };
 
-        // event_id is not stored as a separate column; derive it from stream_version
-        // for the port interface (Pattern-3). recorded_at is restored from the DB column.
-        let stream_version: i64 = row.get("stream_version");
-        let recorded_at: i64 = row.get("recorded_at_millis");
-
-        let recorded = RecordedDomainEvent {
-            header: EventHeader {
-                schema_version: schema_version as u32,
-                event_id: stream_version as u64,
-                actor: Actor {
-                    kind: actor_kind,
-                    id: actor_id,
-                },
-                recorded_at,
-                stream_id,
-                payload,
+    Ok(RecordedDomainEvent {
+        header: EventHeader {
+            schema_version,
+            event_id,
+            actor: Actor {
+                kind: parse_actor_kind(&actor_kind_raw),
+                id: actor_id,
             },
-            event: domain_event,
-        };
-        result.push(recorded);
-    }
-    Ok(result)
+            recorded_at: row.get("recorded_at_millis"),
+            stream_id: row.get("stream_id"),
+            payload,
+        },
+        event: domain_event,
+    })
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
-
-fn event_type_name(event: &DomainEvent) -> &'static str {
-    match event {
-        DomainEvent::AnchorReceiptRecorded(_) => "AnchorReceiptRecorded",
-        DomainEvent::CommentAdded(_) => "CommentAdded",
-        DomainEvent::ArtifactImported(_) => "ArtifactImported",
-        DomainEvent::ArtifactVersionCreated(_) => "ArtifactVersionCreated",
-        DomainEvent::CommentAnchored(_) => "CommentAnchored",
-        DomainEvent::ConstitutionAmended(_) => "ConstitutionAmended",
-        DomainEvent::ConstitutionGenesis(_) => "ConstitutionGenesis",
-        DomainEvent::RoundOpened(_) => "RoundOpened",
-    }
-}
 
 fn actor_kind_str(kind: &ActorKind) -> &'static str {
     match kind {
@@ -470,132 +692,6 @@ fn parse_actor_kind(s: &str) -> ActorKind {
         "System" => ActorKind::System,
         _ => ActorKind::Human,
     }
-}
-
-fn anchor_receipt_recorded_to_json(event: &AnchorReceiptRecorded) -> serde_json::Value {
-    serde_json::json!({
-        "anchor_kind": event.anchor_kind,
-        "receipt": fixed_bytes_to_hex(&event.receipt),
-        "target_hash": event.target_hash.to_string(),
-    })
-}
-
-fn constitution_genesis_to_json(event: &ConstitutionGenesis) -> serde_json::Value {
-    serde_json::json!({
-        "constitution_hash": event.constitution_hash.to_string(),
-        "min_reducer_version": event.min_reducer_version,
-        "public_key": fixed_bytes_to_hex(&event.public_key),
-        "signature": fixed_bytes_to_hex(&event.signature),
-    })
-}
-
-fn constitution_amended_to_json(event: &ConstitutionAmended) -> serde_json::Value {
-    serde_json::json!({
-        "constitution": constitution_to_json(&event.constitution),
-        "min_reducer_version": event.min_reducer_version,
-        "new_constitution_hash": event.new_constitution_hash.to_string(),
-        "parent_constitution_hash": event.parent_constitution_hash.to_string(),
-    })
-}
-
-fn constitution_to_json(constitution: &Constitution) -> serde_json::Value {
-    serde_json::json!({
-        "approval_policy": approval_policy_to_json(&constitution.approval_policy),
-        "grounding_formula": grounding_formula_to_json(&constitution.grounding_formula),
-        "lazy_consensus_policy": lazy_consensus_policy_to_json(&constitution.lazy_consensus_policy),
-        "vote_budget_policy": vote_budget_policy_to_json(&constitution.vote_budget_policy),
-        "weight_formula": weight_formula_to_json(&constitution.weight_formula),
-    })
-}
-
-fn policy_slice_to_json(slice: &PolicySlice) -> serde_json::Value {
-    serde_json::json!({
-        "constitution": constitution_to_json(&slice.constitution),
-        "interpreter_version": slice.interpreter_version,
-    })
-}
-
-fn frozen_policy_inputs_to_json(inputs: &FrozenPolicyInputs) -> serde_json::Value {
-    serde_json::json!({
-        "blast_radius": decimal_to_json(&inputs.blast_radius),
-    })
-}
-
-fn round_opened_to_json(round: &RoundOpened) -> serde_json::Value {
-    serde_json::json!({
-        "constitution_version": round.constitution_version.to_string(),
-        "frozen_inputs": frozen_policy_inputs_to_json(&round.frozen_inputs),
-        "policy_slice": policy_slice_to_json(&round.policy_slice),
-        "round_id": round.round_id,
-    })
-}
-
-fn weight_formula_to_json(formula: &WeightFormula) -> serde_json::Value {
-    match formula {
-        WeightFormula::LinearV1 {
-            w_evidence,
-            w_intensity,
-            w_relevance,
-            w_expertise,
-        } => serde_json::json!({
-            "LinearV1": {
-                "w_evidence": decimal_to_json(w_evidence),
-                "w_expertise": decimal_to_json(w_expertise),
-                "w_intensity": decimal_to_json(w_intensity),
-                "w_relevance": decimal_to_json(w_relevance),
-            }
-        }),
-    }
-}
-
-fn grounding_formula_to_json(formula: &GroundingFormula) -> serde_json::Value {
-    match formula {
-        GroundingFormula::StepV1 { required_strength } => serde_json::json!({
-            "StepV1": { "required_strength": decimal_to_json(required_strength) }
-        }),
-    }
-}
-
-fn approval_policy_to_json(policy: &ApprovalPolicy) -> serde_json::Value {
-    match policy {
-        ApprovalPolicy::ConsentV1 {
-            threshold,
-            quorum,
-            supermajority_fallback,
-        } => serde_json::json!({
-            "ConsentV1": {
-                "quorum": decimal_to_json(quorum),
-                "supermajority_fallback": decimal_to_json(supermajority_fallback),
-                "threshold": decimal_to_json(threshold),
-            }
-        }),
-    }
-}
-
-fn lazy_consensus_policy_to_json(policy: &LazyConsensusPolicy) -> serde_json::Value {
-    match policy {
-        LazyConsensusPolicy::OpportunityBasedV1 {
-            active_window_ms,
-            backstop_window_ms,
-        } => serde_json::json!({
-            "OpportunityBasedV1": {
-                "active_window_ms": decimal_to_json(active_window_ms),
-                "backstop_window_ms": decimal_to_json(backstop_window_ms),
-            }
-        }),
-    }
-}
-
-fn vote_budget_policy_to_json(policy: &VoteBudgetPolicy) -> serde_json::Value {
-    match policy {
-        VoteBudgetPolicy::FixedPerRoundV1 { budget } => serde_json::json!({
-            "FixedPerRoundV1": { "budget": decimal_to_json(budget) }
-        }),
-    }
-}
-
-fn decimal_to_json(value: &Decimal) -> serde_json::Value {
-    serde_json::Value::String(value.normalize().to_string())
 }
 
 fn anchor_receipt_recorded_from_json(
@@ -778,16 +874,6 @@ fn parse_fixed_bytes_field<const N: usize>(
     fixed_bytes_from_hex(raw)
 }
 
-fn fixed_bytes_to_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
-}
-
 fn bytes_from_hex(raw: &str, max_hex_chars: usize) -> Result<Vec<u8>, String> {
     let bytes = raw.as_bytes();
     if bytes.len() > max_hex_chars {
@@ -840,22 +926,15 @@ fn hex_nibble(byte: u8) -> Result<u8, String> {
 /// the comment handler is the only caller that passes `Some`; the artifact
 /// handler passes `None` (backward-compatible).
 fn build_metadata(
-    event: &DomainEvent,
+    recorded: &RecordedDomainEvent,
     provenance: Option<&ProvenanceCausation>,
 ) -> Result<serde_json::Value, String> {
-    let event_json = match event {
-        DomainEvent::AnchorReceiptRecorded(ar) => Ok(anchor_receipt_recorded_to_json(ar)),
-        DomainEvent::CommentAdded(ca) => serde_json::to_value(ca),
-        DomainEvent::ArtifactImported(ai) => serde_json::to_value(ai),
-        DomainEvent::ArtifactVersionCreated(av) => serde_json::to_value(av),
-        DomainEvent::CommentAnchored(ca) => serde_json::to_value(ca),
-        DomainEvent::ConstitutionAmended(ca) => Ok(constitution_amended_to_json(ca)),
-        DomainEvent::ConstitutionGenesis(cg) => Ok(constitution_genesis_to_json(cg)),
-        DomainEvent::RoundOpened(ro) => Ok(round_opened_to_json(ro)),
-    }
-    .map_err(|e| format!("serialize {} metadata: {e}", event_type_name(event)))?;
+    let event_json = domain_event_payload(&recorded.event)?;
 
-    let mut metadata = serde_json::json!({ "event": event_json });
+    let mut metadata = serde_json::json!({
+        "event": event_json,
+        "event_id": recorded.header.event_id,
+    });
     if let Some(prov) = provenance {
         if !prov.cause_event_ids.is_empty() || prov.originator.is_some() {
             let prov_json = serde_json::to_value(prov)

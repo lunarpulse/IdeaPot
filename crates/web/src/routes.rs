@@ -174,11 +174,32 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
     .await
     .map_err(|e| ServerFnError::new(e.to_string()))?;
 
-    // Artifact idempotency: if the exact same command_id is replayed, return the same id.
-    let _ = result;
+    // Ring the durable doorbell for every committed global sequence number so
+    // connected subscribers reconcile the new artifact from store truth. The
+    // `.map_err` above guarantees we never reach here on a handler error.
+    ring_committed_cursors(state.durable_doorbell.as_ref(), &result.sequence_numbers)?;
     Ok(ImportResult {
         artifact_id: artifact_id.to_string(),
     })
+}
+
+/// Ring the durable doorbell for every committed global sequence number.
+///
+/// Called only after a handler succeeds, so the doorbell fires exactly once
+/// per committed cursor and never on a handler error. The `i64 → u64`
+/// conversion is checked: a negative (impossible-but-defensive) sequence
+/// number fails closed rather than wrapping into a bogus cursor.
+#[cfg(feature = "server")]
+fn ring_committed_cursors(
+    doorbell: &(dyn Fn(u64) + Send + Sync),
+    sequence_numbers: &[i64],
+) -> Result<(), ServerFnError> {
+    for &sequence_number in sequence_numbers {
+        let cursor = u64::try_from(sequence_number)
+            .map_err(|_| ServerFnError::new("command returned an invalid delivery cursor"))?;
+        doorbell(cursor);
+    }
+    Ok(())
 }
 
 /// Post a new comment anchored to the given span.
@@ -231,7 +252,7 @@ pub async fn post_comment(
         },
     };
 
-    let _ = handle_anchor_comment(
+    let result = handle_anchor_comment(
         state.ledger_writer.as_ref(),
         state.ledger_reader.as_ref(),
         CommentCommandInput {
@@ -249,6 +270,14 @@ pub async fn post_comment(
     )
     .await
     .map_err(|e| ServerFnError::new(e.to_string()))?;
+    let [sequence_number] = result.sequence_numbers.as_slice() else {
+        return Err(ServerFnError::new(
+            "comment command must commit exactly one durable event",
+        ));
+    };
+    let cursor = u64::try_from(*sequence_number)
+        .map_err(|_| ServerFnError::new("comment command returned an invalid delivery cursor"))?;
+    (state.durable_doorbell)(cursor);
 
     Ok(())
 }
@@ -596,4 +625,48 @@ fn setup_app_keyboard(mut chrome: ChromeModal) {
             }
         }
     });
+}
+
+#[cfg(all(test, feature = "server"))]
+mod doorbell_tests {
+    use std::cell::RefCell;
+
+    use super::ring_committed_cursors;
+
+    thread_local! {
+        static RECORDED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn recorded_doorbell(cursor: u64) {
+        RECORDED.with(|cell| cell.borrow_mut().push(cursor));
+    }
+
+    fn take_recorded() -> Vec<u64> {
+        RECORDED.with(|cell| cell.borrow_mut().drain(..).collect())
+    }
+
+    #[test]
+    fn rings_each_committed_cursor_exactly_once() {
+        let doorbell = recorded_doorbell as fn(u64);
+        ring_committed_cursors(&doorbell, &[3, 7, 11]).expect("valid cursors should ring");
+        assert_eq!(take_recorded(), vec![3, 7, 11]);
+    }
+
+    #[test]
+    fn rings_nothing_for_empty_sequence_list() {
+        let doorbell = recorded_doorbell as fn(u64);
+        ring_committed_cursors(&doorbell, &[]).expect("empty list is a no-op");
+        assert!(take_recorded().is_empty());
+    }
+
+    #[test]
+    fn rejects_negative_sequence_with_checked_conversion() {
+        let doorbell = recorded_doorbell as fn(u64);
+        let result = ring_committed_cursors(&doorbell, &[3, -1, 7]);
+        assert!(result.is_err(), "negative sequence must fail closed");
+        // The valid cursor before the invalid one rings; the negative aborts
+        // before reaching later entries. In production every sequence_number
+        // is a positive BIGSERIAL, so all ring.
+        assert_eq!(take_recorded(), vec![3]);
+    }
 }

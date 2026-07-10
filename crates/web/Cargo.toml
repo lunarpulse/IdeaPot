@@ -9,6 +9,7 @@ ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
 dioxus = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 # uuid — needs the `js` feature on wasm32 for v4 randomness (Task 0 WASM fix).
 # Declared as a direct dep so the `web` feature can enable `uuid/js`.
 uuid = { workspace = true, features = ["v5"] }
@@ -19,12 +20,12 @@ ideapot-application = { workspace = true, optional = true }
 # Web-only (WASM client)
 console_error_panic_hook = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
-web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList", "DomTokenList", "Selection", "Range", "TreeWalker"], optional = true }
+web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList", "DomTokenList", "Selection", "Range", "TreeWalker", "EventSource", "MessageEvent"], optional = true }
 js-sys = { version = "0.3", optional = true }
 
 [dev-dependencies]
 dioxus-ssr = "0.7"
 
 [features]
-web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "uuid/js"]
+web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:serde_json", "uuid/js"]
 server = ["dioxus/server", "dep:ideapot-application"]
