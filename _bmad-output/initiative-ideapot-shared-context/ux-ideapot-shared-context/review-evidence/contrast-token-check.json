@@ -1,0 +1,141 @@
+{
+  "method": "WCAG sRGB relative luminance, opaque tokens only",
+  "colors": {
+    "primary": "#155E55",
+    "on-primary": "#FFFFFF",
+    "surface": "#F6F8F7",
+    "surface-raised": "#FFFFFF",
+    "ink-primary": "#172321",
+    "ink-secondary": "#4B5855",
+    "border": "#D3DCD9",
+    "control-border": "#687873",
+    "focus-ring": "#005FCC",
+    "warning": "#765000",
+    "error": "#A12828",
+    "success": "#286344"
+  },
+  "pairs": [
+    {
+      "purpose": "text",
+      "foreground": "ink-primary",
+      "background": "surface",
+      "ratio": 15.159011323495918,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "ink-primary",
+      "background": "surface-raised",
+      "ratio": 16.16870310593909,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "ink-secondary",
+      "background": "surface",
+      "ratio": 6.966370462943699,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "ink-secondary",
+      "background": "surface-raised",
+      "ratio": 7.43037743937407,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "primary",
+      "background": "surface",
+      "ratio": 7.122861762411663,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "primary",
+      "background": "surface-raised",
+      "ratio": 7.597292108527876,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "warning",
+      "background": "surface",
+      "ratio": 6.747816050354168,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "warning",
+      "background": "surface-raised",
+      "ratio": 7.19726583768433,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "error",
+      "background": "surface",
+      "ratio": 6.909324603111331,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "error",
+      "background": "surface-raised",
+      "ratio": 7.369531942832817,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "success",
+      "background": "surface",
+      "ratio": 6.65508545127313,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "success",
+      "background": "surface-raised",
+      "ratio": 7.0983587590245705,
+      "target": 4.5
+    },
+    {
+      "purpose": "text",
+      "foreground": "on-primary",
+      "background": "primary",
+      "ratio": 7.597292108527876,
+      "target": 4.5
+    },
+    {
+      "purpose": "non-text",
+      "foreground": "control-border",
+      "background": "surface",
+      "ratio": 4.353227807823829,
+      "target": 3
+    },
+    {
+      "purpose": "non-text",
+      "foreground": "control-border",
+      "background": "surface-raised",
+      "ratio": 4.643181964520716,
+      "target": 3
+    },
+    {
+      "purpose": "non-text",
+      "foreground": "focus-ring",
+      "background": "surface",
+      "ratio": 5.611191631330485,
+      "target": 3
+    },
+    {
+      "purpose": "non-text",
+      "foreground": "focus-ring",
+      "background": "surface-raised",
+      "ratio": 5.984934612252126,
+      "target": 3
+    }
+  ],
+  "limitations": [
+    "Not rendered UI, transparency/compositing, actual focus placement, usability, or full accessibility verification."
+  ]
+}

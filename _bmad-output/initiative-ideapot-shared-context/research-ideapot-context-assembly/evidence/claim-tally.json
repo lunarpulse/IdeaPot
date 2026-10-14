@@ -1,0 +1,15 @@
+{
+  "entries": 41,
+  "by_type": {
+    "claim": 30,
+    "constraint": 1,
+    "decision": 1,
+    "direction": 4,
+    "event": 5
+  },
+  "claims": {
+    "unverified": 22,
+    "verified": 4
+  },
+  "claims_total": 26
+}

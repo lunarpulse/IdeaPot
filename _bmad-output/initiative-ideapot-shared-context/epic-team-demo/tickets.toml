@@ -1,0 +1,169 @@
+# epic-team-demo — stories in build order (approved 2026-10-14, D59)
+
+[[entry]]
+id = 1
+type = "story"
+title = "플랫폼 tracer: 로그인에서 사안 생성까지"
+description = "앱 이미지 하나와 compose(앱+PostgreSQL)로 Dioxus 화면, 관리자 CLI 로컬 계정과 세션 로그인, 사안 생성 명령의 AD-2 경로, S-01 목록을 한 줄로 잇고 CLI 시드 규약과 Playwright·compose e2e profile 틀을 세운다."
+verify = "`e2e/tracer.spec.ts`가 compose e2e profile에서 통과한다: 시드한 계정으로 로그인해 만든 사안이 S-01 목록에 보인다."
+covers = ["I7"]
+after = []
+hitl = true
+risk = "high"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#consistency-conventions"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "AI 세션 thin path"
+description = "S-03 비공개 세션 패널, OpenAI `gpt-6-luna` ModelPort adapter와 가짜 adapter, 세션당 질문 한도 10과 소진 정지, AI 출력의 파생물 저장과 근거 사용 기록을 만든다."
+verify = "`e2e/ai-session.spec.ts`가 통과한다: 가짜 모델로 준호가 비공개 답을 받고 한도 소진 시 미해결로 멈추며, 지민 화면에는 그 세션이 없다."
+covers = ["I3", "CAP-10"]
+after = [1]
+hitl = true
+risk = "high"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-10", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-11", "ux-ideapot-shared-context/mockups/s03-private-facilitation.html"]
+notes = ["openai gpt-6-luna  model.", "OQ-4: 10 iterations?"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "권한 판정과 비공개 기본"
+description = "domain 정책 함수와 AccessService로 비공개 기본, 사안 구성원·관련 구성원 범위, 무누설 접근 불가 응답과 '접근할 수 없는 근거 N개'를 만들어 모든 조회와 AI 세션에 적용한다."
+verify = "`e2e/access-boundary.spec.ts`가 통과한다: 권한 없는 사안·근거의 이름·제목·존재가 지민의 DOM·접근성 트리·페이지 제목에 없다."
+covers = ["CAP-15", "I5"]
+after = [2]
+hitl = false
+risk = "high"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-8"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "영속화 port 계약과 conformance suite"
+description = "CommitPort·LedgerReaderPort·ContentStorePort·ProjectionStorePort 계약(다중 stream expected version, idempotency, 전역 위치, snapshot, 장애 주입, 쓰기 후 읽기)을 PostgreSQL adapter와 메모리 fake에 구현하고 suite 실행 명령을 만든다."
+verify = "`cargo xtask conformance`가 PostgreSQL(testcontainers)과 메모리 fake에서 같은 결과로 통과한다."
+covers = []
+after = [1]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-12"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "S-02 사안·자료·주장"
+description = "사안 목적·불변 조건·관련 구성원, MD 자료 등록과 출처·버전, 주장의 네 상태와 근거·조건·의존 관계, 탐색·공식 뷰, 핵심 요약을 S-02에 만든다."
+verify = "`e2e/topic-workbench.spec.ts`가 통과한다: MD를 등록하고 네 상태의 주장과 의존 관계를 만들면 요약에 이견·조건·접근 한계가 남는다."
+covers = ["I7", "I1", "CAP-4", "CAP-5", "CAP-7", "CAP-17"]
+after = [3, 4]
+hitl = false
+risk = "medium"
+references = ["ux-ideapot-shared-context/mockups/s02-topic-workbench.html"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "맥락 조립과 일부 관점이 빠짐"
+description = "ContextAssembler가 후보를 AD-8로 다시 확인하고 목적별 버전 규칙과 데모 데이터 처리 범위로 조립하며, 수신자가 볼 수 있는 미해결 이견·조건·불확실성을 다 담지 못하면 '일부 관점이 빠짐'과 빠진 종류·개수를 표시한다."
+verify = "`e2e/partial-perspective.spec.ts`가 통과한다: 작은 입력 예산에서 '일부 관점이 빠짐'과 개수가 보이고, 준호가 볼 수 없는 기록은 개수에 들지 않는다."
+covers = ["I3", "CAP-16"]
+after = [2, 5]
+hitl = false
+risk = "high"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-9", "ux-ideapot-shared-context/EXPERIENCE.md#state-patterns"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "S-04 공유 미리보기와 파생 경계"
+description = "원문·요약·통찰 선택, 수신자·범위·권한 미리보기, 여러 소유자 파생물의 공유 차단(D39/D45), 공유와 공유 중단 뒤 권한 재계산을 만든다."
+verify = "`e2e/sharing.spec.ts`가 통과한다: 준호가 고른 통찰만 지민에게 보이고, 민서의 제한 공유 메모를 쓴 요약은 지민에게 공유가 막힌다."
+covers = ["CAP-14", "CAP-16"]
+after = [3, 6]
+hitl = false
+risk = "high"
+references = ["ux-ideapot-shared-context/mockups/s04-sharing-preview.html"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "SSE 변경 알림"
+description = "ledger를 읽는 연결별 cursor와 불투명 cursor token, 수신자별 AD-8 판정, 권한 축소 시 재확인 신호, 최소 반영 위치 조회를 갖춘 SSE 알림과 web의 재조회를 만든다."
+verify = "`e2e/live-updates.spec.ts`가 통과한다: CLI로 근거를 바꾸면 준호 화면이 새로고침 없이 갱신되고, 볼 수 없는 변경은 알림이 오지 않으며, 재연결해도 누락이 없다."
+covers = []
+after = [3]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-15"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "이해 확인과 입장"
+description = "사안 범위·버전·핵심 질문과 이유를 담은 이해 정렬 기록과, 이와 독립된 개인 입장·이유·공개 범위를 최소 S-07로 만든다."
+verify = "`e2e/alignment-stance.spec.ts`가 통과한다: 핵심 질문에 답하지 않으면 정렬이 보류되고, 정렬이 있어도 반대 입장을 기록할 수 있다."
+covers = ["CAP-11", "CAP-12"]
+after = [5]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "S-08 결정 표명과 합의 상태"
+description = "결정 문구 버전, 관련 구성원과 참여 이유, 동의·이견·보류 표명과 이유 공개 범위, 이해 정렬과 분리된 합의 상태, 명시 동의 없는 공식화 차단을 만든다."
+verify = "`e2e/consensus.spec.ts`가 통과한다: 동의 1·보류 1·미표명 1에서 '합의 아님'과 이유가 붙은 공식화 차단이 보인다."
+covers = ["I5", "CAP-21"]
+after = [9]
+hitl = false
+risk = "medium"
+references = ["ux-ideapot-shared-context/mockups/s08-consensus.html"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "최신 아님과 재정렬"
+description = "근거 변경이 의존 주장·이해 정렬·결정 미리보기의 stale 표시와 무효화로 이어지고, 영향 범위만 다시 확인하며, 이전 표명은 이전 버전 기록으로 남게 한다."
+verify = "`e2e/stale.spec.ts`가 통과한다: 회의 메모를 v3에서 v4로 바꾸면 S-08에 '최신 아님'이 뜨고 v3 미리보기가 무효가 되며 무관한 사안의 정렬은 남는다."
+covers = ["CAP-13"]
+after = [8, 10]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-5", "ux-ideapot-shared-context/EXPERIENCE.md#state-patterns"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "데모 배포와 데모 자료"
+description = "사설망 Docker 호스트에 compose로 HTTP 배포하고, 커밋된 데모 fixture와 데모 전용 계정을 CLI 시드로 넣고, 발표 진행 순서를 문서로 남긴다."
+verify = "`PLAYWRIGHT_BASE_URL=http://<데모 호스트> npx playwright test e2e/smoke.spec.ts`가 통과한다: 시드 계정으로 로그인해 시드 사안을 연다."
+covers = []
+after = [11]
+hitl = true
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#deferred"]
+notes = ["hosting on a docker in the 192.168. https later. now http."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Refactor sweep"
+description = "데모 epic의 계획과 리뷰에서 미룬 정리만 한다. 범위는 시작할 때 그 기록에서 정하고, 밀려난 기능 범위는 새 스토리로 만든다."
+verify = "CI 파이프라인(cargo test, `cargo xtask conformance`, compose e2e profile)이 정리 뒤 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 14
+type = "story"
+title = "KF-2 축약 흐름 end-to-end suite"
+description = "S-01에서 S-08과 최신 아님까지 데모 흐름 전체를 준호·지민·민서 세 계정으로 검증하는 Playwright suite를 만든다."
+verify = "`e2e/kf2-demo.spec.ts`가 compose e2e profile에서 통과한다."
+covers = ["I7", "I1", "CAP-4", "CAP-5", "CAP-7", "I3", "CAP-10", "CAP-11", "CAP-12", "CAP-13", "CAP-14", "CAP-15", "CAP-16", "CAP-17", "I5", "CAP-21"]
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+hitl = false
+risk = "medium"

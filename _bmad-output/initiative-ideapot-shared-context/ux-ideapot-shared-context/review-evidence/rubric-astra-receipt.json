@@ -1,0 +1,36 @@
+{
+  "job": "rubric-astra",
+  "lens": "rubric",
+  "requested_selector": "openai-codex/gpt-6-astra",
+  "actual_provider": "openai-codex",
+  "actual_model": "gpt-6-astra",
+  "response_id": "resp_00275794d8b2df1c016acce78102e481919bfb36df2b517f05",
+  "stop_reason": "stop",
+  "started": "2026-10-12T13:58:23.492906+00:00",
+  "finished": "2026-10-12T14:01:17.352159+00:00",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "visible_answer_sha256": "3e34cab63228bffbee47e253fb7a71c24cbaf019e3ef3a7d5759b40115051fff",
+  "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-rubric-astra.md",
+  "counts": {
+    "critical": 0,
+    "high": 0,
+    "medium": 3,
+    "low": 1
+  },
+  "usage": {
+    "input": 63528,
+    "output": 5680,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 69208,
+    "reasoningTokens": 1034,
+    "cost": {
+      "input": 0.6352800000000001,
+      "output": 0.28400000000000003,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0.9192800000000001
+    },
+    "premiumRequests": 0
+  }
+}

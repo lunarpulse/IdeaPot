@@ -1,0 +1,13 @@
+{
+  "status": "PASS",
+  "scope": "activation metadata and research evidence only",
+  "draft": true,
+  "architecture_invariants_not_yet_decided": true,
+  "source_companion_references": 5,
+  "sources_are_final": true,
+  "evidence_json_parseable": true,
+  "code_source_paths_exist": true,
+  "canonical_memory_exists_not_reread": true,
+  "runtime_status": "not observed; cargo command unavailable",
+  "reviewer_gate": "not yet run; coaching decisions pending"
+}

@@ -1,0 +1,47 @@
+{
+  "recorded_at": "2026-10-12T21:46:47.928513+00:00",
+  "kind": "post-review user decisions; not new model verdicts",
+  "frozen_input_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "decisions": [
+    {
+      "source": "U35/D29",
+      "decision": "간단보기는 읽기 전용; 읽음은 이해 정렬·동의가 아님"
+    },
+    {
+      "source": "U35/D30",
+      "decision": "전체작업은 기기와 무관하게 명시 전환; 폭/확대는 권한·모드가 아님"
+    },
+    {
+      "source": "U36/D31",
+      "decision": "S-01..S-12 모두 spine-only 계약으로 진행; 시각 제안·사용성 미검증"
+    }
+  ],
+  "resolved_user_blockers": [
+    {
+      "job": "rubric-opus55",
+      "finding": "F9",
+      "original_status": "applied-pending-user",
+      "current_status": "resolved-by-user",
+      "sources": [
+        "U35/D29–D30"
+      ]
+    },
+    {
+      "job": "accessibility-opus55",
+      "finding": "F2",
+      "original_status": "pending-user",
+      "current_status": "resolved-by-user",
+      "sources": [
+        "U35/D29–D30"
+      ]
+    }
+  ],
+  "remaining_operational_guards": [
+    "OQ-2: 실제 실행 판단 전 공동 판단·미확정 가드",
+    "OQ-4: 자동 질문 시작 전 총 예산 적용 단위·범위·수치·재개 권한 설정",
+    "OQ-11: 첫 참여 이의 판단 불일치 해결 전 절차 확정"
+  ],
+  "original_reviews_and_adjudications_unchanged": true,
+  "revised_spines_model_rereviewed": false,
+  "product_ui_or_usability_verified": false
+}

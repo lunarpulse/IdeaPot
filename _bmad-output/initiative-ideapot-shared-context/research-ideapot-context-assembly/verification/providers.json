@@ -1,0 +1,114 @@
+{
+  "claims": [
+    {
+      "id": "PROV-V1",
+      "status": "unverified",
+      "confidence": "medium",
+      "reason": "Current Mem0 search docs explicitly recommend user_id scoping, show user_id/agent_id/run_id filters, and distinguish Platform logical-filter syntax from OSS field filters; the current Platform DELETE reference lists user_id, agent_id, app_id, run_id, org_id, project_id and metadata filters, requires at least one filter, and says matching deletion is queued asynchronously. These are direct vendor API declarations, not independently corroborated behavior or authorization guarantees. Source mismatch: the r1 claim that filter behavior differs across storage backends is not established by the search page checked here; the current page does establish Platform-versus-OSS syntax differences. No external independent source confirming operational deletion completion or all-copy withdrawal was found. Do not extend the API deletion claim to exported or derived data.",
+      "checked_urls": [
+        "https://docs.mem0.ai/core-concepts/memory-operations/search",
+        "https://docs.mem0.ai/api-reference/memory/delete-memories"
+      ],
+      "independent_sources": [
+        {
+          "id": "MEM0-SEARCH-DOCS",
+          "url": "https://docs.mem0.ai/core-concepts/memory-operations/search",
+          "publisher": "Mem0",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Search Memory",
+          "source_excerpt": "Always provide at least a `user_id` filter to scope searches" 
+        },
+        {
+          "id": "MEM0-DELETE-API",
+          "url": "https://docs.mem0.ai/api-reference/memory/delete-memories",
+          "publisher": "Mem0",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Delete Memories",
+          "source_excerpt": "Deletion of memories has been queued for background (async) execution." 
+        }
+      ],
+      "citation_mismatch": "R1 cites MEM1 for OSS/backend filter variability, but that source was not re-read within this task. Checked current search docs support Platform-versus-OSS differences but do not substantiate storage-backend-specific variability."
+    },
+    {
+      "id": "PROV-V2",
+      "status": "partially_verified",
+      "confidence": "medium",
+      "reason": "Current Zep v3 comparison explicitly distinguishes Graphiti as an open-source framework operators run from Zep's managed Context Lake, listing managed users/storage and governance for Zep. Current Graphiti welcome documentation describes incremental updates as episodes arrive. That supports deployment ownership and temporal/incremental capability as vendor-documented claims. The reviewed Graphiti welcome page does not describe provenance; the v3 comparison claims source traceability for Zep, not Graphiti. A Neo4j-hosted article independently repeats Graphiti's temporal model, incremental updates and provenance-adjacent temporal facts, but its author is Zep AI's founder, so it is not independent corroboration. The evidence supports a candidate temporal context graph, not canonical product decisions, authority or consensus semantics. Zep-managed ownership/governance and Graphiti self-operation are product declarations, not independently verified service behavior or plan entitlements.",
+      "checked_urls": [
+        "https://help.getzep.com/zep-vs-graphiti",
+        "https://help.getzep.com/graphiti/getting-started/welcome",
+        "https://neo4j.com/blog/developer/graphiti-knowledge-graph-memory/"
+      ],
+      "independent_sources": [
+        {
+          "id": "ZEP-V3-COMPARISON",
+          "url": "https://help.getzep.com/zep-vs-graphiti",
+          "publisher": "Zep",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Zep vs Graphiti",
+          "source_excerpt": "Graphiti provides the graph framework. Zep operates Context Graphs as a managed, governed service." 
+        },
+        {
+          "id": "GRAPHITI-WELCOME",
+          "url": "https://help.getzep.com/graphiti/getting-started/welcome",
+          "publisher": "Zep / Graphiti",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Welcome to Graphiti",
+          "source_excerpt": "It incrementally updates graphs as new episodes arrive" 
+        },
+        {
+          "id": "NEO4J-GRAPHITI-ARTICLE",
+          "url": "https://neo4j.com/blog/developer/graphiti-knowledge-graph-memory/",
+          "publisher": "Neo4j; article author Daniel Chalef is Founder and CEO, Zep AI",
+          "pub_date": "2025-03-24",
+          "accessed": "2026-10-13",
+          "title": "Graphiti: Knowledge graph memory for an agentic world",
+          "source_excerpt": "Graphiti is a real-time, temporally-aware knowledge graph engine that incrementally processes incoming data." 
+        }
+      ],
+      "citation_mismatch": "R1 attributes the clearest source traceability/provenance claim to Graphiti via MEM4/MEM5; the checked v3 comparison assigns source traceability to managed Zep, while the Graphiti welcome page confirms incremental episodes but does not itself document provenance. The Neo4j-hosted article is authored by Zep's founder and therefore is not independent corroboration."
+    },
+    {
+      "id": "PROV-V3",
+      "status": "partially_verified",
+      "confidence": "medium",
+      "reason": "Current Letta Agent SDK memory documentation describes memory as agent-owned persistent state, memory entries in a repository, system/ memory present in the prompt, and shared repositories attached to agents; current letta-code README calls the product a stateful agent harness with memory and long-horizon learning. This supports describing the current product as a stateful agent/runtime experience with memory features. It does not establish that no reusable memory API exists, nor that the legacy V1 blocks/archival CRUD pages accurately describe current APIs. The role contrast 'rather than a drop-in memory API' is an architecture inference from product positioning and docs, not an explicit vendor API limitation. No independent source confirming current API compatibility or the absence of a reusable memory service was found.",
+      "checked_urls": [
+        "https://docs.letta.com/agent-sdk/memory",
+        "https://github.com/letta-ai/letta-code"
+      ],
+      "independent_sources": [
+        {
+          "id": "LETTA-AGENT-SDK-MEMORY",
+          "url": "https://docs.letta.com/agent-sdk/memory",
+          "publisher": "Letta",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Memory",
+          "source_excerpt": "An agent’s memory is its own: it persists across conversations, follows the agent between models and computers, and the agent edits it as it learns." 
+        },
+        {
+          "id": "LETTA-CODE-REPOSITORY",
+          "url": "https://github.com/letta-ai/letta-code",
+          "publisher": "GitHub / Letta",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "letta-ai/letta-code",
+          "source_excerpt": "Letta Code is a stateful agent harness for creating agents that are more like people than tools." 
+        }
+      ],
+      "citation_mismatch": "R1's runtime characterization cites legacy v1 memory-block and archival-memory pages. The checked current docs describe agent state and memory repositories instead; they do not establish current parity for legacy archival CRUD or shared-block APIs. Current repository metadata identifies the active codebase as letta-code; repository description and docs remain vendor declarations."
+    }
+  ],
+  "summary": "The primary sources substantiate the stated Mem0 endpoint/filter declarations, Zep-versus-Graphiti deployment distinction and temporal episode updates, and Letta's current agent-owned persistent-memory framing. They do not independently verify runtime behavior, permissions, derived-data withdrawal, product-level provenance/decision authority, or a categorical lack of a reusable Letta memory API. The R1 Graphiti provenance attribution and Letta reliance on legacy memory APIs require qualification. Repository release/license metadata was not treated as integration-compatibility evidence.",
+  "gaps": [
+    "No independent non-vendor corroboration of Mem0 search scope or asynchronous delete completion/all-copy effects found.",
+    "Neo4j's Graphiti article is Zep-founder authored and cannot count as independent corroboration; no independent evidence of Graphiti provenance/API citations or Zep plan-specific governance was retrieved.",
+    "Current Letta exact reusable-memory API contract, legacy API parity, permission semantics, and independent operational corroboration remain unverified; absence is not inferred from silence.",
+    "Zep v2 deletion documentation explicitly says shared nodes can retain episode information, but this version-scoped declaration does not establish current v3 deletion semantics."
+  ]
+}

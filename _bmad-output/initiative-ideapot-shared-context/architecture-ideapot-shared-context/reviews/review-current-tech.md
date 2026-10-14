@@ -1,0 +1,23 @@
+Verdict: All six Stack pins are live, current releases as of 2026-10-14, and the named frameworks/crates fit their stated broad roles; one backend-equivalence guarantee is not established by the cited Turso/PostgreSQL facts and must remain a conformance-tested contract rather than an assumed native equivalence.
+
+| id | severity (critical/high/medium/low) | spine location | finding | concrete fix (exact rule text or Deferred row) |
+| --- | --- | --- | --- | --- |
+| CT-1 | medium | AD-12, lines 127–131; Stack, lines 166–168 | Turso 0.8.3 documentation confirms async in-process local DB, SQLite compatibility, transaction API, and concurrent writes via MVCC; SQLx 0.9.0 documents a PostgreSQL driver. Neither source establishes that Turso and PostgreSQL natively share the same expected-version append/conflict, transaction isolation, or read-after-write semantics. Test equivalence is a required product contract, not a property verified by the technology names/version pins. | Append to AD-12 Rule: “Each adapter MUST implement expected-version check and append atomically within its transaction; concurrent same-version appends MUST yield exactly one success and `Conflict` for the loser. The conformance suite MUST verify this and batch atomicity on the pinned Turso and PostgreSQL versions; no native semantic equivalence is assumed.” |
+
+## Verification matrix (checked 2026-10-14)
+
+| Spine claim | Status | Evidence checked |
+| --- | --- | --- |
+| Stack: Rust 1.99.0 | confirmed | Rust 1.99.0 release notes list release date 2026-10-01: https://releases.rs/docs/1.99.0/ |
+| Stack: Tokio 1.53.3 | confirmed | crates.io API reports max version 1.53.3 (updated 2026-10-13); versioned docs describe Tokio runtime, async I/O, tasks, and synchronization: https://crates.io/api/v1/crates/tokio ; https://docs.rs/tokio/1.53.3/tokio/ |
+| Stack: Axum 0.8.9 | confirmed | crates.io API reports max version 0.8.9; versioned docs describe an HTTP routing/request handling library designed for Tokio/Hyper, matching spine’s Axum HTTP server role: https://crates.io/api/v1/crates/axum ; https://docs.rs/axum/0.8.9/axum/ |
+| Stack: Turso `turso` crate 0.8.3 | confirmed | crates.io API reports max version 0.8.3; docs.rs lists 0.8.3 dated 2026-10-12; Turso release tag exists: https://crates.io/api/v1/crates/turso ; https://docs.rs/crate/turso/0.8.3 ; https://github.com/tursodatabase/turso/releases/tag/v0.8.3 |
+| Stack: SQLx 0.9.0 | confirmed | crates.io API reports max version 0.9.0; versioned PostgreSQL module explicitly identifies itself as the PostgreSQL driver (available with `postgres` feature): https://crates.io/api/v1/crates/sqlx ; https://docs.rs/sqlx/0.9.0/sqlx/postgres/ |
+| Stack: PostgreSQL 18.6 | confirmed | PostgreSQL’s official versioning page lists 18.6 as current minor, supported, through 2030-11-14: https://www.postgresql.org/support/versioning/ |
+| Turso as async Rust in-process SQLite-compatible development backend | confirmed | Official Rust reference calls `turso` local/embedded, SQLite-compatible API, async I/O; shows `Builder::new_local`, transaction begin/commit, and says concurrent writes via MVCC: https://docs.turso.tech/sdk/rust/reference |
+| Turso transactions and concurrent write semantics | confirmed, limited | The official reference documents transactions and concurrent writes (MVCC); it does not establish cross-database isolation/conflict equivalence with PostgreSQL: https://docs.turso.tech/sdk/rust/reference |
+| SQLx 0.9 PostgreSQL support | confirmed | Versioned docs explicitly provide `sqlx::postgres` PostgreSQL database driver behind `postgres` crate feature: https://docs.rs/sqlx/0.9.0/sqlx/postgres/ |
+| Rust `uuid` crate UUIDv7 support | confirmed | Versioned current docs list `Uuid::now_v7()` and `Uuid::new_v7(Timestamp)`; `Display` is documented as hyphenated, but spine’s lowercase requirement is not directly guaranteed by that statement (it needs explicit canonical formatting): https://docs.rs/uuid/1.28.0/uuid/struct.Uuid.html#method.now_v7 |
+| Greenfield starter/live defaults relied on by spine | not applicable / unconfirmed | No starter is named or relied on: the structural seed is a crate layout, while UI framework is explicitly Deferred (spine lines 170–184, 236–247). Therefore no starter default could be verified or should be inferred. |
+
+Release checks used crates.io API endpoints with a User-Agent. `turso` 0.8.3 docs.rs reports a documentation build failure for that exact release; crate existence/version is confirmed by crates.io/docs.rs release metadata and the project’s official v0.8.3 tag, while behavior claims above are supported by Turso’s current official Rust reference, not represented as a successful exact-version docs.rs build.

@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S-03 비공개 퍼실리테이션 — IdeaPot</title>
+<style>
+/* Governing spine: DESIGN Components private-facilitator, action-control, input-control, context-header, claim-record; DESIGN Layout & Spacing. EXPERIENCE Component Patterns private-facilitator, input-control, action-control; Voice and Tone; State Patterns 일부 관점이 빠짐; Interaction Primitives 질문 예산; KF-1/KF-2 S-03 steps; OQ-4/OQ-5. */
+:root{
+  --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
+  --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
+  --focus-ring:#005FCC; --warning:#765000; --error:#A12828; --success:#286344;
+  --font:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --control-min:44px; --reading-max:960px; --nav-w:240px; --assistant-w:360px;
+  --compact:720px; --focus-w:3px; --r-sm:4px; --r-md:8px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--surface);color:var(--ink-primary);font:400 16px/1.55 var(--font)}
+h1,h2,h3,h4,p,ul,ol,dl,dd,fieldset{margin:0}
+ul,ol{padding-left:var(--s5)}
+.t-heading{font:650 24px/1.3 var(--font)}
+.t-body{font:400 16px/1.55 var(--font)}
+.t-label{font:600 14px/1.4 var(--font)}
+.t-meta{font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+a{color:var(--primary);text-decoration:underline;text-underline-offset:2px}
+:focus-visible{outline:var(--focus-w) solid var(--focus-ring);outline-offset:var(--s1)}
+.mock-page{padding:var(--s6) var(--s5)}
+.mock-notice,.mock-annotations{max-width:1440px;margin:0 auto var(--s5);padding:var(--s4);background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md)}
+.mock-annotations{margin-top:var(--s5)}
+.mock-annotations ol{display:grid;gap:var(--s2)}
+.frame{width:1440px;margin:0 auto;background:var(--surface);border:1px solid var(--control-border);border-radius:var(--r-md);overflow:hidden}
+.frame.compact{width:390px}
+.frame-bar{display:flex;gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);min-height:880px}
+.app.with-assistant{grid-template-columns:var(--nav-w) minmax(0,1fr) var(--assistant-w)}
+.app.single{display:block;min-height:0}
+.workspace-nav{background:var(--surface);color:var(--ink-secondary);font:600 14px/1.4 var(--font);padding:var(--s3);border-right:1px solid var(--border)}
+.workspace-nav ul{list-style:none;padding:0;display:grid;gap:var(--s1)}
+.workspace-nav a{display:flex;flex-direction:column;justify-content:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border-radius:var(--r-sm);color:var(--ink-secondary);text-decoration:none}
+.workspace-nav a[aria-current="page"]{background:var(--surface-raised);color:var(--primary);border:1px solid var(--border)}
+main{padding:var(--s5);min-width:0}
+.reading{max-width:var(--reading-max);display:grid;gap:var(--s5)}
+.panel{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4)}
+.panel.roomy{padding:var(--s5)}
+.row{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s3)}
+.stack{display:grid;gap:var(--s3)}
+.inline{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+.tag{display:inline-flex;gap:var(--s1);align-items:center;padding:0 var(--s2);border:1px solid var(--control-border);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);color:var(--ink-primary);background:var(--surface-raised)}
+.tag.warning{color:var(--warning);border-color:var(--warning)}
+.tag.error{color:var(--error);border-color:var(--error)}
+.tag.success{color:var(--success);border-color:var(--success)}
+.notice{border:1px solid var(--control-border);border-left-width:var(--s1);border-radius:var(--r-sm);padding:var(--s3);background:var(--surface-raised)}
+.notice.warning{border-color:var(--warning)}
+.notice.error{border-color:var(--error)}
+.notice.success{border-color:var(--success)}
+.notice .lead{font:600 14px/1.4 var(--font)}
+.notice.warning .lead{color:var(--warning)}
+.notice.error .lead{color:var(--error)}
+.notice.success .lead{color:var(--success)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s3);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);background:var(--primary);color:var(--on-primary);border:1px solid var(--primary);cursor:pointer}
+.btn.secondary{background:var(--surface-raised);color:var(--ink-primary);border-color:var(--control-border)}
+.btn.danger{background:var(--surface-raised);color:var(--error);border-color:var(--control-border)}
+.btn.blocked,.btn[aria-disabled="true"]{background:var(--surface);color:var(--ink-secondary);border-color:var(--control-border);cursor:not-allowed}
+.field{display:grid;gap:var(--s1)}
+.field input,.field textarea,.field select{font:400 16px/1.55 var(--font);color:var(--ink-primary);background:var(--surface-raised);border:1px solid var(--control-border);border-radius:var(--r-sm);padding:var(--s3);min-height:var(--control-min)}
+.choice{display:flex;gap:var(--s2);align-items:center;min-height:var(--control-min)}
+.private-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4);margin-left:var(--s3)}
+.pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
+.sym{font-weight:600}
+/* Screen-specific additions */
+.nav-space{font-weight:650;padding:var(--s2) var(--s3)}
+.nav-foot{margin-top:var(--s5);padding:var(--s3);border-top:1px solid var(--border)}
+.context-card{display:grid;gap:var(--s3)}
+.context-card h1{font:650 24px/1.3 var(--font)}
+.mode{border:1px solid var(--border);padding:var(--s2) var(--s3);border-radius:var(--r-sm)}
+.claim{padding:var(--s3);border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface-raised)}
+.assistant{background:var(--surface);padding:var(--s4);border-left:1px solid var(--border);display:grid;align-content:start;gap:var(--s3);min-width:0}
+.assistant h2{font:650 20px/1.3 var(--font)}
+.scope{font:600 14px/1.4 var(--font);padding:var(--s2);border:1px solid var(--control-border);background:var(--surface-raised);border-radius:var(--r-sm)}
+.msg{display:grid;gap:var(--s2);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-raised)}
+.answer-status{font:600 14px/1.4 var(--font);color:var(--warning)}
+.reasoning{display:grid;gap:var(--s2)}
+.reasoning h3{font:600 14px/1.4 var(--font)}
+.budget{display:grid;gap:var(--s1);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface-raised)}
+.alt-grid{display:grid;grid-template-columns:repeat(2,minmax(0,360px));gap:var(--s5);justify-content:center}
+.alt-heading{max-width:1440px;margin:var(--s6) auto var(--s3)}
+.compact-panel{padding:var(--s3);gap:var(--s2)}
+@media(max-width:719px){
+ .mock-page{padding:var(--s3)}
+ .frame,.frame.compact{width:100%}
+ .app,.app.with-assistant{display:block;min-height:0}
+ .workspace-nav{display:none}
+ main{padding:var(--s3)}
+ .reading{max-width:none;gap:var(--s3)}
+ .assistant{border-left:0;border-top:1px solid var(--border);padding:var(--s3)}
+ .alt-grid{grid-template-columns:minmax(0,360px);gap:var(--s3)}
+}
+</style>
+</head>
+<body>
+<div class="mock-page">
+  <section class="mock-notice" aria-label="시안 안내">
+    <h1 class="t-heading">S-03 — 비공개 퍼실리테이션</h1>
+    <p>참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47.</p>
+    <p>시점: 준호(전문가). 데이터 출처: key-screens-brief.md §5 시나리오 데이터 및 S-03에 명시된 질문·답변 상태.</p>
+  </section>
+  <section class="frame" aria-label="S-03 기본 상태 노트북 프레임">
+    <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <div class="app with-assistant">
+      <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+        <div class="nav-space">IdeaPot 내부 파일럿</div>
+        <ul>
+          <li><a href="#current">파일럿 1차 범위: 입력 채널 <span>현재 위치</span></a></li>
+          <li><a href="#share-default">공유 기본값 관리자 지정</a></li>
+          <li><a href="#budget-policy">질문 예산 정책</a></li>
+        </ul>
+        <div class="nav-foot">로그인: 준호(전문가)<br><a href="#notifications">내 알림 설정</a></div>
+      </nav>
+      <main id="current">
+        <div class="reading">
+          <header class="panel context-card" data-component="context-header">
+            <h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1>
+            <p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p>
+            <p class="t-meta">IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p>
+            <p class="t-meta">맥락 v14 · 최신 · 10:42 확인</p>
+            <div class="inline" data-component="context-views"><span class="tag">탐색 · 선택됨</span><span class="tag">공식</span></div>
+            <div class="inline"><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
+          </header>
+          <section class="panel" data-component="context-summary">
+            <h2 class="t-label">현재 판단 요약</h2>
+            <p>제안: 1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다. Slack은 내보내기 권한 범위를 확인한 뒤 2차에서 다시 검토한다.</p>
+            <p class="t-meta">PRD FR-2는 Slack·Teams를 포함한 입력을 요구한다. 범위 제안은 검토 중이며, 이견과 접근 한계를 함께 확인한다.</p>
+          </section>
+          <section class="stack" aria-label="탐색 중인 주장">
+            <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">✓</span> 검증된 사실 · PRD FR-2는 Git 문서, PDF·MD·DOCX, 이미지, Slack·Teams, 온라인·오프라인 자료와 직접 기여를 요구한다.</p></article>
+            <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 · 팀 결정의 대부분은 문서에 남아 있다. 확인되지 않음.</p></article>
+            <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">≠</span> 이견(준호) · Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.</p></article>
+          </section>
+        </div>
+      </main>
+      <aside class="assistant" data-component="private-facilitator" aria-labelledby="fac-title">
+        <header class="stack">
+          <h2 id="fac-title">개인 질문 · AI 퍼실리테이터</h2>
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+        </header>
+        <fieldset class="panel stack">
+          <legend class="t-label">목적 선택</legend>
+          <label class="choice"><input type="radio" name="purpose"> 명료화</label>
+          <label class="choice"><input type="radio" name="purpose" checked> 상충 확인</label>
+          <label class="choice"><input type="radio" name="purpose"> 관점 수집</label>
+          <label class="choice"><input type="radio" name="purpose"> 통찰 생성</label>
+          <label class="choice"><input type="radio" name="purpose"> 소크라테스 질문</label>
+        </fieldset>
+        <section class="budget" data-component="feedback-message">
+          <h3 class="t-label">이번 세션 질문 예산</h3>
+          <p class="answer-status"><span aria-hidden="true">…</span> 남은 질문 2개</p>
+          <p class="t-meta">예산 설정은 <a href="#budget-policy">질문 예산 정책 설정(S-12)</a>에서 확인합니다.</p>
+        </section>
+        <section class="msg private-group">
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <p class="t-label">준호의 질문</p>
+          <p>Slack을 1차에서 빼면 어떤 결정 맥락을 놓치나요?</p>
+        </section>
+        <section class="msg private-group" aria-label="AI의 답변">
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <p class="answer-status"><span aria-hidden="true">◐</span> 일부 관점이 빠졌습니다.</p>
+          <p>반영하지 못한 기록: 미해결 이견 1개, 조건 1개. <a href="#missed-records">기록 보기</a></p>
+          <p>접근할 수 없는 근거 1개</p>
+          <div class="reasoning">
+            <section><h3>근거</h3><p>PRD FR-2는 Slack·Teams를 포함한 입력을 요구합니다. 파일럿 준비 회의 메모 v3에는 Slack 범위를 2차에서 다시 검토한다는 제안이 있습니다.</p></section>
+            <section><h3>가설</h3><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 · 팀 결정의 대부분은 문서에 남아 있다. 확인되지 않음.</p></section>
+            <section><h3>미확인 영역</h3><p><span class="sym" aria-hidden="true">?</span> Slack 내보내기 권한으로 가져올 수 있는 범위는 확인되지 않았습니다. <a href="#oq5">OQ-5</a></p></section>
+          </div>
+        </section>
+        <section class="msg private-group">
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <p class="t-label">AI가 준호에게 묻습니다</p>
+          <p>어떤 결정의 이유가 Slack 스레드에 남아 있을 가능성을 먼저 확인하고 싶으신가요?</p>
+          <p class="t-meta">이유: 1차에서 제외할 때 놓칠 수 있는 결정 맥락의 범위를 구체화하기 위해서입니다.</p>
+        </section>
+        <form class="field" data-component="input-control">
+          <label class="t-label" for="question">AI에게 질문 · 비공개</label>
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <textarea id="question" aria-describedby="question-hint" rows="2"></textarea>
+          <span id="question-hint" class="t-meta">질문과 답변은 명시적으로 선택하기 전까지 공유되지 않습니다.</span>
+          <button class="btn" type="button">질문하기</button>
+        </form>
+        <section data-component="action-control">
+          <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 내용은 명시적으로 선택할 때만 공유</p>
+          <button class="btn secondary" type="button">공유할 내용 선택</button>
+          <p class="t-meta">S-04 미리보기에서 선택한 내용과 수신 범위를 확인합니다.</p>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <h2 class="alt-heading t-heading">대체 상태 — S-03 패널</h2>
+  <div class="alt-grid">
+    <section class="frame compact" aria-label="범위를 나눠 처리 중">
+      <div class="frame-bar" aria-hidden="true">IdeaPot — S-03 대체 상태</div>
+      <aside class="assistant compact-panel" data-component="private-facilitator">
+        <h2>개인 질문 · AI 퍼실리테이터</h2>
+        <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+        <section class="msg private-group">
+          <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <p class="answer-status"><span aria-hidden="true">…</span> 범위를 나눠 처리 중</p>
+          <p>부분완료: 범위 2개 중 1개 처리됨</p>
+          <p>나머지 범위는 미해결입니다. 결과 전체가 완성된 상태는 아닙니다.</p>
+        </section>
+      </aside>
+    </section>
+    <section class="frame compact" aria-label="질문 예산 소진">
+      <div class="frame-bar" aria-hidden="true">IdeaPot — S-03 대체 상태</div>
+      <aside class="assistant compact-panel" data-component="private-facilitator">
+        <h2>개인 질문 · AI 퍼실리테이터</h2>
+        <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+        <section class="msg private-group">
+          <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
+          <p class="answer-status"><span aria-hidden="true">…</span> 질문 예산 소진</p>
+          <p>자동 질문이 멈췄습니다. 미해결 질문이 남아 있습니다.</p>
+          <p>재개하려면 새 질문 한도를 명시적으로 설정해야 합니다. 자동 갱신되지 않습니다.</p>
+          <a href="#budget-policy">질문 예산 설정(S-12)</a>
+        </section>
+      </aside>
+    </section>
+  </div>
+  <section class="mock-annotations" aria-label="시안 주석">
+    <h2 class="t-heading">주석 — spine 연결</h2>
+    <ol>
+      <li>EXPERIENCE Component Patterns — private-facilitator: 비공개 기본값, 목적 선택, 잔여 예산, 답변의 근거·가설·미확인 영역, 상호 질문, 명시적 공유 선택.</li>
+      <li>EXPERIENCE State Patterns — “일부 관점이 빠짐”: 답변 첫 상태 표식 ◐와 문구, 반영하지 못한 미해결 이견·조건 및 기록 상세 경로. Voice and Tone 표 문구를 따름.</li>
+      <li>EXPERIENCE Interaction Primitives — 질문 예산: 남은 질문·소진, 동일 한도 적용, 자동 진행 정지와 명시적 재개 경로.</li>
+      <li>DESIGN Components 표 — private-facilitator 행: 머리말 및 메시지/입력 가까이 범위 표시, 비공개 그룹 분리, 공유 전환 명시. input-control/action-control 행도 적용.</li>
+      <li>DESIGN Layout &amp; Spacing: 1440px 프레임에 240px nav, 주 콘텐츠와 360px 보조 패널을 나란히 배치. 720px 미만에서는 고정 폭 없이 흐름에 쌓음. 대체 패널은 각 360px.</li>
+      <li>질문 예산 수치 “남은 질문 2개”는 OQ-4 미결 정책의 예시 값이며 제품 정책으로 확정되지 않았습니다.</li>
+      <li>spine 밖 배치 선택: 목적 선택지를 세로 라디오 목록으로 배치; 답변의 근거·가설·미확인 영역을 세로 순서로 나열; 두 대체 상태를 패널 두 열로 제시; S-02 축약 본문은 헤더·요약·주장 세 행으로 표시.</li>
+    </ol>
+  </section>
+</div>
+</body>
+</html>

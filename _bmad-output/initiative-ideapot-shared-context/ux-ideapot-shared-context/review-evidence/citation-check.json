@@ -1,0 +1,1617 @@
+{
+  "count": 179,
+  "quoted_count": 166,
+  "checks": [
+    {
+      "finding": "rubric-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 37,
+      "end": 37,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 86,
+      "end": 86,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 190,
+      "end": 190,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 69,
+      "end": 69,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 188,
+      "end": 188,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 205,
+      "end": 205,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 230,
+      "end": 230,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 285,
+      "end": 285,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 75,
+      "end": 78,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 57,
+      "end": 57,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 178,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 212,
+      "end": 212,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 254,
+      "end": 254,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 94,
+      "end": 94,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 110,
+      "end": 110,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 178,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 54,
+      "end": 54,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 199,
+      "end": 199,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 138,
+      "end": 138,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 170,
+      "end": 170,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 159,
+      "end": 164,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 253,
+      "end": 253,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 254,
+      "end": 254,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 238,
+      "end": 238,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 109,
+      "end": 109,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F6",
+      "path": ".agents/skills/bmad-ux/references/design-md-spec.md",
+      "start": 29,
+      "end": 29,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 179,
+      "end": 179,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 71,
+      "end": 71,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 89,
+      "end": 89,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 153,
+      "end": 153,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 219,
+      "end": 219,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 150,
+      "end": 150,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 150,
+      "end": 150,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 154,
+      "end": 154,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 277,
+      "end": 277,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 48,
+      "end": 48,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 180,
+      "end": 180,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 281,
+      "end": 281,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 174,
+      "end": 174,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 43,
+      "end": 43,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 65,
+      "end": 65,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 43,
+      "end": 43,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 70,
+      "end": 70,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 43,
+      "end": 43,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 189,
+      "end": 189,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 97,
+      "end": 97,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 104,
+      "end": 104,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 244,
+      "end": 244,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 210,
+      "end": 210,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 274,
+      "end": 274,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 41,
+      "end": 41,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 289,
+      "end": 289,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 283,
+      "end": 283,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 286,
+      "end": 286,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 132,
+      "end": 132,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F14",
+      "path": "_bmad-output/initiative-ideapot-shared-context/brief-ideapot-shared-context/brief-ideapot-shared-context.md",
+      "start": 42,
+      "end": 42,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F14",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/addendum.md",
+      "start": 21,
+      "end": 21,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-opus55/F14",
+      "path": ".agents/skills/bmad-ux/references/validate.md",
+      "start": 37,
+      "end": 37,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 71,
+      "end": 71,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 93,
+      "end": 93,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 174,
+      "end": 174,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 185,
+      "end": 185,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 154,
+      "end": 154,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 101,
+      "end": 101,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 106,
+      "end": 106,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 131,
+      "end": 131,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 150,
+      "end": 150,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 102,
+      "end": 102,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 103,
+      "end": 103,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 210,
+      "end": 210,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 106,
+      "end": 106,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 154,
+      "end": 154,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 151,
+      "end": 151,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 107,
+      "end": 107,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 104,
+      "end": 104,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 219,
+      "end": 219,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 210,
+      "end": 210,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 255,
+      "end": 255,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 168,
+      "end": 168,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 162,
+      "end": 162,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 209,
+      "end": 209,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 274,
+      "end": 274,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 127,
+      "end": 127,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 113,
+      "end": 113,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 95,
+      "end": 95,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 97,
+      "end": 97,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 104,
+      "end": 104,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 191,
+      "end": 191,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 235,
+      "end": 235,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 229,
+      "end": 229,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 186,
+      "end": 186,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/brief-ideapot-shared-context/addendum.md",
+      "start": 48,
+      "end": 48,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 43,
+      "end": 43,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 68,
+      "end": 68,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 194,
+      "end": 194,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 95,
+      "end": 95,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 23,
+      "end": 23,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 113,
+      "end": 113,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 82,
+      "end": 82,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 178,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 148,
+      "end": 148,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 158,
+      "end": 158,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 219,
+      "end": 219,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 49,
+      "end": 49,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 180,
+      "end": 180,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 220,
+      "end": 220,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 270,
+      "end": 270,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 59,
+      "end": 61,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 178,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 72,
+      "end": 78,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 28,
+      "end": 32,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 172,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 212,
+      "end": 212,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 254,
+      "end": 254,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 110,
+      "end": 110,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 250,
+      "end": 250,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 121,
+      "end": 121,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 152,
+      "end": 152,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 199,
+      "end": 199,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 138,
+      "end": 138,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 238,
+      "end": 238,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F6",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 260,
+      "end": 260,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 210,
+      "end": 210,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 212,
+      "end": 212,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F7",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 94,
+      "end": 94,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 166,
+      "end": 166,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 169,
+      "end": 169,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 108,
+      "end": 108,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F8",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 39,
+      "end": 39,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 201,
+      "end": 201,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F9",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 109,
+      "end": 109,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 150,
+      "end": 150,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 111,
+      "end": 111,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F10",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 154,
+      "end": 154,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 151,
+      "end": 151,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 71,
+      "end": 71,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F11",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 251,
+      "end": 251,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 245,
+      "end": 245,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 218,
+      "end": 218,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F12",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 110,
+      "end": 110,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 222,
+      "end": 222,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-opus55/F13",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 168,
+      "end": 168,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 37,
+      "end": 37,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 190,
+      "end": 191,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 237,
+      "end": 248,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 179,
+      "end": 179,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 54,
+      "end": 71,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 182,
+      "end": 262,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 75,
+      "end": 78,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 175,
+      "end": 178,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 239,
+      "end": 239,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 262,
+      "end": 262,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 199,
+      "end": 199,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 138,
+      "end": 138,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 170,
+      "end": 170,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "rubric-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 273,
+      "end": 273,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 71,
+      "end": 71,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 228,
+      "end": 228,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 58,
+      "end": 71,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "privacy-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "start": 174,
+      "end": 174,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 148,
+      "end": 148,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 158,
+      "end": 159,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F1",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 219,
+      "end": 219,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 77,
+      "end": 78,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 170,
+      "end": 171,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F2",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 262,
+      "end": 262,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 222,
+      "end": 222,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F3",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 168,
+      "end": 168,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 107,
+      "end": 108,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 146,
+      "end": 152,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F4",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 166,
+      "end": 169,
+      "quote_present": false,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "start": 199,
+      "end": 199,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 138,
+      "end": 138,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    },
+    {
+      "finding": "accessibility-astra/F5",
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "start": 170,
+      "end": 170,
+      "quote_present": true,
+      "exact_match": true,
+      "whitespace_normalized_match": true
+    }
+  ]
+}

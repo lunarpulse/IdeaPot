@@ -1,0 +1,64 @@
+---
+type: initiative
+title: "IdeaPot Shared Context 파일럿"
+parent: none
+covers: [CAP-1, CAP-2, CAP-3, CAP-4, CAP-5, CAP-6, CAP-7, CAP-8, CAP-9, CAP-10, CAP-11, CAP-12, CAP-13, CAP-14, CAP-15, CAP-16, CAP-17, CAP-18, CAP-19, CAP-20, CAP-21, CAP-22, CAP-23, CAP-24, CAP-25, CAP-26, CAP-27, CAP-28, CAP-29]
+after: []
+assignee: ""
+risk: high
+---
+
+# IdeaPot Shared Context 파일럿
+
+## Description
+
+spec이 정한 공유 맥락, 비공개 AI 세션, 선택 공유, 이해와 합의의 분리, 변경 영향, 산출물과 외부 전달을 내부 파일럿 팀이 실제 사안에 쓰도록 만든다. capability·제약·하지 않을 일은 spec이 가진다. 첫 증분은 2주 팀 데모다(D52).
+
+## Outcome
+
+파일럿 팀이 실제 사안에서 spec의 success signal(SM-1–SM-3 달성, SM-C1–SM-C3 역효과 없음)을 당사자 검토로 확인한다.
+
+## Requirements
+
+spec의 CAP-1–CAP-29를 그대로 쓴다. 두 epic이 나눠 맡는 capability만 아래처럼 나눈다.
+
+- I1 (CAP-2): MD 파일 입력과 사안 안의 직접 기여(주장 작성)를 원본·기여자·버전과 연결한다.
+- I2 (CAP-2): MD 외 입력 채널(Git 문서, PDF·DOCX, 이미지, Slack·Teams, 온라인, 오프라인)을 원본·기여자·버전과 연결한다.
+- I3 (CAP-9): 구성원이 개인 AI 세션에서 자기 접근 범위의 맥락에 질문하고, 답이 불확실성과 "일부 관점이 빠짐"을 드러낸다.
+- I4 (CAP-9): AI 퍼실리테이터가 불확실성을 표시하며 관련 전문가에게 명료화를 요청한다.
+- I5 (CAP-20): 관련 구성원의 참여 범위·이유·영향 대상을 확인한다.
+- I6 (CAP-20): 제외된 당사자의 이의로 참여 범위와 근거를 재검토한다.
+- I7 (CAP-1): 사안의 목적·요구·제약·불변 조건·원하는 산출물·제품 오너·관련 구성원을 확인하고 갱신한다.
+- I8 (CAP-1): 불변 조건 변경이 관련 합의·산출물에 주는 영향을 찾는다.
+
+## Done when
+
+1. CAP-1–CAP-29가 파일럿 팀 환경에서 동작한다.
+2. 실제 사안 검토에서 SM-1–SM-3을 확인하고, 당사자가 SM-C1–SM-C3 역효과가 없음을 확인한다.
+3. PostgreSQL과 Turso adapter가 같은 conformance suite를 CI에서 통과한다.
+4. 실제 팀 자료를 넣기 전에 데이터 처리 승인 기준(DF-3)과 HTTPS·운영 envelope(DF-2)이 정해져 있다.
+
+## Boundaries
+
+spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Tracer path: 첫 epic의 KF-2 축약 흐름(로그인 → S-02 → S-03 → S-04 → 이해 확인 → S-08 → 최신 아님).
+
+- Touch point: OpenAI API(`gpt-6-luna`) — 데모 데이터 처리 결정 범위의 모델 호출; owner: epic-team-demo, 이후 epic-facilitation-depth
+- Touch point: 사용자 네트워크의 RustFS — 첨부 bucket 설정과 endpoint 주입; owner: epic-inputs-and-change
+- Touch point: 사설망 Docker 호스트 — 데모 compose 배포; owner: epic-team-demo
+
+## References
+
+- spec — _bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/spec-ideapot-shared-context.md, Capabilities·Constraints
+- constraint — 같은 spec, Constraints(비공개 기본, NFR-1–6, 첫 마일스톤, UI e2e)와 open-decisions.md
+- architecture — _bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md, AD-1–AD-15
+- design — _bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md, DESIGN.md, mockups/
+- decisions — _bmad-output/initiative-ideapot-shared-context/forge-ideapot-shared-context/decisions.md, D52–D62
+
+## Notes
+
+- Decision: 2주 데모가 첫 증분이며 파일럿 범위 CAP-1–29는 유지한다 (사용자 결정, 2026-10-14, D52).
+- Decision: epic 8개 구성과 데모 epic 스토리 14개를 승인했다 (사용자 결정, 2026-10-14, D59).
+- Decision: epic-audit-and-deletion은 epic-backend-parity에도 의존한다. 변조 탐지 해시를 두 backend가 같게 내야 하기 때문이다 (승인 뒤 BMad 보정, 2026-10-14).
+- Open question: DF-2 HTTPS 전환과 운영 envelope을 맡을 epic이 없다. 데모 뒤, 실제 팀 자료 전에 사용자와 정한다.
+- Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전.
+- Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.

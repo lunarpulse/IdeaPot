@@ -1,0 +1,61 @@
+{
+  "file": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+  "total_words": 2110,
+  "sections": [
+    {
+      "heading": "(preamble)",
+      "level": 0,
+      "words": 415
+    },
+    {
+      "heading": "Brand & Style",
+      "level": 2,
+      "words": 176
+    },
+    {
+      "heading": "Colors",
+      "level": 2,
+      "words": 341
+    },
+    {
+      "heading": "Typography",
+      "level": 2,
+      "words": 85
+    },
+    {
+      "heading": "Layout & Spacing",
+      "level": 2,
+      "words": 191
+    },
+    {
+      "heading": "Elevation & Depth",
+      "level": 2,
+      "words": 38
+    },
+    {
+      "heading": "Shapes",
+      "level": 2,
+      "words": 37
+    },
+    {
+      "heading": "Components",
+      "level": 2,
+      "words": 477
+    },
+    {
+      "heading": "공통 포커스·상태·가독성",
+      "level": 3,
+      "words": 105
+    },
+    {
+      "heading": "Do's and Don'ts",
+      "level": 2,
+      "words": 137
+    },
+    {
+      "heading": "Sources & Open Items",
+      "level": 2,
+      "words": 76
+    }
+  ]
+}

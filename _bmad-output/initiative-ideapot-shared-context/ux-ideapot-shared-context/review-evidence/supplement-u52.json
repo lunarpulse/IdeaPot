@@ -1,0 +1,229 @@
+{
+  "event": "U52/D47 bmad-ux Update supplement",
+  "date": "2026-10-14",
+  "decisions": [
+    "U52/D47 (extends D31: S-02/S-03/S-04/S-08 mocked, other 8 surfaces spine-only)",
+    "D46/AD-9 display rule propagated to EXPERIENCE"
+  ],
+  "spine_changes": {
+    "EXPERIENCE.md": [
+      "Voice and Tone: +1 row (일부 관점이 빠짐)",
+      "State Patterns: +1 row (일부 관점이 빠짐)",
+      "Foundation: visual-reference status + spines-win statement",
+      "A-X1 bullet and Assumption Index: U52/D47",
+      "Information Architecture: composition-reference links to 4 mocks"
+    ],
+    "DESIGN.md": [
+      "Layout & Spacing: 배치 참고 links to 4 mocks"
+    ],
+    "ux-ideapot-shared-context.md": [
+      "U52/D47 supplement paragraph",
+      "후속 경로 updated"
+    ]
+  },
+  "working_inputs": [
+    ".working/key-screens-brief.md"
+  ],
+  "mockups": {
+    "s02-topic-workbench.html": {
+      "sha256": "0789ffb4f4959fc9c6fb309af94f266b3d2c30197a2728d2173d56f0b3633f60",
+      "bytes": 21125,
+      "frames": 2,
+      "components": [
+        "attention-list",
+        "claim-record",
+        "context-header",
+        "context-summary",
+        "context-views",
+        "detail-disclosure",
+        "relation-list",
+        "workspace-nav"
+      ]
+    },
+    "s03-private-facilitation.html": {
+      "sha256": "48d236aef8957c775f6472a51e8a46b705c71215c7023b5705702866698f3ff9",
+      "bytes": 19242,
+      "frames": 3,
+      "components": [
+        "action-control",
+        "claim-record",
+        "context-header",
+        "context-summary",
+        "context-views",
+        "feedback-message",
+        "input-control",
+        "private-facilitator",
+        "workspace-nav"
+      ]
+    },
+    "s04-sharing-preview.html": {
+      "sha256": "77261d1db33dfe20095115284bd1323e68c726fc3f71cf1a51363f27a8568120",
+      "bytes": 20875,
+      "frames": 2,
+      "components": [
+        "action-control",
+        "claim-record",
+        "context-header",
+        "context-views",
+        "feedback-message",
+        "permission-panel",
+        "sharing-preview",
+        "source-record",
+        "workspace-nav"
+      ]
+    },
+    "s08-consensus.html": {
+      "sha256": "caa2459696fe7fece7e0fc53429271a4b81e229d0df238637ee17b726be15c17",
+      "bytes": 20077,
+      "frames": 2,
+      "components": [
+        "action-control",
+        "alignment-record",
+        "consensus-panel",
+        "context-header",
+        "context-views",
+        "feedback-message",
+        "impact-review",
+        "input-control",
+        "workspace-nav"
+      ]
+    }
+  },
+  "offline_audit": {
+    "checks": [
+      "no <script>/event-handler attrs",
+      "no remote URL/@import",
+      "only 12 DESIGN color tokens in CSS",
+      "base CSS verbatim from brief",
+      "data-component values within the 19 registry names",
+      "unique ids, no dangling aria/label references",
+      "aria-disabled actions carry aria-describedby reason",
+      "no viewport-hidden frames",
+      "risky wording scan"
+    ],
+    "result": "PASS 4/4"
+  },
+  "render_check": {
+    "tool": "Playwright CLI 1.56.1 screenshot, chromium-headless-shell build 1194 (~/.cache/ms-playwright)",
+    "viewport": "1520x900, full page",
+    "font_note": "No Korean font installed system-wide; first render showed tofu. Re-rendered with temporary Noto Sans KR via FONTCONFIG_FILE=/tmp/ideapot-fonts/fonts.conf (system unchanged).",
+    "renders": {
+      "s02-topic-workbench.html": {
+        "png_width": 1520,
+        "png_height": 4655,
+        "png_bytes": 546208
+      },
+      "s03-private-facilitation.html": {
+        "png_width": 1520,
+        "png_height": 2794,
+        "png_bytes": 417269
+      },
+      "s04-sharing-preview.html": {
+        "png_width": 1520,
+        "png_height": 3430,
+        "png_bytes": 510625
+      },
+      "s08-consensus.html": {
+        "png_width": 1520,
+        "png_height": 3104,
+        "png_bytes": 427987
+      }
+    },
+    "visual_review": "Each PNG inspected by the parent agent; PNGs not kept.",
+    "fixes_after_render": [
+      "S-02: 390px 간단보기 frame was hidden at laptop viewport by @media rules; changed so both frames always render",
+      "S-02: removed invented contributor text 기여자: 판단 기록 and unsupported meta fragment",
+      "S-04: content view showed 공식 selected; changed to 탐색 (sharing is not officialization)"
+    ],
+    "omp_browser": "omp shared browser daemon still unavailable (broker.sock ENOENT); not used."
+  },
+  "document_contract_smoke": {
+    "status": [
+      [
+        "DESIGN",
+        "final",
+        "final",
+        "2026-10-14"
+      ],
+      [
+        "EXPERIENCE",
+        "final",
+        "final",
+        "2026-10-14"
+      ],
+      [
+        "index",
+        "final",
+        "final",
+        "2026-10-14"
+      ]
+    ],
+    "colors": 12,
+    "design_components": 19,
+    "exp_components_match": true,
+    "component_rows": 19,
+    "component_rows_match": true,
+    "surfaces": 12,
+    "flows": 5,
+    "state_rows": [
+      "Cold load",
+      "Empty",
+      "Focus",
+      "Error",
+      "Offline",
+      "Access denied",
+      "Stale / changed",
+      "일부 관점이 빠짐"
+    ],
+    "voice_rows": 8,
+    "token_refs": 33,
+    "unresolved_tokens": [],
+    "links": 33,
+    "mockups": [
+      "s02-topic-workbench.html",
+      "s03-private-facilitation.html",
+      "s04-sharing-preview.html",
+      "s08-consensus.html"
+    ],
+    "mock_links": {
+      "s02-topic-workbench.html": {
+        "DESIGN": true,
+        "EXPERIENCE": true
+      },
+      "s03-private-facilitation.html": {
+        "DESIGN": true,
+        "EXPERIENCE": true
+      },
+      "s04-sharing-preview.html": {
+        "DESIGN": true,
+        "EXPERIENCE": true
+      },
+      "s08-consensus.html": {
+        "DESIGN": true,
+        "EXPERIENCE": true
+      }
+    },
+    "spines_win_statement": true,
+    "bad_links_except_this_file": []
+  },
+  "mock_only_choices_not_contract": [
+    "symbol table and status-color usage in brief §2.7–2.8",
+    "purpose options as vertical radio list (S-03)",
+    "preview order content→excluded→recipients→boundary→actions (S-04)",
+    "four-column member table, expression form after table (S-08)",
+    "single-column order below summary (S-02)",
+    "alternate states as second frame or side-by-side panels",
+    "example budget value (OQ-4) in S-03"
+  ],
+  "not_run": [
+    "UX reviewer gate (not re-run for this supplement; available on request)",
+    "usability test",
+    "accessibility conformance audit (markup intent only)",
+    "real phone/device test",
+    "interaction (no JS in mocks)"
+  ],
+  "out_of_scope_per_D47": [
+    "원문 삭제 진행·미완료 상태 (AD-4/OQ-7)",
+    "provider 데이터 처리 승인 설정 (AD-11/D35)"
+  ]
+}

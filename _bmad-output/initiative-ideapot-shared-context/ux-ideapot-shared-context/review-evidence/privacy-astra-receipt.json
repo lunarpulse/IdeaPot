@@ -1,0 +1,36 @@
+{
+  "job": "privacy-astra",
+  "lens": "privacy",
+  "requested_selector": "openai-codex/gpt-6-astra",
+  "actual_provider": "openai-codex",
+  "actual_model": "gpt-6-astra",
+  "response_id": "resp_0f496c86d318eabd016acce77374188191b7262cbc46e8b846",
+  "stop_reason": "stop",
+  "started": "2026-10-12T13:58:10.080783+00:00",
+  "finished": "2026-10-12T14:00:01.197461+00:00",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "visible_answer_sha256": "f43272b1a718e8b893ba40a421510565d1094086c76f3a324ab3f84be16f4da8",
+  "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-privacy-astra.md",
+  "counts": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 0
+  },
+  "usage": {
+    "input": 63576,
+    "output": 3372,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 66948,
+    "reasoningTokens": 919,
+    "cost": {
+      "input": 0.6357600000000001,
+      "output": 0.1686,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0.8043600000000001
+    },
+    "premiumRequests": 0
+  }
+}

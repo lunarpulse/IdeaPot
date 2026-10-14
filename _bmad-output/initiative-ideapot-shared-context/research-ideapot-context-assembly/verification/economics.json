@@ -1,0 +1,152 @@
+{
+  "claims": [
+    {
+      "id": "COST-1",
+      "status": "partially_verified",
+      "confidence": "medium",
+      "reason": "The cited Pinecone pricing page directly supports a subset of the listed cost categories: database storage, write/read units, egress, import/backup/restore, Assistant input/output/context-processed tokens, and separate Inference embedding/reranking. Its current page also states Standard has a $50/month minimum and that usage examples exclude Inference, Assistant usage, and initial import. OpenAI's cached-input pricing is a separate vendor declaration. Neither source establishes the digest's complete lifecycle inventory as an empirical, exhaustive total-cost taxonomy: extraction/update, evaluation/reprocessing, and workload-specific totals are analysis/evaluation categories, not validated measured charges across systems. No traffic, retention, or usage data supports a total or savings estimate. Exact provider rates are vendor declarations, dynamic and not independently corroborated.",
+      "checked_urls": [
+        "https://www.pinecone.io/pricing/",
+        "https://developers.openai.com/api/docs/guides/prompt-caching"
+      ],
+      "independent_sources": [
+        {
+          "id": "ECON-S1",
+          "url": "https://www.pinecone.io/pricing/",
+          "publisher": "Pinecone",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Pricing",
+          "source_excerpt": "The page separately lists Database storage, write units, read units, egress, import, backups and restore; Assistant storage, input/output/context-processed/evaluation tokens; and Inference embedding and reranking pricing. It states Standard has a $50/month minimum and warns its examples exclude Inference, Assistant usage, and initial data import. This is a provider's own pricing disclosure, not an independent cost audit."
+        },
+        {
+          "id": "ECON-S2",
+          "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "publisher": "OpenAI",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Prompt caching",
+          "source_excerpt": "The doc directs readers to its API pricing for current cached-input and cache-write rates and says prompt-cache pricing varies by model. Provider declaration only; it does not validate cross-provider total-cost categories or a TCO estimate."
+        }
+      ]
+    },
+    {
+      "id": "COST-2",
+      "status": "partially_verified",
+      "confidence": "medium",
+      "reason": "OpenAI's own documentation supports reusable-prefix KV-state caching, continued processing of new input, matching/availability/routing constraints, and model-specific cache behavior. A different provider's actual Anthropic documentation independently confirms the general prefix-cache mechanism: it checks for a matching prompt prefix and reuses the cached prefix; its documentation describes caching the full prompt prefix through the marked block. This corroborates the general mechanism only, not OpenAI's exact APIs, cache lifetime, pricing, routing or hit rate. Cache reuse is not context selection/deletion: matching prior input is still supplied as request context, so cached accounting/recomputation does not establish lower input-context occupancy. The claim that selective memory cuts provided material is conceptually distinct but its processing cost, omissions, and quality effects remain unmeasured here. No evidence shows fewer tokens preserve reasoning or accuracy.",
+      "checked_urls": [
+        "https://developers.openai.com/api/docs/guides/prompt-caching",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching"
+      ],
+      "independent_sources": [
+        {
+          "id": "ECON-S3",
+          "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "publisher": "OpenAI",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Prompt caching",
+          "source_excerpt": "OpenAI says the cache preserves KV state for a reusable prefix; a later request with a matching available entry reuses that state, while new input still must be processed. It also documents machine-local cache entries, eligible prefix matching, minimum lengths, retention, and routing dependencies. This supports OpenAI's own mechanism description, not an independent measurement."
+        },
+        {
+          "id": "ECON-S4",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+          "publisher": "Anthropic",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Prompt caching",
+          "source_excerpt": "Anthropic describes checking whether the prompt prefix up to a cache breakpoint exists from a recent query and using the cached version if found; otherwise it processes the full prompt and caches the prefix. It says the cache references the full prompt through the marked block (tools, system, messages). This is independent provider documentation for the general prefix-reuse mechanism, not confirmation of OpenAI-specific API details or an independent benchmark."
+        }
+      ]
+    },
+    {
+      "id": "COST-4",
+      "status": "verified_as_historical_paper_report",
+      "confidence": "medium",
+      "reason": "LongMemEval v2 directly states its five evaluated abilities and that round-level decomposition can improve QA in the reported study, while further compression into individual facts harmed overall performance due to information loss (with a stated exception/improvement for multi-session reasoning). It therefore supports a study-specific compression-loss limitation, not a universal limit or equivalence claim. The paper is a 2025 report using its own benchmark and models; no current frontier-model replication or independent reproduction was checked. Do not generalize the result to present-day systems, and do not infer that fewer tokens preserve reasoning.",
+      "checked_urls": [
+        "https://arxiv.org/html/2410.10813v2"
+      ],
+      "independent_sources": [
+        {
+          "id": "ECON-S5",
+          "url": "https://arxiv.org/html/2410.10813v2",
+          "publisher": "arXiv (Di Wu et al.)",
+          "pub_date": "2025-03-04",
+          "accessed": "2026-10-13",
+          "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+          "source_excerpt": "Abstract: five core abilities are information extraction, multi-session reasoning, temporal reasoning, knowledge updates, and abstention; it presents 500 questions and freely extensible histories with standard ~115k-token and ~1.5M-token settings. The abstract's value-design bullet says round is a more optimal granularity than sessions in the reported work and further compression into individual facts harms overall performance due to information loss, while improving multi-session reasoning accuracy. These are author-reported results under the paper's benchmark/setup, not general compression limits or current-model evidence."
+        }
+      ]
+    },
+    {
+      "id": "COST-5",
+      "status": "verified_as_historical_paper_report",
+      "confidence": "medium",
+      "reason": "The two cited papers support the digest's descriptions of their own historical benchmark conditions and task categories. LongMemEval explicitly compares approximately 115k-token full-history input with an oracle evidence-only condition for named, then-current models; LoCoMo describes a dataset of 50 generated-and-human-edited dialogues averaging about 300 turns/9K tokens and evaluates single-hop, multi-hop, temporal, open-domain and adversarial QA plus event summarization and multimodal dialogue generation. These results do not establish current frontier-model failure rates, nor does a full-history versus evidence-only comparison prove that full context is generally ineffective. The digest's limitation against extrapolation is appropriate. No benchmark results were averaged.",
+      "checked_urls": [
+        "https://arxiv.org/html/2410.10813v2",
+        "https://arxiv.org/html/2402.17753v1"
+      ],
+      "independent_sources": [
+        {
+          "id": "ECON-S5",
+          "url": "https://arxiv.org/html/2410.10813v2",
+          "publisher": "arXiv (Di Wu et al.)",
+          "pub_date": "2025-03-04",
+          "accessed": "2026-10-13",
+          "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+          "source_excerpt": "The paper specifies LongMemEvalS at approximately 115k tokens/question and LongMemEvalM at about 1.5M tokens, and reports a LongMemEvalS comparison of GPT-4o, Llama 3.1 and Phi-3-family models against an oracle evidence-only setting. It explicitly frames this as its own experimental result."
+        },
+        {
+          "id": "ECON-S6",
+          "url": "https://arxiv.org/html/2402.17753v1",
+          "publisher": "arXiv (Maharana et al.)",
+          "pub_date": "2024-02-27",
+          "accessed": "2026-10-13",
+          "title": "Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)",
+          "source_excerpt": "Abstract/Table 1: LoCoMo comprises 50 very-long-term conversations, averaging roughly 300 turns and 9K tokens (Table 1 gives 304.9 turns and 9,209.2 tokens), across up to 35 sessions. The paper's QA benchmark categories include single-hop, multi-hop, temporal, open-domain knowledge, and adversarial; the benchmark also includes event summarization and multimodal dialogue generation. The dialogues are generated through an LLM pipeline and human edited; outcomes are bounded by this dataset and evaluated model setup."
+        }
+      ]
+    },
+    {
+      "id": "COST-6",
+      "status": "proposal_not_empirical",
+      "confidence": "high",
+      "reason": "The digest correctly labels the fixed-fixture comparison and privacy, attribution, minority-view retention, revocation, versioning, and abstention cases as proposed evaluation design, not measured candidate performance. LongMemEval covers related memory abilities (updates, temporal reasoning, multi-session reasoning, abstention); LoCoMo covers multi-hop, temporal and adversarial QA. Neither cited benchmark evaluates the specific shared-permission, source-revocation/cache, or source-version cases described here. These are sensible proposed cases but remain unevaluated proposals, not benchmark-backed outcomes.",
+      "checked_urls": [
+        "https://arxiv.org/html/2410.10813v2",
+        "https://arxiv.org/html/2402.17753v1"
+      ],
+      "independent_sources": [
+        {
+          "id": "ECON-S5",
+          "url": "https://arxiv.org/html/2410.10813v2",
+          "publisher": "arXiv (Di Wu et al.)",
+          "pub_date": "2025-03-04",
+          "accessed": "2026-10-13",
+          "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+          "source_excerpt": "LongMemEval explicitly tests multi-session reasoning, knowledge updates, temporal reasoning, and abstention; the paper does not report the digest's proposed permission, source revocation/cache, or versioned-source test cases."
+        },
+        {
+          "id": "ECON-S6",
+          "url": "https://arxiv.org/html/2402.17753v1",
+          "publisher": "arXiv (Maharana et al.)",
+          "pub_date": "2024-02-27",
+          "accessed": "2026-10-13",
+          "title": "Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)",
+          "source_excerpt": "LoCoMo evaluates single-hop, multi-hop, temporal, open-domain and adversarial QA plus event summarization and multimodal dialogue generation; it does not report the digest's proposed privacy-sharing, revocation, or source-version fixture outcomes."
+        }
+      ]
+    }
+  ],
+  "summary": "Spot-check supports the vendor-declared cost dimensions shown on Pinecone's page and general cache-prefix mechanics; this is not independent pricing verification or a measured TCO. Independent Anthropic docs corroborate only the general cache mechanism. LongMemEval and LoCoMo accurately support the historical benchmark descriptions and LongMemEval's study-specific information-loss result for fact compression; neither supports current-model extrapolation or a claim that fewer tokens preserve reasoning. COST-6 remains evaluation proposals, not evaluated performance.",
+  "gaps": [
+    "No independent verification of exact vendor rates or dynamic plan prices; they remain vendor declarations.",
+    "No product workload, measured cache hit rate, full retrieval/extraction/storage/evaluation usage, total cost, break-even, or savings estimate.",
+    "No current frontier-model, same-condition comparison of full history versus selected/compressed memory and cache; historical benchmarks are not current performance estimates.",
+    "No independent replication of the LongMemEval/LoCoMo study results checked in this spot-check.",
+    "Permission, attribution, minority-view retention, revocation/cache invalidation, source-versioning and other COST-6 fixtures have not been run against a candidate implementation."
+  ]
+}

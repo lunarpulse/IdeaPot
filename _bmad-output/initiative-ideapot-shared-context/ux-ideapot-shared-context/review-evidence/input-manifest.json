@@ -1,0 +1,121 @@
+{
+  "created": "2026-10-12T13:17:35.798892+00:00",
+  "authority": "Final PRD and addendum primary; brief and addendum background; examples demonstrate shape only.",
+  "sources": [
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md",
+      "sha256": "a8605a9bce614ebf523bde77dcd9bdf50c9d4efa1081fc7b67867773240b41c7",
+      "bytes": 20819,
+      "lines": 281
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md",
+      "sha256": "41e792df1a308db315d2ec19b2ab038760dc464c50239949638c1679ff1335fe",
+      "bytes": 48179,
+      "lines": 298
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md",
+      "sha256": "1cc8f537a2cfa1cfb167f42376fa39f3739039200368e706000128951c5a164d",
+      "bytes": 32856,
+      "lines": 276
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/addendum.md",
+      "sha256": "d3be587eb3c06508035e2c36783e1caf04b607b7e7f2d8868f5ee1d63fe14724",
+      "bytes": 5311,
+      "lines": 39
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/brief-ideapot-shared-context/brief-ideapot-shared-context.md",
+      "sha256": "f546d8f795da6ebcdd9219a3021dddaf99a0674e82df6fc0b2b1b107592cecb6",
+      "bytes": 7393,
+      "lines": 56
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/brief-ideapot-shared-context/addendum.md",
+      "sha256": "1c58adcc9ffdebfd364023a460e3cc4561b6875f94dd59c623692c1c8f76e137",
+      "bytes": 12816,
+      "lines": 83
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/.memlog.md",
+      "sha256": "d46680303b93375468aafaddbb6194d76dbd5f0769a81287a7e1868e160cdde9",
+      "bytes": 11257,
+      "lines": 39
+    },
+    {
+      "path": ".agents/skills/bmad-ux/assets/design-example-mobile.md",
+      "sha256": "a93fb9f114f2e83af0c961c0d7909b3859fc80bcd713715517cd639a53a0372a",
+      "bytes": 4957,
+      "lines": 93
+    },
+    {
+      "path": ".agents/skills/bmad-ux/assets/design-example-shadcn.md",
+      "sha256": "25e0dfb2bb21483973a8f0a6ed650288b3dc2ae5ed02aa0f091bb9b6b0b39fc0",
+      "bytes": 6376,
+      "lines": 109
+    },
+    {
+      "path": ".agents/skills/bmad-ux/assets/design-example-editorial.md",
+      "sha256": "a659166845b1a4ed3f9aef942c5935537a97382b10303684fbb78ed86265870e",
+      "bytes": 7363,
+      "lines": 158
+    },
+    {
+      "path": ".agents/skills/bmad-ux/assets/experience-example-mobile.md",
+      "sha256": "76388c087b25653f40e28395a8be9ca039c93e04212a6aa14c22c1fd31a25aaa",
+      "bytes": 5099,
+      "lines": 112
+    },
+    {
+      "path": ".agents/skills/bmad-ux/assets/experience-example-shadcn.md",
+      "sha256": "9588c7c21ad4e7ac9c920a25b8c376520f2eea082cea359505e51c1fce24f6fa",
+      "bytes": 9263,
+      "lines": 133
+    },
+    {
+      "path": ".agents/skills/bmad-ux/references/design-md-spec.md",
+      "sha256": "d04d5f663607aba3f3181e818ae33856e6caf5e560dcb16fa64ed80b7cf3d590",
+      "bytes": 3298,
+      "lines": 50
+    },
+    {
+      "path": ".agents/skills/bmad-ux/references/validate.md",
+      "sha256": "3a4dae4821d26a1c09b28048e65d6f1c73e313316f4a2e4ca9f6eaff1c1aa837",
+      "bytes": 6779,
+      "lines": 115
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/reconcile-prd.md",
+      "sha256": "646c3337610ef395a043b5107695234e367d48049534e0bb9e83882e57c0066b",
+      "bytes": 12584,
+      "lines": 69
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/reconcile-prd-addendum.md",
+      "sha256": "e404195f00e7f6e7bc780b9281e2f0021fe96bab41a0199ead2122a5897f420d",
+      "bytes": 4524,
+      "lines": 14
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/reconcile-brief.md",
+      "sha256": "6f067d5b39d53f2ea96aa7cc7ddfaaa4e3592231f0a5214e70da409b07ee7b94",
+      "bytes": 3504,
+      "lines": 20
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/reconcile-brief-addendum.md",
+      "sha256": "04fc847b568c61a8de45e91e5ab5738bf09af1af344b8f2dcea34002bb6b982c",
+      "bytes": 6368,
+      "lines": 24
+    },
+    {
+      "path": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/reconcile-ux-direction.md",
+      "sha256": "5c461553594ff4bb715303d6d440467fd92c7a56a9bd1cfaae7d1893e966bd11",
+      "bytes": 6460,
+      "lines": 33
+    }
+  ],
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653"
+}

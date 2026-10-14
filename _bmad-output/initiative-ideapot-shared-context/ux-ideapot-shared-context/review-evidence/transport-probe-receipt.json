@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "events": 14,
+  "stdin": "DEVNULL",
+  "attached_file_bytes": 106,
+  "provider": "openai-codex",
+  "model": "gpt-6-astra",
+  "stop_reason": "stop",
+  "response_id": "resp_07c17336f3798450016acce5b2bdd881918b2294306f079f3e",
+  "visible_reply": "TRANSPORT_READY"
+}

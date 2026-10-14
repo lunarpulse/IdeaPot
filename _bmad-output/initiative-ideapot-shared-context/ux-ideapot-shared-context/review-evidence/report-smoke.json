@@ -1,0 +1,32 @@
+{
+  "result": "PASS",
+  "http_status": 200,
+  "rubric_dimensions": 8,
+  "extra_reviewers": 4,
+  "findings": 50,
+  "all_individual_review_links_resolve": true,
+  "all_response_ids_present": true,
+  "all_original_visible_hashes_preserved": true,
+  "contrast_scope": "Static opaque CSS arithmetic, not rendered pixels",
+  "pill_contrast_before": {
+    "strong": 3.3,
+    "adequate": 3.09,
+    "thin": 3.19
+  },
+  "pill_contrast_after": {
+    "strong": 5.31,
+    "adequate": 5.66,
+    "thin": 5.49
+  },
+  "visual_status": "unavailable",
+  "visual_attempts": [
+    "xdg-open absent (exit127)",
+    "managed Chromium file navigation timeout",
+    "default/HTTP browser daemon unavailable; broker start or Chromium launch failed",
+    "CLI omp --smoke-test reported ok; it is not a browser-render result"
+  ],
+  "limits": [
+    "No report screenshot or interaction proof.",
+    "No rendered product UI, phone behavior, usability, or accessibility-conformance proof."
+  ]
+}

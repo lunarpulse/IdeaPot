@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S-04 공유 미리보기 — IdeaPot</title>
+<style>
+/* Governing spine: DESIGN A-V1 Layout & Spacing; DESIGN Components sharing-preview, permission-panel, feedback-message, action-control; EXPERIENCE Component Patterns sharing-preview, permission-panel, feedback-message, action-control; State Patterns 일부 관점이 빠짐; Interaction Primitives 미리보기·취소; KF-1 step 4 / KF-2 step 3 / A-X1-F1 step 5; FR-14 wording. */
+:root{
+  --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
+  --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
+  --focus-ring:#005FCC; --warning:#765000; --error:#A12828; --success:#286344;
+  --font:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --control-min:44px; --reading-max:960px; --nav-w:240px; --assistant-w:360px;
+  --compact:720px; --focus-w:3px; --r-sm:4px; --r-md:8px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--surface);color:var(--ink-primary);font:400 16px/1.55 var(--font)}
+h1,h2,h3,h4,p,ul,ol,dl,dd,fieldset{margin:0}
+ul,ol{padding-left:var(--s5)}
+.t-heading{font:650 24px/1.3 var(--font)}
+.t-body{font:400 16px/1.55 var(--font)}
+.t-label{font:600 14px/1.4 var(--font)}
+.t-meta{font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+a{color:var(--primary);text-decoration:underline;text-underline-offset:2px}
+:focus-visible{outline:var(--focus-w) solid var(--focus-ring);outline-offset:var(--s1)}
+.mock-page{padding:var(--s6) var(--s5)}
+.mock-notice,.mock-annotations{max-width:1440px;margin:0 auto var(--s5);padding:var(--s4);background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md)}
+.mock-annotations{margin-top:var(--s5)}
+.mock-annotations ol{display:grid;gap:var(--s2)}
+.frame{width:1440px;margin:0 auto;background:var(--surface);border:1px solid var(--control-border);border-radius:var(--r-md);overflow:hidden}
+.frame.compact{width:390px}
+.frame-bar{display:flex;gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);min-height:880px}
+.app.with-assistant{grid-template-columns:var(--nav-w) minmax(0,1fr) var(--assistant-w)}
+.app.single{display:block;min-height:0}
+.workspace-nav{background:var(--surface);color:var(--ink-secondary);font:600 14px/1.4 var(--font);padding:var(--s3);border-right:1px solid var(--border)}
+.workspace-nav ul{list-style:none;padding:0;display:grid;gap:var(--s1)}
+.workspace-nav a{display:flex;flex-direction:column;justify-content:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border-radius:var(--r-sm);color:var(--ink-secondary);text-decoration:none}
+.workspace-nav a[aria-current="page"]{background:var(--surface-raised);color:var(--primary);border:1px solid var(--border)}
+main{padding:var(--s5);min-width:0}
+.reading{max-width:var(--reading-max);display:grid;gap:var(--s5)}
+.panel{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4)}
+.panel.roomy{padding:var(--s5)}
+.row{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s3)}
+.stack{display:grid;gap:var(--s3)}
+.inline{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+.tag{display:inline-flex;gap:var(--s1);align-items:center;padding:0 var(--s2);border:1px solid var(--control-border);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);color:var(--ink-primary);background:var(--surface-raised)}
+.tag.warning{color:var(--warning);border-color:var(--warning)}
+.tag.error{color:var(--error);border-color:var(--error)}
+.tag.success{color:var(--success);border-color:var(--success)}
+.notice{border:1px solid var(--control-border);border-left-width:var(--s1);border-radius:var(--r-sm);padding:var(--s3);background:var(--surface-raised)}
+.notice.warning{border-color:var(--warning)}
+.notice.error{border-color:var(--error)}
+.notice.success{border-color:var(--success)}
+.notice .lead{font:600 14px/1.4 var(--font)}
+.notice.warning .lead{color:var(--warning)}
+.notice.error .lead{color:var(--error)}
+.notice.success .lead{color:var(--success)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s3);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);background:var(--primary);color:var(--on-primary);border:1px solid var(--primary);cursor:pointer}
+.btn.secondary{background:var(--surface-raised);color:var(--ink-primary);border-color:var(--control-border)}
+.btn.danger{background:var(--surface-raised);color:var(--error);border-color:var(--control-border)}
+.btn.blocked,.btn[aria-disabled="true"]{background:var(--surface);color:var(--ink-secondary);border-color:var(--control-border);cursor:not-allowed}
+.field{display:grid;gap:var(--s1)}
+.field input,.field textarea,.field select{font:400 16px/1.55 var(--font);color:var(--ink-primary);background:var(--surface-raised);border:1px solid var(--control-border);border-radius:var(--r-sm);padding:var(--s3);min-height:var(--control-min)}
+.choice{display:flex;gap:var(--s2);align-items:center;min-height:var(--control-min)}
+.private-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4);margin-left:var(--s3)}
+.pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
+.sym{font-weight:600}
+/* Screen-specific additions */
+.header-card{display:grid;gap:var(--s2);background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4)}
+.header-line{display:flex;justify-content:space-between;gap:var(--s3);align-items:flex-start;flex-wrap:wrap}
+.preview-section{display:grid;gap:var(--s3)}
+.content-card{display:grid;gap:var(--s2);border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s4);background:var(--surface-raised)}
+.label-rule{padding-bottom:var(--s2);border-bottom:1px solid var(--border)}
+.meta-list{display:grid;gap:var(--s2)}
+.meta-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--s3);align-items:start}
+.actions{display:flex;gap:var(--s2);flex-wrap:wrap}
+.frame-caption{padding:var(--s3) var(--s4);border-top:1px solid var(--border);background:var(--surface-raised)}
+@media(max-width:1450px){.frame{width:100%}}
+@media(max-width:720px){.mock-page{padding:var(--s4) var(--s2)}.app{display:block;min-height:0}.workspace-nav{border-right:0;border-bottom:1px solid var(--border)}main{padding:var(--s3)}.meta-row{grid-template-columns:1fr;gap:0}.panel.roomy{padding:var(--s4)}}
+</style>
+</head>
+<body>
+<div class="mock-page">
+  <aside class="mock-notice"><p class="t-label">S-04 공유 미리보기 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47.</p><p class="t-meta">시점: 준호(전문가). 시나리오 데이터 출처: key-screens-brief §5 및 이 작업의 S-04 확정 데이터.</p></aside>
+
+  <section class="frame" aria-labelledby="frame-one-title">
+    <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <div class="app">
+      <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+        <p class="t-label">IdeaPot 내부 파일럿</p><p class="t-meta" style="margin:8px 0 12px">사안</p>
+        <ul><li><a href="#frame-one-title" aria-current="page">파일럿 1차 범위: 입력 채널<span class="t-meta">현재 위치</span></a></li><li><a href="#frame-one-title">공유 기본값 관리자 지정</a></li><li><a href="#frame-one-title">질문 예산 정책</a></li></ul>
+        <div style="margin-top:32px"><p class="t-meta">로그인: 준호(전문가)</p><a href="#frame-one-title">내 알림 설정</a></div>
+      </nav>
+      <main>
+        <div class="reading">
+          <header class="header-card" data-component="context-header">
+            <div class="header-line"><div><h1 class="t-heading">파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p></div><span class="tag">맥락 v14 · 최신 · 10:42 확인</span></div>
+            <p class="t-meta">범위: IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p>
+            <div class="inline" data-component="context-views"><span class="tag" style="border-color:var(--primary);color:var(--primary)">탐색 · 선택됨</span><span class="tag">공식</span><span class="t-label">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
+          </header>
+          <section class="panel roomy stack" data-component="sharing-preview" aria-labelledby="frame-one-title">
+            <div class="header-line"><div><p class="t-meta">S-04 · S-03 “공유할 내용 선택”에서 이어짐</p><h2 class="t-heading" id="frame-one-title">공유 전에 내용 확인</h2></div><span class="tag">미리보기</span></div>
+            <p>아래 내용이 이 사안의 수신자에게 읽기 권한으로 공유됩니다.</p>
+            <section class="preview-section" aria-labelledby="selected-content-title"><h3 class="t-label label-rule" id="selected-content-title">선택한 공유 내용</h3>
+              <article class="content-card" data-component="claim-record"><div class="inline"><span class="tag">원문 · 통찰</span><span class="t-meta">작성자: 준호</span></div><p>Slack 결정 스레드는 1차에서 오프라인·직접 기록 경로로 받는 방안을 검토하자.</p></article>
+              <article class="content-card" data-component="source-record"><div class="inline"><span class="tag">파생물 · AI 답변 요약</span><span class="tag warning"><span class="sym" aria-hidden="true">◐</span> 일부 관점이 빠짐</span></div><p>이 표시는 공유 후에도 유지됩니다.</p><p class="t-label">요약에 사용된 입력</p><ul><li>준호의 비공개 문답 3개</li><li>PRD FR-2</li><li>파일럿 준비 회의 메모 v3</li></ul><p class="t-meta">요약에 반영하지 못한 기록: 미해결 이견 1개, 조건 1개. 기록 보기</p></article>
+              <div class="notice"><p class="t-label">제외 항목</p><p>선택하지 않은 비공개 문답 원문 3개는 공유되지 않습니다.</p></div>
+            </section>
+            <section class="panel stack" data-component="permission-panel" aria-labelledby="scope-title"><h3 class="t-label label-rule" id="scope-title">수신자·범위·권한</h3><dl class="meta-list"><div class="meta-row"><dt class="t-label">수신자</dt><dd>사안 관련 구성원: 지민(제품 오너), 민서(컨설턴트)</dd></div><div class="meta-row"><dt class="t-label">범위</dt><dd>이 사안</dd></div><div class="meta-row"><dt class="t-label">권한</dt><dd>읽기</dd></div></dl><p class="t-label">☑ 모든 수신자가 파생 요약의 모든 입력을 볼 수 있습니다.</p><p class="t-meta">실제로 적용될 권한: 위 수신자에게 이 사안 범위의 선택 내용 읽기</p></section>
+            <section class="notice" aria-label="공유 후 읽기 경계"><p class="t-label">공유 중단 경계</p><p>나중에 공유를 중단하면 새 조회에는 현재 권한이 적용됩니다. 이미 읽은 내용은 회수되지 않습니다.</p></section>
+            <div class="actions" data-component="action-control"><button class="btn" type="button">공유</button><button class="btn secondary" type="button">수정으로 돌아가기</button><button class="btn secondary" type="button">취소</button></div>
+            <p class="t-meta">취소는 비파괴적이며 저장된 선택을 버리지 않습니다.</p>
+          </section>
+        </div>
+      </main>
+    </div>
+    <div class="frame-caption"><h2 class="t-label">프레임 1 — 허용되는 미리보기</h2><p class="t-meta">선택된 원문·파생 요약과 적용될 수신자 권한을 공유 전에 확인합니다.</p></div>
+  </section>
+
+  <section class="frame" aria-labelledby="frame-two-title" style="margin-top:24px">
+    <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <div class="app">
+      <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+        <p class="t-label">IdeaPot 내부 파일럿</p><p class="t-meta" style="margin:8px 0 12px">사안</p>
+        <ul><li><a href="#frame-two-title" aria-current="page">파일럿 1차 범위: 입력 채널<span class="t-meta">현재 위치</span></a></li><li><a href="#frame-two-title">공유 기본값 관리자 지정</a></li><li><a href="#frame-two-title">질문 예산 정책</a></li></ul>
+        <div style="margin-top:32px"><p class="t-meta">로그인: 준호(전문가)</p><a href="#frame-two-title">내 알림 설정</a></div>
+      </nav>
+      <main>
+        <div class="reading">
+          <header class="header-card" data-component="context-header">
+            <div class="header-line"><div><h1 class="t-heading">파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p></div><span class="tag">맥락 v14 · 최신 · 10:42 확인</span></div>
+            <p class="t-meta">범위: IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p>
+            <div class="inline" data-component="context-views"><span class="tag" style="border-color:var(--primary);color:var(--primary)">탐색 · 선택됨</span><span class="tag">공식</span><span class="t-label">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
+          </header>
+          <section class="panel roomy stack" data-component="sharing-preview" aria-labelledby="frame-two-title">
+            <div class="header-line"><div><p class="t-meta">S-04 · 파생물 입력 권한 확인</p><h2 class="t-heading" id="frame-two-title">공유 미리보기 — 수신자 권한 불일치</h2></div><span class="tag">미리보기</span></div>
+            <p>아래 내용과 접근 범위를 확인합니다. 권한 불일치가 있어 공유는 차단되었습니다.</p>
+            <section class="preview-section" aria-labelledby="selected-content-two"><h3 class="t-label label-rule" id="selected-content-two">선택한 공유 내용</h3>
+              <article class="content-card" data-component="claim-record"><div class="inline"><span class="tag">원문 · 통찰</span><span class="t-meta">작성자: 준호</span></div><p>Slack 결정 스레드는 1차에서 오프라인·직접 기록 경로로 받는 방안을 검토하자.</p></article>
+              <article class="content-card" data-component="source-record"><div class="inline"><span class="tag">파생물 · AI 답변 요약</span><span class="tag warning"><span class="sym" aria-hidden="true">◐</span> 일부 관점이 빠짐</span></div><p>이 표시는 공유 후에도 유지됩니다.</p><p class="t-label">요약에 사용된 입력</p><ul><li>준호의 비공개 문답 3개</li><li>PRD FR-2</li><li>파일럿 준비 회의 메모 v3</li><li>민서의 회의 메모 <span class="t-meta">(민서가 준호에게만 공유)</span></li></ul><p class="t-meta">메모 제목은 준호에게 보이는 범위에서만 표시합니다. 메모 내용은 수신자에게 표시되지 않습니다.</p></article>
+              <div class="notice"><p class="t-label">제외 항목</p><p>선택하지 않은 비공개 문답 원문 3개는 공유되지 않습니다.</p></div>
+            </section>
+            <div class="notice error" data-component="feedback-message" role="status"><p class="lead"><span class="sym" aria-hidden="true">✕</span> 공유 차단 — 수신자 권한 불일치</p><p>지민은 민서의 회의 메모를 볼 수 없어 이 파생 요약을 받을 수 없습니다. 파생 항목의 공유 범위를 넓히려면 모든 입력 소유자의 공유가 필요합니다.</p><p class="t-meta">민서의 메모 내용은 지민과 다른 수신자에게 표시되지 않습니다.</p></div>
+            <section class="panel stack" data-component="permission-panel" aria-labelledby="scope-title-two"><h3 class="t-label label-rule" id="scope-title-two">수신자·범위·권한</h3><dl class="meta-list"><div class="meta-row"><dt class="t-label">수신자</dt><dd>사안 관련 구성원: 지민(제품 오너), 민서(컨설턴트)</dd></div><div class="meta-row"><dt class="t-label">범위</dt><dd>이 사안</dd></div><div class="meta-row"><dt class="t-label">권한</dt><dd>읽기</dd></div></dl><p>지민은 파생 요약의 입력 전체에 접근할 수 없습니다.</p></section>
+            <div class="actions" data-component="action-control"><button class="btn blocked" type="button" aria-disabled="true" aria-describedby="blocked-reason">공유</button><span id="blocked-reason" class="t-meta">차단 이유: 지민은 민서의 회의 메모에 접근할 수 없습니다.</span><button class="btn secondary" type="button">수정으로 돌아가기</button><button class="btn secondary" type="button">수신자에서 지민 제외</button></div>
+            <p class="t-meta">다음 행동은 수신자에서 지민 제외 또는 수정으로 돌아가기입니다.</p>
+          </section>
+        </div>
+      </main>
+    </div>
+    <div class="frame-caption"><h2 class="t-label">프레임 2 — 권한 불일치로 차단</h2><p class="t-meta">민서에게만 공유된 입력을 포함한 파생 요약은 지민이 모든 입력을 볼 수 없어 공유할 수 없습니다.</p></div>
+  </section>
+
+  <aside class="mock-annotations"><h2 class="t-label" style="margin-bottom:12px">시안 주석 — spine 연결</h2><ol>
+    <li><span class="pin">1</span> EXPERIENCE Component Patterns — sharing-preview: 공개될 정확한 원문·파생물, 수신자·범위·권한, 비공개 원문 제외 및 파생 의존성 확인. DESIGN Components — sharing-preview 행.</li>
+    <li><span class="pin">2</span> EXPERIENCE Component Patterns — permission-panel: 실제 적용 대상·범위·수신자 권한을 표시. 이 시안은 선택된 공유에 적용될 읽기 권한을 미리 보여 줍니다.</li>
+    <li><span class="pin">3</span> FR-14 wording — “다른 사용자의 입력과 결과물 접근 권한을 준수하고, 권한이 없는 데이터는 공유, 검색, 답변 생성에 사용하지 않는다.” 민서 메모 소유자의 공유 없이는 지민 포함 파생 요약 공유를 차단합니다 (D39/D45).</li>
+    <li><span class="pin">4</span> EXPERIENCE Interaction Primitives — 공유 전 미리보기에서 명시 실행; 취소/Escape는 안전하게 보존된 선택을 삭제하지 않음. “취소”는 비파괴적이며 저장된 선택을 유지합니다.</li>
+    <li><span class="pin">5</span> EXPERIENCE State Patterns — 일부 관점이 빠짐: 텍스트·형태 표식 ◐, 공유 후에도 유지. 미해결 이견 1개와 조건 1개, 기록 보기 경로를 함께 표기.</li>
+    <li><span class="pin">6</span> EXPERIENCE Component Patterns — sharing-preview: 나중에 공유 중단해도 이미 읽은 내용은 회수되지 않음. 새 조회에는 현재 권한 적용.</li>
+    <li><span class="pin">7</span> 예시 값: 없음. 정책 수치나 새 상태/행동은 추가하지 않았습니다.</li>
+    <li><span class="pin">8</span> spine 밖 배치 선택: (a) 하나의 1440px 프레임 안에서 공유 미리보기의 읽기 순서를 선택물 → 제외 항목 → 수신자/범위/권한 → 읽기 경계 → 행동으로 배열. (b) 두 번째 프레임을 같은 미리보기의 load-bearing 차단 상태로 아래에 배치해 대안 상태를 나란히 비교하지 않고 순차 제시. (c) 각 프레임에서 맥락 헤더를 미리보기 바로 위에 둠. (d) 입력 목록과 제외 경계를 개별 카드로 구획. (e) 작은 화면은 한 열로 순차 재배치합니다.</li>
+    <li>시나리오 수(비공개 문답 3개, 수신자 2명)는 제공된 시나리오 데이터이며 정책 예시 값이 아닙니다.</li>
+  </ol></aside>
+</div>
+</body>
+</html>

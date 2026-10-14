@@ -1,0 +1,18 @@
+{
+  "purpose": "기성 저장/검색 primitive와 제품 인가 경계의 차이를 실제 SDK에서 관찰한다. 공급자 채택 또는 품질·비용 benchmark가 아니다.",
+  "package": "langgraph-checkpoint==4.3.0",
+  "api": "langgraph.store.memory.InMemoryStore",
+  "fixture": "가상의 topic t1, 사용자 A/B, 공개 core/dissent/old-version 기록과 각자의 사적 기록",
+  "checks": [
+    "현재 활성 공개 기록과 A 자신의 사적 기록만 조립하면 정확한 지정 key 집합이 나온다.",
+    "공개 namespace만 조회하는 facilitator projection에는 A/B의 사적 marker가 없다.",
+    "더 넓은 namespace prefix를 직접 조회하면 사적 기록도 나온다. Namespace 선택 자체가 인가 정책은 아니다.",
+    "사적 기록을 delete한 뒤 새 조회에는 해당 key가 없다. 파생 요약·캐시·외부 사본 철회는 시험하지 않는다.",
+    "낮은 search limit은 필수 core/dissent 집합을 모두 반환하지 않는다. 검색 상한은 관점 포괄성 보장이 아니다."
+  ],
+  "not_exercised": ["모델 호출", "semantic embedding/ranking", "제품 인가 구현", "영속성", "권한 철회 후 이미 생성된 답변·캐시·파생 그래프", "토큰 절감률·지연 benchmark", "조건/소수 관점의 실제 모델 응답 품질"],
+  "credential_free": true,
+  "project_code_changes": false,
+  "execution_status": "passed-observed",
+  "observed_evidence": "sdk-smoke-observed.json"
+}

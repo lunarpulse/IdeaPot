@@ -1,0 +1,27 @@
+{
+  "job": "rubric-astra",
+  "requested_selector": "openai-codex/gpt-6-astra",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "status": "runner_failed",
+  "exception_type": "subprocess.TimeoutExpired",
+  "exception_location": "review-evidence/run-frontier-review.py:54",
+  "exception_summary": "subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=1260) raised subprocess.TimeoutExpired",
+  "subprocess_timeout_seconds": 1260,
+  "cli_max_time_seconds": 1200,
+  "traceback_artifact": "artifact://137",
+  "actual_provider": null,
+  "actual_model": null,
+  "response_id": null,
+  "stop_reason": null,
+  "completed_assistant_message_end": null,
+  "completed_assistant_message_end_status": "Not observable: runner failed before event parsing; the timeout exception and captured stdout/stderr were not retained in accessible Python state.",
+  "public_final_answer": null,
+  "recovery_attempts": [
+    "Checked sys.last_exc and sys.last_value: no retained exception.",
+    "Checked Python garbage-collected objects for subprocess.TimeoutExpired: zero retained instances."
+  ],
+  "model_call_repeated": false,
+  "fallback_performed": false,
+  "assigned_success_artifacts_written": false,
+  "sanitization": "Source packet, command prompt contents, and hidden thinking omitted."
+}

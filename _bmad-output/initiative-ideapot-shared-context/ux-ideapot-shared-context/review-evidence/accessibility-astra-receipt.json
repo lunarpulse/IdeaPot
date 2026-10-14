@@ -1,0 +1,36 @@
+{
+  "job": "accessibility-astra",
+  "lens": "accessibility",
+  "requested_selector": "openai-codex/gpt-6-astra",
+  "actual_provider": "openai-codex",
+  "actual_model": "gpt-6-astra",
+  "response_id": "resp_0b4e64b1d71c1335016acce783330881918e178a4f27ac955d",
+  "stop_reason": "stop",
+  "started": "2026-10-12T13:58:25.888725+00:00",
+  "finished": "2026-10-12T14:01:07.147356+00:00",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "visible_answer_sha256": "a9126940a4feece4490a633db3199bb68112ff89b9bf73d2263d1a7ab229440e",
+  "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-accessibility-astra.md",
+  "counts": {
+    "critical": 0,
+    "high": 0,
+    "medium": 4,
+    "low": 1
+  },
+  "usage": {
+    "input": 63566,
+    "output": 5223,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 68789,
+    "reasoningTokens": 977,
+    "cost": {
+      "input": 0.63566,
+      "output": 0.26115,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0.89681
+    },
+    "premiumRequests": 0
+  }
+}

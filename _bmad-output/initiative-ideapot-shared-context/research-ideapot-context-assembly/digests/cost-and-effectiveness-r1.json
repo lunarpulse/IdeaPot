@@ -1,0 +1,134 @@
+{
+  "dimension": "cost-and-effectiveness",
+  "findings": [
+    {
+      "id": "COST-1",
+      "claim": "총 비용은 기억 추출·갱신, embedding, retrieval/reranking, 저장 및 데이터 이동, 최종 입력·출력 inference, 평가/재처리를 포함한다. 공개 Pinecone 가격표는 DB, inference(embedding/rerank), assistant tokens/context processing 및 플랜 최소비용을 별도 계량한다. 처리량 정보가 없으므로 이 연구는 총액이나 절감률을 계산하지 않는다.",
+      "source_ids": ["COST-S1", "COST-S3", "COST-S4"],
+      "confidence": "high",
+      "class": "vendor_pricing_mechanism",
+      "verification_status": "unverified",
+      "supports_quote": "Pinecone pricing separates storage, write/read units, egress, embedding and reranking inference, assistant input/output/context-processed tokens; OpenAI publishes separate input/cached/write/output prices and an embedding token price.",
+      "limitations": "벤더 공개가격·플랜별 표이며 독립 비교가 아니다. 실제 작업량/보존기간/지역/플랜/API 사용량 없이는 TCO나 절감액을 산정할 수 없다."
+    },
+    {
+      "id": "COST-2",
+      "claim": "Prompt cache는 동일 prefix의 KV-state 재사용으로 반복되는 prefix의 입력 처리 단가/지연을 줄이는 메커니즘이고, 바뀌는 suffix는 여전히 처리한다. Cache hit 조건/수명/라우팅이 있으며 context를 선별·삭제하지 않으므로 cached tokens도 현재 context 안에 남는다. 선택적 기억은 입력 자료 자체를 줄이되 전처리·검색비 및 누락 리스크를 추가한다.",
+      "source_ids": ["COST-S2"],
+      "confidence": "high",
+      "class": "vendor_mechanism",
+      "verification_status": "unverified",
+      "supports_quote": "OpenAI: cache preserves KV state for a reusable prefix; later request requires matching prefix; it still needs to process new input. Cache reads/writes have model-dependent rates and cache availability is not guaranteed.",
+      "limitations": "공급자 문서의 메커니즘 설명. 실제 hit-rate, 비용상 손익, 주의/정확도 효과는 측정하지 않았다. Cache discount is not evidence of better reasoning or reduced context occupancy."
+    },
+    {
+      "id": "COST-3",
+      "claim": "공식 가격표는 비용 구성요소에 대한 입력값만 제공한다. OpenAI의 공개 표는 모델별 standard/cached/write/output 및 short/long-context 요율을 분리하고 text-embedding-3-small 페이지는 $0.02/1M tokens를 적시한다. Pinecone의 요금표는 플랜 최소비용과 사용량 단위를 나누므로 실제 비교는 사용량을 계량해 재산출해야 한다.",
+      "source_ids": ["COST-S1", "COST-S3", "COST-S4"],
+      "confidence": "high",
+      "class": "vendor_pricing",
+      "verification_status": "unverified",
+      "supports_quote": "OpenAI pricing table headings include short-context input, cached input, cache writes, output and long-context equivalents; embedding page lists $0.02 per 1M tokens; Pinecone lists $50/month Standard minimum and separate usage dimensions.",
+      "limitations": "수치는 방문 시점의 동적 공식 페이지 값. 독립 검증 또는 공급자 간 동등 조건 가격 비교가 아님."
+    },
+    {
+      "id": "COST-4",
+      "claim": "LongMemEval은 장기 기억의 정보추출·다중 세션·시간추론·갱신·기권을 분리해 평가하고, round 수준 분해와 검색/읽기 최적화가 해당 논문 조건에서 유효했지만, fact 압축은 상세 질문 정보를 잃을 수 있다고 보고한다. 압축/선택 기억이 전체 이력과 동등한 이해·정확도를 보장한다는 근거는 아니다.",
+      "source_ids": ["COST-S5"],
+      "confidence": "high",
+      "class": "paper_result",
+      "verification_status": "unverified",
+      "supports_quote": "LongMemEval evaluates information extraction, multi-session reasoning, temporal reasoning, knowledge updates, abstention; it reports round decomposition benefits and further fact compression can cause information loss for detailed questions.",
+      "limitations": "v2 논문 (2025-03-04), 논문 자체 데이터·검색기·당시 reader/indexer models에 제한. 현재 모델 성능의 재현/외삽 아님."
+    },
+    {
+      "id": "COST-5",
+      "claim": "전체 이력의 장문 투입도 회수·이해를 보장하지 않으며, selective retrieval도 누락과 검색 오류를 별도 평가해야 한다. LongMemEval의 115K 비교는 GPT-4o/Llama 3.1/Phi-3 당시 모델에 대한 역사적 논문 결과이고 LoCoMo는 2024년 특정 장문 대화 dataset/모델 조건의 multi-hop/temporal/adversarial 평가다. 이 연구들의 정량값을 2026 frontier 모델 실패율로 일반화하지 않는다.",
+      "source_ids": ["COST-S5", "COST-S6"],
+      "confidence": "high",
+      "class": "historical_paper_result",
+      "verification_status": "unverified",
+      "supports_quote": "LongMemEval v2 specifies ~115K and ~1.5M-token histories, separates oracle evidence from full history experiments, and explicitly describes five memory abilities; LoCoMo evaluates single-hop, multi-hop, temporal and adversarial QA plus event summarization.",
+      "limitations": "역사적 논문 근거이며 현재 세대 models/frontier 대비가 아니다. synthetic/curated benchmark와 운영 대화 간 분포 차이; 이번 런에서 재현하지 않음."
+    },
+    {
+      "id": "COST-6",
+      "claim": "후보 비교는 동일한 고정 fixture를 full-history/selected-memory/cache 조건에서 실행하고 비용 계량뿐 아니라 근거 recall, 정확성, 기권, 권한 및 버전 실패를 결정론적으로 평가해야 한다. 구체 사례: 개인 원문 비공개/무권한 facilitator 차단; 명시 허용 교차 관점 분석 및 귀속; 조건부·소수 관점 유지; 출처 철회 후 새로운 검색/캐시 사용 차단; 정정 신버전과 시점별 구버전 처리; 근거 부재·false premise 기권.",
+      "source_ids": ["COST-S5", "COST-S6"],
+      "confidence": "medium",
+      "class": "proposed_evaluation_design",
+      "verification_status": "unverified",
+      "supports_quote": "LongMemEval explicitly covers multi-session reasoning, temporal reasoning, knowledge updates and abstention; LoCoMo covers multi-hop, temporal, adversarial QA and event timelines.",
+      "limitations": "제안 테스트 케이스이며 실험 결과가 아니다. 프라이버시/공유/철회/출처 버전 사례는 benchmark 결과로 주장되지 않으며 실제 candidate implementation에 적용해 측정해야 한다."
+    }
+  ],
+  "sources": [
+    {
+      "id": "COST-S1",
+      "url": "https://developers.openai.com/api/docs/pricing",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Pricing",
+      "source_excerpt": "Pricing per 1M tokens; official table separates short-context input, cached input, cache writes, output, and long-context rates. Values are dynamic vendor-listed prices, not independent comparative measurements."
+    },
+    {
+      "id": "COST-S2",
+      "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Prompt caching",
+      "source_excerpt": "Prompt caching preserves KV state for a reusable prefix; later request must match prefix and locate available entry; new input is still processed. GPT-5.6+ writes cost 1.25x standard input, reads mostly 0.1x (0.05x for GPT-6.1 Sol), with model-specific minimum prefix length, retention, and routing behavior."
+    },
+    {
+      "id": "COST-S3",
+      "url": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "text-embedding-3-small",
+      "source_excerpt": "Embedding pricing table: cost $0.02 per 1M tokens; model page describes embeddings as numerical representations for relatedness/search and identifies supported embeddings endpoint."
+    },
+    {
+      "id": "COST-S4",
+      "url": "https://www.pinecone.io/pricing/",
+      "publisher": "Pinecone",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Pricing",
+      "source_excerpt": "Pricing pages list plan minimums and separate database storage, write/read units, egress, embedding/reranking inference and assistant token/context processing. Listing states usage examples are illustrative only, not binding quotes, and can exclude inference/initial import."
+    },
+    {
+      "id": "COST-S5",
+      "url": "https://arxiv.org/html/2410.10813v2",
+      "publisher": "arXiv (Di Wu et al.)",
+      "pub_date": "2025-03-04",
+      "accessed": "2026-10-13",
+      "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+      "source_excerpt": "v2 paper introduces 500 questions and five abilities: information extraction, multi-session reasoning, temporal reasoning, knowledge updates, abstention; histories are configurable with ~115K and ~1.5M token settings. Reports that round decomposition can improve QA while individual fact compression can lose detailed information, under study settings."
+    },
+    {
+      "id": "COST-S6",
+      "url": "https://arxiv.org/html/2402.17753v1",
+      "publisher": "arXiv (Maharana et al.)",
+      "pub_date": "2024-02-27",
+      "accessed": "2026-10-13",
+      "title": "Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)",
+      "source_excerpt": "Historical benchmark reports 50 dialogues averaging 300 turns and 9K tokens and includes single-hop, multi-hop, temporal, open-domain, adversarial QA, event summarization and multimodal dialogue generation; results reflect its dataset and evaluated model settings."
+    }
+  ],
+  "candidates": [],
+  "leads": [
+    "현재 후보별 end-to-end 비용은 실제 계량 호출/토큰·검색단위·저장/이그레스·캐시 사용량이 확보된 뒤 평가할 것.",
+    "실험에서는 동일 모델·질의/권한 시나리오로 full-history, selected retrieval/memory, cache-only를 나눠 비교하고 입력비 외 추출·embedding·rerank·저장 비용도 합산할 것.",
+    "LongMemEval 최신 v2와 역사적 LoCoMo를 함께 사용하되, 공유권한·출처철회·의견 누락 평가를 별도 deterministic fixture로 추가할 것."
+  ],
+  "gaps": [
+    "제품 사용량/문맥 크기/보존기간/저장지역/질의량/갱신량 미정; 비용 총액·break-even·절감률 산정 불가.",
+    "비용/성능의 제3자 독립 벤치마크 또는 이번 런의 제품 실측 없음.",
+    "최신 frontier 모델에서 selective-memory 대 full-history 동일 조건 비교는 이번 자료에서 확인하지 않음.",
+    "특정 candidate의 cost/security/privacy/accuracy는 아직 평가되지 않음."
+  ],
+  "stop_reason": "6개 load-bearing finding의 공식 pricing/cache mechanism 및 LongMemEval/LoCoMo benchmark evidence를 확보했고, 제품 사용량 및 최신 모델의 독립 동등조건 비교는 근거가 없어 추가 정량 주장 없이 종료."
+}

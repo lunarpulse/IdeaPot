@@ -1,0 +1,352 @@
+[
+  {
+    "job": "rubric-opus55",
+    "finding": "F1",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "기존 S-12/KF-1/A-X1-F1에 실제 권한 기반 초대와 미완료 경로를 연결했다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F2",
+    "severity": "low",
+    "status": "applied",
+    "reason": "FR-24는 KF-3의 실제 부분 실행 단계에 남기고 KF-1/2 연결 목록에서 제거했다. 목록만으로 전체 커버리지를 단정한 inventory도 삭제했다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F3",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "고정 height를 minHeight로 바꾸고 패딩 포함 최소 외곽/내용 증가 규칙을 명시했다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F4",
+    "severity": "medium",
+    "status": "applied-qualified",
+    "reason": "A-V1 공간 부족 시 내비 접힘→패널 적층을 명시하고 두 spine 배치 참조를 정렬했다. reading-max는 최대값이므로 1560px가 필수 최소 폭이라는 해석은 채택하지 않았다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F5",
+    "severity": "low",
+    "status": "applied",
+    "reason": "17개 불투명 조합을 Colors 표로 명시하고 토큰 산술과 미수행 UI 측정을 구분했다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F6",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "기존 토큰으로 선택·상태·대체/위험/차단·포커스 변형을 명시했다. 진행/차단은 문구·형태로 표시하고 불투명 대비를 유지한다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F7",
+    "severity": "medium",
+    "status": "applied-qualified",
+    "reason": "독립 전역 검색은 확정 제품 범위가 아니라 UX가 추가한 미연결 약속이었다. 새 검색 기능을 만들지 않고 사안 이동으로 수정했다. 기존 질의/검색 권한 규칙은 유지한다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F8",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "오프라인을 연결 끊김/이미 표시된 상태 안내로 한정하고 새 보호 상세·지속 캐시 약속을 제거했다. 재연결은 권한/버전 확인 우선, 보존은 OQ-7이다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F9",
+    "severity": "medium",
+    "status": "applied-pending-user",
+    "reason": "A-M1 제안은 EXPERIENCE Open Decisions 한 곳으로 통합하고 자동 정렬을 이해 정렬 확인/갱신으로 명료화했다. 허용 행동·적용 기준은 사용자 미결이다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F10",
+    "severity": "low",
+    "status": "applied",
+    "reason": "근거·조건·관계, 사람–AI 상호 이해, 중단 어휘와 관계 연결을 PRD에 맞췄다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F11",
+    "severity": "low",
+    "status": "applied",
+    "reason": "S-12는 정책 설정, S-03은 권한 있는 세션 상태와 설정 경로로 정리했다. 실제 수치/권한은 OQ-4이다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F12",
+    "severity": "low",
+    "status": "applied",
+    "reason": "빈 .working/imports와 미생성 mockups/wireframes를 구분했다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F13",
+    "severity": "low",
+    "status": "applied",
+    "reason": "중복 토큰 경로/자기 인증 inventory를 제거하고 A-M1 정본을 참조하게 했다. 과거 inventory는 frozen snapshot에 보존된다."
+  },
+  {
+    "job": "rubric-opus55",
+    "finding": "F14",
+    "severity": "low",
+    "status": "applied-qualified",
+    "reason": "기존 거부 패턴/비채택 비교 자료를 짧은 Inspiration & Anti-patterns로 연결했다. 실제 엄격 파서 실패 증거는 없고 workflow 필수 메타데이터를 제거하지 않았다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F1",
+    "severity": "high",
+    "status": "applied",
+    "reason": "관련성은 알림/질문/참여 대상이며 인가가 아니다. 권한 있는 누락 당사자의 S-09 이의 경로를 유지했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F2",
+    "severity": "high",
+    "status": "applied-qualified",
+    "reason": "S-04 공유 변경/중단과 파생 접근/검토 영향을 명시했다. 접근 철회를 사실 반박/합의 삭제로 자동 처리하는 해석은 거부했다. 외부 사본 회수는 보장하지 않는다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F3",
+    "severity": "high",
+    "status": "applied-qualified",
+    "reason": "비공개 문답의 이해 기록·개인 상태도 같은 공유 경계를 따르게 했다. 충분한 이해를 합의 전제에서 제거하라는 권고는 사용자 의도와 FR-11/20/21에 반하므로 거부했다. 정렬과 동의는 독립 확인한다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F4",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "개인 세션 메타데이터 경계를 명시하고 S-12 정책/설정과 S-03 세션 잔여를 분리했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F5",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "알림·영향 대상·보조기술 등 모든 명시 채널에 수신자의 현재 권한을 적용했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F6",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "답 재사용은 질문자/수신자의 접근 범위 안에서만 가능하고 타인의 답은 본인 정렬을 대신하지 않는다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F7",
+    "severity": "medium",
+    "status": "pending-operational",
+    "reason": "OQ-4에 적용 단위·전문가 질문 포함 범위를 추가했다. 책임은 사용자, 재검토는 자동 질문 시작 전이다. 값/범위가 없으면 자동 시작을 막아 UX에서 임의 예산을 만들지 않는다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F8",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "전제 상태·조건·허용된 의존 링크 유지와 전제 변경 영향 검토를 모든 파생 결론의 공통 규칙으로 추가했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F9",
+    "severity": "medium",
+    "status": "applied-pending-operational",
+    "reason": "가역 실행도 공동 판단 기록이 있어야 유지 표시가 되며 미확정은 판단 대기다. 대기 중 실제 실행 기본값은 OQ-2로 남겼다. UI가 자동 유지/재개를 승인하지 않는다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F10",
+    "severity": "medium",
+    "status": "applied-pending-operational",
+    "reason": "이의 상태·주체·이유와 미해결 유지 규칙을 명시했다. 판정 불일치 해결 절차는 OQ-11, 사용자/관련 당사자가 첫 해당 이의 해결 전에 정한다. 새 중재자를 만들지 않았다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F11",
+    "severity": "low",
+    "status": "applied",
+    "reason": "고객 답변이 해석을 바꾸면 S-09의 판단·정렬·합의·산출물 영향 검토로 연결했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F12",
+    "severity": "low",
+    "status": "applied",
+    "reason": "허용된 미해결 이견의 존재·경로를 요약자의 중요도 판단으로 없애지 않고 기존 이의 경로를 유지했다."
+  },
+  {
+    "job": "privacy-opus55",
+    "finding": "F13",
+    "severity": "low",
+    "status": "applied",
+    "reason": "동의/이견/보류 표명은 결정의 허용된 관련 참여 범위에서 확인하며 이유/개인 이력 권한은 분리했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F1",
+    "severity": "high",
+    "status": "applied",
+    "reason": "모달/비모달·진입·복귀·무효화/권한 상실 대체 포커스와 Escape의 비파괴적 처리를 명시했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F2",
+    "severity": "high",
+    "status": "pending-user",
+    "reason": "A-M1에 허용 행동·적용 기준·결정 전 접근 경계를 포함했다. 폭 기반 인가와 승인 전 구현은 금지다. 구현되지 않은 계약의 실제 휴대폰 동작을 관찰한 결함으로 처리하지 않는다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F3",
+    "severity": "medium",
+    "status": "applied-qualified",
+    "reason": "A-V1의 공간 부족 시 양보/적층을 정했다. 읽기 상한을 필수 고정 폭으로 가정하지 않는다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F4",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "minHeight와 장문 다중 행/내용 증가 규칙으로 고정 높이 해석 충돌을 제거했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F5",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "비교 보기의 역할/버전 라벨과 원본→추출·이전→현재 적층 읽기 순서를 명시했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F6",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "17조합과 상태 문구 역할, 선택 배경, 기존 spacing.1 포커스 간격을 명시했다. 실제 제품 렌더링 검증은 별도다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F7",
+    "severity": "low",
+    "status": "applied",
+    "reason": "버전/최신·오프라인·검증 상태도 작은 메타 텍스트만으로 표현하지 않도록 했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F8",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "비중단/즉시 차단 안내와 본문 자동 읽기/포커스 탈취 금지·권한 필터를 명시했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F9",
+    "severity": "low",
+    "status": "applied",
+    "reason": "차단 이유/다음 단계를 키보드로 읽을 수 있는 인접 설명과 상태 라벨로 제공한다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F10",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "오프라인 새 보호 상세를 열지 않고 재연결 시 현재 권한/버전 적용을 우선한다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F11",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "접근성 이름/설명·대체 텍스트·제목·툴팁·안내에도 현재 권한과 비누설을 명시했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F12",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "공개 범위를 각 입력/메시지 그룹 가까이 유지하고 입력 접근성 설명에 연결했다."
+  },
+  {
+    "job": "accessibility-opus55",
+    "finding": "F13",
+    "severity": "low",
+    "status": "applied",
+    "reason": "control-min의 가로/세로 목표와 인접 구분을 독립 컨트롤·내비·상세에 적용했다."
+  },
+  {
+    "job": "rubric-astra",
+    "finding": "F1",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "기존 S-12 초대·권한/실패 경로를 KF-1/보조 설정 흐름에 연결했다."
+  },
+  {
+    "job": "rubric-astra",
+    "finding": "F2",
+    "severity": "medium",
+    "status": "applied-qualified",
+    "reason": "새 검색 표면을 만들지 않고 UX의 미연결 전역 검색 약속을 제거했다. 기존 맥락 질의/검색 접근 경계는 유지한다."
+  },
+  {
+    "job": "rubric-astra",
+    "finding": "F3",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "height를 최소 크기로 전환하고 내용/확대에 따른 증가를 명시했다."
+  },
+  {
+    "job": "rubric-astra",
+    "finding": "F4",
+    "severity": "low",
+    "status": "applied",
+    "reason": "산술 대비 계산과 실제 렌더링/접근성 검증의 상태를 맞췄다."
+  },
+  {
+    "job": "privacy-astra",
+    "finding": "F1",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "권한과 관련성을 분리하고 누락 당사자의 S-09 이의 진입을 명시했다."
+  },
+  {
+    "job": "accessibility-astra",
+    "finding": "F1",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "기존 오버레이/상세의 진입·복귀·대체 포커스와 모달/비모달을 구분했다."
+  },
+  {
+    "job": "accessibility-astra",
+    "finding": "F2",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "고정 height를 minHeight로 변경하고 줄바꿈/내용 증가를 허용했다."
+  },
+  {
+    "job": "accessibility-astra",
+    "finding": "F3",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "가로/세로 최소 히트 영역과 겹치지 않는 인접 영역·본문 링크 구분을 명시했다."
+  },
+  {
+    "job": "accessibility-astra",
+    "finding": "F4",
+    "severity": "medium",
+    "status": "applied",
+    "reason": "비동기 안내 우선순위·묶음·포커스 유지·현재 권한을 명시했다."
+  },
+  {
+    "job": "accessibility-astra",
+    "finding": "F5",
+    "severity": "low",
+    "status": "applied",
+    "reason": "토큰 계산 완료와 렌더링/UI 접근성 미검증을 구분했다."
+  }
+]

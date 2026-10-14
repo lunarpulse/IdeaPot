@@ -1,0 +1,62 @@
+[
+  {
+    "key": "rubric-opus55",
+    "lens": "rubric",
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "selector": "anthropic/claude-opus-5-5",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-rubric.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/rubric-opus55-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/rubric-opus55-review.json"
+  },
+  {
+    "key": "privacy-opus55",
+    "lens": "privacy",
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "selector": "anthropic/claude-opus-5-5",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-privacy.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/privacy-opus55-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/privacy-opus55-review.json"
+  },
+  {
+    "key": "accessibility-opus55",
+    "lens": "accessibility",
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "selector": "anthropic/claude-opus-5-5",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-accessibility.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/accessibility-opus55-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/accessibility-opus55-review.json"
+  },
+  {
+    "key": "rubric-astra",
+    "lens": "rubric",
+    "provider": "openai-codex",
+    "model": "gpt-6-astra",
+    "selector": "openai-codex/gpt-6-astra",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-rubric-astra.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/rubric-astra-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/rubric-astra-review.json"
+  },
+  {
+    "key": "privacy-astra",
+    "lens": "privacy",
+    "provider": "openai-codex",
+    "model": "gpt-6-astra",
+    "selector": "openai-codex/gpt-6-astra",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-privacy-astra.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/privacy-astra-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/privacy-astra-review.json"
+  },
+  {
+    "key": "accessibility-astra",
+    "lens": "accessibility",
+    "provider": "openai-codex",
+    "model": "gpt-6-astra",
+    "selector": "openai-codex/gpt-6-astra",
+    "report": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-accessibility-astra.md",
+    "receipt": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/accessibility-astra-receipt.json",
+    "data": "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/review-evidence/accessibility-astra-review.json"
+  }
+]

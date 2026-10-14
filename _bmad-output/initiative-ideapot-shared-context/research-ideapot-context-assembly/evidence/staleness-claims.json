@@ -1,0 +1,56 @@
+{
+  "basis": "claim-manifest의 날짜 있는 좁은 claim만 계산; undated source/API와 현재 모델 성능은 이 날짜로 검증하지 않는다.",
+  "claims": [
+    {
+      "claim": "PAT-SEAM: per-invocation context assembly 일반 패턴",
+      "class": "patterns",
+      "pub_date": "2025-12-04",
+      "source_ids": [
+        "STR-S1",
+        "STR-S4"
+      ]
+    },
+    {
+      "claim": "PAT-MEMORY: compaction / cross-session memory의 일반 구분",
+      "class": "patterns",
+      "pub_date": "2026-09-08",
+      "source_ids": [
+        "MS-COMPACTION"
+      ],
+      "scope_note": "날짜 있는 MS 설명의 일반 패턴만 계산; 게시일 미상 ADK/LangChain API의 age를 대표하지 않는다."
+    },
+    {
+      "claim": "COST-4: LongMemEval의 연구 조건 내 fact 압축 정보손실 보고",
+      "class": "patterns",
+      "pub_date": "2025-03-04",
+      "source_ids": [
+        "COST-S5"
+      ]
+    },
+    {
+      "claim": "COST-5: LoCoMo 역사적 대화-memory 평가 범주",
+      "class": "patterns",
+      "pub_date": "2024-02-27",
+      "source_ids": [
+        "COST-S6"
+      ],
+      "scope_note": "현행 모델 성능 근거로 사용하지 않는 역사적 기준선."
+    },
+    {
+      "claim": "OBS-SDK: 실행한 langgraph-checkpoint 4.3.0 릴리스",
+      "class": "version",
+      "pub_date": "2026-10-12",
+      "source_ids": [
+        "PAR-PYPI"
+      ]
+    },
+    {
+      "claim": "OBS-GRAPHITI-RELEASE: 조회한 v0.30.2 릴리스 선언",
+      "class": "version",
+      "pub_date": "2026-09-08",
+      "source_ids": [
+        "PAR-GRAPHITI-RELEASE"
+      ]
+    }
+  ]
+}

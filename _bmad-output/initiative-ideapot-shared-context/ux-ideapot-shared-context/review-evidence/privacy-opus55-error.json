@@ -1,0 +1,22 @@
+{
+  "job": "privacy-opus55",
+  "status": "runner_timeout",
+  "requested_selector": "anthropic/claude-opus-5-5",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "exception_type": "subprocess.TimeoutExpired",
+  "exception_location": "run-frontier-review.py:54",
+  "observed_failure": "subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=1260) raised subprocess.TimeoutExpired during the original CLI invocation.",
+  "subprocess_timeout_seconds": 1260,
+  "cli_max_time_seconds": 1200,
+  "traceback_artifact": "artifact://138",
+  "completed_assistant_message_end": null,
+  "completed_assistant_message_end_status": "Unknown: subprocess.run raised before returning captured stdout; the Eval kernel did not retain the exception in sys.last_exc or sys.last_value. No accessible public final-answer or response metadata was recovered.",
+  "actual_provider": null,
+  "actual_model": null,
+  "response_id": null,
+  "stop_reason": null,
+  "public_final_answer": null,
+  "successful_review_artifacts_written": false,
+  "retry_performed": false,
+  "substitute_model_used": false
+}

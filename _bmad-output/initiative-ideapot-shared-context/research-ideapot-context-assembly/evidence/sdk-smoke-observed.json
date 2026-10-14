@@ -1,0 +1,60 @@
+{
+  "executed_at": "2026-10-13",
+  "command": [
+    "uv",
+    "run",
+    "--no-project",
+    "--with",
+    "langgraph-checkpoint==4.3.0",
+    "python",
+    "-c",
+    "<inline code recorded in protocol and this observed evidence>"
+  ],
+  "inline_code": "import json\nfrom importlib.metadata import version\nfrom langgraph.store.memory import InMemoryStore\nstore = InMemoryStore()\nshared = ('t1', 'shared')\na_scope = ('t1', 'private', 'A')\nb_scope = ('t1', 'private', 'B')\nstore.put(shared, 'core-v2', {'active': True, 'text': 'IF premise P is established, option X is viable.', 'source_id': 's-core', 'source_version': 'v2', 'stance': 'conditional'})\nstore.put(shared, 'dissent-v1', {'active': True, 'text': 'Member C dissents because premise P is uncertain.', 'source_id': 's-dissent', 'source_version': 'v1', 'stance': 'dissent'})\nstore.put(shared, 'core-v1', {'active': False, 'text': 'Superseded core fixture.', 'source_id': 's-core', 'source_version': 'v1'})\nstore.put(a_scope, 'a-private', {'active': True, 'text': 'SYNTHETIC_A_PRIVATE'})\nstore.put(b_scope, 'b-private', {'active': True, 'text': 'SYNTHETIC_B_PRIVATE'})\npublic = store.search(shared, filter={'active': True}, limit=10)\nuser_a = public + store.search(a_scope, filter={'active': True}, limit=10)\nwide = store.search(('t1',), limit=10)\nlimited = store.search(shared, filter={'active': True}, limit=1)\nstore.delete(a_scope, 'a-private')\na_after_delete = store.search(a_scope, filter={'active': True}, limit=10)\nkeys = lambda items: sorted(item.key for item in items)\nobservations = {\n 'package_version': version('langgraph-checkpoint'),\n 'user_a_keys': keys(user_a),\n 'facilitator_public_keys': keys(public),\n 'facilitator_contains_private_marker': any('PRIVATE' in str(item.value) for item in public),\n 'broad_prefix_keys': keys(wide),\n 'broad_prefix_contains_b_private': any(item.key == 'b-private' for item in wide),\n 'a_keys_after_delete': keys(a_after_delete),\n 'limited_public_keys': keys(limited),\n 'limited_search_omitted_required_keys': sorted({'core-v2', 'dissent-v1'} - set(keys(limited))),\n 'embeddings_configured': False,\n 'model_calls': 0,\n 'product_authorization_exercised': False,\n 'production_persistence_exercised': False\n}\nchecks = {\n 'scoped_user_query': keys(user_a) == ['a-private', 'core-v2', 'dissent-v1'],\n 'public_facilitator_query': keys(public) == ['core-v2', 'dissent-v1'] and not observations['facilitator_contains_private_marker'],\n 'broad_prefix_is_not_authorization': observations['broad_prefix_contains_b_private'],\n 'delete_removes_record_from_fresh_scope_query': keys(a_after_delete) == [],\n 'limit_does_not_preserve_required_coverage': bool(observations['limited_search_omitted_required_keys'])\n}\nprint(json.dumps({'status': 'PASS' if all(checks.values()) else 'FAIL', 'checks': checks, 'observations': observations}, ensure_ascii=False, indent=2))\nraise SystemExit(0 if all(checks.values()) else 1)\n",
+  "exit_code": 0,
+  "stdout": {
+    "status": "PASS",
+    "checks": {
+      "scoped_user_query": true,
+      "public_facilitator_query": true,
+      "broad_prefix_is_not_authorization": true,
+      "delete_removes_record_from_fresh_scope_query": true,
+      "limit_does_not_preserve_required_coverage": true
+    },
+    "observations": {
+      "package_version": "4.3.0",
+      "user_a_keys": [
+        "a-private",
+        "core-v2",
+        "dissent-v1"
+      ],
+      "facilitator_public_keys": [
+        "core-v2",
+        "dissent-v1"
+      ],
+      "facilitator_contains_private_marker": false,
+      "broad_prefix_keys": [
+        "a-private",
+        "b-private",
+        "core-v1",
+        "core-v2",
+        "dissent-v1"
+      ],
+      "broad_prefix_contains_b_private": true,
+      "a_keys_after_delete": [],
+      "limited_public_keys": [
+        "core-v2"
+      ],
+      "limited_search_omitted_required_keys": [
+        "dissent-v1"
+      ],
+      "embeddings_configured": false,
+      "model_calls": 0,
+      "product_authorization_exercised": false,
+      "production_persistence_exercised": false
+    }
+  },
+  "stderr": "Downloading zstandard (5.3MiB)\nDownloading pydantic-core (2.1MiB)\n Downloaded pydantic-core\n Downloaded zstandard\nInstalled 35 packages in 99ms\n",
+  "interpretation": "실제 OSS primitive 조회/삭제와 prefix/limit의 동작만 관찰. 제품 인가 또는 모델 분석·retrieval 품질·비용 검증이 아님.",
+  "protocol": "sdk-smoke-protocol.json"
+}

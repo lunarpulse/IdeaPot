@@ -1,0 +1,64 @@
+{
+  "status": "research-complete-awaiting-coaching-choice",
+  "topic": "IdeaPot Context Assembly",
+  "type": "technical",
+  "shape": "explore",
+  "decision": "각 사용자 대화와 퍼실리테이터 분석을 위한 맥락 조립 경계를 설계하고, 바로 활용 가능한 솔루션과 제품이 직접 소유해야 할 책임을 구분한다.",
+  "requested_by": "U39/D33",
+  "plan_gate": {"user_record": "U40", "choice": "이 대화에서 직접 조사", "service": "run"},
+  "legacy_constraint": "U39/D32: 기존 실행·데이터·API·스택 호환 필수 제약 없음; 새 PRD 기준 재설계와 기반 선별 재사용",
+  "recommended_service": "run",
+  "alternative_service": "draft: 외부 연구 도구용 프롬프트만 작성",
+  "preset": "standard — 설치된 기본값",
+  "validation": "normal — 설치된 기본값",
+  "red_team": "off — 별도 선택 안 됨; 접근 경계와 정보 손실은 기본 기술 평가에 포함",
+  "decomposition": "breadth-first: 전략·기성 구현·비용/효과의 독립 축을 병렬 조사하고 부모가 출처 기반으로 통합",
+  "orchestration": "승인된 native parallel subagents로 독립 조사와 fresh-context 검증 실행; 별도 DAG/workflow 엔진 채택 없음",
+  "dimensions": [
+    {
+      "id": "assembly-strategies",
+      "questions": [
+        "사용자별 대화와 퍼실리테이터 교차 관점 분석은 어떤 맥락 범위를 달리 요구하는가?",
+        "최근 대화·지속 기억·사안 맥락·근거/개념 관계를 선별·요약·재검색·갱신·조립하는 현행 접근은 무엇인가?",
+        "프롬프트 캐시·압축·검색·계층 기억은 어느 비용을 줄이며 어떤 정보 손실과 갱신 위험을 남기는가?"
+      ]
+    },
+    {
+      "id": "off-the-shelf-integration",
+      "questions": [
+        "현재 memory provider·검색/RAG·agent workflow/harness 솔루션은 무엇을 제공하는가?",
+        "현재 릴리스·SDK/API·라이선스·자체 운영/관리형 선택지와 통합 제약은 무엇인가?",
+        "사용자/팀/사안 분리, 출처·조건·시간/버전, 삭제/정정·공유 철회·권한 필터링은 실제로 어디까지 확인되는가?",
+        "기성 솔루션이 대신할 수 없는 제품 의미·합의/동의·감사·인가 책임은 무엇인가?"
+      ]
+    },
+    {
+      "id": "cost-and-effectiveness",
+      "questions": [
+        "기억 추출/갱신·embedding·검색·재순위화·저장·최종 추론의 총비용과 지연은 어떻게 비교할 수 있는가?",
+        "공식 가격·성능 자료와 독립 운영 경험/원 논문의 근거는 무엇이며 어떤 주장이 아직 검증되지 않았는가?",
+        "맥락 누락·조건/소수 관점 손실·오래된 버전·권한 철회·개인 맥락 혼입을 어떤 사례로 검증해야 하는가?",
+        "실측 없는 vendor 수치를 IdeaPot 효과로 오인하지 않고 후보와 직접 구현 책임을 어떻게 좁힐 것인가?"
+      ]
+    }
+  ],
+  "search_surfaces": {
+    "available_tools": ["functions.web_search", "functions.read"],
+    "external_sources_configuration": [],
+    "additional_search_mcp_tools": "현재 제공된 tool inventory에서 확인되지 않음",
+    "network_access": "공식 문서·가격·논문·저장소를 web_search/read로 실제 조회"
+  },
+  "research_firewall": "프로젝트 문서는 질문·평가 제약에만 사용한다. 외부 기술의 기능·성능·버전 결론은 이번 실행의 출처에 연결된 digest/import에서만 낸다.",
+  "freshness": {
+    "version_and_compatibility": "1개월 이내 근거",
+    "ecosystem": "6개월 이내 신호",
+    "ai_landscape": "3개월 이내 근거",
+    "patterns": "2년 이내 근거; 기초 논문은 역사적 근거로 표시"
+  },
+  "source_craft": "공식 문서·현재 릴리스/코드·라이선스·가격을 우선하고 실제 운영 회고/미해결 issue/원 논문을 확인한다. 버전/호환·권고를 좌우하는 성능 수치·실패 일반화는 두 출처로 확인하며 같은 원천을 복제한 자료는 독립 근거로 세지 않는다.",
+  "outputs": ["출처가 있는 비교와 적용 제안", "기성 솔루션의 한계와 IdeaPot이 소유할 책임", "변경/철회/개인별 질문·교차 분석의 평가 사례와 미검증 항목"],
+  "research_workspace": "../research-ideapot-context-assembly/",
+  "research_report": "../research-ideapot-context-assembly/research-ideapot-context-assembly.md",
+  "architecture_prose_extra": "별도 설명 deck/C4 산출물 없음; Coaching 선택 유지",
+  "adoption": "아직 제품·provider·패러다임·언어·예산 수치 채택 없음"
+}

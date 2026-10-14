@@ -1,0 +1,56 @@
+# IdeaPot Shared Context 파일럿 — epics in build order (approved 2026-10-14, D59)
+
+[[epic]]
+id = 1
+slug = "epic-team-demo"
+title = "2주 팀 데모: 비공개 AI 세션에서 결정 표명까지"
+covers = ["I7", "I1", "CAP-4", "CAP-5", "CAP-7", "I3", "CAP-10", "CAP-11", "CAP-12", "CAP-13", "CAP-14", "CAP-15", "CAP-16", "CAP-17", "I5", "CAP-21"]
+
+[[epic]]
+id = 2
+slug = "epic-backend-parity"
+title = "Turso와 PostgreSQL backend 동등성"
+covers = []
+after = [{ epic = 1, needs = "PostgreSQL adapter와 메모리 fake로 통과한 영속화 port 계약과 conformance suite" }]
+
+[[epic]]
+id = 3
+slug = "epic-inputs-and-change"
+title = "모든 입력 채널, 변경 추적과 이의"
+covers = ["I2", "CAP-3", "I8", "CAP-6"]
+after = [{ epic = 1, needs = "source·claim 모듈과 ContentStorePort 계약" }]
+
+[[epic]]
+id = 4
+slug = "epic-facilitation-depth"
+title = "퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제"
+covers = ["CAP-8", "I4", "CAP-18", "CAP-19"]
+after = [{ epic = 1, needs = "facilitation 모듈·ContextAssembler와 SSE 변경 알림" }]
+
+[[epic]]
+id = 5
+slug = "epic-officialization-and-impact"
+title = "공식화, 영향 공유·재논의와 부분 실행"
+covers = ["CAP-22", "CAP-23", "CAP-24", "I6"]
+after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 영향 사실" }]
+
+[[epic]]
+id = 6
+slug = "epic-client-relay"
+title = "고객 의도 확인과 결과 검토 중계"
+covers = ["CAP-25"]
+after = [{ epic = 5, needs = "영향 재검토 흐름" }]
+
+[[epic]]
+id = 7
+slug = "epic-artifacts-and-handoff"
+title = "산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달"
+covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
+after = [{ epic = 5, needs = "공식 내용과 영향 재검토 흐름" }]
+
+[[epic]]
+id = 8
+slug = "epic-audit-and-deletion"
+title = "원문 삭제 완료와 ledger 변조 탐지"
+covers = []
+after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 모든 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }]

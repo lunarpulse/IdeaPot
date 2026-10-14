@@ -1,0 +1,29 @@
+{
+  "job_key": "accessibility-opus55",
+  "status": "failed",
+  "requested_provider": "anthropic",
+  "requested_model": "claude-opus-5-5",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "exception": {
+    "type": "subprocess.TimeoutExpired",
+    "location": "run-frontier-review.py:54",
+    "operation": "subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=1260)",
+    "subprocess_timeout_seconds": 1260,
+    "cli_max_time_seconds": 1200,
+    "sanitized_command_prefix": ["omp", "--model", "anthropic/claude-opus-5-5", "--mode", "json", "--print", "--no-tools", "--no-lsp", "--no-session", "--no-skills", "--no-rules", "--no-extensions", "--no-title", "--no-prewalk", "--thinking", "high", "--max-time", "1200"]
+  },
+  "evidence_source": "Original Eval traceback, artifact://132; retained-exception probe in the same Python Eval kernel",
+  "partial_output_accessible": false,
+  "partial_output_detail": "The tool traceback retained the TimeoutExpired type, stack, and invocation but did not expose captured subprocess stdout/stderr. sys.last_value was None in the same Eval kernel. No public final answer or response metadata was recoverable from the accessible failure evidence.",
+  "completed_assistant_message_end": null,
+  "completed_assistant_message_end_detail": "Unknown: no subprocess event stream was accessible to establish whether a completed assistant message_end existed.",
+  "runtime_provider": null,
+  "runtime_model": null,
+  "response_id": null,
+  "stop_reason": null,
+  "public_final_answer": null,
+  "successful_artifacts_written": [],
+  "model_call_retried": false,
+  "process_inspection": "Not performed: no child PID was retained in accessible failure evidence. No processes were killed or restarted by this diagnostic step.",
+  "excluded_content": ["hidden thinking", "whole source packet"]
+}

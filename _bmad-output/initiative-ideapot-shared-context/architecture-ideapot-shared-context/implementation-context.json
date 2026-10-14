@@ -1,0 +1,145 @@
+{
+  "observed_at": "2026-10-13",
+  "scope": "아키텍처 Coaching 입력: 현재 레거시 구현의 정적 현실 확인",
+  "adoption_status": "참고 근거; 기술·패러다임·재사용 범위는 미채택",
+  "agents": [
+    "CoreReality",
+    "SurfaceReality"
+  ],
+  "executed_commands": [
+    {
+      "command": "graphify reflect --if-stale",
+      "result": "Reflected 1 memory; tentative lessons"
+    },
+    {
+      "command": "graphify query 'kernel wire application adapters daemon consensus projection' --budget 2200",
+      "result": "BFS; 258 nodes, 73 displayed; incomplete orientation only"
+    },
+    {
+      "command": "graphify query 'application' --budget 1800",
+      "result": "BFS; 161 nodes, 52 displayed; incomplete orientation only"
+    },
+    {
+      "command": "cargo metadata --no-deps --format-version 1 --offline --locked",
+      "exit_code": 127,
+      "result": "cargo: command not found"
+    },
+    {
+      "device": "xd://lsp",
+      "action": "status",
+      "result": "No language servers configured for this project"
+    }
+  ],
+  "backend": [
+    {
+      "fact": "여러 application handler → 순수 decide/evolve → 공통 LedgerWriterPort. 단일 dispatcher나 모든 state mutation의 단일 경로는 아니다.",
+      "sources": [
+        "crates/application/src/services/command_handler.rs:180-239",
+        "crates/application/src/services/artifact_handler.rs:114-119,177-182",
+        "crates/application/src/services/comment_handler.rs:133-139"
+      ]
+    },
+    {
+      "fact": "PostgreSQL durable append implements transaction, expected_version, dedup, hash-chain and commit; presence/CAS/projection write paths are separate",
+      "sources": [
+        "crates/adapters/src/pg/ledger.rs:122-350",
+        "crates/adapters/src/pg/projection.rs:72-107",
+        "crates/adapters/src/presence/mod.rs:89-107",
+        "crates/adapters/src/pg/constitution_store.rs:38-101"
+      ]
+    },
+    {
+      "fact": "Actual composition wires Pg ledger with render/acquisition/identity stubs, FakeId and AllowAllAuthorizationFilter",
+      "sources": [
+        "crates/server/src/main.rs:47-92"
+      ]
+    },
+    {
+      "fact": "LLM module is only two comments; actual executable ModelPort implementation not found within investigated scope",
+      "sources": [
+        "crates/adapters/src/llm.rs:1-2",
+        "crates/adapters/src/lib.rs:19-20"
+      ]
+    },
+    {
+      "fact": "artifact event embeds body/metadata/source/anchors together; currently wired replay does not establish private-original/selectively-shared-derivative policy",
+      "sources": [
+        "crates/domain/src/artifact/mod.rs:125-147",
+        "crates/adapters/src/event_wire.rs:45-51",
+        "crates/application/src/services/authorization_filter.rs:11-16"
+      ]
+    },
+    {
+      "fact": "EpistemicTier groups HumanVerified/ActivelyApproved/LazyPassed/MachineAsserted in one axis; constitution grounding and approval results are separate, so understanding-implies-assent execution cannot be claimed",
+      "sources": [
+        "crates/kernel/src/epistemic.rs:14-31",
+        "crates/domain/src/constitution/mod.rs:510-546,602-650,699-705"
+      ]
+    },
+    {
+      "fact": "Comment provenance uses latest artifact anchor/event cause; comment-stream expected_version is not an artifact recheck at commit; round blast_radius is stored but not consumed in observed path",
+      "sources": [
+        "crates/application/src/services/comment_handler.rs:199-238,269-301",
+        "crates/domain/src/deliberation/round.rs:17-33,54-98"
+      ]
+    }
+  ],
+  "client_and_workers": [
+    {
+      "fact": "Web has Home and artifact UUID Session routes; server-function DTOs and WireEnvelope are distinct boundaries",
+      "sources": [
+        "crates/web/src/routes.rs:49-89,432-438",
+        "crates/web/src/app_state.rs:19-35",
+        "crates/wire/src/lib.rs:45-67"
+      ]
+    },
+    {
+      "fact": "Artifact import/anchored comments are connected actions, while root acquisition returns fixed supplied body/hash and renderer empty HTML; labels do not prove file import/render completeness",
+      "sources": [
+        "crates/web/src/routes.rs:93-180,206-281",
+        "crates/application/src/testkit/acquisition_stub.rs:39-57",
+        "crates/application/src/testkit/render_stub.rs:24-32,52-55"
+      ]
+    },
+    {
+      "fact": "Durable cursor, domain event identity and ephemeral frames are distinguished; browser currently reloads comments for the active artifact rather than complete new-product context",
+      "sources": [
+        "crates/wire/src/lib.rs:395-431",
+        "crates/web/src/components/shell.rs:475-483,531-582"
+      ]
+    },
+    {
+      "fact": "ConsensusRail/outline/DAG names include empty or static bodies; Inbox/Settings commands have empty callbacks",
+      "sources": [
+        "crates/web/src/components/consensus_rail.rs:4-10",
+        "crates/web/src/components/dag_view.rs:4-11",
+        "crates/web/src/components/outline_rail.rs:4-14",
+        "crates/web/src/components/shell.rs:357-407"
+      ]
+    },
+    {
+      "fact": "Legacy Clean/Work is a local density label, not read-only/write gating; current palette/dark policies are not selected new UX requirements",
+      "sources": [
+        "crates/web/src/components/shell.rs:49-53,78,186-204",
+        "crates/web/src/routes.rs:445-480",
+        "style/tailwind.css:106-118,155-160",
+        "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md:176-185"
+      ]
+    },
+    {
+      "fact": "Daemon has no worker loop and CLI has unwired comment/unknown branches; manifest features do not prove runtime capability",
+      "sources": [
+        "crates/daemon/src/main.rs:1-3",
+        "crates/cli/src/main.rs:1-20"
+      ]
+    }
+  ],
+  "unknown": [
+    "컴파일·테스트·migration 적용·서비스 실행·DB 접속·실제 배포 환경과 외부 writer",
+    "상위 proxy/middleware 추가 인증·인가",
+    "실제 UI 렌더링/phone 행동/접근성",
+    "새 제품의 권한·사적 파생물·정렬·동의·맥락 영향·AI 실행 완성"
+  ],
+  "next_user_question": "새 제품 계약 우선의 경계 재설계와 기반 코드 선별 재사용을 허용할지, 또는 기존 실행/데이터/API 호환이 반드시 구속하는지.",
+  "preference_not_inferred": true
+}

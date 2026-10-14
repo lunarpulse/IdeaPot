@@ -1,0 +1,42 @@
+{
+  "result": "PASS",
+  "components": 19,
+  "surfaces": 12,
+  "flows": 5,
+  "resolving_token_paths": 33,
+  "sources": 10,
+  "source_index_occurrences": 5,
+  "canonical_sections": true,
+  "final_metadata": true,
+  "min_dimensions_no_fixed_height": true,
+  "local_links_and_anchors": true,
+  "local_link_occurrences": 24,
+  "http_delivery": {
+    "validation-report.html": {
+      "status": 200,
+      "bytes": 173829,
+      "sha256": "4a4ebfc33567b7e286574d0b122e384d4e30d3e0613dcabaeb9d6de257c4c1ee"
+    },
+    "validation-report.md": {
+      "status": 200,
+      "bytes": 132487,
+      "sha256": "fa25f0ce92902930276acd37781919df325ad06392c03ebffa10364554168301"
+    },
+    "review-evidence/follow-up-decisions.json": {
+      "status": 200,
+      "bytes": 1548,
+      "sha256": "57dccee998912378b4b4a2a80b27434da6ee6e9ae9d61f8883f90d2ec64cd253"
+    }
+  },
+  "report_rubric_dimensions": 8,
+  "report_extra_reviewers": 4,
+  "report_findings": 50,
+  "follow_up_user_blockers_resolved": 2,
+  "snapshot_hash_preserved": true,
+  "source_hashes": {
+    "DESIGN.md": "fbfe599caa733d9f9911b7b425d8b610b4afb8e4ade454dfb775ef7233840974",
+    "EXPERIENCE.md": "142b5a9b026c54e83ba870b9baaa9f3c6f4dfd9488009ab32c2f671aa0a859a8",
+    "ux-ideapot-shared-context.md": "b17e154da58250bf2e4b23a96673ffb31e37d2b52ff372dc6ff20b1aba114892"
+  },
+  "limits": "Mechanical document-contract and generated-report proof; not rendered product UI, semantic acceptance, model rereview, observed ergonomics, or accessibility conformance."
+}

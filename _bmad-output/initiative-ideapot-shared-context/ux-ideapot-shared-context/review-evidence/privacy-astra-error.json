@@ -1,0 +1,22 @@
+{
+  "job": "privacy-astra",
+  "status": "failed",
+  "requested_selector": "openai-codex/gpt-6-astra",
+  "snapshot_sha256": "649613cafb77a898316f5c4f8f9eb45bc10c869d74eded73f3539025d1c67653",
+  "exception_type": "subprocess.TimeoutExpired",
+  "exception_location": "run-frontier-review.py:54",
+  "exception_summary": "subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=1260) raised subprocess.TimeoutExpired.",
+  "subprocess_timeout_seconds": 1260,
+  "cli_max_time_seconds": 1200,
+  "completed_assistant_message_end": null,
+  "completed_assistant_message_end_status": "Not observable: runner raised before parsing captured stdout, and the Eval kernel did not retain the exception in sys.last_value. No public final answer or response metadata accessible in the returned traceback.",
+  "actual_provider": null,
+  "actual_model": null,
+  "response_id": null,
+  "stop_reason": null,
+  "report_written": false,
+  "review_data_written": false,
+  "receipt_written": false,
+  "duplicate_model_call": false,
+  "fallback_model_used": false
+}

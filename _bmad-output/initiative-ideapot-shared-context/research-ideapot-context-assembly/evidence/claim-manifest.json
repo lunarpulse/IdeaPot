@@ -1,0 +1,857 @@
+{
+  "ledger_ref_semantics": "memlog의 ref는 claim identity이며 보고서의 source citation 번호와 별도다. source_ids가 원천 카드에 연결된다.",
+  "claims": [
+    {
+      "id": "STR-1",
+      "claim": "A context-sharing extension seam exists between stored conversation/session state and the invocation prompt: ADK describes ordered request processors; Microsoft Agent Framework exposes context providers that provide context before and process state after a run. This is orchestration, not authorization.",
+      "source_ids": [
+        "STR-S1",
+        "STR-S4"
+      ],
+      "confidence": "medium",
+      "class": "public-api",
+      "verification_status": "unverified",
+      "supports_quote": "Context providers run around each invocation to add context before execution and process data after execution. Google describes flows/processors as a pipeline compiling session state into working context.",
+      "limitations": "Vendor docs establish extension shape only; they do not establish product-specific permissions, provenance, or provider compatibility guarantees.",
+      "ledger_ref": 1,
+      "digest_file": "digests/assembly-strategies-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "STR-2",
+      "claim": "Recent-history compaction/trimming is a distinct mechanism from cross-session memory retrieval: ADK configures event/token thresholds, overlap, and retention of recent raw events; it summarizes old session history.",
+      "source_ids": [
+        "STR-S1",
+        "STR-S2"
+      ],
+      "confidence": "medium",
+      "class": "public-api",
+      "verification_status": "unverified",
+      "supports_quote": "EventsCompactionConfig specifies token_threshold and event_retention_size, or compaction_interval and overlap_size; supported versions are listed by language.",
+      "limitations": "Documentation doesn't prove summarization fidelity, preserve dissent/provenance automatically, or enforce retention/withdrawal policy.",
+      "ledger_ref": 2,
+      "digest_file": "digests/assembly-strategies-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "STR-3",
+      "claim": "ADK separates session state from searchable cross-session MemoryService; its public Python implementations trade off in-memory keyword matching, managed Vertex memory extraction, and Vertex RAG over indexed corpus.",
+      "source_ids": [
+        "STR-S3"
+      ],
+      "confidence": "medium",
+      "class": "public-api",
+      "verification_status": "unverified",
+      "supports_quote": "MemoryService supports add_session_to_memory and search_memory; add_events_to_memory and add_memory are optional and not implemented by every service.",
+      "limitations": "Backend feature table is vendor documentation; no independent assessment of memory quality, access control, cost, or deployment was performed.",
+      "ledger_ref": 3,
+      "digest_file": "digests/assembly-strategies-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "STR-4",
+      "claim": "Microsoft Agent Framework supports per-invocation context-provider injection and post-run processing, sessions/conversation persistence, and language-specific APIs. Application scope/identity checks remain essential; a framework session ID or namespace is not authorization.",
+      "source_ids": [
+        "STR-S4",
+        "STR-S5"
+      ],
+      "confidence": "medium",
+      "class": "public-api",
+      "verification_status": "unverified",
+      "supports_quote": "Microsoft warns service conversation IDs may be scoped to an API key/project and says hosted multi-user applications must store IDs server-side and verify the authenticated user or tenant before resuming.",
+      "limitations": "Docs identify this specific session-resumption risk but do not provide a general semantic sharing/withdrawal system.",
+      "ledger_ref": 4,
+      "digest_file": "digests/assembly-strategies-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "STR-5",
+      "claim": "LangGraph is a low-level stateful orchestration runtime: thread-scoped short-term state can be checkpointed, while long-term memories live in namespaced stores; LangMem exposes store management/search tools. An in-memory mock StateGraph is a credential-free OSS API smoke candidate.",
+      "source_ids": [
+        "STR-S6"
+      ],
+      "confidence": "medium",
+      "class": "public-api",
+      "verification_status": "unverified",
+      "supports_quote": "LangGraph says it does not abstract prompts or architecture; the official quickstart invokes a compiled StateGraph with a mock_llm. Memory docs distinguish thread-scoped state from long-term custom namespaces.",
+      "limitations": "Not executed here. LangMem's indexed-store example specifies OpenAI embeddings; do not infer that semantic search is credential-free. Namespace/tool configuration is not an ACL.",
+      "ledger_ref": 5,
+      "digest_file": "digests/assembly-strategies-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F1",
+      "claim": "Mem0 exposes semantic/metadata memory search with user, agent, and run scope identifiers, but filter behavior differs between hosted and OSS/backend implementations.",
+      "source_ids": [
+        "MEM1",
+        "MEM2"
+      ],
+      "confidence": "medium",
+      "class": "documented capability",
+      "verification_status": "unverified",
+      "supports_quote": "Always provide at least a `user_id` filter to scope searches to the right user's memories.",
+      "limitations": "Filtering is not proof of authorization; metadata operators vary by storage backend.",
+      "ledger_ref": 6,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F2",
+      "claim": "Mem0 hosted deletion supports filtered deletion but is asynchronous; reviewed docs do not establish withdrawal of exported or derived copies.",
+      "source_ids": [
+        "MEM3"
+      ],
+      "confidence": "medium",
+      "class": "documented API behavior",
+      "verification_status": "unverified",
+      "supports_quote": "Deletion of memories has been queued for background (async) execution.",
+      "limitations": "Platform API documentation only; derived-artifact lifecycle not described.",
+      "ledger_ref": 7,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F3",
+      "claim": "Zep managed service and self-hosted Graphiti are operationally distinct; managed Zep adds managed graph/context services while Graphiti requires operating surrounding components.",
+      "source_ids": [
+        "MEM4",
+        "MEM5"
+      ],
+      "confidence": "medium",
+      "class": "vendor-described product distinction",
+      "verification_status": "unverified",
+      "supports_quote": "Graphiti provides the graph framework. Zep operates Context Graphs as a managed, governed service.",
+      "limitations": "Governance and deployment details not independently validated or mapped to plans.",
+      "ledger_ref": 8,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F4",
+      "claim": "Graphiti is a temporal graph/provenance candidate, not evidence of product-level canonical decisions or consensus semantics.",
+      "source_ids": [
+        "MEM4",
+        "MEM5"
+      ],
+      "confidence": "medium",
+      "class": "documented capability plus scope boundary",
+      "verification_status": "unverified",
+      "supports_quote": "It incrementally updates graphs as new episodes arrive.",
+      "limitations": "Documentation supports episodes, temporal graph facts and retrieval, not application-defined consent, agreement, or decision authority.",
+      "ledger_ref": 9,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F5",
+      "claim": "Zep v2 episode deletion may leave information in shared nodes; source deletion and complete derived-data withdrawal should be treated as separate obligations.",
+      "source_ids": [
+        "MEM6"
+      ],
+      "confidence": "medium",
+      "class": "version-scoped documented behavior",
+      "verification_status": "unverified",
+      "supports_quote": "This episode information may still exist within these nodes.",
+      "limitations": "This is explicitly v2 documentation, not confirmation of current v3 behavior.",
+      "ledger_ref": 10,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-F6",
+      "claim": "Letta memory blocks and archival memory are memory primitives within a stateful agent system; blocks can be always-visible/shared, while archival content is searched on demand and developer-managed.",
+      "source_ids": [
+        "MEM7",
+        "MEM8"
+      ],
+      "confidence": "medium",
+      "class": "documented capability",
+      "verification_status": "unverified",
+      "supports_quote": "If multiple agents are attached to a block, they will all have the block data in their context windows.",
+      "limitations": "Both pages are marked legacy; current SDK support and ACL semantics are unverified.",
+      "ledger_ref": 11,
+      "digest_file": "digests/off-the-shelf-integration-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-R2-F1",
+      "claim": "Mem0 repository presents library, self-hosted server and hosted cloud modes; repo metadata reports Apache-2.0 for the OSS repository, not hosted service terms.",
+      "source_ids": [
+        "MEM9"
+      ],
+      "confidence": "medium",
+      "class": "repository metadata and vendor description",
+      "verification_status": "unverified",
+      "supports_quote": "Library | Self-Hosted Server | Cloud Platform",
+      "limitations": "Main repository snapshot, not pinned release; hosted contract/license and feature parity not covered.",
+      "ledger_ref": 12,
+      "digest_file": "digests/off-the-shelf-integration-r2.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-R2-F2",
+      "claim": "Graphiti GitHub release listing surfaced v0.30.2 as Latest, while repository metadata reports Apache License 2.0.",
+      "source_ids": [
+        "MEM10",
+        "MEM11"
+      ],
+      "confidence": "medium",
+      "class": "release and repository metadata",
+      "verification_status": "unverified",
+      "supports_quote": "v0.30.2 … Latest",
+      "limitations": "Release output showed Sep 08 time but omitted year; no compatibility matrix or independent validation.",
+      "ledger_ref": 13,
+      "digest_file": "digests/off-the-shelf-integration-r2.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-R2-F3",
+      "claim": "Graphiti README describes self-hosted graph backends and Python/model requirements; this shows operator-side integration work, not tested compatibility for a target stack.",
+      "source_ids": [
+        "MEM11"
+      ],
+      "confidence": "medium",
+      "class": "vendor repository documentation",
+      "verification_status": "unverified",
+      "supports_quote": "Graphiti defaults to OpenAI for LLM inference and embedding.",
+      "limitations": "README is vendor-maintained; no independent backend/provider certification reviewed.",
+      "ledger_ref": 14,
+      "digest_file": "digests/off-the-shelf-integration-r2.json",
+      "status": "unverified"
+    },
+    {
+      "id": "MEM-R2-F4",
+      "claim": "Letta's old repository reports Apache-2.0 but identifies itself as retired V1 API and directs current source to letta-ai/letta-code; legacy memory docs do not establish current API compatibility.",
+      "source_ids": [
+        "MEM12",
+        "MEM7",
+        "MEM8"
+      ],
+      "confidence": "medium",
+      "class": "repository status / version caveat",
+      "verification_status": "unverified",
+      "supports_quote": "The current source code lives in [`letta-ai/letta-code`]; existing tags and releases remain available for reproducibility.",
+      "limitations": "Current source repository release, exact license terms, and feature/API behavior not retrieved.",
+      "ledger_ref": 15,
+      "digest_file": "digests/off-the-shelf-integration-r2.json",
+      "status": "unverified"
+    },
+    {
+      "id": "COST-1",
+      "claim": "총 비용은 기억 추출·갱신, embedding, retrieval/reranking, 저장 및 데이터 이동, 최종 입력·출력 inference, 평가/재처리를 포함한다. 공개 Pinecone 가격표는 DB, inference(embedding/rerank), assistant tokens/context processing 및 플랜 최소비용을 별도 계량한다. 처리량 정보가 없으므로 이 연구는 총액이나 절감률을 계산하지 않는다.",
+      "source_ids": [
+        "COST-S1",
+        "COST-S3",
+        "COST-S4"
+      ],
+      "confidence": "medium",
+      "class": "vendor_pricing_mechanism",
+      "verification_status": "unverified",
+      "supports_quote": "Pinecone pricing separates storage, write/read units, egress, embedding and reranking inference, assistant input/output/context-processed tokens; OpenAI publishes separate input/cached/write/output prices and an embedding token price.",
+      "limitations": "벤더 공개가격·플랜별 표이며 독립 비교가 아니다. 실제 작업량/보존기간/지역/플랜/API 사용량 없이는 TCO나 절감액을 산정할 수 없다.",
+      "ledger_ref": 16,
+      "digest_file": "digests/cost-and-effectiveness-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "COST-2",
+      "claim": "Prompt cache는 동일 prefix의 KV-state 재사용으로 반복되는 prefix의 입력 처리 단가/지연을 줄이는 메커니즘이고, 바뀌는 suffix는 여전히 처리한다. Cache hit 조건/수명/라우팅이 있으며 context를 선별·삭제하지 않으므로 cached tokens도 현재 context 안에 남는다. 선택적 기억은 입력 자료 자체를 줄이되 전처리·검색비 및 누락 리스크를 추가한다.",
+      "source_ids": [
+        "COST-S2"
+      ],
+      "confidence": "medium",
+      "class": "vendor_mechanism",
+      "verification_status": "unverified",
+      "supports_quote": "OpenAI: cache preserves KV state for a reusable prefix; later request requires matching prefix; it still needs to process new input. Cache reads/writes have model-dependent rates and cache availability is not guaranteed.",
+      "limitations": "공급자 문서의 메커니즘 설명. 실제 hit-rate, 비용상 손익, 주의/정확도 효과는 측정하지 않았다. Cache discount is not evidence of better reasoning or reduced context occupancy.",
+      "ledger_ref": 17,
+      "digest_file": "digests/cost-and-effectiveness-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "COST-3",
+      "claim": "공식 가격표는 비용 구성요소에 대한 입력값만 제공한다. OpenAI의 공개 표는 모델별 standard/cached/write/output 및 short/long-context 요율을 분리하고 text-embedding-3-small 페이지는 $0.02/1M tokens를 적시한다. Pinecone의 요금표는 플랜 최소비용과 사용량 단위를 나누므로 실제 비교는 사용량을 계량해 재산출해야 한다.",
+      "source_ids": [
+        "COST-S1",
+        "COST-S3",
+        "COST-S4"
+      ],
+      "confidence": "medium",
+      "class": "vendor_pricing",
+      "verification_status": "unverified",
+      "supports_quote": "OpenAI pricing table headings include short-context input, cached input, cache writes, output and long-context equivalents; embedding page lists $0.02 per 1M tokens; Pinecone lists $50/month Standard minimum and separate usage dimensions.",
+      "limitations": "수치는 방문 시점의 동적 공식 페이지 값. 독립 검증 또는 공급자 간 동등 조건 가격 비교가 아님.",
+      "ledger_ref": 18,
+      "digest_file": "digests/cost-and-effectiveness-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "COST-4",
+      "claim": "LongMemEval은 장기 기억의 정보추출·다중 세션·시간추론·갱신·기권을 분리해 평가하고, round 수준 분해와 검색/읽기 최적화가 해당 논문 조건에서 유효했지만, fact 압축은 상세 질문 정보를 잃을 수 있다고 보고한다. 압축/선택 기억이 전체 이력과 동등한 이해·정확도를 보장한다는 근거는 아니다.",
+      "source_ids": [
+        "COST-S5"
+      ],
+      "confidence": "medium",
+      "class": "paper_result",
+      "verification_status": "unverified",
+      "supports_quote": "LongMemEval evaluates information extraction, multi-session reasoning, temporal reasoning, knowledge updates, abstention; it reports round decomposition benefits and further fact compression can cause information loss for detailed questions.",
+      "limitations": "v2 논문 (2025-03-04), 논문 자체 데이터·검색기·당시 reader/indexer models에 제한. 현재 모델 성능의 재현/외삽 아님.",
+      "ledger_ref": 19,
+      "digest_file": "digests/cost-and-effectiveness-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "COST-5",
+      "claim": "전체 이력의 장문 투입도 회수·이해를 보장하지 않으며, selective retrieval도 누락과 검색 오류를 별도 평가해야 한다. LongMemEval의 115K 비교는 GPT-4o/Llama 3.1/Phi-3 당시 모델에 대한 역사적 논문 결과이고 LoCoMo는 2024년 특정 장문 대화 dataset/모델 조건의 multi-hop/temporal/adversarial 평가다. 이 연구들의 정량값을 2026 frontier 모델 실패율로 일반화하지 않는다.",
+      "source_ids": [
+        "COST-S5",
+        "COST-S6"
+      ],
+      "confidence": "medium",
+      "class": "historical_paper_result",
+      "verification_status": "unverified",
+      "supports_quote": "LongMemEval v2 specifies ~115K and ~1.5M-token histories, separates oracle evidence from full history experiments, and explicitly describes five memory abilities; LoCoMo evaluates single-hop, multi-hop, temporal and adversarial QA plus event summarization.",
+      "limitations": "역사적 논문 근거이며 현재 세대 models/frontier 대비가 아니다. synthetic/curated benchmark와 운영 대화 간 분포 차이; 이번 런에서 재현하지 않음.",
+      "ledger_ref": 20,
+      "digest_file": "digests/cost-and-effectiveness-r1.json",
+      "status": "unverified"
+    },
+    {
+      "id": "PAT-SEAM",
+      "claim": "서로 다른 Google/Microsoft 공식 설계는 저장된 상태와 모델 호출 사이에 요청별 context assembly 확장 지점을 둔다. 개별 SDK API 호환·보안은 이 일반 패턴의 확인 범위가 아니다.",
+      "class": "patterns",
+      "source_ids": [
+        "STR-S1",
+        "STR-S4"
+      ],
+      "ledger_ref": 21,
+      "status": "verified",
+      "confidence": "high",
+      "verification_basis": "fresh-context assembly verifier의 서로 다른 publisher/data 비교"
+    },
+    {
+      "id": "PAT-MEMORY",
+      "claim": "대화 이력 compaction과 세션 간 long-term memory retrieval은 서로 다른 범위의 메커니즘이다. ADK/Microsoft/LangChain 문서가 일반 구분을 뒷받침하며 요약 품질은 미검증이다.",
+      "class": "patterns",
+      "source_ids": [
+        "STR-S2",
+        "STR-S3",
+        "MS-COMPACTION",
+        "LANGGRAPH-MEMORY-OVERVIEW"
+      ],
+      "ledger_ref": 22,
+      "status": "verified",
+      "confidence": "high",
+      "verification_basis": "fresh-context assembly verifier의 cross-publisher 일반 패턴 확인"
+    },
+    {
+      "id": "PAT-CACHE",
+      "claim": "OpenAI/Anthropic 문서의 prefix caching은 동일 입력 prefix의 재사용 메커니즘이다. 제공 자료 자체를 선별·삭제하는 context selection과는 구별되며 효과 수치는 확인하지 않았다.",
+      "class": "patterns",
+      "source_ids": [
+        "COST-S2",
+        "ECON-S4"
+      ],
+      "ledger_ref": 23,
+      "status": "verified",
+      "confidence": "high",
+      "verification_basis": "fresh-context economics verifier의 서로 다른 provider mechanism 문서 확인"
+    },
+    {
+      "id": "OBS-SDK",
+      "claim": "langgraph-checkpoint 4.3.0 InMemoryStore 실제 무자격증명 smoke에서 scoped query, broad prefix retrieval, fresh-query deletion, limit에 의한 dissent fixture 누락을 관찰했다. 제품 인가/의미검색/모델 품질/영속성은 실행하지 않았다.",
+      "class": "local-observation",
+      "source_ids": [
+        "PAR-STORES",
+        "PAR-PYPI"
+      ],
+      "ledger_ref": 24,
+      "status": "verified",
+      "confidence": "high",
+      "verification_basis": "evidence/sdk-smoke-observed.json에 실제 SDK stdout/exit_code/protocol 보존"
+    },
+    {
+      "id": "OBS-GRAPHITI-RELEASE",
+      "claim": "GitHub latest release API는 조회 시 Graphiti v0.30.2와 published_at 2026-09-08T20:38:41Z를 반환했다. package/runtime compatibility를 검증한 것이 아니다.",
+      "class": "version",
+      "source_ids": [
+        "PAR-GRAPHITI-RELEASE"
+      ],
+      "ledger_ref": 25,
+      "status": "unverified",
+      "confidence": "medium",
+      "verification_basis": "현재 조회한 원 게시자의 release declaration; 독립 호환 검증 없음"
+    },
+    {
+      "id": "OBS-LETTA-CURRENT",
+      "claim": "현행 Letta Agent SDK memory 문서와 letta-code 저장소는 agent-owned persistent memory와 stateful harness를 설명한다. legacy V1 block/archival API의 현행 동등성 또는 재사용 memory API 부재를 뜻하지 않는다.",
+      "class": "public-api",
+      "source_ids": [
+        "LETTA-AGENT-SDK-MEMORY",
+        "LETTA-CODE-REPOSITORY"
+      ],
+      "ledger_ref": 26,
+      "status": "unverified",
+      "confidence": "medium",
+      "verification_basis": "fresh-context provider verifier가 조회한 현행 원 게시자 문서; 독립 API 검증 없음"
+    }
+  ],
+  "sources": [
+    {
+      "id": "STR-S1",
+      "url": "https://developers.googleblog.com/en/architecting-efficient-context-aware-multi-agent-framework-for-production",
+      "publisher": "Google Developers Blog",
+      "pub_date": "2025-12-04",
+      "accessed": "2026-10-13",
+      "title": "Architecting efficient context-aware multi-agent framework for production",
+      "source_excerpt": "Context as a compiled view over sessions, memory, artifacts, and per-call working context; ordered flows/processors; context compaction; stable prefix/variable suffix; multi-agent scoping and handoffs.",
+      "limitations": "Vendor architecture article, not independent verification or a complete API reference."
+    },
+    {
+      "id": "STR-S2",
+      "url": "https://google.github.io/adk-docs/context/compaction",
+      "publisher": "Google ADK documentation (canonical page observed: https://adk.dev/context/compaction/)",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Compress agent context for performance",
+      "source_excerpt": "EventsCompactionConfig supports token threshold with event retention, or interval with overlap; docs list supported language versions and optional summarizer configuration.",
+      "limitations": "Configuration/API documentation only; no tested summary quality or cost measurements."
+    },
+    {
+      "id": "STR-S3",
+      "url": "https://google.github.io/adk-docs/sessions/memory/",
+      "publisher": "Google ADK documentation (canonical page observed: https://adk.dev/sessions/memory/)",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Memory: Long-term knowledge with MemoryService",
+      "source_excerpt": "MemoryService ingest operations include add_session_to_memory and optional add_events_to_memory/add_memory, plus search_memory. Python table contrasts in-memory keyword service, managed Vertex Memory Bank, and Vertex RAG corpus service.",
+      "limitations": "Vendor documentation; no independent backend quality, ACL, pricing, or deployment verification."
+    },
+    {
+      "id": "STR-S4",
+      "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+      "publisher": "Microsoft Learn",
+      "pub_date": "2026-09-09",
+      "accessed": "2026-10-13",
+      "title": "Context Providers",
+      "source_excerpt": "Context providers inject context before a run and process data after; examples document custom AIContextProvider and Python context_providers, memory scope, and harness-provider composition.",
+      "limitations": "API/docs behavior is not a semantic authorization guarantee; scope values must be authorized by application."
+    },
+    {
+      "id": "STR-S5",
+      "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+      "publisher": "Microsoft Learn",
+      "pub_date": "2026-05-28",
+      "accessed": "2026-10-13",
+      "title": "Conversations & Memory overview in Agent Framework",
+      "source_excerpt": "AgentSession create/reuse/rehydrate patterns; service conversation IDs can be scoped to a backing API key/project, so multi-user hosted applications should store IDs server-side and verify authenticated user/tenant.",
+      "limitations": "High-level overview; backend-specific storage details live in linked docs."
+    },
+    {
+      "id": "STR-S6",
+      "url": "https://docs.langchain.com/oss/python/langgraph/overview",
+      "publisher": "LangChain documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "LangGraph overview; Memory overview; LangMem How to Use Memory Tools",
+      "source_excerpt": "LangGraph is low-level orchestration and does not abstract prompts/architecture; state/store docs distinguish thread memory and cross-session namespace memory; LangMem tools manage/search store entries. Quickstart includes mock StateGraph invocation.",
+      "limitations": "Same vendor docs ecosystem, not independent verification; LangMem example uses named embedding provider for indexed store and namespace does not establish ACL."
+    },
+    {
+      "id": "MEM1",
+      "url": "https://docs.mem0.ai/open-source/features/metadata-filtering",
+      "publisher": "Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Enhanced Metadata Filtering",
+      "source_excerpt": "Fine-grained metadata queries for precise OSS memory retrieval; docs describe operators and warn support varies by vector store, including cases where unsupported filters are dropped."
+    },
+    {
+      "id": "MEM2",
+      "url": "https://docs.mem0.ai/core-concepts/memory-operations/search",
+      "publisher": "Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Search Memory",
+      "source_excerpt": "Search semantic retrieval uses filters; docs recommend user_id scoping and compare Platform with OSS response/filter behavior."
+    },
+    {
+      "id": "MEM3",
+      "url": "https://docs.mem0.ai/api-reference/memory/delete-memories",
+      "publisher": "Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Delete Memories",
+      "source_excerpt": "DELETE endpoint accepts filters including user_id, org_id, project_id, agent_id, app_id, run_id; response says deletion is queued asynchronously."
+    },
+    {
+      "id": "MEM4",
+      "url": "https://help.getzep.com/zep-vs-graphiti",
+      "publisher": "Zep",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Zep vs Graphiti",
+      "source_excerpt": "v3 docs distinguish Graphiti open-source framework from Zep managed context service; compare build/operate yourself with managed governance and deployment."
+    },
+    {
+      "id": "MEM5",
+      "url": "https://help.getzep.com/graphiti/getting-started/welcome",
+      "publisher": "Zep / Graphiti",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Welcome to Graphiti",
+      "source_excerpt": "Graphiti is described as an open-source temporal-knowledge-graph framework with incremental episode updates and hybrid retrieval."
+    },
+    {
+      "id": "MEM6",
+      "url": "https://help.getzep.com/v2/deleting-data-from-the-graph",
+      "publisher": "Zep",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Deleting Data from the Graph (v2)",
+      "source_excerpt": "Episode deletion removes associated edges and nodes only attached to it; shared nodes may retain episode information; node deletion marked coming soon."
+    },
+    {
+      "id": "MEM7",
+      "url": "https://docs.letta.com/v1-sdk/memory/memory-blocks",
+      "publisher": "Letta",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Memory blocks (core memory)",
+      "source_excerpt": "Legacy page describes always-visible structured agent blocks; blocks may be shared among agents and configured read-only."
+    },
+    {
+      "id": "MEM8",
+      "url": "https://docs.letta.com/v1-sdk/memory/archival-memory",
+      "publisher": "Letta",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Archival memory",
+      "source_excerpt": "Legacy page describes semantically searchable archival memory and SDK operations to insert, search, list, update, and delete."
+    },
+    {
+      "id": "MEM9",
+      "url": "https://github.com/mem0ai/mem0",
+      "publisher": "GitHub / Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "mem0ai/mem0",
+      "source_excerpt": "GitHub metadata reports Apache License 2.0; README presents library, self-hosted server with Docker Compose, and Cloud Platform; describes advanced self-hosted features as teasers."
+    },
+    {
+      "id": "MEM10",
+      "url": "https://github.com/getzep/graphiti/releases",
+      "publisher": "GitHub / Graphiti",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Graphiti releases",
+      "source_excerpt": "Release listing marks v0.30.2 as Latest; retrieved result gives 08 Sep 20:38 without explicit year."
+    },
+    {
+      "id": "MEM11",
+      "url": "https://github.com/getzep/graphiti",
+      "publisher": "GitHub / Graphiti",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "getzep/graphiti",
+      "source_excerpt": "GitHub metadata reports Apache License 2.0. README describes self-hosted graph framework, graph database options, Python >=3.10, and OpenAI-default inference/embedding requirements."
+    },
+    {
+      "id": "MEM12",
+      "url": "https://github.com/letta-ai/letta",
+      "publisher": "GitHub / Letta",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "letta-ai/letta",
+      "source_excerpt": "GitHub metadata reports Apache License 2.0; README says current source is letta-ai/letta-code and this repository contains the retired V1 API server."
+    },
+    {
+      "id": "COST-S1",
+      "url": "https://developers.openai.com/api/docs/pricing",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Pricing",
+      "source_excerpt": "Pricing per 1M tokens; official table separates short-context input, cached input, cache writes, output, and long-context rates. Values are dynamic vendor-listed prices, not independent comparative measurements."
+    },
+    {
+      "id": "COST-S2",
+      "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Prompt caching",
+      "source_excerpt": "Prompt caching preserves KV state for a reusable prefix; later request must match prefix and locate available entry; new input is still processed. GPT-5.6+ writes cost 1.25x standard input, reads mostly 0.1x (0.05x for GPT-6.1 Sol), with model-specific minimum prefix length, retention, and routing behavior."
+    },
+    {
+      "id": "COST-S3",
+      "url": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "text-embedding-3-small",
+      "source_excerpt": "Embedding pricing table: cost $0.02 per 1M tokens; model page describes embeddings as numerical representations for relatedness/search and identifies supported embeddings endpoint."
+    },
+    {
+      "id": "COST-S4",
+      "url": "https://www.pinecone.io/pricing/",
+      "publisher": "Pinecone",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Pricing",
+      "source_excerpt": "Pricing pages list plan minimums and separate database storage, write/read units, egress, embedding/reranking inference and assistant token/context processing. Listing states usage examples are illustrative only, not binding quotes, and can exclude inference/initial import."
+    },
+    {
+      "id": "COST-S5",
+      "url": "https://arxiv.org/html/2410.10813v2",
+      "publisher": "arXiv (Di Wu et al.)",
+      "pub_date": "2025-03-04",
+      "accessed": "2026-10-13",
+      "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+      "source_excerpt": "v2 paper introduces 500 questions and five abilities: information extraction, multi-session reasoning, temporal reasoning, knowledge updates, abstention; histories are configurable with ~115K and ~1.5M token settings. Reports that round decomposition can improve QA while individual fact compression can lose detailed information, under study settings."
+    },
+    {
+      "id": "COST-S6",
+      "url": "https://arxiv.org/html/2402.17753v1",
+      "publisher": "arXiv (Maharana et al.)",
+      "pub_date": "2024-02-27",
+      "accessed": "2026-10-13",
+      "title": "Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)",
+      "source_excerpt": "Historical benchmark reports 50 dialogues averaging 300 turns and 9K tokens and includes single-hop, multi-hop, temporal, open-domain, adversarial QA, event summarization and multimodal dialogue generation; results reflect its dataset and evaluated model settings."
+    },
+    {
+      "id": "GOOGLE-ADK-CONTEXT-ARCHITECTURE",
+      "url": "https://developers.googleblog.com/en/architecting-efficient-context-aware-multi-agent-framework-for-production/",
+      "publisher": "Google Developers Blog",
+      "pub_date": "2025-12-04",
+      "accessed": "2026-10-13",
+      "title": "Architecting efficient context-aware multi-agent framework for production",
+      "source_excerpt": "Describes working context as a compiled view rebuilt for each invocation from underlying session state, with ordered processors as the transformation pipeline.",
+      "independence_note": "Primary Google/ADK architecture account; API/behavior declaration, not independent verification of ADK."
+    },
+    {
+      "id": "MS-CONTEXT-PROVIDERS",
+      "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+      "publisher": "Microsoft Learn",
+      "pub_date": "2026-09-09",
+      "accessed": "2026-10-13",
+      "title": "Context Providers",
+      "source_excerpt": "Context providers run around each invocation to add context before execution and process data after execution.",
+      "independence_note": "Different publisher/ecosystem from Google; corroborates generic per-invocation seam only, not exact API compatibility or security guarantees."
+    },
+    {
+      "id": "ADK-COMPACTION",
+      "url": "https://adk.dev/context/compaction/",
+      "publisher": "Google ADK documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Compress agent context for performance",
+      "source_excerpt": "EventsCompactionConfig lists token_threshold plus event_retention_size or compaction_interval plus overlap_size; the page lists ADK language/version support.",
+      "independence_note": "Primary vendor docs; exact API/version declaration only."
+    },
+    {
+      "id": "ADK-MEMORY",
+      "url": "https://adk.dev/sessions/memory/",
+      "publisher": "Google ADK documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Memory: Long-term knowledge with MemoryService",
+      "source_excerpt": "A Session tracks history and temporary data for a single conversation; MemoryService is searchable long-term knowledge, potentially across past chats and sources.",
+      "independence_note": "Same vendor as ADK compaction; contextual distinction, not independent corroboration of ADK APIs."
+    },
+    {
+      "id": "MS-COMPACTION",
+      "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/compaction",
+      "publisher": "Microsoft Learn",
+      "pub_date": "2026-09-08",
+      "accessed": "2026-10-13",
+      "title": "Compaction",
+      "source_excerpt": "Compaction reduces conversation history by selectively removing, collapsing, or summarizing older portions; the page scopes it to agents managing their own conversation history.",
+      "independence_note": "Different publisher from ADK; corroborates the generic within-history compaction function, not ADK configuration or version support."
+    },
+    {
+      "id": "LANGGRAPH-MEMORY-OVERVIEW",
+      "url": "https://docs.langchain.com/oss/python/concepts/memory",
+      "publisher": "LangChain documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Memory overview",
+      "source_excerpt": "Short-term memory is thread-scoped conversation state; long-term memory stores information across sessions/threads; short-term history may be manually trimmed or forgotten when managing long conversations.",
+      "independence_note": "Different publisher/ecosystem from ADK; corroborates generic short-/long-term scope distinction."
+    },
+    {
+      "id": "MS-CONVERSATIONS",
+      "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+      "publisher": "Microsoft Learn",
+      "pub_date": "2026-05-28",
+      "accessed": "2026-10-13",
+      "title": "Conversations & Memory overview in Agent Framework",
+      "source_excerpt": "OpenAI Responses and Conversations IDs are scoped to backing API key or project by default; for shared-key multi-user hosting, store IDs server-side and verify the authenticated user or tenant before resuming.",
+      "independence_note": "Primary vendor documentation; directly supports Microsoft's stated warning, not an independent verification."
+    },
+    {
+      "id": "LANGMEM-MEMORY-TOOLS",
+      "url": "https://langchain-ai.github.io/langmem/guides/memory_tools/",
+      "publisher": "LangChain / LangMem documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "How to Use Memory Tools",
+      "source_excerpt": "Examples pass a runtime user_id into namespace templates and describe shared team namespaces; the page demonstrates namespaced tool access but does not specify authorization enforcement.",
+      "independence_note": "Different vendor from Microsoft but documents LangMem's own namespace/tool API only; it does not corroborate Microsoft's exact ID scope or security semantics."
+    },
+    {
+      "id": "LANGGRAPH-OVERVIEW",
+      "url": "https://docs.langchain.com/oss/python/langgraph/overview",
+      "publisher": "LangChain documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "LangGraph overview",
+      "source_excerpt": "Describes LangGraph as low-level orchestration that does not abstract prompts or architecture; demonstrates StateGraph(MessagesState), mock_llm, compile, and invoke.",
+      "independence_note": "First-party ecosystem documentation; API declaration, not independent verification."
+    },
+    {
+      "id": "MEM0-SEARCH-DOCS",
+      "url": "https://docs.mem0.ai/core-concepts/memory-operations/search",
+      "publisher": "Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Search Memory",
+      "source_excerpt": "Always provide at least a `user_id` filter to scope searches"
+    },
+    {
+      "id": "MEM0-DELETE-API",
+      "url": "https://docs.mem0.ai/api-reference/memory/delete-memories",
+      "publisher": "Mem0",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Delete Memories",
+      "source_excerpt": "Deletion of memories has been queued for background (async) execution."
+    },
+    {
+      "id": "ZEP-V3-COMPARISON",
+      "url": "https://help.getzep.com/zep-vs-graphiti",
+      "publisher": "Zep",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Zep vs Graphiti",
+      "source_excerpt": "Graphiti provides the graph framework. Zep operates Context Graphs as a managed, governed service."
+    },
+    {
+      "id": "GRAPHITI-WELCOME",
+      "url": "https://help.getzep.com/graphiti/getting-started/welcome",
+      "publisher": "Zep / Graphiti",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Welcome to Graphiti",
+      "source_excerpt": "It incrementally updates graphs as new episodes arrive"
+    },
+    {
+      "id": "NEO4J-GRAPHITI-ARTICLE",
+      "url": "https://neo4j.com/blog/developer/graphiti-knowledge-graph-memory/",
+      "publisher": "Neo4j; article author Daniel Chalef is Founder and CEO, Zep AI",
+      "pub_date": "2025-03-24",
+      "accessed": "2026-10-13",
+      "title": "Graphiti: Knowledge graph memory for an agentic world",
+      "source_excerpt": "Graphiti is a real-time, temporally-aware knowledge graph engine that incrementally processes incoming data."
+    },
+    {
+      "id": "LETTA-AGENT-SDK-MEMORY",
+      "url": "https://docs.letta.com/agent-sdk/memory",
+      "publisher": "Letta",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Memory",
+      "source_excerpt": "An agent’s memory is its own: it persists across conversations, follows the agent between models and computers, and the agent edits it as it learns."
+    },
+    {
+      "id": "LETTA-CODE-REPOSITORY",
+      "url": "https://github.com/letta-ai/letta-code",
+      "publisher": "GitHub / Letta",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "letta-ai/letta-code",
+      "source_excerpt": "Letta Code is a stateful agent harness for creating agents that are more like people than tools."
+    },
+    {
+      "id": "ECON-S1",
+      "url": "https://www.pinecone.io/pricing/",
+      "publisher": "Pinecone",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Pricing",
+      "source_excerpt": "The page separately lists Database storage, write units, read units, egress, import, backups and restore; Assistant storage, input/output/context-processed/evaluation tokens; and Inference embedding and reranking pricing. It states Standard has a $50/month minimum and warns its examples exclude Inference, Assistant usage, and initial data import. This is a provider's own pricing disclosure, not an independent cost audit."
+    },
+    {
+      "id": "ECON-S2",
+      "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Prompt caching",
+      "source_excerpt": "The doc directs readers to its API pricing for current cached-input and cache-write rates and says prompt-cache pricing varies by model. Provider declaration only; it does not validate cross-provider total-cost categories or a TCO estimate."
+    },
+    {
+      "id": "ECON-S3",
+      "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+      "publisher": "OpenAI",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Prompt caching",
+      "source_excerpt": "OpenAI says the cache preserves KV state for a reusable prefix; a later request with a matching available entry reuses that state, while new input still must be processed. It also documents machine-local cache entries, eligible prefix matching, minimum lengths, retention, and routing dependencies. This supports OpenAI's own mechanism description, not an independent measurement."
+    },
+    {
+      "id": "ECON-S4",
+      "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "publisher": "Anthropic",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Prompt caching",
+      "source_excerpt": "Anthropic describes checking whether the prompt prefix up to a cache breakpoint exists from a recent query and using the cached version if found; otherwise it processes the full prompt and caches the prefix. It says the cache references the full prompt through the marked block (tools, system, messages). This is independent provider documentation for the general prefix-reuse mechanism, not confirmation of OpenAI-specific API details or an independent benchmark."
+    },
+    {
+      "id": "ECON-S5",
+      "url": "https://arxiv.org/html/2410.10813v2",
+      "publisher": "arXiv (Di Wu et al.)",
+      "pub_date": "2025-03-04",
+      "accessed": "2026-10-13",
+      "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+      "source_excerpt": "Abstract: five core abilities are information extraction, multi-session reasoning, temporal reasoning, knowledge updates, and abstention; it presents 500 questions and freely extensible histories with standard ~115k-token and ~1.5M-token settings. The abstract's value-design bullet says round is a more optimal granularity than sessions in the reported work and further compression into individual facts harms overall performance due to information loss, while improving multi-session reasoning accuracy. These are author-reported results under the paper's benchmark/setup, not general compression limits or current-model evidence."
+    },
+    {
+      "id": "ECON-S6",
+      "url": "https://arxiv.org/html/2402.17753v1",
+      "publisher": "arXiv (Maharana et al.)",
+      "pub_date": "2024-02-27",
+      "accessed": "2026-10-13",
+      "title": "Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)",
+      "source_excerpt": "Abstract/Table 1: LoCoMo comprises 50 very-long-term conversations, averaging roughly 300 turns and 9K tokens (Table 1 gives 304.9 turns and 9,209.2 tokens), across up to 35 sessions. The paper's QA benchmark categories include single-hop, multi-hop, temporal, open-domain knowledge, and adversarial; the benchmark also includes event summarization and multimodal dialogue generation. The dialogues are generated through an LLM pipeline and human edited; outcomes are bounded by this dataset and evaluated model setup."
+    },
+    {
+      "id": "PAR-STORES",
+      "url": "https://docs.langchain.com/oss/python/langgraph/stores.md",
+      "publisher": "LangChain documentation",
+      "pub_date": null,
+      "accessed": "2026-10-13",
+      "title": "Stores",
+      "source_excerpt": "Store search uses namespace-prefix matching, optional filters and limit; InMemoryStore is dev/test storage; stores are distinct from per-thread checkpoints."
+    },
+    {
+      "id": "PAR-PYPI",
+      "url": "https://pypi.org/pypi/langgraph-checkpoint/4.3.0/json",
+      "publisher": "PyPI / LangChain package metadata",
+      "pub_date": "2026-10-12",
+      "accessed": "2026-10-13",
+      "title": "langgraph-checkpoint 4.3.0 release metadata",
+      "source_excerpt": "version 4.3.0; requires_python >=3.10; license_expression MIT; wheel upload 2026-10-12T22:26:30.429712Z. Observed wheel SHA256 bedfafe2f997ded60e4fa593e79f56f436a6e45586392dc382aa810d0c751c64."
+    },
+    {
+      "id": "PAR-GRAPHITI-RELEASE",
+      "url": "https://api.github.com/repos/getzep/graphiti/releases/latest",
+      "publisher": "GitHub / Graphiti release metadata",
+      "pub_date": "2026-09-08",
+      "accessed": "2026-10-13",
+      "title": "Latest Graphiti release metadata observed 2026-10-13",
+      "source_excerpt": "tag_name v0.30.2, published_at 2026-09-08T20:38:41Z, draft false, prerelease false. This is release metadata, not tested API compatibility."
+    }
+  ]
+}

@@ -1,0 +1,229 @@
+{
+  "dimension": "assembly-strategies",
+  "checked_digest": "digests/assembly-strategies-r1.json",
+  "accessed": "2026-10-13",
+  "claims": [
+    {
+      "id": "STR-1",
+      "status": "partially-verified",
+      "confidence": "medium",
+      "reason": "The generic request-scoped assembly seam between durable/session state and the model's invocation context is corroborated by distinct publishers: Google's ADK architecture article describes recomputing working context per invocation through ordered processors, and Microsoft Learn documents context providers adding context before and processing state after each invocation. This corroborates the generic pattern only. Exact framework APIs and availability remain first-party declarations without independent API/release verification.",
+      "checked_urls": [
+        "https://developers.googleblog.com/en/architecting-efficient-context-aware-multi-agent-framework-for-production/",
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers"
+      ],
+      "independent_sources": [
+        {
+          "id": "GOOGLE-ADK-CONTEXT-ARCHITECTURE",
+          "url": "https://developers.googleblog.com/en/architecting-efficient-context-aware-multi-agent-framework-for-production/",
+          "publisher": "Google Developers Blog",
+          "pub_date": "2025-12-04",
+          "accessed": "2026-10-13",
+          "title": "Architecting efficient context-aware multi-agent framework for production",
+          "source_excerpt": "Describes working context as a compiled view rebuilt for each invocation from underlying session state, with ordered processors as the transformation pipeline.",
+          "independence_note": "Primary Google/ADK architecture account; API/behavior declaration, not independent verification of ADK."
+        },
+        {
+          "id": "MS-CONTEXT-PROVIDERS",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-09-09",
+          "accessed": "2026-10-13",
+          "title": "Context Providers",
+          "source_excerpt": "Context providers run around each invocation to add context before execution and process data after execution.",
+          "independence_note": "Different publisher/ecosystem from Google; corroborates generic per-invocation seam only, not exact API compatibility or security guarantees."
+        }
+      ]
+    },
+    {
+      "id": "STR-2",
+      "status": "partially-verified",
+      "confidence": "medium",
+      "reason": "The generic distinction between in-conversation history compaction and cross-session memory is corroborated by separate ADK, Microsoft Agent Framework, and LangGraph documentation. ADK's specific EventsCompactionConfig fields, supported language/version table, and behavior are documented only by ADK and remain vendor-declared, not independently verified. No evidence here validates summary fidelity or retention policy semantics.",
+      "checked_urls": [
+        "https://adk.dev/context/compaction/",
+        "https://adk.dev/sessions/memory/",
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/compaction",
+        "https://docs.langchain.com/oss/python/concepts/memory"
+      ],
+      "independent_sources": [
+        {
+          "id": "ADK-COMPACTION",
+          "url": "https://adk.dev/context/compaction/",
+          "publisher": "Google ADK documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Compress agent context for performance",
+          "source_excerpt": "EventsCompactionConfig lists token_threshold plus event_retention_size or compaction_interval plus overlap_size; the page lists ADK language/version support.",
+          "independence_note": "Primary vendor docs; exact API/version declaration only."
+        },
+        {
+          "id": "ADK-MEMORY",
+          "url": "https://adk.dev/sessions/memory/",
+          "publisher": "Google ADK documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Memory: Long-term knowledge with MemoryService",
+          "source_excerpt": "A Session tracks history and temporary data for a single conversation; MemoryService is searchable long-term knowledge, potentially across past chats and sources.",
+          "independence_note": "Same vendor as ADK compaction; contextual distinction, not independent corroboration of ADK APIs."
+        },
+        {
+          "id": "MS-COMPACTION",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/compaction",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-09-08",
+          "accessed": "2026-10-13",
+          "title": "Compaction",
+          "source_excerpt": "Compaction reduces conversation history by selectively removing, collapsing, or summarizing older portions; the page scopes it to agents managing their own conversation history.",
+          "independence_note": "Different publisher from ADK; corroborates the generic within-history compaction function, not ADK configuration or version support."
+        },
+        {
+          "id": "LANGGRAPH-MEMORY-OVERVIEW",
+          "url": "https://docs.langchain.com/oss/python/concepts/memory",
+          "publisher": "LangChain documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Memory overview",
+          "source_excerpt": "Short-term memory is thread-scoped conversation state; long-term memory stores information across sessions/threads; short-term history may be manually trimmed or forgotten when managing long conversations.",
+          "independence_note": "Different publisher/ecosystem from ADK; corroborates generic short-/long-term scope distinction."
+        }
+      ]
+    },
+    {
+      "id": "STR-4",
+      "status": "declared-unverified",
+      "confidence": "medium",
+      "reason": "Microsoft's official overview directly warns that service conversation IDs may be scoped to a backing API key/project and hosted multi-user applications should store IDs server-side and verify the authenticated user or tenant before resuming. This is strong primary-source support for the described Microsoft-specific warning, but it is not independently corroborated. The inference that a framework session ID or namespace is not authorization is soundly bounded as an application responsibility; no general authorization semantics are established here. Exact language-specific APIs and behavior remain vendor-declared.",
+      "checked_urls": [
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+        "https://langchain-ai.github.io/langmem/guides/memory_tools/"
+      ],
+      "independent_sources": [
+        {
+          "id": "MS-CONVERSATIONS",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-05-28",
+          "accessed": "2026-10-13",
+          "title": "Conversations & Memory overview in Agent Framework",
+          "source_excerpt": "OpenAI Responses and Conversations IDs are scoped to backing API key or project by default; for shared-key multi-user hosting, store IDs server-side and verify the authenticated user or tenant before resuming.",
+          "independence_note": "Primary vendor documentation; directly supports Microsoft's stated warning, not an independent verification."
+        },
+        {
+          "id": "MS-CONTEXT-PROVIDERS",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-09-09",
+          "accessed": "2026-10-13",
+          "title": "Context Providers",
+          "source_excerpt": "The documentation says externally supplied file-memory scopes must be authorized in the application.",
+          "independence_note": "Same publisher/product family; reinforces application-boundary caveat, not independent corroboration."
+        },
+        {
+          "id": "LANGMEM-MEMORY-TOOLS",
+          "url": "https://langchain-ai.github.io/langmem/guides/memory_tools/",
+          "publisher": "LangChain / LangMem documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "How to Use Memory Tools",
+          "source_excerpt": "Examples pass a runtime user_id into namespace templates and describe shared team namespaces; the page demonstrates namespaced tool access but does not specify authorization enforcement.",
+          "independence_note": "Different vendor from Microsoft but documents LangMem's own namespace/tool API only; it does not corroborate Microsoft's exact ID scope or security semantics."
+        }
+      ]
+    },
+    {
+      "id": "STR-S6",
+      "status": "partially-verified-citation-mismatch",
+      "confidence": "medium",
+      "reason": "The source card combines three distinct URLs under one source ID and a single URL is insufficient to support every named API. All three actual cited pages were inspected: LangGraph overview supports the low-level orchestration description; the Memory overview distinguishes thread/short-term state from cross-session long-term store/namespaces; LangMem How to Use Memory Tools documents create_manage_memory_tool and create_search_memory_tool with namespace templates and an InMemoryStore example configured with an OpenAI embedding provider. These are separate vendor-doc claims within the LangChain ecosystem, not independent corroboration. Exact APIs remain vendor-declared and unverified independently. The quickstart/mock invocation claims in the digest are supported by the LangGraph overview page inspected.",
+      "checked_urls": [
+        "https://docs.langchain.com/oss/python/langgraph/overview",
+        "https://docs.langchain.com/oss/python/concepts/memory",
+        "https://langchain-ai.github.io/langmem/guides/memory_tools/"
+      ],
+      "independent_sources": [
+        {
+          "id": "LANGGRAPH-OVERVIEW",
+          "url": "https://docs.langchain.com/oss/python/langgraph/overview",
+          "publisher": "LangChain documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "LangGraph overview",
+          "source_excerpt": "Describes LangGraph as low-level orchestration that does not abstract prompts or architecture; demonstrates StateGraph(MessagesState), mock_llm, compile, and invoke.",
+          "independence_note": "First-party ecosystem documentation; API declaration, not independent verification."
+        },
+        {
+          "id": "LANGGRAPH-MEMORY-OVERVIEW",
+          "url": "https://docs.langchain.com/oss/python/concepts/memory",
+          "publisher": "LangChain documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Memory overview",
+          "source_excerpt": "Separates thread-scoped short-term state from long-term memories in custom namespaces that can be recalled across threads; describes stores and message management.",
+          "independence_note": "Same publisher/ecosystem as LangGraph and LangMem; no independent corroboration."
+        },
+        {
+          "id": "LANGMEM-MEMORY-TOOLS",
+          "url": "https://langchain-ai.github.io/langmem/guides/memory_tools/",
+          "publisher": "LangChain / LangMem documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "How to Use Memory Tools",
+          "source_excerpt": "Documents create_manage_memory_tool and create_search_memory_tool using runtime namespace; the sample indexed InMemoryStore names openai:text-embedding-3-small.",
+          "independence_note": "Same vendor ecosystem; confirms only the page's own declarations, not independent API verification."
+        }
+      ],
+      "citation_mismatch": "STR-S6 is one digest source ID/card containing the overview, Memory overview, and LangMem tools pages. The root URL alone does not document the MemoryService/store namespace or LangMem tool APIs; retain three separate page citations in any use of those individual claims."
+    },
+    {
+      "id": "STR-6",
+      "status": "design-inference-not-source-verified",
+      "confidence": "medium",
+      "reason": "The claim is explicitly marked [INFERENCE] and proposes separate user/facilitator projections, purpose-selected authorized evidence, provenance/versioning, and retained disagreement. Treat as a design recommendation, not empirical product behavior or an API guarantee. Sources describe component seams and scopes but do not establish the proposed privacy, provenance, versioning, or disagreement guarantees.",
+      "checked_urls": [
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+        "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+        "https://docs.langchain.com/oss/python/concepts/memory"
+      ],
+      "independent_sources": [
+        {
+          "id": "MS-CONTEXT-PROVIDERS",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/context-providers",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-09-09",
+          "accessed": "2026-10-13",
+          "title": "Context Providers",
+          "source_excerpt": "Providers add context before execution and process data after execution; external scopes require application authorization.",
+          "independence_note": "First-party API documentation supports only mechanisms and app-boundary caution."
+        },
+        {
+          "id": "MS-CONVERSATIONS",
+          "url": "https://learn.microsoft.com/en-us/agent-framework/concepts/agents/conversations/",
+          "publisher": "Microsoft Learn",
+          "pub_date": "2026-05-28",
+          "accessed": "2026-10-13",
+          "title": "Conversations & Memory overview in Agent Framework",
+          "source_excerpt": "Warns multi-user hosts to verify authenticated user/tenant before resuming service conversation IDs scoped to a key/project.",
+          "independence_note": "Same vendor for the session warning; supports source reasoning only, not product guarantees for STR-6."
+        },
+        {
+          "id": "LANGGRAPH-MEMORY-OVERVIEW",
+          "url": "https://docs.langchain.com/oss/python/concepts/memory",
+          "publisher": "LangChain documentation",
+          "pub_date": null,
+          "accessed": "2026-10-13",
+          "title": "Memory overview",
+          "source_excerpt": "Describes thread-scoped memory versus cross-thread long-term memory organized in custom namespaces.",
+          "independence_note": "Different vendor ecosystem from Microsoft; documents storage scopes, not STR-6 authorization/provenance recommendation or a guarantee."
+        }
+      ]
+    }
+  ],
+  "summary": "Fresh spot-check corroborates generic context-provider/orchestration seams and the general distinction between within-conversation compaction and cross-session memory. Exact APIs, language/version support, and Microsoft identity warning remain first-party declarations without independent corroboration; confidence is medium, not high. STR-S6's three URLs were each inspected and should be cited separately because one overview URL does not back all listed APIs. STR-6 remains a design inference, not source-verified behavior.",
+  "gaps": [
+    "No independent implementation or package/release evidence was checked for exact ADK EventsCompactionConfig, MemoryService, Microsoft context-provider API, or LangGraph/LangMem APIs/version support.",
+    "No test of authentication enforcement, namespace isolation, authorization revocation, provenance/version history, disagreement preservation, summary fidelity, cost, or operational behavior.",
+    "Source publication dates are null where the retrieved documentation did not provide a date."
+  ]
+}
