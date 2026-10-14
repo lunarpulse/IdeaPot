@@ -4,6 +4,7 @@
 //! Dependencies: `application`(ports) + `kernel` + `wire` (NOT `domain`).
 //! Each adapter family is a feature-gated module.
 
+pub mod determinism;
 pub mod event_wire;
 
 #[cfg(feature = "pg")]
@@ -26,6 +27,9 @@ pub mod local_file;
 
 #[cfg(feature = "pg")]
 pub mod pg;
+
+#[cfg(feature = "pg")]
+pub mod presence;
 
 #[cfg(feature = "render")]
 pub mod render;

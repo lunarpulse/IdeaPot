@@ -350,6 +350,19 @@ pub enum PresenceStateWire {
     StaleGone,
 }
 
+/// Derive the honest presence state from time since the last heartbeat.
+///
+/// Callers compute `age` at their own edge. The same total function is linked
+/// by server and browser so a silent client cannot retain a fresh-looking chip.
+pub fn presence_state(age: core::time::Duration) -> PresenceStateWire {
+    match age.as_secs() {
+        0 => PresenceStateWire::Viewing,
+        1..=29 => PresenceStateWire::Active,
+        30..=120 => PresenceStateWire::Away,
+        _ => PresenceStateWire::StaleGone,
+    }
+}
+
 // ============================================================================
 // SSE tagged union — types only, no transport (Story 3.1)
 // ============================================================================
@@ -421,6 +434,8 @@ pub enum EphemeralFrame {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PresenceWire {
     pub actor: ActorWire,
+    /// Human-readable identity; presence is never communicated by hue alone.
+    pub actor_name: String,
     /// Presence state as a typed enum; wire values are snake_case.
     pub state: PresenceStateWire,
     /// Optional region/context identifier. Omitted from JSON when `None`.

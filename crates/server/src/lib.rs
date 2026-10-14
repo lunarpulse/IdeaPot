@@ -15,7 +15,11 @@ use ideapot_web::app::App;
 use std::sync::Arc;
 
 #[cfg(feature = "server")]
-use axum::{extract::Extension, routing::get, Router};
+use axum::{
+    extract::Extension,
+    routing::{get, post},
+    Router,
+};
 
 /// Build the server [`Router`] over an explicitly-injected [`sse::SseState`].
 ///
@@ -26,6 +30,7 @@ use axum::{extract::Extension, routing::get, Router};
 pub fn app_router_with_state(state: Arc<sse::SseState>) -> Router {
     Router::new()
         .route(sse::SSE_PATH, get(sse::subscribe))
+        .route(sse::PRESENCE_PATH, post(sse::post_presence))
         .layer(Extension(state))
         .serve_dioxus_application(ServeConfig::new(), App)
 }

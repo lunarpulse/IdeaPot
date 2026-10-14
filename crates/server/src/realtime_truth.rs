@@ -1,3 +1,7 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+// This transport benchmark intentionally measures wall-clock latency; its
+// volatile timings never enter domain state, replay, or golden contracts.
+
 //! AC4 convergence-under-loss model.
 //!
 //! This is a *model* of live delivery + reconnect recovery, not the real

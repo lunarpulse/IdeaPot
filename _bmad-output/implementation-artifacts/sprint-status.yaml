@@ -1,5 +1,5 @@
 # generated: 2026-06-23
-# last_updated: 2026-07-10
+# last_updated: 2026-07-11
 # project: IdeaPot
 # project_key: NOKEY
 # tracking_system: file-system
@@ -43,11 +43,12 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-23
-last_updated: 2026-07-10
+last_updated: 2026-07-11
 project: IdeaPot
 project_key: NOKEY
 tracking_system: file-system
 story_location: "{project-root}/_bmad-output/implementation-artifacts"
+# 2026-07-10: 3-2-ephemeral-presence created (backlog → ready-for-dev)
 
 development_status:
   # Epic 1: Foundation — Determinism Spine & the Recorded Document
@@ -79,7 +80,7 @@ development_status:
   # Epic 3: Live Multiplayer, Presence, Access & Delivery
   epic-3: in-progress
   3-1-real-time-projection-transport-sse-down-post-up-last-event-id-resume: done   # ATDD: P1
-  3-2-ephemeral-presence-honest-decaying-states-never-in-the-ledger: backlog   # ATDD: P0
+  3-2-ephemeral-presence-honest-decaying-states-never-in-the-ledger: review   # ATDD: P0
   3-3-optimistic-concurrency-non-destructive-conflict-resolution: backlog   # ATDD: P1
   3-4-source-inherited-access-boundaries: backlog   # ATDD: P1
   3-5-delivery-confirmed-notification-infrastructure: backlog   # ATDD: P1

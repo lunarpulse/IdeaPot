@@ -141,7 +141,10 @@ async fn pg_projection_round_trip_is_lossless() {
         .await
         .expect("load must succeed")
         .expect("empty summary must be present");
-    assert_eq!(loaded_empty, empty, "nullable/empty round-trip must be lossless");
+    assert_eq!(
+        loaded_empty, empty,
+        "nullable/empty round-trip must be lossless"
+    );
 }
 
 // ── Drop → rebuild byte-identity through real Postgres ─────────────────────────
@@ -196,7 +199,10 @@ async fn pg_projection_drop_rebuild_is_byte_identical() {
         .load_all_comment_thread_summaries()
         .await
         .expect("load_all after drop must succeed");
-    assert!(after_drop.is_empty(), "drop must clear the projection cache");
+    assert!(
+        after_drop.is_empty(),
+        "drop must clear the projection cache"
+    );
 
     rebuild(&store, stream_b, &events_b).await;
     rebuild(&store, stream_a, &events_a).await;

@@ -76,6 +76,8 @@ gate_ids! {
     LastEventIdGapFree,
     NotifyMissedRecovery,
     ConvergenceUnderLoss,
+    EphemeralLeakCanary,
+    EphemeralFrameNoCommit,
     WsPactConsumerContract,
     LedgerPortConformance,
     // Epic 4+
@@ -132,8 +134,13 @@ pub const COMPLETED_THROUGH_EPIC: u8 = 2;
 /// The discoverability check locates a `#[test]` function whose name matches the
 /// `MutationEvidence::two_pole_test` string. A test that is renamed or deleted
 /// therefore red CI, because the name can no longer be found in the source tree.
-pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] =
-    &["xtask/tests", "xtask/src/gates", "crates/adapters/tests"];
+pub const TWO_POLE_TEST_SEARCH_PATHS: &[&str] = &[
+    "xtask/tests",
+    "xtask/src/gates",
+    "crates/adapters/tests",
+    "crates/application/tests",
+    "crates/server/src/sse",
+];
 
 /// The single registry. One row per `GateId`, one per line, epic-ordered.
 #[rustfmt::skip]
@@ -164,6 +171,8 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::LastEventIdGapFree, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "last_event_id_gap_free_two_pole_rejects_skipped_committed_event" })) },
     GateEntry { id: GateId::NotifyMissedRecovery, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "notify_missed_recovery_two_pole_reconciles_store_truth_not_doorbell_cursor" })) },
     GateEntry { id: GateId::ConvergenceUnderLoss, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "convergence_under_loss_two_pole_rejects_an_omitted_replay_event" })) },
+    GateEntry { id: GateId::EphemeralLeakCanary, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "ephemeral_leak_canary_rejects_presence_to_domain_event_conversion" })) },
+    GateEntry { id: GateId::EphemeralFrameNoCommit, epic: 3, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "ephemeral_frame_no_commit_structural_gate_has_durable_positive_control" })) },
     GateEntry { id: GateId::LedgerPortConformance, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::WsPactConsumerContract, epic: 3, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::LedgerScanNoSecret, epic: 4, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },

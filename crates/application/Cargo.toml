@@ -21,6 +21,7 @@ ideapot-adapters = { workspace = true, features = ["anchoring", "signing_key"] }
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
 ideapot-wire = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
+trybuild = { workspace = true }
 
 [[test]]
 name = "render_port"

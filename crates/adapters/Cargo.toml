@@ -67,6 +67,11 @@ path = "tests/pg_constitution_store.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_presence"
+path = "tests/pg_presence.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "sanitizer_two_pole"
 path = "tests/sanitizer_two_pole.rs"
 required-features = ["render"]

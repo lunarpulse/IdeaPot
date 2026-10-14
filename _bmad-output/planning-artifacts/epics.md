@@ -1154,6 +1154,7 @@ So that I have an honest, traceable generation path whose output is always marke
 **Given** live generation streaming
 **When** tokens stream to clients
 **Then** they ride as **ephemeral `GenerationToken` frames** (no SSE `id:`), the AI-generating presence chip is a hueless `✦` (UX-DR17), and an **interrupted stream commits nothing** (the generation-specific instance of Epic 3's mid-token-no-commit property).
+Story 3.2 owns the structural gate (ephemeral frames have no SSE `id:` or durable conversion); Story 5.7 owns the falsifiable behavioral differential: completed generation commits `GenerationProduced`, interrupted generation commits nothing.
 
 ---
 

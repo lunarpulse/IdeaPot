@@ -1,0 +1,7 @@
+error[E0277]: the trait bound `DomainEvent: From<PresenceEntry>` is not satisfied
+  --> tests/ephemeral_leak_wall/presence_into_domain_event.rs:19:42
+   |
+19 |     let _durable: DomainEvent = presence.into();
+   |                                          ^^^^ the trait `From<PresenceEntry>` is not implemented for `DomainEvent`
+   |
+   = note: required for `PresenceEntry` to implement `Into<DomainEvent>`

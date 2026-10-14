@@ -4,15 +4,23 @@ use ideapot_web::app::App;
 use ideapot_web::app_state::{init_app_state, AppState};
 
 #[cfg(feature = "server")]
+use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
+#[cfg(feature = "server")]
+use ideapot_application::services::authorization_filter::AllowAllAuthorizationFilter;
+#[cfg(feature = "server")]
+use ideapot_application::services::presence::LocalPresenceBus;
+#[cfg(feature = "server")]
 use ideapot_application::testkit::{
-    acquisition_stub::AcquisitionStub,
-    determinism_fakes::{FakeClock, FakeId},
-    identity_stub::DevStubIdentity,
+    acquisition_stub::AcquisitionStub, determinism_fakes::FakeId, identity_stub::DevStubIdentity,
     render_stub::StubContentRenderPort,
 };
 
 #[cfg(feature = "server")]
+use ideapot_adapters::determinism::SystemClock;
+#[cfg(feature = "server")]
 use ideapot_adapters::pg::ledger::make_pg_ledger;
+#[cfg(feature = "server")]
+use ideapot_adapters::presence::PgPresence;
 #[cfg(feature = "server")]
 use ideapot_kernel::canonical::Hash;
 #[cfg(feature = "server")]
@@ -41,14 +49,28 @@ fn main() {
         let acquisition =
             AcquisitionStub::with_body_and_hash("# Untitled\n\nBody.", Hash::from_bytes([0; 32]));
         let id_port = FakeId::new(1, 1);
-        let clock_port = FakeClock::new(0);
+        let clock_port: Arc<dyn ClockPort> = Arc::new(SystemClock::default());
 
         let identity_stub = DevStubIdentity::new("member");
+        let sse_identity: Arc<dyn IdentityPort> = Arc::new(DevStubIdentity::new("member"));
 
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
-        let sse_state = Arc::new(ideapot_server::sse::SseState::new(
+        let presence: Arc<dyn PresencePort> = Arc::new(PgPresence::new(pool.clone()));
+        let bus_hub = Arc::clone(&hub);
+        let presence_bus: Arc<dyn PresenceBusPort> =
+            Arc::new(LocalPresenceBus::new(move |presence| {
+                bus_hub.publish(ideapot_wire::SseFrame::Ephemeral(
+                    ideapot_wire::EphemeralFrame::Presence(presence),
+                ))
+            }));
+        let sse_state = Arc::new(ideapot_server::sse::SseState::new_with_presence(
             Arc::clone(&hub),
             Arc::new(ledger_reader.clone()),
+            sse_identity,
+            Arc::new(AllowAllAuthorizationFilter),
+            Arc::clone(&presence),
+            Arc::clone(&presence_bus),
+            Arc::clone(&clock_port),
         ));
         let durable_doorbell = {
             let hub = Arc::clone(&hub);
@@ -62,8 +84,10 @@ fn main() {
             renderer: Box::new(renderer),
             acquisition: Box::new(acquisition),
             id_port: Box::new(id_port),
-            clock_port: Box::new(clock_port),
+            clock_port,
             identity: Box::new(identity_stub),
+            presence,
+            presence_bus,
             durable_doorbell,
         });
 

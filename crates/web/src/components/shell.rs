@@ -19,7 +19,7 @@ use dioxus::prelude::*;
 #[cfg(any(feature = "web", test))]
 use ideapot_kernel::Uuid;
 #[cfg(any(feature = "web", test))]
-use ideapot_wire::SseFrame;
+use ideapot_wire::{EphemeralFrame, SseFrame};
 
 use crate::components::command_palette::{Command, CommandRegistry};
 use crate::components::consensus_rail::ConsensusRail;
@@ -27,6 +27,11 @@ use crate::components::convergence_panel::ConvergencePanel;
 use crate::components::dag_view::DagView;
 use crate::components::document_view::{CommentSelection, DocumentView, SelectionInfo};
 use crate::components::outline_rail::OutlineRail;
+#[cfg(feature = "web")]
+use crate::components::presence_chip::{
+    conflict_announcement_priority, upsert_client_presence, AnnouncementPriority,
+};
+use crate::components::presence_chip::{ClientPresence, PresenceAnnouncements, PresenceRail};
 use crate::routes::{ChromeModal, Route};
 
 #[cfg(test)]
@@ -87,6 +92,13 @@ pub fn Shell(props: ShellProps) -> Element {
     let reload_comments = use_signal(|| 0u64);
     let initial_realtime_artifact_id = props.artifact_id.clone();
     let mut realtime_artifact_id = use_signal(move || initial_realtime_artifact_id);
+    let presence_entries = use_signal(Vec::<ClientPresence>::new);
+    let presence_now = use_signal(client_now_millis);
+    let presence_stream_stale = use_signal(|| false);
+    #[cfg(feature = "web")]
+    let pending_polite_presence_announcement = use_signal(String::new);
+    let polite_presence_announcement = use_signal(String::new);
+    let assertive_presence_announcement = use_signal(String::new);
     let ctx = CommentSelection {
         selection: comment_selection,
         focused_anchor,
@@ -107,7 +119,24 @@ pub fn Shell(props: ShellProps) -> Element {
     use_hook({
         let realtime_artifact_id = realtime_artifact_id;
         let reload_comments = ctx.reload_comments;
-        move || setup_realtime_reload(realtime_artifact_id, reload_comments)
+        move || {
+            setup_realtime_reload(
+                realtime_artifact_id,
+                reload_comments,
+                presence_entries,
+                presence_stream_stale,
+                pending_polite_presence_announcement,
+                assertive_presence_announcement,
+            )
+        }
+    });
+    #[cfg(feature = "web")]
+    use_hook(move || {
+        setup_presence_tick(
+            presence_now,
+            pending_polite_presence_announcement,
+            polite_presence_announcement,
+        )
     });
 
     // The registry is provided by `AppLayout`. `Shell` only registers the
@@ -173,9 +202,18 @@ pub fn Shell(props: ShellProps) -> Element {
                     }}
                     " ⇄"
                 }
+                PresenceRail {
+                    entries: presence_entries(),
+                    now_millis: presence_now(),
+                    stream_stale: presence_stream_stale(),
+                }
                 span { class: "text-ui-meta text-ink-faint", title: "Notifications (placeholder)",
                     "○"
                 }
+            }
+            PresenceAnnouncements {
+                polite: polite_presence_announcement(),
+                assertive: assertive_presence_announcement(),
             }
 
             // 4-column workspace.
@@ -480,7 +518,14 @@ fn classify_realtime_recovery(ready_state: u16) -> RealtimeRecovery {
 /// SSE `id` and sends `Last-Event-ID` on reconnect. The listener reacts only to
 /// durable events for this workspace's comment stream.
 #[cfg(feature = "web")]
-fn setup_realtime_reload(artifact_id: Signal<String>, mut reload_comments: Signal<u64>) {
+fn setup_realtime_reload(
+    artifact_id: Signal<String>,
+    mut reload_comments: Signal<u64>,
+    mut presence_entries: Signal<Vec<ClientPresence>>,
+    mut presence_stream_stale: Signal<bool>,
+    mut polite_announcement: Signal<String>,
+    mut assertive_announcement: Signal<String>,
+) {
     use std::cell::RefCell;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
@@ -497,6 +542,31 @@ fn setup_realtime_reload(artifact_id: Signal<String>, mut reload_comments: Signa
             let Ok(frame) = serde_json::from_str::<SseFrame>(&payload) else {
                 return;
             };
+            presence_stream_stale.set(false);
+            match frame.clone() {
+                SseFrame::Ephemeral(EphemeralFrame::Presence(presence)) => {
+                    let actor_name = presence.actor_name.clone();
+                    let leaving = presence.state == ideapot_wire::PresenceStateWire::StaleGone;
+                    let mut priority = None;
+                    presence_entries.with_mut(|entries| {
+                        priority = upsert_client_presence(entries, presence, client_now_millis());
+                    });
+                    if priority == Some(AnnouncementPriority::Polite) {
+                        let message = if leaving {
+                            format!("{actor_name} left")
+                        } else {
+                            format!("{actor_name} joined")
+                        };
+                        polite_announcement.set(message);
+                    }
+                }
+                SseFrame::Ephemeral(EphemeralFrame::ConflictNotice(_)) => {
+                    if conflict_announcement_priority() == AnnouncementPriority::Assertive {
+                        assertive_announcement.set("Editing conflict detected".to_owned());
+                    }
+                }
+                _ => {}
+            }
             let current_artifact_id = artifact_id.read().clone();
             if is_current_comment_update(&current_artifact_id, &frame) {
                 reload_comments.set(reload_comments.read_unchecked().wrapping_add(1));
@@ -528,6 +598,7 @@ fn setup_realtime_reload(artifact_id: Signal<String>, mut reload_comments: Signa
     let error_listener: Closure<dyn FnMut(web_sys::Event)> = Closure::wrap(Box::new({
         let stored = stored.clone();
         move |_event: web_sys::Event| {
+            presence_stream_stale.set(true);
             let need_reset = stored
                 .borrow()
                 .as_ref()
@@ -573,6 +644,55 @@ fn setup_realtime_reload(artifact_id: Signal<String>, mut reload_comments: Signa
                 let _ = event_source
                     .remove_event_listener_with_callback("error", error.as_ref().unchecked_ref());
                 event_source.close();
+            }
+        }
+    });
+}
+
+#[cfg(feature = "web")]
+fn client_now_millis() -> i64 {
+    js_sys::Date::now() as i64
+}
+
+#[cfg(not(feature = "web"))]
+fn client_now_millis() -> i64 {
+    0
+}
+
+#[cfg(feature = "web")]
+fn setup_presence_tick(
+    mut now_millis: Signal<i64>,
+    mut pending_polite_announcement: Signal<String>,
+    mut polite_announcement: Signal<String>,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::prelude::*;
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    now_millis.set(client_now_millis());
+    let tick: Closure<dyn FnMut()> = Closure::wrap(Box::new(move || {
+        now_millis.set(client_now_millis());
+        let pending = pending_polite_announcement.read().clone();
+        if !pending.is_empty() {
+            polite_announcement.set(pending);
+            pending_polite_announcement.set(String::new());
+        }
+    }));
+    let Ok(interval_id) = window.set_interval_with_callback_and_timeout_and_arguments_0(
+        tick.as_ref().unchecked_ref(),
+        1_000,
+    ) else {
+        return;
+    };
+    let timer = Rc::new(RefCell::new(Some((interval_id, tick, window))));
+    use_drop({
+        let timer = timer.clone();
+        move || {
+            if let Some((interval_id, _tick, window)) = timer.borrow_mut().take() {
+                window.clear_interval_with_handle(interval_id);
             }
         }
     });
@@ -730,6 +850,7 @@ mod realtime_tests {
                 kind: ActorKindWire::Human,
                 id: "realtime-test".to_owned(),
             },
+            actor_name: "Realtime Test".to_owned(),
             state: PresenceStateWire::Viewing,
             region_id: None,
         }));

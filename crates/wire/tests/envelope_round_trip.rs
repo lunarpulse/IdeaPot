@@ -156,6 +156,7 @@ fn sse_frame_ephemeral_all_variants() {
                 kind: ActorKindWire::Human,
                 id: "u1".to_string(),
             },
+            actor_name: "User One".to_string(),
             state: PresenceStateWire::Viewing,
             region_id: None,
         }),
@@ -283,6 +284,7 @@ fn sse_frame_tag_values_pinned() {
                 kind: ActorKindWire::Human,
                 id: "u1".into(),
             },
+            actor_name: "User One".into(),
             state: PresenceStateWire::Viewing,
             region_id: None,
         },
@@ -301,6 +303,7 @@ fn ephemeral_frame_tag_values_pinned() {
             kind: ActorKindWire::Human,
             id: "u1".into(),
         },
+        actor_name: "User One".into(),
         state: PresenceStateWire::Viewing,
         region_id: None,
     }))

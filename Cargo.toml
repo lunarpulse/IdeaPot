@@ -58,6 +58,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Database
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }
 
+# Compile-fail contracts
+trybuild = { version = "1" }
+
 # Kernel primitives
 rust_decimal = { version = "1", features = ["serde-str"] }
 uuid = { version = "1", features = ["v4", "serde"] }

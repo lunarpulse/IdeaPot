@@ -38,7 +38,9 @@ pub fn make_pg_projection_store(pool: PgPool) -> PgProjectionStore {
     PgProjectionStore::new(pool)
 }
 
-fn row_to_summary(row: &sqlx::postgres::PgRow) -> Result<CommentThreadSummary, ProjectionReadError> {
+fn row_to_summary(
+    row: &sqlx::postgres::PgRow,
+) -> Result<CommentThreadSummary, ProjectionReadError> {
     let stream_id: Uuid = row
         .try_get("stream_id")
         .map_err(|e| ProjectionReadError::StorageError(format!("stream_id column: {e}")))?;

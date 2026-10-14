@@ -11,6 +11,7 @@ pub mod determinism;
 pub mod identity;
 pub mod ledger;
 pub mod notification;
+pub mod presence;
 pub mod projection;
 pub mod realtime;
 pub mod render;
@@ -32,6 +33,7 @@ pub use notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
 };
+pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
 pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };

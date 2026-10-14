@@ -6,9 +6,13 @@ use axum::extract::Extension;
 use axum::http::{header::CONTENT_TYPE, HeaderMap, HeaderValue};
 use axum::response::IntoResponse;
 use ideapot_application::ports::realtime::{EventScope, SequencedEvent};
+use ideapot_application::ports::PresencePort;
 use ideapot_application::services::authorization_filter::AllowAllAuthorizationFilter;
+use ideapot_application::services::presence::LocalPresenceBus;
 use ideapot_application::testkit::authorization_filter_stub::ScriptedAuthorizationFilter;
+use ideapot_application::testkit::determinism_fakes::FakeClock;
 use ideapot_application::testkit::identity_stub::DevStubIdentity;
+use ideapot_application::testkit::presence_stub::ScriptedPresence;
 use ideapot_application::testkit::realtime_reader_stub::ScriptedRealtimeEventReader;
 use ideapot_application::{
     canonicalize, Actor, ActorKind, CommentAdded, CommentVisibility, DomainEvent, EventHeader,
@@ -21,8 +25,9 @@ use ideapot_wire::{
 };
 
 use super::{
-    encode_frame, parse_last_event_id, subscribe, SseHub, SseSignal, SseState, LAST_EVENT_ID,
-    SSE_PATH,
+    encode_frame, ephemeral_frame_has_no_commit_path, parse_last_event_id, post_presence,
+    snapshot_presence_frames, subscribe, PresenceHeartbeatRequest, SseHub, SseSignal, SseState,
+    LAST_EVENT_ID, SSE_PATH,
 };
 
 fn recorded_event(event_id: u64) -> RecordedEventWire {
@@ -104,6 +109,7 @@ fn ephemeral_frame_omits_sse_id() {
                 kind: ActorKindWire::Human,
                 id: "member-1".to_owned(),
             },
+            actor_name: "Ada Lovelace".to_owned(),
             state: PresenceStateWire::Viewing,
             region_id: None,
         },
@@ -438,4 +444,114 @@ fn integrity_failure_returns_internal_server_error_not_no_content() {
         };
         assert_eq!(error, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     });
+}
+
+fn presence_enabled_state(
+    hub: Arc<SseHub>,
+    presence: Arc<ScriptedPresence>,
+    now_millis: i64,
+) -> Arc<SseState> {
+    let bus_hub = Arc::clone(&hub);
+    let bus = Arc::new(LocalPresenceBus::new(move |presence| {
+        bus_hub.publish(SseFrame::Ephemeral(EphemeralFrame::Presence(presence)))
+    }));
+    Arc::new(SseState::new_with_presence(
+        hub,
+        Arc::new(ScriptedRealtimeEventReader::new(Vec::new(), 0)),
+        Arc::new(DevStubIdentity::new("member-1")),
+        Arc::new(AllowAllAuthorizationFilter),
+        presence,
+        bus,
+        Arc::new(FakeClock::new(now_millis)),
+    ))
+}
+
+#[tokio::test]
+async fn subscription_sends_fresh_presence_snapshot_without_resume_id() {
+    let presence = Arc::new(ScriptedPresence::default());
+    presence
+        .upsert_heartbeat(ideapot_application::ports::PresenceEntry {
+            actor: ActorWire {
+                kind: ActorKindWire::Human,
+                id: "member-1".to_owned(),
+            },
+            actor_name: "Ada Lovelace".to_owned(),
+            region_id: Some("region-a".to_owned()),
+            reported_state: PresenceStateWire::Viewing,
+            last_heartbeat_at: 1_000,
+        })
+        .await
+        .expect("presence fixture");
+    let state = presence_enabled_state(Arc::new(SseHub::new(4)), presence.clone(), 31_000);
+    let mut headers = HeaderMap::new();
+    headers.insert(LAST_EVENT_ID, HeaderValue::from_static("0"));
+    let response = subscribe(Extension(Arc::clone(&state)), headers)
+        .await
+        .expect("subscription")
+        .into_response();
+
+    drop(state);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1_024)
+        .await
+        .expect("finite presence snapshot");
+    let text = String::from_utf8(bytes.to_vec()).expect("SSE UTF-8");
+
+    assert_eq!(presence.snapshot_calls(), 1);
+    assert!(!text.contains("id: "), "{text}");
+    assert!(text.contains(r#""frame_type":"ephemeral""#), "{text}");
+    assert!(text.contains(r#""state":"away""#), "{text}");
+    assert!(text.contains(r#""actor_name":"Ada Lovelace""#), "{text}");
+}
+
+#[tokio::test]
+async fn heartbeat_post_upserts_then_broadcasts_without_a_cursor() {
+    let hub = Arc::new(SseHub::new(4));
+    let mut receiver = hub.subscribe();
+    let presence = Arc::new(ScriptedPresence::default());
+    let state = presence_enabled_state(Arc::clone(&hub), presence.clone(), 5_000);
+
+    let status = post_presence(
+        Extension(state),
+        axum::Json(PresenceHeartbeatRequest {
+            actor_name: "Ada Lovelace".to_owned(),
+            region_id: Some("region-a".to_owned()),
+            state: PresenceStateWire::Active,
+        }),
+    )
+    .await
+    .expect("fire-and-forget heartbeat");
+
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert_eq!(presence.upsert_calls(), 1);
+    let signal = receiver.recv().await.expect("presence broadcast");
+    let SseSignal::Ephemeral(EphemeralFrame::Presence(frame)) = signal else {
+        panic!("heartbeat must use the ephemeral presence rail");
+    };
+    assert_eq!(frame.actor_name, "Ada Lovelace");
+    assert_eq!(frame.region_id.as_deref(), Some("region-a"));
+}
+
+#[test]
+fn ephemeral_frame_no_commit_structural_gate_has_durable_positive_control() {
+    let frames = snapshot_presence_frames(ideapot_application::ports::PresenceSnapshot {
+        entries: vec![ideapot_application::ports::PresenceEntry {
+            actor: ActorWire {
+                kind: ActorKindWire::Human,
+                id: "member-1".to_owned(),
+            },
+            actor_name: "Ada Lovelace".to_owned(),
+            region_id: None,
+            reported_state: PresenceStateWire::Active,
+            last_heartbeat_at: 0,
+        }],
+        observed_at: 121_000,
+    });
+
+    assert_eq!(frames.len(), 1);
+    assert!(frames.iter().all(ephemeral_frame_has_no_commit_path));
+    let durable = SseFrame::Durable(DurableFrame::new(41, recorded_event(9)));
+    assert!(
+        !ephemeral_frame_has_no_commit_path(&durable),
+        "the durable positive control must retain its resumable commit cursor"
+    );
 }

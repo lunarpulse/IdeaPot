@@ -10,6 +10,7 @@ pub mod convergence_panel;
 pub mod dag_view;
 pub mod document_view;
 pub mod outline_rail;
+pub mod presence_chip;
 pub mod session_list_home;
 pub mod shell;
 

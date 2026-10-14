@@ -17,6 +17,7 @@ pub mod fakes;
 pub mod identity_stub;
 pub mod notification_stub;
 pub mod panic_adapters;
+pub mod presence_stub;
 pub mod projection_fakes;
 pub mod realtime_reader_stub;
 pub mod render_stub;

@@ -8,6 +8,7 @@ use ideapot_application::ports::{
     identity::IdentityPort,
     ledger::{LedgerReaderPort, LedgerWriterPort},
     render::ContentRenderPort,
+    PresenceBusPort, PresencePort,
 };
 
 /// Server-side composition root (Story 1.8).
@@ -22,8 +23,10 @@ pub struct AppState {
     pub renderer: Box<dyn ContentRenderPort>,
     pub acquisition: Box<dyn AcquisitionPort>,
     pub id_port: Box<dyn IdPort>,
-    pub clock_port: Box<dyn ClockPort>,
+    pub clock_port: Arc<dyn ClockPort>,
     pub identity: Box<dyn IdentityPort>,
+    pub presence: Arc<dyn PresencePort>,
+    pub presence_bus: Arc<dyn PresenceBusPort>,
     /// Server-owned callback fired after a command commits one durable event.
     ///
     /// Receives the event store's global delivery cursor, never a per-stream
