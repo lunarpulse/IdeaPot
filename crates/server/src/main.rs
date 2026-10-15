@@ -4,55 +4,86 @@ use ideapot_web::app::App;
 use ideapot_web::app_state::{init_app_state, AppState};
 
 #[cfg(feature = "server")]
-use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
+use async_trait::async_trait;
 #[cfg(feature = "server")]
-use ideapot_application::services::authorization_filter::AllowAllAuthorizationFilter;
+use ideapot_adapters::render::SharedRenderer;
+#[cfg(feature = "server")]
+use ideapot_application::ports::acquisition::{
+    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
+};
+#[cfg(feature = "server")]
+use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
 #[cfg(feature = "server")]
 use ideapot_application::services::presence::LocalPresenceBus;
 #[cfg(feature = "server")]
-use ideapot_application::testkit::{
-    acquisition_stub::AcquisitionStub, determinism_fakes::FakeId, identity_stub::DevStubIdentity,
-    render_stub::StubContentRenderPort,
-};
+use ideapot_application::RequestIdentity;
 
 #[cfg(feature = "server")]
-use ideapot_adapters::determinism::SystemClock;
+use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 #[cfg(feature = "server")]
 use ideapot_adapters::pg::ledger::make_pg_ledger;
 #[cfg(feature = "server")]
-use ideapot_adapters::presence::PgPresence;
+use ideapot_adapters::pg::topic_authorization::PgTopicAuthorizationFilter;
 #[cfg(feature = "server")]
-use ideapot_kernel::canonical::Hash;
+use ideapot_adapters::presence::PgPresence;
 #[cfg(feature = "server")]
 use sqlx::postgres::PgPoolOptions;
 #[cfg(feature = "server")]
 use std::sync::Arc;
+// Legacy imports accept caller-supplied paths; keep source access disabled until scoped.
+#[cfg(feature = "server")]
+struct DisabledAcquisition;
+
+#[cfg(feature = "server")]
+#[async_trait]
+impl AcquisitionPort for DisabledAcquisition {
+    async fn acquire(
+        &self,
+        _source: AcquisitionRequest,
+    ) -> Result<AcquiredContent, AcquisitionError> {
+        Err(AcquisitionError::InvalidFormat(
+            "legacy artifact import is disabled in this server composition".to_owned(),
+        ))
+    }
+}
 
 fn main() {
     #[cfg(feature = "server")]
     {
-        // Production ledger is Postgres. A missing or malformed DATABASE_URL is
-        // a fatal configuration error — the server never silently falls back to
-        // an in-memory fake ledger. The pool is created lazily so it is not tied
-        // to a transient startup runtime; the real connections are established
-        // inside the serving runtime by the ledger adapters and the supervised
-        // changefeed forwarder below.
+        // Keep the startup runtime alive for the lifetime of the server so
+        // SQLx's pool-maintenance and connection-cleanup tasks keep running.
         let database_url = std::env::var("DATABASE_URL")
             .expect("DATABASE_URL must be set to a PostgreSQL connection string");
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect_lazy(&database_url)
-            .expect("DATABASE_URL must be a valid PostgreSQL connection string");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("server startup runtime must be available");
+        let pool = runtime.block_on(async {
+            PgPoolOptions::new()
+                .max_connections(5)
+                .connect_lazy(&database_url)
+                .expect("DATABASE_URL must be a valid PostgreSQL connection string")
+        });
+        runtime
+            .block_on(ideapot_adapters::pg::migrate::migrate(&pool))
+            .expect("database migrations must succeed before server startup");
 
         let (ledger_writer, ledger_reader) = make_pg_ledger(pool.clone());
-        let renderer = StubContentRenderPort::new();
-        let acquisition =
-            AcquisitionStub::with_body_and_hash("# Untitled\n\nBody.", Hash::from_bytes([0; 32]));
-        let id_port = FakeId::new(1, 1);
+        let renderer = SharedRenderer::new();
+        let acquisition = DisabledAcquisition;
+        let id_port = UuidV7Id::default();
         let clock_port: Arc<dyn ClockPort> = Arc::new(SystemClock::default());
+        let topic_store = Arc::new(
+            ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())
+                .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+        );
+        let topic_commit: Arc<dyn ideapot_application::CommitPort> = topic_store.clone();
+        let topic_content: Arc<dyn ideapot_application::ContentStorePort> = topic_store.clone();
+        let topic_list: Arc<dyn ideapot_application::TopicListPort> = topic_store;
 
-        let identity_stub = DevStubIdentity::new("member");
-        let sse_identity: Arc<dyn IdentityPort> = Arc::new(DevStubIdentity::new("member"));
+        let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
+        let authorization_filter = Arc::new(PgTopicAuthorizationFilter::new(pool.clone()));
 
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
         let presence: Arc<dyn PresencePort> = Arc::new(PgPresence::new(pool.clone()));
@@ -67,7 +98,7 @@ fn main() {
             Arc::clone(&hub),
             Arc::new(ledger_reader.clone()),
             sse_identity,
-            Arc::new(AllowAllAuthorizationFilter),
+            authorization_filter,
             Arc::clone(&presence),
             Arc::clone(&presence_bus),
             Arc::clone(&clock_port),
@@ -84,10 +115,13 @@ fn main() {
             renderer: Box::new(renderer),
             acquisition: Box::new(acquisition),
             id_port: Box::new(id_port),
-            clock_port,
-            identity: Box::new(identity_stub),
+            clock_port: Arc::clone(&clock_port),
+            identity: Box::new(RequestIdentity),
             presence,
             presence_bus,
+            topic_commit: Some(topic_commit),
+            topic_content: Some(topic_content),
+            topic_list: Some(topic_list),
             durable_doorbell,
         });
 
@@ -95,13 +129,20 @@ fn main() {
             let sse_state = Arc::clone(&sse_state);
             let pool = pool.clone();
             let hub = Arc::clone(&hub);
+            let auth_state = ideapot_server::auth::AuthState::new(
+                pool.clone(),
+                Arc::clone(&clock_port),
+                std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
+            );
             async move {
                 // Supervised, reconnecting LISTEN/NOTIFY forwarder — started
                 // exactly once per process inside the serving runtime. Transient
                 // feed errors back off and reconnect forever; no single error
                 // can permanently stop future reconnect attempts.
                 ideapot_server::changefeed::spawn_reconnecting_forwarder(pool, hub);
-                Ok(ideapot_server::app_router_with_state(sse_state))
+                Ok(ideapot_server::app_router_with_auth_state(
+                    sse_state, auth_state,
+                ))
             }
         });
     }

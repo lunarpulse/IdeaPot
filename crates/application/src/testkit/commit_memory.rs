@@ -1,0 +1,133 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Minimal atomic in-memory implementation of the generic commit port.
+
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use ideapot_kernel::Uuid;
+use parking_lot::Mutex;
+
+use crate::{
+    ports::{CommitBatch, CommitPort, CommitReceipt, IdempotencyKey, TopicCommitError},
+    ContentRef, RecordedDomainEvent,
+};
+
+#[derive(Default)]
+struct State {
+    events: Vec<(i64, RecordedDomainEvent)>,
+    content: HashMap<(Uuid, u64), String>,
+    idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
+    versions: HashMap<Uuid, u64>,
+}
+
+/// Mutex-serialized in-memory implementation used by application tests.
+#[derive(Default)]
+pub struct MemoryCommitPort {
+    state: Mutex<State>,
+}
+
+impl MemoryCommitPort {
+    pub fn events(&self) -> Vec<RecordedDomainEvent> {
+        self.state
+            .lock()
+            .events
+            .iter()
+            .map(|(_, event)| event.clone())
+            .collect()
+    }
+
+    pub fn content(&self, reference: &ContentRef) -> Option<String> {
+        self.state
+            .lock()
+            .content
+            .get(&(reference.content_id, reference.version))
+            .cloned()
+    }
+
+    pub fn event_count(&self) -> usize {
+        self.state.lock().events.len()
+    }
+}
+
+#[async_trait]
+impl CommitPort for MemoryCommitPort {
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, TopicCommitError> {
+        let state = self.state.lock();
+        let Some((stored_digest, receipt)) = state.idempotency.get(key) else {
+            return Ok(None);
+        };
+        if stored_digest != &request_digest {
+            return Err(TopicCommitError::Conflict);
+        }
+        Ok(Some(receipt.clone()))
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, TopicCommitError> {
+        let mut state = self.state.lock();
+        if let Some((stored_digest, receipt)) = state.idempotency.get(&batch.idempotency.key) {
+            if stored_digest != &batch.idempotency.request_digest {
+                return Err(TopicCommitError::Conflict);
+            }
+            return Ok(receipt.clone());
+        }
+
+        for expected in &batch.expected_versions {
+            if state
+                .versions
+                .get(&expected.stream_id)
+                .copied()
+                .unwrap_or_default()
+                != expected.version
+            {
+                return Err(TopicCommitError::Conflict);
+            }
+        }
+        if batch.events.iter().any(|event| {
+            !batch
+                .expected_versions
+                .iter()
+                .any(|expected| expected.stream_id == event.header.stream_id)
+        }) {
+            return Err(TopicCommitError::Conflict);
+        }
+        for write in &batch.content_writes {
+            if state
+                .content
+                .contains_key(&(write.reference.content_id, write.reference.version))
+            {
+                return Err(TopicCommitError::Conflict);
+            }
+        }
+
+        let mut sequence_numbers = Vec::with_capacity(batch.events.len());
+        let mut cursor_tokens = Vec::with_capacity(batch.events.len());
+        for event in batch.events {
+            let sequence = state.events.len() as i64 + 1;
+            let version = state.versions.entry(event.header.stream_id).or_default();
+            *version += 1;
+            sequence_numbers.push(sequence);
+            cursor_tokens.push(format!("memory:{sequence}"));
+            state.events.push((sequence, event));
+        }
+        for write in batch.content_writes {
+            state.content.insert(
+                (write.reference.content_id, write.reference.version),
+                write.body,
+            );
+        }
+        let receipt = CommitReceipt {
+            result_bytes: batch.idempotency.result_bytes,
+            sequence_numbers,
+            cursor_tokens,
+        };
+        state.idempotency.insert(
+            batch.idempotency.key,
+            (batch.idempotency.request_digest, receipt.clone()),
+        );
+        Ok(receipt)
+    }
+}

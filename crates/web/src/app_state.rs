@@ -27,11 +27,10 @@ pub struct AppState {
     pub identity: Box<dyn IdentityPort>,
     pub presence: Arc<dyn PresencePort>,
     pub presence_bus: Arc<dyn PresenceBusPort>,
+    pub topic_commit: Option<Arc<dyn ideapot_application::CommitPort>>,
+    pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
+    pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     /// Server-owned callback fired after a command commits one durable event.
-    ///
-    /// Receives the event store's global delivery cursor, never a per-stream
-    /// version or domain event id. The web crate owns only this opaque seam;
-    /// `crates/server` supplies the concrete realtime fanout.
     pub durable_doorbell: Arc<dyn Fn(u64) + Send + Sync>,
 }
 

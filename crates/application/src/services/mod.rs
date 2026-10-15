@@ -8,3 +8,4 @@ pub mod command_handler;
 pub mod comment_handler;
 pub mod presence;
 pub mod round_opening;
+pub mod topic_opening;

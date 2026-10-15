@@ -19,15 +19,13 @@
 //! - the theme state (`dark_mode`),
 //! - global keyboard chords (`⌘K`, `Escape`) that must work on every page.
 //!
-//! Page-local concerns stay on their pages: `Shell` keeps the `g e` / `g d`
-//! view-switching chords and the density toggle; `SessionListHome` is pure
-//! session-list content.
+//! Page-local concerns stay on their pages: `Shell` keeps its workspace
+//! controls, while the root route renders the authenticated S-01 topic list.
 
 use dioxus::prelude::*;
 
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
-use crate::components::session_list_home::SessionListHome;
 use crate::components::shell::{SheetPanel, Shell};
 
 #[cfg(feature = "server")]
@@ -42,7 +40,6 @@ use ideapot_application::{
     ArtifactSummary, ContentProvenance, DomainEvent, RenderInput, SourceKind, Span,
     TextPositionSelector, TextQuoteSelector,
 };
-#[cfg(feature = "server")]
 use ideapot_kernel::Uuid;
 
 /// Server-rendered artifact payload delivered to the `Session` route.
@@ -88,10 +85,92 @@ pub struct CommentPayload {
     pub recorded_at: i64,
 }
 
+#[cfg(feature = "server")]
+async fn request_principal(
+    identity: &dyn ideapot_application::ports::IdentityPort,
+) -> Option<ideapot_application::Principal> {
+    identity.current_principal().await.or_else(|| {
+        dioxus::fullstack::FullstackContext::current()
+            .and_then(|context| context.extension::<ideapot_application::Principal>())
+    })
+}
+
+/// Read the S-01 list after bringing its global ledger checkpoint to the head.
+#[server]
+pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, ServerFnError> {
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let principal_id =
+        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+    let topics = state
+        .topic_list
+        .as_ref()
+        .ok_or_else(|| ServerFnError::new("topic list unavailable"))?
+        .list_owned(principal_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(topics
+        .into_iter()
+        .map(|topic| ideapot_wire::TopicListItemWire {
+            topic_id: topic.topic_id,
+            title: topic.title,
+            version: topic.version,
+            cursor: topic.cursor,
+        })
+        .collect())
+}
+
+/// Open a topic through the application command handler and atomic commit port.
+#[server]
+pub async fn open_topic(
+    request: ideapot_wire::OpenTopicRequestWire,
+) -> Result<ideapot_wire::TopicOpenResultWire, ServerFnError> {
+    if request.schema_version != ideapot_wire::WIRE_SCHEMA_VERSION {
+        return Err(ServerFnError::new("unsupported topic request schema"));
+    }
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let result = ideapot_application::handle_open_topic(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("topic commit unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        ideapot_application::OpenTopicRequest {
+            command_id: request.command_id,
+            title: request.title,
+            purpose: request.purpose,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(ideapot_wire::TopicOpenResultWire {
+        topic_id: result.topic_id,
+        title: ideapot_wire::TopicContentRefWire {
+            content_id: result.title.content_id,
+            version: result.title.version,
+        },
+        purpose: ideapot_wire::TopicContentRefWire {
+            content_id: result.purpose.content_id,
+            version: result.purpose.version,
+        },
+        version: result.version,
+        cursor: result.cursor,
+    })
+}
 /// Load and render an artifact from the ledger.
 #[server]
 pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, ServerFnError> {
     let state = app_state();
+    request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
     let stream_id = Uuid::parse_str(&artifact_id)
         .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
 
@@ -143,9 +222,7 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
 #[server]
 pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFnError> {
     let state = app_state();
-    let principal = state
-        .identity
-        .current_principal()
+    let principal = request_principal(state.identity.as_ref())
         .await
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
     let stream_id = state.id_port.next_uuid();
@@ -213,9 +290,7 @@ pub async fn post_comment(
     parent_id: Option<String>,
 ) -> Result<(), ServerFnError> {
     let state = app_state();
-    let principal = state
-        .identity
-        .current_principal()
+    let principal = request_principal(state.identity.as_ref())
         .await
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
 
@@ -433,6 +508,8 @@ pub enum Route {
     #[layout(AppLayout)]
     #[route("/")]
     Home {},
+    #[route("/login")]
+    Login {},
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -465,10 +542,15 @@ fn AppLayout() -> Element {
     // leaked and kept firing. Wrapping the setup in `use_hook` registers it
     // exactly once per `AppLayout` lifetime.
     #[cfg(feature = "web")]
-    use_hook(|| {
-        setup_app_keyboard(chrome_modal);
-        crate::components::app_header::setup_theme(dark_mode);
-    });
+    {
+        let keyboard_cleanup = use_hook(|| setup_app_keyboard(chrome_modal));
+        use_drop(move || {
+            if let Some(cleanup) = keyboard_cleanup.borrow_mut().take() {
+                cleanup();
+            }
+        });
+        use_hook(|| crate::components::app_header::setup_theme(dark_mode));
+    }
 
     rsx! {
         div { class: "flex h-screen flex-col bg-surface-page font-ui text-ink",
@@ -545,7 +627,217 @@ impl ChromeModal {
 /// this component by name.
 #[component]
 fn Home() -> Element {
-    rsx! { SessionListHome {} }
+    rsx! { TopicHome {} }
+}
+#[component]
+fn TopicHome() -> Element {
+    #[cfg(feature = "web")]
+    let mut topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
+    #[cfg(not(feature = "web"))]
+    let topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
+    let mut title = use_signal(String::new);
+    let mut purpose = use_signal(String::new);
+    let mut error = use_signal(|| None::<String>);
+    let mut submitting = use_signal(|| false);
+    let mut pending_request = use_signal(|| None::<ideapot_wire::OpenTopicRequestWire>);
+    #[cfg(feature = "web")]
+    let mut list_generation = use_signal(|| 0u64);
+    #[cfg(feature = "web")]
+    let mut hydrated = use_signal(|| false);
+    #[cfg(not(feature = "web"))]
+    let hydrated = use_signal(|| false);
+    rsx! {
+        main {
+            "data-hydrated": if hydrated() { "true" } else { "false" },
+            onmounted: move |_| {
+                #[cfg(feature = "web")]
+                {
+                    hydrated.set(true);
+                    let generation = list_generation() + 1;
+                    list_generation.set(generation);
+                    spawn(async move {
+                        let result = list_topics().await.map_err(|problem| problem.to_string());
+                        if list_generation() == generation {
+                            topics.set(Some(result));
+                        }
+                    });
+                }
+            },
+            class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
+            div { class: "mx-auto w-full max-w-3xl px-4 py-8",
+                h1 { class: "text-display text-ink", tabindex: "-1", "Topics" }
+                nav { class: "mt-2",
+                    Link {
+                        to: Route::Login {},
+                        class: "text-ui text-ink-soft underline",
+                        "Sign in"
+                    }
+                }
+                div { class: "mt-6 rounded border border-rule bg-surface-card p-4",
+                    h2 { class: "text-doc-h3 text-ink", "Open a topic" }
+                    div { class: "mt-4 flex flex-col gap-3",
+                        label { r#for: "topic-title", class: "text-doc-body text-ink", "Title" }
+                        input {
+                            id: "topic-title",
+                            value: "{title}",
+                            disabled: submitting(),
+                            oninput: move |event| title.set(event.value()),
+                            class: "rounded border border-border-default bg-surface-base p-3 text-ink",
+                        }
+                        label { r#for: "topic-purpose", class: "text-doc-body text-ink", "Purpose" }
+                        textarea {
+                            id: "topic-purpose",
+                            value: "{purpose}",
+                            disabled: submitting(),
+                            oninput: move |event| purpose.set(event.value()),
+                            class: "rounded border border-border-default bg-surface-base p-3 text-ink",
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: submitting(),
+                            class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
+                            onclick: move |_| {
+                                let title_value = title();
+                                let purpose_value = purpose();
+                                let retry = pending_request
+                                    .read()
+                                    .as_ref()
+                                    .filter(|request| {
+                                        request.title == title_value
+                                            && request.purpose == purpose_value
+                                    })
+                                    .cloned();
+                                let request = match retry {
+                                    Some(request) => request,
+                                    None => {
+                                        let request = ideapot_wire::OpenTopicRequestWire {
+                                            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+                                            command_id: Uuid::now_v7(),
+                                            title: title_value,
+                                            purpose: purpose_value,
+                                        };
+                                        pending_request.set(Some(request.clone()));
+                                        request
+                                    }
+                                };
+                                submitting.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match open_topic(request).await {
+                                        Ok(_) => {
+                                            pending_request.set(None);
+                                            title.set(String::new());
+                                            purpose.set(String::new());
+                                            #[cfg(feature = "web")]
+                                            {
+                                                let generation = list_generation() + 1;
+                                                list_generation.set(generation);
+                                                let result = list_topics()
+                                                    .await
+                                                    .map_err(|problem| problem.to_string());
+                                                if list_generation() == generation {
+                                                    topics.set(Some(result));
+                                                }
+                                            }
+                                        }
+                                        Err(problem) => error.set(Some(problem.to_string())),
+                                    }
+                                    submitting.set(false);
+                                });
+                            },
+                            "Open topic"
+                        }
+                    }
+                    if let Some(problem) = error() {
+                        p { role: "alert", class: "mt-3 text-doc-body text-danger", "{problem}" }
+                    }
+                }
+                h2 { class: "mt-8 text-doc-h3 text-ink", "Your topics" }
+                match &*topics.read_unchecked() {
+                    Some(Ok(items)) if items.is_empty() => rsx! {
+                        p { class: "mt-3 text-ui text-ink-soft", "No topics yet. Open one to get started." }
+                    },
+                    Some(Ok(items)) => rsx! {
+                        ul {
+                            class: "mt-4 flex flex-col gap-3",
+                            "data-cursor": "{items.last().map(|item| item.cursor.as_str()).unwrap_or(\"\")}",
+                            for item in items.iter() {
+                                li {
+                                    key: "{item.topic_id}",
+                                    "data-topic-id": "{item.topic_id}",
+                                    class: "rounded border border-rule bg-surface-card p-4",
+                                    h3 { class: "text-doc-h3 text-ink", "{item.title}" }
+                                    p { class: "mt-1 text-ui-meta text-ink-faint", "Version {item.version}" }
+                                }
+                            }
+                        }
+                    },
+                    Some(Err(_)) => rsx! {
+                        p { role: "alert", class: "mt-3 text-doc-body text-danger", "Topics could not be loaded." }
+                    },
+                    None => rsx! {
+                        p { role: "status", class: "mt-3 text-ui text-ink-soft", "Loading topics…" }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "web")]
+fn login_error_in_url() -> bool {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .is_some_and(|search| search.contains("error=invalid"))
+}
+
+#[component]
+fn Login() -> Element {
+    #[cfg(feature = "web")]
+    let mut login_error = use_signal(|| false);
+    #[cfg(not(feature = "web"))]
+    let login_error = use_signal(|| false);
+    rsx! {
+        main {
+            class: "mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-6 p-doc-padding",
+            onmounted: move |_| {
+                #[cfg(feature = "web")]
+                login_error.set(login_error_in_url());
+            },
+            h1 { class: "text-page-title text-ink", "Sign in to IdeaPot" }
+            if login_error() {
+                p { role: "alert", class: "text-doc-body text-danger", "Invalid account handle or password. Please try again." }
+            }
+            form { method: "post", action: "/api/login", class: "flex flex-col gap-4",
+                div { class: "flex flex-col gap-1",
+                    label { r#for: "handle", class: "text-doc-body text-ink", "Account handle" }
+                    input {
+                        id: "handle",
+                        name: "handle",
+                        required: true,
+                        autocomplete: "username",
+                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
+                    }
+                }
+                div { class: "flex flex-col gap-1",
+                    label { r#for: "password", class: "text-doc-body text-ink", "Password" }
+                    input {
+                        id: "password",
+                        name: "password",
+                        r#type: "password",
+                        required: true,
+                        autocomplete: "current-password",
+                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
+                    }
+                }
+                button {
+                    r#type: "submit",
+                    class: "rounded bg-accent-primary px-4 py-3 text-on-accent",
+                    "Sign in"
+                }
+            }
+        }
+    }
 }
 /// Wraps `Shell` for the `/session/:id` route. The id is a UUID artifact stream id.
 #[component]
@@ -579,21 +871,18 @@ fn Session(id: String) -> Element {
 /// toggles the command palette; `Escape` dismisses it. Page-local chords
 /// (`g e`, `g d`, …) are registered by the page itself.
 ///
-/// The `Closure` and `Window` are stored in an `Rc<RefCell<Option<…>>>` so a
-/// `use_drop` hook can detach the listener when `AppLayout` unmounts. We never
-/// call `.forget()` — a leaked listener would outlive the `Signal`s it closes
-/// over and fire against dropped state (the bug fixed in Story 1.7b for
-/// `Shell`'s listener; the same discipline applies here).
+/// Return the listener cleanup action; `AppLayout` registers it with
+/// `use_drop` at the component's hook level rather than from inside a hook
+/// initializer.
 #[cfg(feature = "web")]
-fn setup_app_keyboard(mut chrome: ChromeModal) {
+type AppKeyboardCleanup = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+
+#[cfg(feature = "web")]
+fn setup_app_keyboard(mut chrome: ChromeModal) -> AppKeyboardCleanup {
     use std::cell::RefCell;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
-
-    type ListenerHandle =
-        Rc<RefCell<Option<(Closure<dyn FnMut(web_sys::KeyboardEvent)>, web_sys::Window)>>>;
-    let stored: ListenerHandle = Rc::new(RefCell::new(None));
 
     let closure = Closure::wrap(Box::new(move |ev: web_sys::KeyboardEvent| {
         let key = ev.key();
@@ -608,23 +897,14 @@ fn setup_app_keyboard(mut chrome: ChromeModal) {
     }) as Box<dyn FnMut(_)>);
 
     let Some(window) = web_sys::window() else {
-        return;
+        return Rc::new(RefCell::new(None));
     };
     let _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
-
-    *stored.borrow_mut() = Some((closure, window.clone()));
-
-    use_drop({
-        let stored = stored.clone();
-        move || {
-            if let Some((closure, window)) = stored.borrow_mut().take() {
-                let _ = window.remove_event_listener_with_callback(
-                    "keydown",
-                    closure.as_ref().unchecked_ref(),
-                );
-            }
-        }
+    let cleanup = Box::new(move || {
+        let _ =
+            window.remove_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
     });
+    Rc::new(RefCell::new(Some(cleanup)))
 }
 
 #[cfg(all(test, feature = "server"))]

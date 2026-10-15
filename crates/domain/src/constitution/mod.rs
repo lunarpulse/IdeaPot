@@ -247,7 +247,8 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::ArtifactVersionCreated(_)
         | crate::DomainEvent::CommentAdded(_)
         | crate::DomainEvent::CommentAnchored(_)
-        | crate::DomainEvent::RoundOpened(_) => {
+        | crate::DomainEvent::RoundOpened(_)
+        | crate::DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: the constitution stream ignores it.
             Ok(())
         }

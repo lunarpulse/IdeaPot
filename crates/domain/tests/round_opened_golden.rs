@@ -3,7 +3,7 @@ use ideapot_domain::{
     reference_round_opened_sha256, DomainEvent, RecordedDomainEvent, RoundOpened,
 };
 use ideapot_kernel::canonical::{sha256, CanonicalBytes};
-use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, EventHeader};
+use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash};
 
 const BYTE_HASH_MISMATCH: &str = "golden byte/hash mismatch";
 
@@ -88,7 +88,8 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::CommentAdded(_)
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
-        | DomainEvent::ConstitutionGenesis(_) => canonical_root(canonicalize(event)),
+        | DomainEvent::ConstitutionGenesis(_)
+        | DomainEvent::TopicOpened(_) => canonical_root(canonicalize(event)),
     }
 }
 

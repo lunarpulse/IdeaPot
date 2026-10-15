@@ -75,7 +75,8 @@ impl ProjectionFold for ArtifactSummary {
                 | DomainEvent::CommentAnchored(_)
                 | DomainEvent::ConstitutionAmended(_)
                 | DomainEvent::ConstitutionGenesis(_)
-                | DomainEvent::RoundOpened(_) => {}
+                | DomainEvent::RoundOpened(_)
+                | DomainEvent::TopicOpened(_) => {}
             }
         }
 

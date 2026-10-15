@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+target
+**/node_modules
+e2e/test-results
+e2e/playwright-report
+test-results
+playwright-report
+_bmad
+_bmad-output
+.agents
+.claude
+graphify-out

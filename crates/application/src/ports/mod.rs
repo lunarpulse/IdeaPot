@@ -16,6 +16,7 @@ pub mod projection;
 pub mod realtime;
 pub mod render;
 pub mod signing_key;
+pub mod topic;
 
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
@@ -45,3 +46,8 @@ pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
 pub use signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
+pub use topic::{
+    CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
+    IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem, TopicListPort,
+    TopicOpenResult,
+};

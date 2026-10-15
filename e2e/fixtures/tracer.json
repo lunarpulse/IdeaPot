@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "accounts": [
+    {
+      "handle": "tracer_owner",
+      "password_env": "TRACER_OWNER_PASSWORD"
+    },
+    {
+      "handle": "tracer_observer",
+      "password_env": "TRACER_OBSERVER_PASSWORD"
+    }
+  ],
+  "topics": [
+    {
+      "key": "tracer-owner-topic-v1",
+      "owner": "tracer_owner",
+      "title": "Tracer private topic",
+      "purpose": "Verify topic visibility is limited to its owner"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ pub mod comment;
 pub mod constitution;
 pub mod deliberation;
 pub mod substrate;
+pub mod topic;
 pub mod value;
 pub use crate::artifact::{
     ArtifactImported, ArtifactState, ArtifactVersionCreated, BlockType, ImportArtifact,
@@ -140,6 +141,7 @@ pub enum DomainEvent {
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
     RoundOpened(RoundOpened),
+    TopicOpened(topic::TopicOpened),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -193,6 +195,7 @@ impl CanonicalEncode for DomainEvent {
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
             Self::RoundOpened(event) => enc.field("RoundOpened", event),
+            Self::TopicOpened(event) => enc.field("TopicOpened", event),
         }
         enc.finish_map();
     }

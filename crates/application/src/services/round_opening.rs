@@ -167,7 +167,8 @@ pub async fn handle_open_round(
             | DomainEvent::CommentAdded(_)
             | DomainEvent::CommentAnchored(_)
             | DomainEvent::ConstitutionAmended(_)
-            | DomainEvent::ConstitutionGenesis(_) => {}
+            | DomainEvent::ConstitutionGenesis(_)
+            | DomainEvent::TopicOpened(_) => {}
         }
 
         match writer
@@ -234,7 +235,8 @@ fn constitution_facts(
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::CommentAdded(_)
             | DomainEvent::CommentAnchored(_)
-            | DomainEvent::RoundOpened(_) => {}
+            | DomainEvent::RoundOpened(_)
+            | DomainEvent::TopicOpened(_) => {}
         }
     }
     let Some(genesis) = genesis else {

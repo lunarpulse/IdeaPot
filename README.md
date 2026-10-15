@@ -102,3 +102,73 @@ cargo xtask verify
 ```
 
 For a comprehensive list of system packages and Rust dependencies, refer to [System and Crate Dependencies](docs/dependencies.md).
+
+## Tracer Account Setup
+
+The server applies PostgreSQL migrations at startup. For administrator-managed local
+accounts, copy `.env.example` to `.env`, set a unique `POSTGRES_PASSWORD`,
+`DEMO_ACCOUNT_PASSWORD`, and `CURSOR_KEY` (generate the latter with `openssl rand -hex 32`),
+then start PostgreSQL and create an account:
+
+The native server and CLI use SQLx's `PGUSER`, `PGPASSWORD`, and `PGDATABASE`
+environment fields for database credentials. Keep `DATABASE_URL` credential-free
+(`postgres://postgres:5432` in Compose, or `postgres://localhost:5432` for the
+host); this preserves raw passwords containing URI-significant characters and
+honors `POSTGRES_USER` without constructing URL userinfo. `.env.example` derives
+the three SQLx fields from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`;
+source it with `set -a` as shown below before native commands.
+
+```bash
+docker compose up -d postgres
+set -a
+. ./.env
+set +a
+cargo run -p ideapot-cli -- migrate
+cargo run -p ideapot-cli -- admin account create \
+  --handle demo --password-env DEMO_ACCOUNT_PASSWORD
+dx serve --package ideapot-server
+```
+
+Open `http://localhost:8080/login` to sign in. Account creation leaves an existing
+handle unchanged; use `admin account reset` with the same flags to rotate its
+password. Session cookies are HTTP-only and SameSite=Strict; set `COOKIE_SECURE=true`
+when serving over HTTPS. Never commit the local `.env` file.
+
+For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
+`TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
+
+```bash
+first_seed="$(cargo run --quiet -p ideapot-cli -- seed --fixture e2e/fixtures/tracer.json --json)"
+second_seed="$(cargo run --quiet -p ideapot-cli -- seed --fixture e2e/fixtures/tracer.json --json)"
+test "$first_seed" = "$second_seed"
+printf '%s\n' "$second_seed"
+```
+
+To exercise the owner-only flow locally, keep the server running and install
+Playwright 1.64.1 plus Chromium from the fixture package:
+
+```bash
+npm --prefix e2e ci
+npx --prefix e2e playwright install chromium
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
+  TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
+  TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/tracer.spec.ts
+```
+
+With Docker available, `docker compose --profile e2e run --rm --build playwright`
+starts the app and seed dependencies, then returns Playwright's exit code. Stop
+the stack and remove its database volume afterward with:
+
+```bash
+docker compose --profile e2e down -v
+```
+The demo fixture creates `tracer_owner` and `tracer_observer`; accounts that
+already exist are left unchanged.
+
+## Implementation Notes
+
+The legacy SSE endpoint still uses its global numeric resume cursor, and the
+legacy artifact/comment routes do not enforce the new owner-only topic scope.
+Those paths remain out of scope for this tracer story; they must not be treated
+as satisfying the topic cursor or ownership contract.

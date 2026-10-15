@@ -465,7 +465,8 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             Some(stream_ids) => sqlx::query(
                 "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
                         actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
-                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events \
                  WHERE sequence_number > $1 AND sequence_number <= $2 \
                    AND stream_id = ANY($3) \
@@ -482,7 +483,8 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             None => sqlx::query(
                 "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
                         actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
-                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events \
                  WHERE sequence_number > $1 AND sequence_number <= $2 \
                  ORDER BY sequence_number ASC",
@@ -593,7 +595,8 @@ async fn load_events_from_pool(
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
-                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
              FROM events WHERE stream_id = $1 AND stream_version > $2 \
              ORDER BY stream_version ASC",
         )
@@ -606,7 +609,8 @@ async fn load_events_from_pool(
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
-                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
              FROM events WHERE stream_id = $1 \
              ORDER BY stream_version ASC",
         )
@@ -668,7 +672,11 @@ fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, LedgerReadErr
                 kind: parse_actor_kind(&actor_kind_raw),
                 id: actor_id,
             },
-            recorded_at: row.get("recorded_at_millis"),
+            recorded_at: if metadata["recorded_at_micros"] == true {
+                row.get("recorded_at_micros")
+            } else {
+                row.get("recorded_at_millis")
+            },
             stream_id: row.get("stream_id"),
             payload,
         },
@@ -986,6 +994,11 @@ fn reconstruct_event(
         "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
             event_json,
         )?)),
+        "TopicOpened" => {
+            let event = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("TopicOpened deserialize: {e}"))?;
+            Ok(DomainEvent::TopicOpened(event))
+        }
         other => Err(format!("unknown event_type: {other}")),
     }
 }

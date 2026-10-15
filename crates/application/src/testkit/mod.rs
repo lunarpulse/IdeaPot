@@ -10,6 +10,7 @@
 pub mod acquisition_stub;
 pub mod authorization_filter_stub;
 pub mod change_feed_stub;
+pub mod commit_memory;
 pub mod conformance;
 pub mod delivery_fault_stub;
 pub mod determinism_fakes;

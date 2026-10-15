@@ -156,7 +156,8 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
         | DomainEvent::CommentAdded(_)
         | DomainEvent::ConstitutionAmended(_)
         | DomainEvent::ConstitutionGenesis(_)
-        | DomainEvent::RoundOpened(_) => {
+        | DomainEvent::RoundOpened(_)
+        | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this aggregate ignores non-comment events.
         }
     }

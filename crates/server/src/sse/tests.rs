@@ -531,6 +531,40 @@ async fn heartbeat_post_upserts_then_broadcasts_without_a_cursor() {
     assert_eq!(frame.region_id.as_deref(), Some("region-a"));
 }
 
+#[tokio::test]
+async fn unauthenticated_presence_heartbeat_is_rejected_without_side_effects() {
+    let hub = Arc::new(SseHub::new(4));
+    let mut receiver = hub.subscribe();
+    let presence = Arc::new(ScriptedPresence::default());
+    let bus_hub = Arc::clone(&hub);
+    let bus = Arc::new(LocalPresenceBus::new(move |presence| {
+        bus_hub.publish(SseFrame::Ephemeral(EphemeralFrame::Presence(presence)))
+    }));
+    let state = Arc::new(SseState::new_with_presence(
+        hub,
+        Arc::new(ScriptedRealtimeEventReader::new(Vec::new(), 0)),
+        Arc::new(DevStubIdentity::unauthenticated()),
+        Arc::new(AllowAllAuthorizationFilter),
+        presence.clone(),
+        bus,
+        Arc::new(FakeClock::new(5_000)),
+    ));
+
+    let result = post_presence(
+        Extension(state),
+        axum::Json(PresenceHeartbeatRequest {
+            actor_name: "Unauthenticated".to_owned(),
+            region_id: None,
+            state: PresenceStateWire::Active,
+        }),
+    )
+    .await;
+
+    assert_eq!(result, Err(axum::http::StatusCode::UNAUTHORIZED));
+    assert_eq!(presence.upsert_calls(), 0);
+    assert!(receiver.try_recv().is_err());
+}
+
 #[test]
 fn ephemeral_frame_no_commit_structural_gate_has_durable_positive_control() {
     let frames = snapshot_presence_frames(ideapot_application::ports::PresenceSnapshot {

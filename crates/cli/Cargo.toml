@@ -10,7 +10,13 @@ path = "src/main.rs"
 
 [dependencies]
 ideapot-application = { workspace = true }
-ideapot-adapters = { workspace = true }
+ideapot-adapters = { workspace = true, features = ["pg"] }
 ideapot-kernel = { workspace = true }
-ideapot-wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+testcontainers = { version = "0.23" }
+testcontainers-modules = { version = "0.11", features = ["postgres"] }

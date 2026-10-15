@@ -1,17 +1,78 @@
-# IdeaPot local development stack
-# PostgreSQL 18 — not needed to build 1.1a; required from Story 1.3a.
-
+# Copy .env.example to .env and set the secrets before starting the stack.
 services:
   postgres:
     image: postgres:18
     environment:
-      POSTGRES_USER: ideapot
-      POSTGRES_PASSWORD: ideapot
-      POSTGRES_DB: ideapot
+      POSTGRES_USER: ${POSTGRES_USER:-ideapot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-ideapot}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      IP: 0.0.0.0
+      PORT: 8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
+
+  seed:
+    profiles: ["e2e"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["/app/cli migrate && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\""]
+    environment:
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
+      TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+    volumes:
+      - ./e2e:/e2e:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  playwright:
+    profiles: ["e2e"]
+    image: mcr.microsoft.com/playwright:v1.64.1-noble
+    working_dir: /e2e
+    command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
+    environment:
+      PLAYWRIGHT_BASE_URL: http://app:8080
+      TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
+      TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+    volumes:
+      - ./e2e:/e2e
+    depends_on:
+      app:
+        condition: service_started
+      seed:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

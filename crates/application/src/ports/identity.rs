@@ -9,6 +9,31 @@
 
 use async_trait::async_trait;
 use ideapot_kernel::hashchain::Actor;
+use std::future::Future;
+
+tokio::task_local! {
+    static REQUEST_PRINCIPAL: Option<Principal>;
+}
+
+/// Run one request's future with the principal resolved by server session
+/// middleware. Missing, invalid, and expired sessions use `None`.
+pub async fn with_request_principal<F, T>(principal: Option<Principal>, future: F) -> T
+where
+    F: Future<Output = T>,
+{
+    REQUEST_PRINCIPAL.scope(principal, future).await
+}
+
+/// Identity adapter reading the request-scoped principal set by middleware.
+#[derive(Debug, Default)]
+pub struct RequestIdentity;
+
+#[async_trait]
+impl IdentityPort for RequestIdentity {
+    async fn current_principal(&self) -> Option<Principal> {
+        REQUEST_PRINCIPAL.try_with(Clone::clone).ok().flatten()
+    }
+}
 
 /// Port for resolving the current principal (authenticated actor).
 ///
@@ -30,4 +55,27 @@ pub trait IdentityPort: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub actor: Actor,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ideapot_kernel::hashchain::ActorKind;
+
+    #[tokio::test]
+    async fn request_identity_is_scoped_to_one_request() {
+        let identity = RequestIdentity;
+        let principal = Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: "account-123".to_owned(),
+            },
+        };
+        assert!(identity.current_principal().await.is_none());
+        with_request_principal(Some(principal.clone()), async {
+            assert_eq!(identity.current_principal().await, Some(principal));
+        })
+        .await;
+        assert!(identity.current_principal().await.is_none());
+    }
 }

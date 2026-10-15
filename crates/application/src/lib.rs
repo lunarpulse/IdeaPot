@@ -21,6 +21,7 @@ pub use ideapot_domain::{
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
     constitution_version, extract_policy_slice, open_round,
     substrate::{AddComment, CommentThreadState},
+    topic::{decide as decide_open_topic, ContentRef, OpenTopic, TopicOpened},
     AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
     CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
     ConstitutionState, DescentCheck, DescentVerificationInput, DomainError, DomainEvent,
@@ -70,7 +71,7 @@ pub use ports::acquisition::{
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
-pub use ports::identity::{IdentityPort, Principal};
+pub use ports::identity::{with_request_principal, IdentityPort, Principal, RequestIdentity};
 pub use ports::notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
@@ -82,6 +83,12 @@ pub use ports::render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
 pub use ports::signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
+pub use ports::topic::{
+    CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
+    IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem, TopicListPort,
+    TopicOpenResult,
+};
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
 };
+pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};

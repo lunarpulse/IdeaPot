@@ -22,10 +22,16 @@ ideapot-application = { workspace = true }
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
 async-trait = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 ed25519-dalek = { workspace = true, optional = true }
 # pg-gated
 sqlx = { workspace = true, optional = true }
+argon2 = "0.5"
+rand = "0.8"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+base64 = "0.22"
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # render-gated
@@ -50,6 +56,11 @@ testcontainers-modules = { version = "0.11", features = ["postgres"] }
 name = "anchoring"
 path = "tests/anchoring.rs"
 required-features = ["anchoring"]
+
+[[test]]
+name = "pg_tracer"
+path = "tests/pg_tracer.rs"
+required-features = ["pg"]
 
 [[test]]
 name = "pg_ledger"

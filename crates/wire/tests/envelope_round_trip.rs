@@ -65,7 +65,7 @@ fn recorded_event() -> RecordedEventWire {
         },
         recorded_at: 1_700_000_000,
         kind: "CommentAdded".to_string(),
-        payload: serde_json::json!({"comment_id": 7, "body": "hi"}),
+        payload: serde_json::from_str(r#"{"body":"hi","comment_id":7}"#).unwrap(),
         provenance_causation: None,
         cost: None,
         source_capability: None,

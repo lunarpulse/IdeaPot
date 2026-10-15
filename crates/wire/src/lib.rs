@@ -143,6 +143,65 @@ fn is_empty_source_capability(sc: &Option<SourceCapability>) -> bool {
 // Wire DTOs (NounWire naming per CONVENTIONS.md Pattern-6)
 // ============================================================================
 
+/// Form fields accepted by the password-login endpoint.
+#[derive(Deserialize)]
+pub struct LoginRequestWire {
+    pub handle: String,
+    pub password: String,
+}
+
+/// Versioned command body accepted by the topic-opening server function.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenTopicRequestWire {
+    pub schema_version: u32,
+    pub command_id: Uuid,
+    pub title: String,
+    pub purpose: String,
+}
+
+/// Public versioned reference to topic text stored outside the ledger event.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TopicContentRefWire {
+    pub content_id: Uuid,
+    pub version: u64,
+}
+
+/// Result of a successful OpenTopic command.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TopicOpenResultWire {
+    pub topic_id: Uuid,
+    pub title: TopicContentRefWire,
+    pub purpose: TopicContentRefWire,
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Owner-scoped item returned from S-01.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TopicListItemWire {
+    pub topic_id: Uuid,
+    pub title: String,
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Error code used for a rejected request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum ErrorCodeWire {
+    Denied,
+    Conflict,
+    Unauthenticated,
+}
+
+/// Versioned error envelope returned by HTTP endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ErrorEnvelopeWire {
+    pub schema_version: u32,
+    pub code: ErrorCodeWire,
+    pub message: String,
+}
+
 /// Wire DTO for a comment event payload.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommentAddedWire {
@@ -383,6 +442,8 @@ pub fn presence_state(age: core::time::Duration) -> PresenceStateWire {
 /// whose `serde_json::Value` payload is `!Eq`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "frame_type")]
+// Boxing the common durable frame would add an allocation to every delivery.
+#[allow(clippy::large_enum_variant)]
 pub enum SseFrame {
     /// Durable event frame — sets SSE `id:` for `Last-Event-ID` resume.
     #[serde(rename = "durable")]

@@ -18,8 +18,10 @@ use std::cell::RefCell;
 use dioxus::prelude::*;
 #[cfg(any(feature = "web", test))]
 use ideapot_kernel::Uuid;
+#[cfg(feature = "web")]
+use ideapot_wire::EphemeralFrame;
 #[cfg(any(feature = "web", test))]
-use ideapot_wire::{EphemeralFrame, SseFrame};
+use ideapot_wire::SseFrame;
 
 use crate::components::command_palette::{Command, CommandRegistry};
 use crate::components::consensus_rail::ConsensusRail;

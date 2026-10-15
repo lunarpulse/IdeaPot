@@ -1,6 +1,8 @@
 [application]
 name = "ideapot-server"
 default_platform = "fullstack"
+tailwind_input = "../../style/tailwind.css"
+tailwind_output = "public/style/tailwind.css"
 
 [web.app]
 title = "IdeaPot"

@@ -58,6 +58,14 @@ pub trait ClockPort: Send + Sync {
     /// overrode `now_millis()`, auto-resume would deadlock.
     fn now_millis(&self) -> i64;
 
+    /// Returns UTC Unix epoch microseconds for new event envelopes.
+    ///
+    /// The default preserves existing adapters while new production adapters
+    /// override it with a microsecond source.
+    fn now_micros(&self) -> i64 {
+        self.now_millis().saturating_mul(1_000)
+    }
+
     /// Toggle the clock into frozen mode. While frozen:
     /// - `now_millis()` is UNAFFECTED (continues returning current time).
     /// - `is_frozen()` returns `true`.

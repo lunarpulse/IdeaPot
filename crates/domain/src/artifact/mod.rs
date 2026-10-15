@@ -510,7 +510,8 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
         | DomainEvent::ConstitutionGenesis(_)
-        | DomainEvent::RoundOpened(_) => {
+        | DomainEvent::RoundOpened(_)
+        | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this aggregate ignores comment events.
         }
     }

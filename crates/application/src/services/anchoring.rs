@@ -39,7 +39,8 @@ where
             | DomainEvent::CommentAnchored(_)
             | DomainEvent::ConstitutionAmended(_)
             | DomainEvent::ConstitutionGenesis(_)
-            | DomainEvent::RoundOpened(_) => None,
+            | DomainEvent::RoundOpened(_)
+            | DomainEvent::TopicOpened(_) => None,
         })
         .collect())
 }

@@ -1,23 +1,8 @@
-//! Structural a11y + keyflow SSR tests (Story 1.7a Shell, Story 1.7b
-//! SessionListHome). Run by the xtask `a11y_shell_keyflow` gate via
-//! `cargo test --features server -- a11y_shell_keyflow`.
-//!
-//! Story 1.7b change: `Shell` no longer owns the `CommandRegistry` or renders
-//! the command palette — both lifted to `AppLayout`. These tests therefore
-//! render `Shell` inside a `ShellHarness` that provides the registry and
-//! renders `CommandPalette`, mirroring what `AppLayout` does in production.
-//! `SessionListHome` now renders session rows and the "New session" control
-//! via the router's `Link` component (Story 1.7b review fix, replacing raw
-//! `<a href>` navigation) — `Link` requires a `Router` ancestor to resolve
-//! hrefs (it panics in debug builds otherwise). The populated-state test
-//! therefore renders through the real `crate::routes::Route` tree (starting
-//! at `/`, the real production path to `SessionListHome`); the empty-state
-//! test — which has no real route, `empty` is a test-only prop override —
-//! uses a tiny local test-only `Routable` so `Link` still resolves.
+//! Structural accessibility and keyflow SSR tests for the shell and S-01 page.
+//! The xtask `a11y_shell_keyflow` gate runs this suite with the server feature.
 
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::document_view::{DocumentView, SelectionInfo};
-use crate::components::session_list_home::SessionListHome;
 use crate::components::Shell;
 use dioxus::prelude::*;
 use std::cell::Cell;
@@ -104,38 +89,8 @@ fn render_shell(initial_palette_open: bool) -> String {
     dioxus_ssr::render(&vdom)
 }
 
-/// Test-only route so the empty-state page (unreachable via any real route —
-/// `empty` is a test-only prop) still renders under a `Router` ancestor,
-/// which `Link` requires to resolve hrefs.
-#[derive(Routable, Clone, PartialEq)]
-enum EmptyHomeRoute {
-    #[route("/")]
-    Root {},
-}
-
-#[component]
-fn Root() -> Element {
-    let commands = use_signal(Vec::<crate::components::command_palette::Command>::new);
-    let registry = CommandRegistry::new(commands);
-    use_context_provider(|| registry);
-
-    let palette_open = use_signal(|| false);
-    let sheet_open = use_signal(|| None::<crate::components::shell::SheetPanel>);
-    let chrome_modal = crate::routes::ChromeModal::new(palette_open, sheet_open);
-    use_context_provider(|| chrome_modal);
-
-    rsx! { SessionListHome { empty: true } }
-}
-
-/// Populated state renders through the real production route tree (`/` →
-/// `AppLayout` → `Home` → `SessionListHome`, matching `app.rs`); the empty
-/// state renders through the local `EmptyHomeRoute` harness above.
-fn render_session_list_home(empty: bool) -> String {
-    let mut vdom = if empty {
-        VirtualDom::new(|| rsx! { Router::<EmptyHomeRoute> {} })
-    } else {
-        VirtualDom::new(|| rsx! { Router::<crate::routes::Route> {} })
-    };
+fn render_topic_home() -> String {
+    let mut vdom = VirtualDom::new(|| rsx! { Router::<crate::routes::Route> {} });
     vdom.rebuild_in_place();
     dioxus_ssr::render(&vdom)
 }
@@ -228,69 +183,46 @@ fn a11y_shell_keyflow_c_opens_comment_composer() {
 }
 
 #[test]
-fn a11y_shell_keyflow_session_list_landmarks() {
-    let html = render_session_list_home(false);
+fn a11y_shell_keyflow_topic_home_landmarks() {
+    let html = render_topic_home();
+    assert!(html.contains("<main"), "S-01 home missing <main> landmark");
+    assert!(html.contains("<h1"), "S-01 home missing h1 heading");
+    assert!(html.contains("Topics"), "S-01 home missing title");
     assert!(
-        html.contains("<main"),
-        "session-list home missing <main> landmark"
-    );
-    assert!(html.contains("<h1"), "session-list home missing h1 heading");
-    assert!(
-        html.contains("Sessions"),
-        "session-list home missing \"Sessions\" title"
+        html.contains("data-hydrated=\"false\""),
+        "S-01 home missing hydration marker"
     );
 }
 
 #[test]
-fn a11y_shell_keyflow_session_list_rows_and_links() {
-    let html = render_session_list_home(false);
-    // At least 3 session rows.
-    let link_count = html.matches("href=\"/session/").count();
+fn a11y_shell_keyflow_topic_home_controls() {
+    let html = render_topic_home();
+    for label in [
+        "Sign in",
+        "Open a topic",
+        "Title",
+        "Purpose",
+        "Open topic",
+        "Your topics",
+    ] {
+        assert!(html.contains(label), "S-01 home missing {label:?}");
+    }
     assert!(
-        link_count >= 3,
-        "expected at least 3 session links, found {link_count}"
-    );
-    // Each row is a semantic list item.
-    assert!(html.contains("<li"), "session list missing <li> rows");
-}
-
-#[test]
-fn a11y_shell_keyflow_session_list_new_session_control() {
-    let html = render_session_list_home(false);
-    assert!(
-        html.contains("Import artifact"),
-        "session-list home missing \"Import artifact\" control"
-    );
-    // Keyboard-accessible: it is a button (command palette also registers `i`).
-    assert!(
-        html.contains("button"),
-        "\"Import artifact\" control must be a focusable button"
+        html.contains("<button"),
+        "Open topic must be a keyboard-accessible button"
     );
 }
 
 #[test]
-fn a11y_shell_keyflow_session_list_live_region() {
-    let html = render_session_list_home(false);
+fn a11y_shell_keyflow_topic_home_reports_loading_state() {
+    let html = render_topic_home();
     assert!(
-        html.contains("aria-live=\"polite\""),
-        "session-list home missing aria-live region"
-    );
-}
-
-#[test]
-fn a11y_shell_keyflow_session_list_empty_state() {
-    let html = render_session_list_home(true);
-    assert!(
-        html.contains("No sessions yet."),
-        "empty state missing \"No sessions yet.\" copy"
+        html.contains("role=\"status\""),
+        "S-01 home missing loading status"
     );
     assert!(
-        html.contains("Import a BMAD artifact to start exploring and developing ideas."),
-        "empty state missing prompt copy"
-    );
-    assert!(
-        html.contains("Import artifact"),
-        "empty state must still show the \"Import artifact\" control"
+        html.contains("Loading topics"),
+        "S-01 home missing loading copy"
     );
 }
 
