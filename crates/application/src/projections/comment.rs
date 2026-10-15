@@ -106,7 +106,9 @@ fn fold_inner(
                 });
             }
             // Intentionally ignored by this projection.
-            DomainEvent::AnchorReceiptRecorded(_)
+            DomainEvent::AiSession(_)
+            | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::AnchorReceiptRecorded(_)
             | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::CommentAdded(_)

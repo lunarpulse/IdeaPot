@@ -518,3 +518,41 @@ pub struct ConflictNoticeWire {
     pub expected_version: u64,
     pub actual_version: u64,
 }
+/// Private, owner-authorized AI session snapshot. It contains no user or access-control metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSessionWire {
+    pub session_id: String,
+    pub topic_id: String,
+    pub question_limit: u32,
+    pub questions_used: u32,
+    pub remaining: u32,
+    pub exhausted: bool,
+    pub resumed: bool,
+    pub turns: Vec<AiSessionTurnWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSessionTurnWire {
+    pub question: String,
+    pub answer: AiAnswerWire,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiAnswerWire {
+    pub evidence: Vec<String>,
+    pub hypotheses: Vec<String>,
+    pub unknowns: Vec<String>,
+    pub follow_up: Option<AiFollowUpWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiFollowUpWire {
+    pub question: String,
+    pub reason: String,
+}
+
+/// Generic safe error code; user-supplied private content never enters an error envelope.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSessionErrorWire {
+    pub code: String,
+}

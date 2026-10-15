@@ -17,7 +17,7 @@ ideapot-kernel = { workspace = true }
 # Server-only
 ideapot-application = { workspace = true, optional = true }
 ideapot-wire = { workspace = true, optional = true }
-ideapot-adapters = { workspace = true, features = ["pg", "render"], optional = true }
+ideapot-adapters = { workspace = true, features = ["pg", "render", "llm"], optional = true }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
@@ -41,6 +41,7 @@ server = [
     "dep:tokio",
     "dep:sqlx",
 ]
+test-kit = ["server"]
 
 web = ["dioxus/web", "ideapot-web/web"]
 

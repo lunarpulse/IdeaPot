@@ -161,7 +161,9 @@ pub async fn handle_open_round(
         debug_assert!(recorded[0].header.stream_id == input.round_id);
         match &recorded[0].event {
             DomainEvent::RoundOpened(round) => debug_assert!(round.round_id == input.round_id),
-            DomainEvent::AnchorReceiptRecorded(_)
+            DomainEvent::AiSession(_)
+            | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::AnchorReceiptRecorded(_)
             | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::CommentAdded(_)
@@ -230,7 +232,9 @@ fn constitution_facts(
                 genesis = Some(VerifiedGenesis::from_verified(event.clone()));
             }
             DomainEvent::ConstitutionAmended(event) => amendments.push(event.clone()),
-            DomainEvent::AnchorReceiptRecorded(_)
+            DomainEvent::AiSession(_)
+            | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::AnchorReceiptRecorded(_)
             | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::CommentAdded(_)

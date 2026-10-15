@@ -70,7 +70,9 @@ impl ProjectionFold for ArtifactSummary {
                 // wildcard) so a newly added `DomainEvent` variant (e.g. Epic 3 presence/
                 // delivery events) is a compile error here, forcing a deliberate
                 // track-or-ignore decision rather than being silently swallowed.
-                DomainEvent::AnchorReceiptRecorded(_)
+                DomainEvent::AiSession(_)
+                | DomainEvent::DataProcessingApproved(_)
+                | DomainEvent::AnchorReceiptRecorded(_)
                 | DomainEvent::CommentAdded(_)
                 | DomainEvent::CommentAnchored(_)
                 | DomainEvent::ConstitutionAmended(_)

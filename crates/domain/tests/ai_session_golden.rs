@@ -1,0 +1,133 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use ideapot_domain::{
+    ai_session::AiSessionEvent, data_processing::DataProcessingApproved, topic::ContentRef,
+};
+use ideapot_kernel::{
+    canonical::{CanonicalEncode, CanonicalEncoder},
+    Uuid,
+};
+
+fn encode_hex(event: &impl CanonicalEncode) -> String {
+    let mut encoder = CanonicalEncoder::new();
+    event.encode(&mut encoder);
+    encoder
+        .finish()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn every_ai_and_processing_event_replays_static_canonical_goldens() {
+    let session = Uuid::from_u128(1);
+    let topic = Uuid::from_u128(2);
+    let owner = Uuid::from_u128(3);
+    let title = ContentRef {
+        content_id: Uuid::from_u128(4),
+        version: 1,
+    };
+    let purpose = ContentRef {
+        content_id: Uuid::from_u128(5),
+        version: 1,
+    };
+    let question = ContentRef {
+        content_id: Uuid::from_u128(6),
+        version: 1,
+    };
+    let answer = ContentRef {
+        content_id: Uuid::from_u128(7),
+        version: 1,
+    };
+    let cases = [
+        (
+            "ai_session_opened",
+            encode_hex(&AiSessionEvent::SessionOpened {
+                session_id: session,
+                topic_id: topic,
+                owner_id: owner,
+                title: title.clone(),
+                purpose: purpose.clone(),
+                question_limit: 2,
+            }),
+            include_str!("golden/ai_session_opened.canonical.hex"),
+        ),
+        (
+            "ai_question_answered",
+            encode_hex(&AiSessionEvent::QuestionAnswered {
+                session_id: session,
+                owner_id: owner,
+                question: question.clone(),
+                answer: answer.clone(),
+            }),
+            include_str!("golden/ai_question_answered.canonical.hex"),
+        ),
+        (
+            "ai_evidence_used",
+            encode_hex(&AiSessionEvent::EvidenceUsed {
+                output_id: answer.clone(),
+                purpose: "private-question".into(),
+                recipient_id: owner,
+                model_id: "gpt-6-luna".into(),
+                assembly_version: "ai-thin-v1".into(),
+                used_content: vec![title.clone(), purpose.clone()],
+                used_event_ids: vec![11],
+                authorization_position: 12,
+                excluded_count: 0,
+                excluded_reason: "none".into(),
+            }),
+            include_str!("golden/ai_evidence_used.canonical.hex"),
+        ),
+        (
+            "ai_budget_debited",
+            encode_hex(&AiSessionEvent::QuestionBudgetDebited {
+                session_id: session,
+                used: 1,
+            }),
+            include_str!("golden/ai_budget_debited.canonical.hex"),
+        ),
+        (
+            "ai_budget_exhausted",
+            encode_hex(&AiSessionEvent::QuestionBudgetExhausted {
+                session_id: session,
+            }),
+            include_str!("golden/ai_budget_exhausted.canonical.hex"),
+        ),
+        (
+            "ai_limit_raised",
+            encode_hex(&AiSessionEvent::QuestionLimitRaised {
+                session_id: session,
+                new_limit: 3,
+            }),
+            include_str!("golden/ai_limit_raised.canonical.hex"),
+        ),
+        (
+            "ai_session_resumed",
+            encode_hex(&AiSessionEvent::AiSessionResumed {
+                session_id: session,
+                owner_id: owner,
+            }),
+            include_str!("golden/ai_session_resumed.canonical.hex"),
+        ),
+        (
+            "data_processing_approved",
+            encode_hex(&DataProcessingApproved {
+                provider: "openai".into(),
+                model_id: "gpt-6-luna".into(),
+                purpose: "demo".into(),
+                store_responses: false,
+                hosted_tools: vec![],
+                approver_id: owner,
+                approved_topic_ids: vec![topic],
+            }),
+            include_str!("golden/data_processing_approved.canonical.hex"),
+        ),
+    ];
+    for (name, actual, expected) in cases {
+        assert_eq!(
+            actual,
+            expected.trim(),
+            "canonical golden mismatch for {name}"
+        );
+    }
+}

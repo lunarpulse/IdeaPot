@@ -54,7 +54,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/tracer.json");
     let first = run_seed(&database_url, &fixture);
     let output: serde_json::Value = serde_json::from_slice(&first).expect("seed JSON");
-    assert_eq!(output["schema_version"], 1);
+    assert_eq!(output["schema_version"], 2);
     let people = output["people"].as_array().expect("people array");
     let owner_id = people
         .iter()
@@ -87,6 +87,13 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             .await
             .expect("topic projection count");
     assert_eq!(projected_topics, 1);
+    assert_eq!(
+        output["data_processing"]["approved_topic_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let password_hash_after: Vec<u8> =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE account_id = $1")
@@ -95,6 +102,41 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             .await
             .expect("owner password hash after rerun");
     assert_eq!(password_hash_before, password_hash_after);
+
+    let mut next_fixture: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&fixture).expect("read fixture"))
+            .expect("fixture JSON");
+    let next_topic_key = format!("second-topic-{nonce}");
+    next_fixture["topics"][0]["key"] = next_topic_key.clone().into();
+    next_fixture["topics"][0]["title"] = "Another private topic".into();
+    next_fixture["data_processing"]["approved_topics"] = serde_json::json!([next_topic_key]);
+    let next_fixture_path = std::env::temp_dir().join(format!("ideapot-seed-{nonce}.json"));
+    std::fs::write(
+        &next_fixture_path,
+        serde_json::to_vec(&next_fixture).expect("serialize next fixture"),
+    )
+    .expect("write next fixture");
+    let next = run_seed(&database_url, &next_fixture_path);
+    std::fs::remove_file(&next_fixture_path).expect("remove next fixture");
+    let next: serde_json::Value = serde_json::from_slice(&next).expect("next seed JSON");
+    let next_topic_id = next["topics"][0]["topic_id"]
+        .as_str()
+        .expect("next topic ID")
+        .parse::<ideapot_kernel::Uuid>()
+        .expect("next topic UUID");
+    assert_ne!(topic_id, next_topic_id);
+
+    // Repeating an operator decision is new intent, not a retry of an old receipt.
+    for approved_topic in [topic_id, next_topic_id, topic_id] {
+        run_approval(&database_url, owner_id, approved_topic);
+        let effective: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar(
+            "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("effective processing approval");
+        assert_eq!(effective, vec![approved_topic]);
+    }
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE \"{database_name}\""))
         .execute(&admin_pool)
@@ -130,4 +172,36 @@ fn run_seed(database_url: &str, fixture: &std::path::Path) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
+}
+
+fn run_approval(
+    database_url: &str,
+    approver_id: ideapot_kernel::Uuid,
+    topic_id: ideapot_kernel::Uuid,
+) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
+        .args([
+            "admin",
+            "data-processing",
+            "approve",
+            "--approver-id",
+            &approver_id.to_string(),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-6-luna",
+            "--purpose",
+            "demo",
+            "--topic-id",
+            &topic_id.to_string(),
+        ])
+        .env("DATABASE_URL", database_url)
+        .env("CURSOR_KEY", CURSOR_KEY)
+        .output()
+        .expect("run approval command");
+    assert!(
+        output.status.success(),
+        "approval failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

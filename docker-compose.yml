@@ -20,17 +20,47 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     environment:
       DATABASE_URL: postgres://postgres:5432
       PGUSER: ${POSTGRES_USER:-ideapot}
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGDATABASE: ${POSTGRES_DB:-ideapot}
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       IP: 0.0.0.0
       PORT: 8080
     ports:
       - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
+
+  app-e2e:
+    profiles: ["e2e"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test-kit-runtime
+    environment:
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      IP: 0.0.0.0
+      PORT: 8080
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+- # Playwright reaches app-e2e through the internal Compose network.
+    # app-e2e intentionally has no host port mapping.
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,17 +89,28 @@ services:
 
   playwright:
     profiles: ["e2e"]
-    image: mcr.microsoft.com/playwright:v1.64.1-noble
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: playwright
     working_dir: /e2e
-    command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
     environment:
-      PLAYWRIGHT_BASE_URL: http://app:8080
+      IDEAPOT_CLI: /app/cli
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      PLAYWRIGHT_BASE_URL: http://app-e2e:8080
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+    command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
     volumes:
       - ./e2e:/e2e
     depends_on:
-      app:
+      app-e2e:
         condition: service_started
       seed:
         condition: service_completed_successfully

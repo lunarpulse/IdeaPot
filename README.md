@@ -134,6 +134,65 @@ handle unchanged; use `admin account reset` with the same flags to rotate its
 password. Session cookies are HTTP-only and SameSite=Strict; set `COOKIE_SECURE=true`
 when serving over HTTPS. Never commit the local `.env` file.
 
+### AI session configuration and e2e
+
+Set `IDEAPOT_QUESTION_LIMIT` to the total questions allowed per session (default
+`10`). Set `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-6-luna`), and
+`OPENAI_BASE_URL` for the production adapter. The application refuses to open a
+session without a configured question limit; an approved data-processing
+decision is also required before a question can be sent. Approve demo topics
+with `ideapot-cli admin data-processing approve` and raise an exhausted
+session's total limit with `ideapot-cli admin session-limit`.
+
+Each processing-approval command records a new decision, even when its arguments
+match an older decision. Repeating an identical seed fixture remains idempotent;
+different fixture approvals have distinct command identities.
+
+The admin commands accept trusted account, topic, and session UUIDs; account
+and topic UUIDs are available in the seed JSON:
+
+```bash
+SEED="$(cargo run --quiet -p ideapot-cli -- seed --fixture e2e/fixtures/tracer.json --json)"
+OWNER_ID="$(printf '%s' "$SEED" | jq -r '.people[] | select(.handle == "tracer_owner") | .account_id')"
+TOPIC_ID="$(printf '%s' "$SEED" | jq -r '.topics[] | select(.key == "tracer-owner-topic-v1") | .topic_id')"
+cargo run -p ideapot-cli -- admin data-processing approve \
+  --approver-id "$OWNER_ID" --provider openai --model gpt-6-luna \
+  --purpose demo --topic-id "$TOPIC_ID"
+SESSION_ID="<session-uuid>"
+cargo run -p ideapot-cli -- admin session-limit \
+  --session "$SESSION_ID" --limit 12 --actor-id "$OWNER_ID"
+```
+
+The e2e profile builds a separate server with the `test-kit` feature enabled;
+it supplies a deterministic fake model and does not use the production OpenAI
+key. `AI_TEST_SCENARIO` selects the fixture response scenario. The Playwright
+image includes the native CLI, and the e2e server uses only its internal Compose
+port, leaving the production app's host port free. Run all e2e specifications,
+including `ai-session.spec.ts`, with:
+
+```bash
+docker compose --profile e2e run --rm --build playwright
+```
+
+For native browser checks, run a hydrated `test-kit` server with
+`AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`, and
+`IDEAPOT_QUESTION_LIMIT` exported. The server and CLI must share the database,
+`CURSOR_KEY`, and tracer account passwords. The AI spec creates a uniquely named
+topic and its processing approval through the CLI on each run; it does not
+reuse an exhausted session or require a database reset.
+
+```bash
+cargo build -p ideapot-cli
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
+  IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
+  TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
+  TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/ai-session.spec.ts
+```
+
+The fixture's seed result uses schema version 2 and includes account, topic,
+session-test, and processing-approval identifiers.
+
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
 

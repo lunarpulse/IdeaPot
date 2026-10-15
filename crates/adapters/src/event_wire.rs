@@ -31,6 +31,7 @@ pub fn recorded_event_to_wire(recorded: &RecordedDomainEvent) -> Result<Recorded
 
 pub(crate) fn event_type_name(event: &DomainEvent) -> &'static str {
     match event {
+        DomainEvent::AiSession(_) => "AiSession",
         DomainEvent::AnchorReceiptRecorded(_) => "AnchorReceiptRecorded",
         DomainEvent::ArtifactImported(_) => "ArtifactImported",
         DomainEvent::ArtifactVersionCreated(_) => "ArtifactVersionCreated",
@@ -38,6 +39,7 @@ pub(crate) fn event_type_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CommentAnchored(_) => "CommentAnchored",
         DomainEvent::ConstitutionAmended(_) => "ConstitutionAmended",
         DomainEvent::ConstitutionGenesis(_) => "ConstitutionGenesis",
+        DomainEvent::DataProcessingApproved(_) => "DataProcessingApproved",
         DomainEvent::RoundOpened(_) => "RoundOpened",
         DomainEvent::TopicOpened(_) => "TopicOpened",
     }
@@ -45,6 +47,7 @@ pub(crate) fn event_type_name(event: &DomainEvent) -> &'static str {
 
 pub(crate) fn domain_event_payload(event: &DomainEvent) -> Result<serde_json::Value, String> {
     let payload = match event {
+        DomainEvent::AiSession(event) => serde_json::to_value(event),
         DomainEvent::AnchorReceiptRecorded(event) => Ok(anchor_receipt_recorded_to_json(event)),
         DomainEvent::ArtifactImported(event) => serde_json::to_value(event),
         DomainEvent::ArtifactVersionCreated(event) => serde_json::to_value(event),
@@ -52,10 +55,10 @@ pub(crate) fn domain_event_payload(event: &DomainEvent) -> Result<serde_json::Va
         DomainEvent::CommentAnchored(event) => serde_json::to_value(event),
         DomainEvent::ConstitutionAmended(event) => Ok(constitution_amended_to_json(event)),
         DomainEvent::ConstitutionGenesis(event) => Ok(constitution_genesis_to_json(event)),
+        DomainEvent::DataProcessingApproved(event) => serde_json::to_value(event),
         DomainEvent::RoundOpened(event) => Ok(round_opened_to_json(event)),
         DomainEvent::TopicOpened(event) => serde_json::to_value(event),
     };
-
     payload.map_err(|error| format!("serialize {} event: {error}", event_type_name(event)))
 }
 

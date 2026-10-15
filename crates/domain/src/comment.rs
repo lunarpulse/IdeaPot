@@ -150,7 +150,9 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
             state.artifact_id = ca.artifact_id;
             state.comment_ids.insert(ca.comment_id);
         }
-        DomainEvent::AnchorReceiptRecorded(_)
+        DomainEvent::AiSession(_)
+        | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
         | DomainEvent::CommentAdded(_)

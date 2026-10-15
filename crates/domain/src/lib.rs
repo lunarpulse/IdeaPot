@@ -10,9 +10,11 @@
 #![deny(clippy::unimplemented)]
 #![deny(clippy::unreachable)]
 
+pub mod ai_session;
 pub mod artifact;
 pub mod comment;
 pub mod constitution;
+pub mod data_processing;
 pub mod deliberation;
 pub mod substrate;
 pub mod topic;
@@ -133,6 +135,7 @@ pub struct AnchorReceiptRecorded {
 /// Domain event vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainEvent {
+    AiSession(ai_session::AiSessionEvent),
     AnchorReceiptRecorded(AnchorReceiptRecorded),
     ArtifactImported(ArtifactImported),
     ArtifactVersionCreated(ArtifactVersionCreated),
@@ -140,6 +143,7 @@ pub enum DomainEvent {
     CommentAnchored(CommentAnchored),
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
+    DataProcessingApproved(data_processing::DataProcessingApproved),
     RoundOpened(RoundOpened),
     TopicOpened(topic::TopicOpened),
 }
@@ -187,6 +191,7 @@ impl CanonicalEncode for DomainEvent {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         match self {
+            Self::AiSession(event) => enc.field("AiSession", event),
             Self::AnchorReceiptRecorded(event) => enc.field("AnchorReceiptRecorded", event),
             Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
             Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
@@ -194,6 +199,7 @@ impl CanonicalEncode for DomainEvent {
             Self::CommentAnchored(event) => enc.field("CommentAnchored", event),
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
+            Self::DataProcessingApproved(event) => enc.field("DataProcessingApproved", event),
             Self::RoundOpened(event) => enc.field("RoundOpened", event),
             Self::TopicOpened(event) => enc.field("TopicOpened", event),
         }

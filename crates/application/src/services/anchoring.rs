@@ -33,7 +33,9 @@ where
         // deliberate decision rather than being silently dropped from the replay.
         .filter_map(|event| match event {
             DomainEvent::AnchorReceiptRecorded(recorded) => Some(recorded.clone()),
-            DomainEvent::ArtifactImported(_)
+            DomainEvent::AiSession(_)
+            | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::CommentAdded(_)
             | DomainEvent::CommentAnchored(_)

@@ -1,0 +1,575 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Private AI session command handlers.
+
+use crate::{
+    canonicalize,
+    ports::{
+        AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort, ContentWrite,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, ModelPort, ModelRequest,
+        TopicCommitError,
+    },
+    AiSessionEvent, ApproveDataProcessing, AskQuestion, DataProcessingApproved, DomainEvent,
+    IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
+    ResumeAiSession,
+};
+use ideapot_kernel::{
+    hashchain::EventHeader,
+    sha2::{Digest, Sha256},
+    Uuid,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSessionResult {
+    pub session_id: Uuid,
+    pub topic_id: Uuid,
+    pub remaining: u32,
+    pub answer: Option<ModelAnswer>,
+    pub cursor: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiSessionCommandError {
+    Unauthenticated,
+    NotFound,
+    Denied,
+    BudgetExhausted,
+    Conflict,
+    Storage,
+    ModelUnavailable,
+    InvalidModelResponse,
+}
+impl core::fmt::Display for AiSessionCommandError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unauthenticated => "unauthenticated",
+            Self::NotFound => "not found",
+            Self::Denied => "request denied",
+            Self::BudgetExhausted => "question budget exhausted",
+            Self::Conflict => "command conflicts with prior state",
+            Self::Storage => "storage unavailable",
+            Self::ModelUnavailable => "model unavailable",
+            Self::InvalidModelResponse => "invalid model response",
+        })
+    }
+}
+impl std::error::Error for AiSessionCommandError {}
+
+pub async fn approve_data_processing(
+    commit: &dyn CommitPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    command: ApproveDataProcessing,
+    command_id: Uuid,
+) -> Result<(), AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let request = serde_json::to_vec(&command).map_err(|_| AiSessionCommandError::Storage)?;
+    let digest = hash(&request);
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "ApproveDataProcessing".into(),
+        scope_marker: "provider-approval".into(),
+        key: command_id,
+    };
+    if commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let event = ideapot_domain::data_processing::decide(command);
+    let stream_id = ids.next_uuid();
+    let recorded = record(
+        DomainEvent::DataProcessingApproved(event),
+        principal,
+        stream_id,
+        ids,
+        clock,
+    );
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id,
+                version: 0,
+            }],
+            events: vec![recorded],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    Ok(())
+}
+
+pub async fn open_ai_session(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    topic_id: Uuid,
+    question_limit: Option<u32>,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let limit = question_limit
+        .filter(|value| *value > 0)
+        .ok_or(AiSessionCommandError::Denied)?;
+    if let Some(view) = reader
+        .session_for_topic(topic_id, owner)
+        .await
+        .map_err(map_commit)?
+    {
+        return Ok(existing_session_result(view, topic_id));
+    }
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "OpenAiSession".into(),
+        scope_marker: topic_id.to_string(),
+        key: topic_id,
+    };
+    let digest = hash(&[topic_id.as_bytes(), limit.to_be_bytes().as_slice()].concat());
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        );
+    }
+    let topic = reader
+        .owned_topic(topic_id, owner)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let session_id = ids.next_uuid();
+    let command = OpenAiSession {
+        session_id,
+        topic_id,
+        owner_id: owner,
+        title: topic.title,
+        purpose: topic.purpose,
+        question_limit: limit,
+    };
+    let event = ideapot_domain::ai_session::decide_open(command)
+        .map_err(|_| AiSessionCommandError::Denied)?
+        .into_iter()
+        .next()
+        .ok_or(AiSessionCommandError::Storage)?;
+    let recorded = record(
+        DomainEvent::AiSession(event),
+        principal,
+        session_id,
+        ids,
+        clock,
+    );
+    let result = AiSessionResult {
+        session_id,
+        topic_id,
+        remaining: limit,
+        answer: None,
+        cursor: String::new(),
+    };
+    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: session_id,
+                version: 0,
+            }],
+            events: vec![recorded],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    decode_result(
+        receipt.result_bytes,
+        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_question(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    content: &dyn ContentStorePort,
+    model: &dyn ModelPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+    question: String,
+    model_id: &str,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "AskQuestion".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let digest = hash(&[session_id.as_bytes(), question.as_bytes()].concat());
+    // Hold the scoped identity across lookup, provider I/O, and the atomic
+    // commit so only one concurrent request can invoke the model.
+    let _command_guard = commit
+        .acquire_command_guard(&key)
+        .await
+        .map_err(map_commit)?;
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        );
+    }
+    let view = reader
+        .owned_session(session_id, owner)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if view.state.questions_used >= view.state.question_limit {
+        return Err(AiSessionCommandError::BudgetExhausted);
+    }
+    let (approval, authorization_position): (DataProcessingApproved, i64) = reader
+        .current_data_processing()
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Denied)?;
+    if !approval.permits("openai", model_id, "demo", view.state.topic_id) {
+        return Err(AiSessionCommandError::Denied);
+    }
+    if view.state.exhausted && !view.state.resumed {
+        return Err(AiSessionCommandError::BudgetExhausted);
+    }
+    let title = content
+        .get(&view.state.title)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Storage)?;
+    let purpose = content
+        .get(&view.state.purpose)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Storage)?;
+    let question_ref = crate::ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let answer_ref = crate::ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let question_event_id = ids.next_event_id();
+    let context = super::context_assembler::ContextAssembler::private_question(
+        &view,
+        &title,
+        &purpose,
+        &question,
+        question_ref.clone(),
+        question_event_id,
+    );
+    let answer = model
+        .answer(ModelRequest {
+            model_id: model_id.to_owned(),
+            prompt: context.prompt,
+            purpose: "private-question".to_owned(),
+            topic_id: view.state.topic_id,
+        })
+        .await
+        .map_err(|error| match error {
+            crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
+            crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
+        })?;
+    if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
+        return Err(AiSessionCommandError::InvalidModelResponse);
+    }
+    let output =
+        serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
+    let command = AskQuestion {
+        session_id,
+        owner_id: owner,
+        question: question_ref.clone(),
+        answer: answer_ref.clone(),
+        used_content: context.used_content,
+        used_event_ids: context.used_event_ids,
+        model_id: model_id.to_owned(),
+        assembly_version: "ai-thin-v1".to_owned(),
+        authorization_position,
+        excluded_count: context.excluded_count,
+        excluded_reason: context.excluded_reason,
+    };
+    let events = ideapot_domain::ai_session::decide_ask(&view.state, command)
+        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
+    let recorded = events
+        .into_iter()
+        .map(|event| {
+            if matches!(&event, AiSessionEvent::QuestionAnswered { .. }) {
+                record_with_id(
+                    DomainEvent::AiSession(event),
+                    principal,
+                    session_id,
+                    question_event_id,
+                    clock,
+                )
+            } else {
+                record(
+                    DomainEvent::AiSession(event),
+                    principal,
+                    session_id,
+                    ids,
+                    clock,
+                )
+            }
+        })
+        .collect();
+    let result = AiSessionResult {
+        session_id,
+        topic_id: view.state.topic_id,
+        remaining: view
+            .state
+            .question_limit
+            .saturating_sub(view.state.questions_used + 1),
+        answer: Some(answer),
+        cursor: String::new(),
+    };
+    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: session_id,
+                version: view.version,
+            }],
+            events: recorded,
+            content_writes: vec![
+                ContentWrite {
+                    reference: question_ref,
+                    body: question,
+                },
+                ContentWrite {
+                    reference: answer_ref,
+                    body: output,
+                },
+            ],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    decode_result(
+        receipt.result_bytes,
+        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn raise_question_limit(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    new_limit: u32,
+    command_id: Uuid,
+) -> Result<(), AiSessionCommandError> {
+    let operator = principal_id(principal)?;
+    let key = IdempotencyKey {
+        principal_id: operator,
+        command_type: "RaiseQuestionLimit".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let digest = hash(&[session_id.as_bytes(), new_limit.to_be_bytes().as_slice()].concat());
+    if commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let (state, version) = reader
+        .administrative_session_state(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let command = RaiseQuestionLimit {
+        session_id,
+        new_limit,
+    };
+    let event = ideapot_domain::ai_session::decide_raise_limit(&state, command)
+        .map_err(|_| AiSessionCommandError::Denied)?
+        .into_iter()
+        .next()
+        .ok_or(AiSessionCommandError::Storage)?;
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: session_id,
+                version,
+            }],
+            events: vec![record(
+                DomainEvent::AiSession(event),
+                principal,
+                session_id,
+                ids,
+                clock,
+            )],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    Ok(())
+}
+
+pub async fn resume_ai_session(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+) -> Result<(), AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "ResumeAiSession".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let digest = hash(session_id.as_bytes());
+    if commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let view = reader
+        .owned_session(session_id, owner)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let command = ResumeAiSession {
+        session_id,
+        owner_id: owner,
+    };
+    let event = ideapot_domain::ai_session::decide_resume(&view.state, command)
+        .map_err(|_| AiSessionCommandError::BudgetExhausted)?
+        .into_iter()
+        .next()
+        .ok_or(AiSessionCommandError::Storage)?;
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: session_id,
+                version: view.version,
+            }],
+            events: vec![record(
+                DomainEvent::AiSession(event),
+                principal,
+                session_id,
+                ids,
+                clock,
+            )],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    Ok(())
+}
+
+fn record(
+    event: DomainEvent,
+    principal: &Principal,
+    stream_id: Uuid,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+) -> RecordedDomainEvent {
+    record_with_id(event, principal, stream_id, ids.next_event_id(), clock)
+}
+fn record_with_id(
+    event: DomainEvent,
+    principal: &Principal,
+    stream_id: Uuid,
+    event_id: u64,
+    clock: &dyn ClockPort,
+) -> RecordedDomainEvent {
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id,
+            actor: principal.actor.clone(),
+            recorded_at: clock.now_micros(),
+            stream_id,
+            payload: canonicalize(&event),
+        },
+        event,
+    }
+}
+fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
+    principal
+        .actor
+        .id
+        .parse()
+        .map_err(|_| AiSessionCommandError::Unauthenticated)
+}
+fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+fn map_commit(error: TopicCommitError) -> AiSessionCommandError {
+    match error {
+        TopicCommitError::Conflict => AiSessionCommandError::Conflict,
+        TopicCommitError::Storage(_) => AiSessionCommandError::Storage,
+    }
+}
+fn decode_result(bytes: Vec<u8>, cursor: String) -> Result<AiSessionResult, AiSessionCommandError> {
+    let mut result: AiSessionResult =
+        serde_json::from_slice(&bytes).map_err(|_| AiSessionCommandError::Storage)?;
+    result.cursor = cursor;
+    Ok(result)
+}
+
+fn existing_session_result(view: crate::AiSessionView, topic_id: Uuid) -> AiSessionResult {
+    AiSessionResult {
+        session_id: view.state.session_id,
+        topic_id,
+        remaining: view
+            .state
+            .question_limit
+            .saturating_sub(view.state.questions_used),
+        answer: None,
+        cursor: String::new(),
+    }
+}

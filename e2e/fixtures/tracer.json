@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "accounts": [
     {
       "handle": "tracer_owner",
@@ -17,5 +17,14 @@
       "title": "Tracer private topic",
       "purpose": "Verify topic visibility is limited to its owner"
     }
-  ]
+  ],
+  "data_processing": {
+    "provider": "openai",
+    "model_id": "gpt-6-luna",
+    "purpose": "demo",
+    "store_responses": false,
+    "hosted_tools": [],
+    "approver": "tracer_owner",
+    "approved_topics": ["tracer-owner-topic-v1"]
+  }
 }

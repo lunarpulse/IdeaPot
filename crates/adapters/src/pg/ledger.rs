@@ -962,6 +962,12 @@ fn reconstruct_event(
         .get("event")
         .ok_or("metadata missing 'event' field")?;
     match event_type {
+        "AiSession" => {
+            let event: ideapot_application::AiSessionEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("AiSession deserialize: {e}"))?;
+            Ok(DomainEvent::AiSession(event))
+        }
         "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
             anchor_receipt_recorded_from_json(event_json)?,
         )),
@@ -991,6 +997,12 @@ fn reconstruct_event(
         "ConstitutionGenesis" => Ok(DomainEvent::ConstitutionGenesis(
             constitution_genesis_from_json(event_json)?,
         )),
+        "DataProcessingApproved" => {
+            let approval: ideapot_application::DataProcessingApproved =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("DataProcessingApproved deserialize: {e}"))?;
+            Ok(DomainEvent::DataProcessingApproved(approval))
+        }
         "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
             event_json,
         )?)),

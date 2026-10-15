@@ -41,6 +41,11 @@ use ideapot_application::{
     TextPositionSelector, TextQuoteSelector,
 };
 use ideapot_kernel::Uuid;
+use ideapot_wire::AiSessionWire;
+#[cfg(feature = "server")]
+use ideapot_wire::{AiAnswerWire, AiFollowUpWire, AiSessionTurnWire};
+#[cfg(feature = "server")]
+use std::sync::Arc;
 
 /// Server-rendered artifact payload delivered to the `Session` route.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -83,6 +88,256 @@ pub struct CommentPayload {
     pub text_position: TextPositionPayload,
     pub parent_id: Option<String>,
     pub recorded_at: i64,
+}
+
+#[cfg(feature = "server")]
+fn ai_session_failure(error: ideapot_application::AiSessionCommandError) -> ServerFnError {
+    use ideapot_application::AiSessionCommandError as E;
+    match error {
+        E::Unauthenticated => ServerFnError::new("unauthenticated"),
+        E::NotFound => ServerFnError::new("not found"),
+        E::BudgetExhausted => ServerFnError::new("question budget exhausted"),
+        E::Denied => ServerFnError::new("request denied"),
+        E::Conflict => ServerFnError::new("request conflicts with current state"),
+        E::ModelUnavailable | E::InvalidModelResponse => {
+            ServerFnError::new("AI response unavailable")
+        }
+        E::Storage => ServerFnError::new("session unavailable"),
+    }
+}
+
+#[cfg(feature = "server")]
+async fn owned_ai_session(
+    session_id: &str,
+) -> Result<
+    (
+        Arc<crate::app_state::AppState>,
+        ideapot_application::AiSessionView,
+    ),
+    ServerFnError,
+> {
+    let state = app_state().clone();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let owner =
+        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+    let session_id = Uuid::parse_str(session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let reader = state
+        .ai_session_read
+        .as_deref()
+        .ok_or_else(|| ServerFnError::new("session unavailable"))?;
+    let view = reader
+        .owned_session(session_id, owner)
+        .await
+        .map_err(|_| ServerFnError::new("session unavailable"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    Ok((state, view))
+}
+
+#[cfg(feature = "server")]
+fn session_payload(
+    view: ideapot_application::AiSessionView,
+) -> Result<AiSessionWire, ServerFnError> {
+    let turns = view
+        .turns
+        .into_iter()
+        .map(|turn| {
+            let answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
+                .map_err(|_| ServerFnError::new("session unavailable"))?;
+            Ok(AiSessionTurnWire {
+                question: turn.question,
+                answer: AiAnswerWire {
+                    evidence: answer.evidence,
+                    hypotheses: answer.hypotheses,
+                    unknowns: answer.unknowns,
+                    follow_up: answer.follow_up.map(|follow_up| AiFollowUpWire {
+                        question: follow_up.question,
+                        reason: follow_up.reason,
+                    }),
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, ServerFnError>>()?;
+    Ok(AiSessionWire {
+        session_id: view.state.session_id.to_string(),
+        topic_id: view.state.topic_id.to_string(),
+        question_limit: view.state.question_limit,
+        questions_used: view.state.questions_used,
+        remaining: view
+            .state
+            .question_limit
+            .saturating_sub(view.state.questions_used),
+        exhausted: view.state.exhausted,
+        resumed: view.state.resumed,
+        turns,
+    })
+}
+
+/// Load a topic's private S-03 panel; an unavailable/foreign topic is indistinguishable.
+#[server]
+pub async fn load_topic_ai(
+    topic_id: String,
+) -> Result<(String, String, String, Option<AiSessionWire>), ServerFnError> {
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let owner =
+        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let reader = state
+        .ai_session_read
+        .as_deref()
+        .ok_or_else(|| ServerFnError::new("topic unavailable"))?;
+    let topic = reader
+        .owned_topic(topic_id, owner)
+        .await
+        .map_err(|_| ServerFnError::new("topic unavailable"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    let session = reader
+        .session_for_topic(topic_id, owner)
+        .await
+        .map_err(|_| ServerFnError::new("topic unavailable"))?
+        .map(session_payload)
+        .transpose()?;
+    Ok((
+        topic_id.to_string(),
+        topic.title_text,
+        topic.purpose_text,
+        session,
+    ))
+}
+
+#[server]
+pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, ServerFnError> {
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    if state.ai_model.is_none()
+        || state
+            .ai_model_id
+            .as_deref()
+            .is_none_or(|model| model.trim().is_empty())
+        || state.ai_question_limit.is_none()
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let result = ideapot_application::open_ai_session(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        topic_id,
+        state.ai_question_limit,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&result.session_id.to_string()).await?;
+    session_payload(view)
+}
+
+#[server]
+pub async fn ask_topic_ai(
+    session_id: String,
+    command_id: String,
+    question: String,
+) -> Result<AiSessionWire, ServerFnError> {
+    let (state, _) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+    if state.ai_question_limit.is_none() {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    ideapot_application::ask_question(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .topic_content
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_model
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+        question,
+        model_id,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
+    session_payload(view)
+}
+
+#[server]
+pub async fn resume_topic_ai_session(
+    session_id: String,
+    command_id: String,
+) -> Result<AiSessionWire, ServerFnError> {
+    let (state, _) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    if state.ai_model.is_none()
+        || state
+            .ai_model_id
+            .as_deref()
+            .is_none_or(|model| model.trim().is_empty())
+        || state.ai_question_limit.is_none()
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    ideapot_application::resume_ai_session(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
+    session_payload(view)
 }
 
 #[cfg(feature = "server")]
@@ -510,6 +765,8 @@ pub enum Route {
     Home {},
     #[route("/login")]
     Login {},
+    #[route("/topic/:id")]
+    Topic { id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -766,7 +1023,9 @@ fn TopicHome() -> Element {
                                     key: "{item.topic_id}",
                                     "data-topic-id": "{item.topic_id}",
                                     class: "rounded border border-rule bg-surface-card p-4",
-                                    h3 { class: "text-doc-h3 text-ink", "{item.title}" }
+                                    h3 { class: "text-doc-h3 text-ink",
+                                        Link { to: Route::Topic { id: item.topic_id.to_string() }, class: "text-ink underline", "{item.title}" }
+                                    }
                                     p { class: "mt-1 text-ui-meta text-ink-faint", "Version {item.version}" }
                                 }
                             }
@@ -781,6 +1040,203 @@ fn TopicHome() -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+fn Topic(id: String) -> Element {
+    let resource = use_resource(use_reactive!(|id| async move { load_topic_ai(id).await }));
+    let mut session = use_signal(|| None::<AiSessionWire>);
+    let mut loaded_topic_id = use_signal(|| None::<String>);
+    let mut question = use_signal(String::new);
+    let mut pending = use_signal(|| false);
+    let mut message = use_signal(|| None::<String>);
+    let mut ask_retry = use_signal(|| None::<(String, String)>);
+    let mut resume_retry = use_signal(|| None::<String>);
+
+    match &*resource.read_unchecked() {
+        Some(Ok((loaded_id, title, purpose, loaded_session))) if loaded_id == &id => {
+            if loaded_topic_id() != Some(id.clone()) {
+                loaded_topic_id.set(Some(id.clone()));
+                session.set(loaded_session.clone());
+                question.set(String::new());
+                ask_retry.set(None);
+                resume_retry.set(None);
+                message.set(None);
+                pending.set(false);
+            }
+            rsx! {
+                main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
+                    div { class: "mx-auto w-full max-w-4xl px-4 py-8",
+                        Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
+                        h1 { class: "mt-4 text-display text-ink", "{title}" }
+                        p { class: "mt-2 whitespace-pre-wrap text-doc-body text-ink-soft", "{purpose}" }
+                        section {
+                            class: "mt-8 rounded border border-rule bg-surface-card p-5",
+                            "aria-labelledby": "private-ai-heading",
+                            h2 { id: "private-ai-heading", class: "text-doc-h3 text-ink", "Private AI facilitation" }
+                            p { class: "mt-2 text-ui text-ink-soft", "This conversation is private to you. AI responses do not represent agreement or shared decisions." }
+                            if let Some(problem) = message() {
+                                p { role: "alert", class: "mt-3 text-doc-body text-danger", "{problem}" }
+                            }
+                            if let Some(current) = session() {
+                                if current.turns.is_empty() {
+                                    p { class: "mt-4 text-ui text-ink-soft", "Ask a question about this topic." }
+                                }
+                                for (index, turn) in current.turns.iter().enumerate() {
+                                    article { key: "{index}", class: "mt-4 rounded border border-rule p-4",
+                                        h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
+                                        p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
+                                        h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
+                                        if !turn.answer.evidence.is_empty() {
+                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Evidence" }
+                                            for (item_index, item) in turn.answer.evidence.iter().enumerate() {
+                                                p { key: "evidence-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
+                                            }
+                                        }
+                                        if !turn.answer.hypotheses.is_empty() {
+                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Hypotheses" }
+                                            for (item_index, item) in turn.answer.hypotheses.iter().enumerate() {
+                                                p { key: "hypothesis-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
+                                            }
+                                        }
+                                        if !turn.answer.unknowns.is_empty() {
+                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Unknowns" }
+                                            for (item_index, item) in turn.answer.unknowns.iter().enumerate() {
+                                                p { key: "unknown-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
+                                            }
+                                        }
+                                        if let Some(follow_up) = &turn.answer.follow_up {
+                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Follow-up question" }
+                                            p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{follow_up.question}" }
+                                            p { class: "mt-1 text-ui text-ink-soft", "{follow_up.reason}" }
+                                        }
+                                    }
+                                }
+                                if current.exhausted && !current.resumed {
+                                    p { role: "status", class: "mt-4 text-doc-body text-ink-soft",
+                                        if current.remaining == 0 { "Question budget exhausted. Unresolved questions remain." }
+                                        else { "The session is paused. Resume to continue asking questions." }
+                                    }
+                                    if !current.resumed {
+                                        button {
+                                            r#type: "button",
+                                            disabled: pending(),
+                                            class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
+                                            onclick: move |_| {
+                                                let Some(session_id) = session().map(|current| current.session_id) else { return; };
+                                                let topic_id = loaded_topic_id().unwrap_or_default();
+                                                let command_id = resume_retry().unwrap_or_else(|| {
+                                                    let command_id = Uuid::now_v7().to_string();
+                                                    resume_retry.set(Some(command_id.clone()));
+                                                    command_id
+                                                });
+                                                pending.set(true);
+                                                message.set(None);
+                                                spawn(async move {
+                                                    let result = resume_topic_ai_session(session_id, command_id).await;
+                                                    if loaded_topic_id() != Some(topic_id) { return; }
+                                                    match result {
+                                                        Ok(updated) => {
+                                                            resume_retry.set(None);
+                                                            session.set(Some(updated));
+                                                        }
+                                                        Err(_) => message.set(Some("The session could not be resumed.".to_owned())),
+                                                    }
+                                                    pending.set(false);
+                                                });
+                                            },
+                                            "Resume session"
+                                        }
+                                    }
+                                }
+                                form {
+                                    class: "mt-5 flex flex-col gap-3",
+                                    onsubmit: move |event| {
+                                        event.prevent_default();
+                                        let Some(session_id) = session().map(|current| current.session_id) else { return; };
+                                        let topic_id = loaded_topic_id().unwrap_or_default();
+                                        let value = question();
+                                        if value.trim().is_empty() || pending() { return; }
+                                        let command_id = ask_retry()
+                                            .filter(|(previous_question, _)| previous_question == &value)
+                                            .map(|(_, command_id)| command_id)
+                                            .unwrap_or_else(|| {
+                                                let command_id = Uuid::now_v7().to_string();
+                                                ask_retry.set(Some((value.clone(), command_id.clone())));
+                                                command_id
+                                            });
+                                        pending.set(true);
+                                        message.set(None);
+                                        spawn(async move {
+                                            let result = ask_topic_ai(session_id, command_id, value).await;
+                                            if loaded_topic_id() != Some(topic_id) { return; }
+                                            match result {
+                                                Ok(updated) => {
+                                                    ask_retry.set(None);
+                                                    session.set(Some(updated));
+                                                    question.set(String::new());
+                                                }
+                                                Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
+                                            }
+                                            pending.set(false);
+                                        });
+                                    },
+                                    label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
+                                    textarea {
+                                        id: "private-ai-question",
+                                        value: "{question}",
+                                        disabled: pending() || current.remaining == 0 || (current.exhausted && !current.resumed),
+                                        oninput: move |event| question.set(event.value()),
+                                        class: "min-h-24 rounded border border-border-default bg-surface-base p-3 text-ink",
+                                    }
+                                    button {
+                                        r#type: "submit",
+                                        disabled: pending() || current.remaining == 0 || (current.exhausted && !current.resumed),
+                                        class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
+                                        if pending() { "Working…" } else { "Ask privately" }
+                                    }
+                                    p { class: "text-ui-meta text-ink-faint", "Remaining questions: {current.remaining}" }
+                                }
+                            } else {
+                                p { class: "mt-4 text-ui text-ink-soft", "A private AI session has not been opened for this topic." }
+                                button {
+                                    r#type: "button",
+                                    disabled: pending(),
+                                    class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent",
+                                    onclick: move |_| {
+                                        pending.set(true);
+                                        message.set(None);
+                                        let topic_id = id.clone();
+                                        spawn(async move {
+                                            let result = open_topic_ai_session(topic_id.clone()).await;
+                                            if loaded_topic_id() != Some(topic_id) { return; }
+                                            match result {
+                                                Ok(opened) => session.set(Some(opened)),
+                                                Err(_) => message.set(Some("A private session is unavailable. Please check the session settings.".to_owned())),
+                                            }
+                                            pending.set(false);
+                                        });
+                                    },
+                                    "Open private session"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(_)) => rsx! {
+            main { class: "flex-1 overflow-auto p-doc-padding",
+                h1 { class: "text-page-title text-ink", "Topic unavailable" }
+                p { class: "mt-3 text-doc-body text-ink-soft", "This topic could not be loaded." }
+            }
+        },
+        Some(Ok(_)) | None => rsx! {
+            main { class: "flex-1 overflow-auto p-doc-padding",
+                p { role: "status", class: "text-doc-body text-ink-soft", "Loading topic…" }
+            }
+        },
     }
 }
 

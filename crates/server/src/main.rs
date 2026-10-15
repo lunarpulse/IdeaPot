@@ -6,19 +6,6 @@ use ideapot_web::app_state::{init_app_state, AppState};
 #[cfg(feature = "server")]
 use async_trait::async_trait;
 #[cfg(feature = "server")]
-use ideapot_adapters::render::SharedRenderer;
-#[cfg(feature = "server")]
-use ideapot_application::ports::acquisition::{
-    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
-};
-#[cfg(feature = "server")]
-use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
-#[cfg(feature = "server")]
-use ideapot_application::services::presence::LocalPresenceBus;
-#[cfg(feature = "server")]
-use ideapot_application::RequestIdentity;
-
-#[cfg(feature = "server")]
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 #[cfg(feature = "server")]
 use ideapot_adapters::pg::ledger::make_pg_ledger;
@@ -27,9 +14,25 @@ use ideapot_adapters::pg::topic_authorization::PgTopicAuthorizationFilter;
 #[cfg(feature = "server")]
 use ideapot_adapters::presence::PgPresence;
 #[cfg(feature = "server")]
+use ideapot_adapters::render::SharedRenderer;
+#[cfg(feature = "server")]
+use ideapot_application::ports::acquisition::{
+    AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
+};
+#[cfg(feature = "server")]
+use ideapot_application::ports::ModelPort;
+#[cfg(feature = "server")]
+use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
+#[cfg(feature = "server")]
+use ideapot_application::services::presence::LocalPresenceBus;
+#[cfg(feature = "server")]
+use ideapot_application::RequestIdentity;
+#[cfg(feature = "server")]
 use sqlx::postgres::PgPoolOptions;
 #[cfg(feature = "server")]
 use std::sync::Arc;
+#[cfg(feature = "test-kit")]
+mod test_model;
 // Legacy imports accept caller-supplied paths; keep source access disabled until scoped.
 #[cfg(feature = "server")]
 struct DisabledAcquisition;
@@ -80,7 +83,22 @@ fn main() {
         );
         let topic_commit: Arc<dyn ideapot_application::CommitPort> = topic_store.clone();
         let topic_content: Arc<dyn ideapot_application::ContentStorePort> = topic_store.clone();
-        let topic_list: Arc<dyn ideapot_application::TopicListPort> = topic_store;
+        let topic_list: Arc<dyn ideapot_application::TopicListPort> = topic_store.clone();
+        let ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort> =
+            topic_store.clone();
+        #[cfg(not(feature = "test-kit"))]
+        let ai_model: Option<Arc<dyn ModelPort>> = ideapot_adapters::llm::OpenAiModel::from_env()
+            .ok()
+            .map(|model| Arc::new(model) as Arc<dyn ModelPort>);
+        #[cfg(feature = "test-kit")]
+        let ai_model: Option<Arc<dyn ModelPort>> = test_model::from_env();
+        let ai_model_id = std::env::var("OPENAI_MODEL")
+            .ok()
+            .filter(|model| !model.trim().is_empty());
+        let ai_question_limit = std::env::var("IDEAPOT_QUESTION_LIMIT")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|limit| *limit > 0);
 
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
         let authorization_filter = Arc::new(PgTopicAuthorizationFilter::new(pool.clone()));
@@ -122,6 +140,10 @@ fn main() {
             topic_commit: Some(topic_commit),
             topic_content: Some(topic_content),
             topic_list: Some(topic_list),
+            ai_session_read: Some(ai_session_read),
+            ai_model,
+            ai_model_id,
+            ai_question_limit,
             durable_doorbell,
         });
 

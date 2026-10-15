@@ -7,13 +7,15 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
 };
 use ideapot_application::{
-    ports::{CommitPort, ContentStorePort, TopicCommitError},
-    ContentRef,
+    ports::{
+        AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort, TopicCommitError,
+    },
+    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId,
 };
 use ideapot_kernel::{hashchain::ActorKind, Uuid};
 use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
-use sqlx::{postgres::PgRow, types::Json, PgPool, Row};
+use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 
@@ -78,8 +80,38 @@ impl PgTopicStore {
     }
 }
 
+struct PgCommandExecutionGuard {
+    _connection: PgConnection,
+}
+
+impl CommandExecutionGuard for PgCommandExecutionGuard {}
+
 #[async_trait::async_trait]
 impl CommitPort for PgTopicStore {
+    async fn acquire_command_guard(
+        &self,
+        key: &ideapot_application::IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, TopicCommitError> {
+        // Detach the lock connection from the pool while it waits and is held.
+        // Dropping the connection ends the PostgreSQL session and releases the
+        // advisory lock, including on cancellation.
+        let mut connection = self.pool.acquire().await.map_err(storage_error)?.detach();
+        sqlx::query(
+            "SELECT pg_advisory_lock(hashtextextended( \
+                 jsonb_build_array($1::text, $2::text, $3::text, $4::text, $5::text)::text, 0))",
+        )
+        .bind("ideapot:command-execution")
+        .bind(key.principal_id)
+        .bind(&key.command_type)
+        .bind(&key.scope_marker)
+        .bind(key.key)
+        .execute(&mut connection)
+        .await
+        .map_err(storage_error)?;
+        Ok(Box::new(PgCommandExecutionGuard {
+            _connection: connection,
+        }))
+    }
     async fn lookup_idempotent(
         &self,
         key: &ideapot_application::IdempotencyKey,
@@ -270,6 +302,59 @@ impl CommitPort for PgTopicStore {
                 .await
                 .map_err(storage_error)?;
             }
+            match &event.event {
+                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                    session_id,
+                    topic_id,
+                    owner_id,
+                    title,
+                    purpose,
+                    question_limit,
+                }) => {
+                    sqlx::query(
+                        "INSERT INTO ai_session_projection \
+                         (session_id, topic_id, owner_id, title_content_id, title_version, \
+                          purpose_content_id, purpose_version, question_limit, ledger_position) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    )
+                    .bind(session_id)
+                    .bind(topic_id)
+                    .bind(owner_id)
+                    .bind(title.content_id)
+                    .bind(i64::try_from(title.version).map_err(storage_error)?)
+                    .bind(purpose.content_id)
+                    .bind(i64::try_from(purpose.version).map_err(storage_error)?)
+                    .bind(i32::try_from(*question_limit).map_err(storage_error)?)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                DomainEvent::AiSession(session_event) => {
+                    update_ai_session_projection(&mut tx, session_event, position).await?;
+                }
+                DomainEvent::DataProcessingApproved(approval) => {
+                    sqlx::query(
+                        "INSERT INTO data_processing_approval \
+                         (approval_id, provider, model_id, purpose, store_responses, hosted_tools, \
+                          approver_id, approved_topic_ids, ledger_position) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    )
+                    .bind(event.header.stream_id)
+                    .bind(&approval.provider)
+                    .bind(&approval.model_id)
+                    .bind(&approval.purpose)
+                    .bind(approval.store_responses)
+                    .bind(Json(&approval.hosted_tools))
+                    .bind(approval.approver_id)
+                    .bind(&approval.approved_topic_ids)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                _ => {}
+            }
         }
         let cursor_tokens = sequence_numbers
             .iter()
@@ -316,6 +401,229 @@ impl ContentStorePort for PgTopicStore {
         .await
         .map_err(storage_error)
     }
+}
+
+#[async_trait::async_trait]
+impl AiSessionReadPort for PgTopicStore {
+    async fn owned_session(
+        &self,
+        session_id: Uuid,
+        owner_id: Uuid,
+    ) -> Result<Option<ideapot_application::AiSessionView>, TopicCommitError> {
+        let Some(row) = session_row(&self.pool, session_id, Some(owner_id)).await? else {
+            return Ok(None);
+        };
+        let version: i64 = row.get("stream_version");
+        let state = session_state(&row)?;
+        let authorization_position: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(storage_error)?;
+        let events = sqlx::query("SELECT metadata FROM events WHERE stream_id = $1 AND event_type = 'AiSession' ORDER BY stream_version")
+            .bind(session_id).fetch_all(&self.pool).await.map_err(storage_error)?;
+        let mut turns = Vec::new();
+        for row in events {
+            let metadata: Json<AiSessionEventMetadata> = row.get("metadata");
+            if let AiSessionEvent::QuestionAnswered {
+                owner_id: event_owner,
+                question,
+                answer,
+                ..
+            } = metadata.0.event
+            {
+                if event_owner == owner_id {
+                    let question_text = self
+                        .get(&question)
+                        .await?
+                        .ok_or_else(|| storage_error("missing question content"))?;
+                    let answer_text = self
+                        .get(&answer)
+                        .await?
+                        .ok_or_else(|| storage_error("missing answer content"))?;
+                    turns.push(ideapot_application::SessionTurn {
+                        question: question_text,
+                        answer: answer_text,
+                        question_ref: question,
+                        answer_ref: answer,
+                        event_id: metadata.0.event_id,
+                    });
+                }
+            }
+        }
+        Ok(Some(ideapot_application::AiSessionView {
+            state,
+            version: u64::try_from(version).map_err(storage_error)?,
+            authorization_position,
+            turns,
+        }))
+    }
+
+    async fn session_for_topic(
+        &self,
+        topic_id: Uuid,
+        owner_id: Uuid,
+    ) -> Result<Option<ideapot_application::AiSessionView>, TopicCommitError> {
+        let session_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT session_id FROM ai_session_projection WHERE topic_id = $1 AND owner_id = $2",
+        )
+        .bind(topic_id)
+        .bind(owner_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        match session_id {
+            Some(id) => self.owned_session(id, owner_id).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn owned_topic(
+        &self,
+        topic_id: Uuid,
+        owner_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAiContext>, TopicCommitError> {
+        let Some(row) = sqlx::query("SELECT title_content_id, title_version, purpose_content_id, purpose_version FROM topic_list_projection WHERE topic_id = $1 AND owner_id = $2")
+            .bind(topic_id).bind(owner_id).fetch_optional(&self.pool).await.map_err(storage_error)? else { return Ok(None) };
+        let title = ContentRef {
+            content_id: row.get("title_content_id"),
+            version: u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?,
+        };
+        let purpose = ContentRef {
+            content_id: row.get("purpose_content_id"),
+            version: u64::try_from(row.get::<i64, _>("purpose_version")).map_err(storage_error)?,
+        };
+        let title_text = self
+            .get(&title)
+            .await?
+            .ok_or_else(|| storage_error("missing topic title"))?;
+        let purpose_text = self
+            .get(&purpose)
+            .await?
+            .ok_or_else(|| storage_error("missing topic purpose"))?;
+        Ok(Some(ideapot_application::TopicAiContext {
+            topic_id,
+            title,
+            purpose,
+            title_text,
+            purpose_text,
+        }))
+    }
+
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+        let row = sqlx::query(
+            "SELECT a.provider, a.model_id, a.purpose, a.store_responses, a.hosted_tools, \
+                    a.approver_id, a.approved_topic_ids, \
+                    COALESCE((SELECT MAX(sequence_number) FROM events), 0) \
+                        AS authorization_position \
+             FROM data_processing_approval a \
+             ORDER BY a.ledger_position DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        row.map(|row| {
+            let hosted_tools: Json<Vec<String>> = row.get("hosted_tools");
+            Ok((
+                DataProcessingApproved {
+                    provider: row.get("provider"),
+                    model_id: row.get("model_id"),
+                    purpose: row.get("purpose"),
+                    store_responses: row.get("store_responses"),
+                    hosted_tools: hosted_tools.0,
+                    approver_id: row.get("approver_id"),
+                    approved_topic_ids: row.get("approved_topic_ids"),
+                },
+                row.get("authorization_position"),
+            ))
+        })
+        .transpose()
+    }
+    async fn administrative_session_state(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+        let Some(row) = session_row(&self.pool, session_id, None).await? else {
+            return Ok(None);
+        };
+        let state = session_state(&row)?;
+        let version: i64 = row.get("stream_version");
+        Ok(Some((
+            state,
+            u64::try_from(version).map_err(storage_error)?,
+        )))
+    }
+}
+
+async fn session_row(
+    pool: &PgPool,
+    session_id: Uuid,
+    owner_id: Option<Uuid>,
+) -> Result<Option<PgRow>, TopicCommitError> {
+    match owner_id {
+        Some(owner_id) => sqlx::query(
+            "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
+             FROM ai_session_projection p WHERE p.session_id = $1 AND p.owner_id = $2",
+        )
+        .bind(session_id)
+        .bind(owner_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(storage_error),
+        None => sqlx::query(
+            "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
+             FROM ai_session_projection p WHERE p.session_id = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(storage_error),
+}
+}
+
+fn session_state(row: &PgRow) -> Result<AiSessionState, TopicCommitError> {
+    Ok(AiSessionState {
+        session_id: row.get("session_id"),
+        topic_id: row.get("topic_id"),
+        owner_id: row.get("owner_id"),
+        title: ContentRef {
+            content_id: row.get("title_content_id"),
+            version: u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?,
+        },
+        purpose: ContentRef {
+            content_id: row.get("purpose_content_id"),
+            version: u64::try_from(row.get::<i64, _>("purpose_version")).map_err(storage_error)?,
+        },
+        question_limit: u32::try_from(row.get::<i32, _>("question_limit"))
+            .map_err(storage_error)?,
+        questions_used: u32::try_from(row.get::<i32, _>("questions_used"))
+            .map_err(storage_error)?,
+        exhausted: row.get("exhausted"),
+        resumed: row.get("resumed"),
+    })
+}
+
+async fn update_ai_session_projection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &AiSessionEvent,
+    position: i64,
+) -> Result<(), TopicCommitError> {
+    match event {
+        AiSessionEvent::QuestionBudgetDebited { session_id, used } => sqlx::query("UPDATE ai_session_projection SET questions_used = $2, resumed = FALSE, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*used).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
+        AiSessionEvent::QuestionBudgetExhausted { session_id } => sqlx::query("UPDATE ai_session_projection SET exhausted = TRUE, resumed = FALSE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
+        AiSessionEvent::QuestionLimitRaised { session_id, new_limit } => sqlx::query("UPDATE ai_session_projection SET question_limit = $2, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*new_limit).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
+        AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
+        AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. } | AiSessionEvent::SessionOpened { .. } => return Ok(()),
+    };
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct AiSessionEventMetadata {
+    event: AiSessionEvent,
+    event_id: EventId,
 }
 
 #[async_trait::async_trait]

@@ -2,6 +2,7 @@
 //! Port traits — the inward-facing contracts adapters implement.
 
 pub mod acquisition;
+pub mod ai_session;
 pub mod anchoring;
 pub mod authorization_filter;
 pub mod change_feed;
@@ -19,6 +20,10 @@ pub mod signing_key;
 pub mod topic;
 
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
+pub use ai_session::{
+    AiSessionReadPort, AiSessionView, FollowUpQuestion, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, SessionTurn, TopicAiContext,
+};
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};
 pub use change_feed::{ChangeDoorbell, ChangeFeedError, ChangeFeedPort};
@@ -47,7 +52,7 @@ pub use render::{
 };
 pub use signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
 pub use topic::{
-    CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem, TopicListPort,
-    TopicOpenResult,
+    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem,
+    TopicListPort, TopicOpenResult,
 };

@@ -4,13 +4,13 @@ use std::sync::{Arc, OnceLock};
 #[cfg(feature = "server")]
 use ideapot_application::ports::{
     acquisition::AcquisitionPort,
+    ai_session::{AiSessionReadPort, ModelPort},
     determinism::{ClockPort, IdPort},
     identity::IdentityPort,
     ledger::{LedgerReaderPort, LedgerWriterPort},
     render::ContentRenderPort,
     PresenceBusPort, PresencePort,
 };
-
 /// Server-side composition root (Story 1.8).
 ///
 /// Holds all ports that server functions need. Initialized once by the server
@@ -30,6 +30,10 @@ pub struct AppState {
     pub topic_commit: Option<Arc<dyn ideapot_application::CommitPort>>,
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
+    pub ai_session_read: Option<Arc<dyn AiSessionReadPort>>,
+    pub ai_model: Option<Arc<dyn ModelPort>>,
+    pub ai_model_id: Option<String>,
+    pub ai_question_limit: Option<u32>,
     /// Server-owned callback fired after a command commits one durable event.
     pub durable_doorbell: Arc<dyn Fn(u64) + Send + Sync>,
 }

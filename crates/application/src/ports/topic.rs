@@ -89,10 +89,24 @@ impl core::fmt::Display for TopicCommitError {
 
 impl std::error::Error for TopicCommitError {}
 
+/// Opaque RAII token for a command identity lock.
+///
+/// Dropping the token releases the lock. Implementations must not return until
+/// the identity is exclusively held across the caller's idempotency lookup,
+/// external work, and commit.
+pub trait CommandExecutionGuard: Send {}
+
 /// Atomic, generic batch commit of expected versions, events, content, and
 /// idempotency. A version mismatch rejects the complete batch.
 #[async_trait]
 pub trait CommitPort: Send + Sync {
+    /// Exclusively holds this scoped command identity until the returned token
+    /// is dropped. Used for commands whose external work must be deduplicated.
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, TopicCommitError>;
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

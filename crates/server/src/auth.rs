@@ -139,6 +139,7 @@ pub async fn authenticate_request(
 fn is_protected_path(path: &str) -> bool {
     path == "/"
         || path.starts_with("/session/")
+        || path.starts_with("/topic/")
         || (path.starts_with("/api/") && path != "/api/login" && path != "/api/logout")
         || path == crate::sse::SSE_PATH
         || path == crate::sse::PRESENCE_PATH

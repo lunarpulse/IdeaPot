@@ -1,14 +1,21 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Minimal atomic in-memory implementation of the generic commit port.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 use async_trait::async_trait;
 use ideapot_kernel::Uuid;
 use parking_lot::Mutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::{
-    ports::{CommitBatch, CommitPort, CommitReceipt, IdempotencyKey, TopicCommitError},
+    ports::{
+        CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, IdempotencyKey,
+        TopicCommitError,
+    },
     ContentRef, RecordedDomainEvent,
 };
 
@@ -24,7 +31,10 @@ struct State {
 #[derive(Default)]
 pub struct MemoryCommitPort {
     state: Mutex<State>,
+    command_guards: Mutex<HashMap<IdempotencyKey, Weak<AsyncMutex<()>>>>,
 }
+
+impl CommandExecutionGuard for OwnedMutexGuard<()> {}
 
 impl MemoryCommitPort {
     pub fn events(&self) -> Vec<RecordedDomainEvent> {
@@ -51,6 +61,24 @@ impl MemoryCommitPort {
 
 #[async_trait]
 impl CommitPort for MemoryCommitPort {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, TopicCommitError> {
+        let lock = {
+            let mut locks = self.command_guards.lock();
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(AsyncMutex::new(()));
+                locks.insert(key.clone(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        Ok(Box::new(lock.lock_owned().await))
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

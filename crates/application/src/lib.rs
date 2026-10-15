@@ -11,6 +11,10 @@ pub mod testkit;
 // Re-export domain types that adapters need (adapters depend on application, not domain).
 // Guard A: adapters NEVER import directly from ideapot-domain.
 pub use ideapot_domain::{
+    ai_session::{
+        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, OpenAiSession,
+        RaiseQuestionLimit, ResumeAiSession,
+    },
     artifact::{
         compute_span_anchors, decide_import, decide_reimport, evolve as artifact_evolve,
         initial_state as initial_artifact_state, ArtifactImported, ArtifactState,
@@ -19,8 +23,10 @@ pub use ideapot_domain::{
     },
     canonicalize,
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
-    constitution_version, extract_policy_slice, open_round,
-    substrate::{AddComment, CommentThreadState},
+    constitution_version,
+    data_processing::{ApproveDataProcessing, DataProcessingApproved},
+    extract_policy_slice, open_round,
+    substrate::AddComment,
     topic::{decide as decide_open_topic, ContentRef, OpenTopic, TopicOpened},
     AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
     CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
@@ -68,6 +74,10 @@ pub use ideapot_kernel::Uuid;
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
+pub use ports::ai_session::{
+    AiSessionReadPort, AiSessionView, FollowUpQuestion, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, SessionTurn, TopicAiContext,
+};
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -84,11 +94,15 @@ pub use ports::render::{
 };
 pub use ports::signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
 pub use ports::topic::{
-    CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem, TopicListPort,
-    TopicOpenResult,
+    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem,
+    TopicListPort, TopicOpenResult,
 };
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
+};
+pub use services::ai_session::{
+    approve_data_processing, ask_question, open_ai_session, raise_question_limit,
+    resume_ai_session, AiSessionCommandError, AiSessionResult,
 };
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};

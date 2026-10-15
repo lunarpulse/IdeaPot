@@ -1,4 +1,9 @@
-use ideapot_application::{handle_open_topic, OpenTopicRequest, Principal};
+use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
+use ideapot_adapters::pg::topic_store::PgTopicStore;
+use ideapot_application::{
+    approve_data_processing, handle_open_topic, raise_question_limit, ApproveDataProcessing,
+    OpenTopicRequest, Principal,
+};
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
     sha2::{Digest, Sha256},
@@ -15,12 +20,12 @@ async fn main() {
         Some("seed") => seed(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account · migrate · seed");
+            eprintln!("Available: admin account|session-limit|data-processing · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account · migrate · seed");
+            eprintln!("Available: admin account|session-limit|data-processing · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -38,11 +43,17 @@ async fn migrate() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    if args.first().map(String::as_str) != Some("account") {
-        return Err(
-            "expected: admin account create|reset --handle <handle> --password-env <name>".into(),
-        );
+    match args.first().map(String::as_str) {
+        Some("account") => admin_account(args).await,
+        Some("session-limit") => admin_session_limit(args).await,
+        Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
+            admin_approve_data_processing(args).await
+        }
+        _ => Err("expected: admin account create|reset, admin session-limit, or admin data-processing approve".into()),
     }
+}
+
+async fn admin_account(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let action = args
         .get(1)
         .map(String::as_str)
@@ -82,6 +93,96 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn admin_session_limit(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let session_id = argument(args, "--session")?.parse::<Uuid>()?;
+    let actor_id = argument(args, "--actor-id")?.parse::<Uuid>()?;
+    let new_limit = argument(args, "--limit")?.parse::<u32>()?;
+    let command_id = admin_command_id(&format!(
+        "session-limit:{session_id}:{new_limit}:{actor_id}"
+    ));
+    let pool = database_pool().await?;
+    let store = PgTopicStore::from_env(pool.clone())?;
+    let ids = UuidV7Id::default();
+    let clock = SystemClock::default();
+    let principal = admin_principal(actor_id);
+    raise_question_limit(
+        &store, &store, &ids, &clock, &principal, session_id, new_limit, command_id,
+    )
+    .await?;
+    println!("raised session {session_id} question limit to {new_limit}");
+    pool.close().await;
+    Ok(())
+}
+
+async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let approver_id = argument(args, "--approver-id")?.parse::<Uuid>()?;
+    let mut approved_topic_ids = Vec::new();
+    for value in arguments(args, "--topic-id") {
+        approved_topic_ids.push(value.parse::<Uuid>()?);
+    }
+    if approved_topic_ids.is_empty() {
+        return Err("at least one --topic-id is required".into());
+    }
+    let provider = argument(args, "--provider")?.to_owned();
+    let model_id = argument(args, "--model")?.to_owned();
+    let purpose = argument(args, "--purpose")?.to_owned();
+    let command_id = Uuid::now_v7();
+    let pool = database_pool().await?;
+    let store = PgTopicStore::from_env(pool.clone())?;
+    let ids = UuidV7Id::default();
+    let clock = SystemClock::default();
+    let principal = admin_principal(approver_id);
+    approve_data_processing(
+        &store,
+        &ids,
+        &clock,
+        &principal,
+        ApproveDataProcessing {
+            provider,
+            model_id,
+            purpose,
+            store_responses: false,
+            hosted_tools: Vec::new(),
+            approver_id,
+            approved_topic_ids,
+        },
+        command_id,
+    )
+    .await?;
+    println!(
+        "approved data processing for {} topic(s)",
+        arguments(args, "--topic-id").count()
+    );
+    pool.close().await;
+    Ok(())
+}
+
+fn admin_principal(actor_id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: actor_id.to_string(),
+        },
+    }
+}
+
+fn admin_command_id(key: &str) -> Uuid {
+    let digest = Sha256::digest(format!("ideapot-admin-v1:{key}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn arguments<'a>(args: &'a [String], name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    args.iter().enumerate().filter_map(move |(index, value)| {
+        (value == name)
+            .then(|| args.get(index + 1).map(String::as_str))
+            .flatten()
+    })
+}
+
 fn argument<'a>(args: &'a [String], name: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
     let index = args
         .iter()
@@ -105,6 +206,7 @@ struct SeedFixture {
     schema_version: u32,
     accounts: Vec<SeedAccount>,
     topics: Vec<SeedTopic>,
+    data_processing: SeedDataProcessing,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,11 +225,24 @@ struct SeedTopic {
     purpose: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedDataProcessing {
+    provider: String,
+    model_id: String,
+    purpose: String,
+    store_responses: bool,
+    hosted_tools: Vec<String>,
+    approver: String,
+    approved_topics: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct SeedOutput {
     schema_version: u32,
     people: Vec<SeedPersonResult>,
     topics: Vec<SeedTopicResult>,
+    data_processing: SeedApprovalResult,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,21 +261,35 @@ struct SeedTopicResult {
     cursor: String,
 }
 
+#[derive(Debug, Serialize)]
+struct SeedApprovalResult {
+    approver_id: Uuid,
+    approved_topic_ids: Vec<Uuid>,
+    provider: String,
+    model_id: String,
+    purpose: String,
+    store_responses: bool,
+    hosted_tools: Vec<String>,
+}
+
 async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let path = argument(args, "--fixture")?;
     if !args.iter().any(|arg| arg == "--json") {
         return Err("seed requires --json".into());
     }
     let fixture: SeedFixture = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    if fixture.schema_version != 1 {
+    if fixture.schema_version != 2 {
         return Err(format!(
             "unsupported fixture schema_version {}",
             fixture.schema_version
         )
         .into());
     }
-    if fixture.accounts.is_empty() || fixture.topics.is_empty() {
-        return Err("fixture must contain accounts and topics".into());
+    if fixture.accounts.len() < 2 || fixture.topics.is_empty() {
+        return Err("fixture must contain at least two accounts and one topic".into());
+    }
+    if fixture.data_processing.store_responses || !fixture.data_processing.hosted_tools.is_empty() {
+        return Err("fixture approval must disable response storage and hosted tools".into());
     }
 
     let pool = database_pool().await?;
@@ -239,13 +368,66 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             cursor: result.cursor,
         });
     }
+    let approver_id = *account_ids
+        .get(&fixture.data_processing.approver)
+        .ok_or_else(|| {
+            format!(
+                "approval references unknown approver '{}'",
+                fixture.data_processing.approver
+            )
+        })?;
+    let topic_ids = fixture
+        .data_processing
+        .approved_topics
+        .iter()
+        .map(|key| {
+            topics
+                .iter()
+                .find(|topic| &topic.key == key)
+                .map(|topic| topic.topic_id)
+                .ok_or_else(|| format!("approval references unknown topic '{key}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if topic_ids.is_empty() {
+        return Err("fixture approval must include at least one topic".into());
+    }
+    let approval_principal = admin_principal(approver_id);
+    let approval_command = ApproveDataProcessing {
+        provider: fixture.data_processing.provider.clone(),
+        model_id: fixture.data_processing.model_id.clone(),
+        purpose: fixture.data_processing.purpose.clone(),
+        store_responses: fixture.data_processing.store_responses,
+        hosted_tools: fixture.data_processing.hosted_tools.clone(),
+        approver_id,
+        approved_topic_ids: topic_ids.clone(),
+    };
+    let approval_command_id = stable_command_id(&serde_json::to_string(&approval_command)?);
+    approve_data_processing(
+        &store,
+        &ids,
+        &clock,
+        &approval_principal,
+        approval_command,
+        approval_command_id,
+    )
+    .await?;
+    let data_processing = SeedApprovalResult {
+        approver_id,
+        approved_topic_ids: topic_ids,
+        provider: fixture.data_processing.provider,
+        model_id: fixture.data_processing.model_id,
+        purpose: fixture.data_processing.purpose,
+        store_responses: fixture.data_processing.store_responses,
+        hosted_tools: fixture.data_processing.hosted_tools,
+    };
     pool.close().await;
     println!(
         "{}",
         serde_json::to_string_pretty(&SeedOutput {
-            schema_version: 1,
+            schema_version: 2,
             people,
             topics,
+            data_processing,
         })?
     );
     Ok(())

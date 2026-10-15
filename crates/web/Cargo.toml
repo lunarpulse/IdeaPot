@@ -28,4 +28,4 @@ dioxus-ssr = "0.7"
 
 [features]
 web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:serde_json", "uuid/js"]
-server = ["dioxus/server", "dep:ideapot-application"]
+server = ["dioxus/server", "dep:ideapot-application", "dep:serde_json"]

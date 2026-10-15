@@ -15,7 +15,7 @@ ideapot-wire = { workspace = true }
 parking_lot = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -23,7 +23,7 @@ serde_json = { workspace = true }
 ideapot-adapters = { workspace = true, features = ["anchoring", "signing_key"] }
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
 ideapot-wire = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 trybuild = { workspace = true }
 
 [[test]]

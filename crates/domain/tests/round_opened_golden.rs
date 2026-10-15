@@ -82,7 +82,9 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
             "RoundOpened",
             mutant_round_opened_bytes(round),
         )])),
-        DomainEvent::AnchorReceiptRecorded(_)
+        DomainEvent::AiSession(_)
+        | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
         | DomainEvent::CommentAdded(_)

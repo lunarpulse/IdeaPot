@@ -5,8 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = []
-llm = []
+llm = ["dep:reqwest"]
 sandbox = []
 pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
 acquisition = []
@@ -34,6 +33,7 @@ chacha20poly1305 = "0.10"
 base64 = "0.22"
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
 # render-gated
 pulldown-cmark = { workspace = true, optional = true, features = ["html"] }
 ammonia = { version = "4.1", optional = true }
@@ -46,7 +46,7 @@ latex2mathml = { version = "0.2", optional = true }
 [dev-dependencies]
 # No ideapot-domain here — Guard A forbids adapters from depending on domain.
 # Domain types are accessed via ideapot-application re-exports.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
 sqlx = { workspace = true }
 # testcontainers: version pinned to match testcontainers-modules 0.11
 testcontainers = { version = "0.23" }
@@ -83,6 +83,11 @@ path = "tests/pg_presence.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_ai_session"
+path = "tests/pg_ai_session.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "sanitizer_two_pole"
 path = "tests/sanitizer_two_pole.rs"
 required-features = ["render"]
@@ -91,3 +96,7 @@ required-features = ["render"]
 name = "render"
 path = "tests/render.rs"
 required-features = ["render"]
+[[test]]
+name = "llm_mock"
+path = "tests/llm_mock.rs"
+required-features = ["llm"]

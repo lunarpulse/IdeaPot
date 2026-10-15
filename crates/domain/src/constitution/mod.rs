@@ -242,7 +242,9 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
             state.min_reducer_version = state.min_reducer_version.max(amended.min_reducer_version);
             Ok(())
         }
-        crate::DomainEvent::AnchorReceiptRecorded(_)
+        crate::DomainEvent::AiSession(_)
+        | crate::DomainEvent::DataProcessingApproved(_)
+        | crate::DomainEvent::AnchorReceiptRecorded(_)
         | crate::DomainEvent::ArtifactImported(_)
         | crate::DomainEvent::ArtifactVersionCreated(_)
         | crate::DomainEvent::CommentAdded(_)

@@ -52,7 +52,9 @@ impl ProjectionFold for CommentThreadSummary {
                     summary.author_ids.insert(comment.author_id.clone());
                 }
                 // Intentionally ignored by this projection.
-                DomainEvent::AnchorReceiptRecorded(_)
+                DomainEvent::AiSession(_)
+                | DomainEvent::DataProcessingApproved(_)
+                | DomainEvent::AnchorReceiptRecorded(_)
                 | DomainEvent::ArtifactImported(_)
                 | DomainEvent::ArtifactVersionCreated(_)
                 | DomainEvent::CommentAnchored(_)
