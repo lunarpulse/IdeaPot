@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Port traits — the inward-facing contracts adapters implement.
 
+pub mod access;
 pub mod acquisition;
 pub mod ai_session;
 pub mod anchoring;
@@ -19,6 +20,7 @@ pub mod render;
 pub mod signing_key;
 pub mod topic;
 
+pub use access::{AccessReadPort, TopicAccessSnapshot};
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{
     AiSessionReadPort, AiSessionView, FollowUpQuestion, ModelAnswer, ModelError, ModelPort,

@@ -159,3 +159,63 @@ impl CommitPort for MemoryCommitPort {
         Ok(receipt)
     }
 }
+#[async_trait]
+impl crate::AccessReadPort for MemoryCommitPort {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<crate::TopicAccessSnapshot>, TopicCommitError> {
+        Ok(memory_access_snapshots(&self.state.lock())
+            .into_iter()
+            .find(|snapshot| snapshot.facts.topic_id == topic_id))
+    }
+
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<crate::TopicAccessSnapshot>, TopicCommitError> {
+        Ok(memory_access_snapshots(&self.state.lock())
+            .into_iter()
+            .filter(|snapshot| {
+                crate::decide_access(
+                    principal,
+                    ideapot_domain::access::AccessTarget::Topic(&snapshot.facts),
+                ) == ideapot_domain::access::AccessDecision::Allow
+            })
+            .collect())
+    }
+}
+
+fn memory_access_snapshots(state: &State) -> Vec<crate::TopicAccessSnapshot> {
+    let mut topics = HashMap::<Uuid, (ideapot_domain::access::TopicAccessFacts, u64)>::new();
+    for (_, recorded) in &state.events {
+        let topic_id = recorded.header.stream_id;
+        let entry = topics.entry(topic_id).or_insert_with(|| {
+            (
+                ideapot_domain::access::TopicAccessFacts {
+                    topic_id,
+                    members: Default::default(),
+                    related: Default::default(),
+                    version: 0,
+                },
+                0,
+            )
+        });
+        entry.1 += 1;
+        crate::evolve_topic_access(&mut entry.0, &recorded.event, entry.1);
+    }
+    let authorization_position = state.events.last().map_or(0, |(position, _)| *position);
+    let mut snapshots = topics
+        .into_iter()
+        .filter_map(|(topic_id, (mut facts, _))| {
+            let version = state.versions.get(&topic_id).copied().unwrap_or_default();
+            facts.version = version;
+            (version > 0).then_some(crate::TopicAccessSnapshot {
+                facts,
+                authorization_position,
+            })
+        })
+        .collect::<Vec<_>>();
+    snapshots.sort_by_key(|snapshot| snapshot.facts.topic_id);
+    snapshots
+}

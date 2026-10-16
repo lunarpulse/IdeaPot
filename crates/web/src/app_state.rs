@@ -29,6 +29,7 @@ pub struct AppState {
     pub presence_bus: Arc<dyn PresenceBusPort>,
     pub topic_commit: Option<Arc<dyn ideapot_application::CommitPort>>,
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
+    pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     pub ai_session_read: Option<Arc<dyn AiSessionReadPort>>,
     pub ai_model: Option<Arc<dyn ModelPort>>,

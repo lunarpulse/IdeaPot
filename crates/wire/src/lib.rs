@@ -542,6 +542,7 @@ pub struct AiAnswerWire {
     pub evidence: Vec<String>,
     pub hypotheses: Vec<String>,
     pub unknowns: Vec<String>,
+    pub inaccessible_evidence_count: u32,
     pub follow_up: Option<AiFollowUpWire>,
 }
 

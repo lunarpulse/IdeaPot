@@ -1,7 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Product-owned, deliberately thin prompt assembly for private AI sessions.
 
-use crate::{AiSessionView, ContentRef, EventId};
+use crate::{AiSessionView, ContentRef, EventId, EvidenceFilterResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembledContext {
@@ -20,15 +20,23 @@ impl ContextAssembler {
         title: &str,
         purpose: &str,
         question: &str,
-        question_ref: ContentRef,
-        question_event_id: EventId,
+        evidence: EvidenceFilterResult,
     ) -> AssembledContext {
-        let mut used_content = Vec::with_capacity(3 + session.turns.len() * 2);
-        used_content.push(session.state.title.clone());
-        used_content.push(session.state.purpose.clone());
-        used_content.push(question_ref);
-        let mut used_event_ids = Vec::with_capacity(1 + session.turns.len());
-        used_event_ids.push(question_event_id);
+        let used_content = evidence
+            .allowed
+            .iter()
+            .map(|candidate| candidate.reference.clone())
+            .collect::<Vec<_>>();
+        let mut used_event_ids = Vec::with_capacity(evidence.allowed.len());
+        for event_id in evidence
+            .allowed
+            .iter()
+            .filter_map(|candidate| candidate.event_id)
+        {
+            if !used_event_ids.contains(&event_id) {
+                used_event_ids.push(event_id);
+            }
+        }
         let mut conversation = String::with_capacity(
             session
                 .turns
@@ -37,22 +45,29 @@ impl ContextAssembler {
                 .sum(),
         );
         for turn in &session.turns {
-            used_content.push(turn.question_ref.clone());
-            used_content.push(turn.answer_ref.clone());
-            used_event_ids.push(turn.event_id);
-            conversation.push_str("질문: ");
-            conversation.push_str(&turn.question);
-            conversation.push_str("\n답변: ");
-            conversation.push_str(&turn.answer);
-            conversation.push('\n');
+            let question_allowed = evidence
+                .allowed
+                .iter()
+                .any(|candidate| candidate.reference == turn.question_ref);
+            let answer_allowed = evidence
+                .allowed
+                .iter()
+                .any(|candidate| candidate.reference == turn.answer_ref);
+            if question_allowed && answer_allowed {
+                conversation.push_str("질문: ");
+                conversation.push_str(&turn.question);
+                conversation.push_str("\n답변: ");
+                conversation.push_str(&turn.answer);
+                conversation.push('\n');
+            }
         }
         let prompt = format!("사안 제목: {title}\n사안 목적: {purpose}\n\n사용자 질문: {question}\n\n이전 대화:\n{conversation}");
         AssembledContext {
             prompt,
             used_content,
             used_event_ids,
-            excluded_count: 0,
-            excluded_reason: "none".to_owned(),
+            excluded_count: evidence.excluded_count,
+            excluded_reason: evidence.excluded_reason,
         }
     }
 }
@@ -102,13 +117,36 @@ mod tests {
                 },
             ],
         };
+        let evidence = EvidenceFilterResult {
+            allowed: vec![
+                (session.state.title.clone(), None, None),
+                (session.state.purpose.clone(), None, None),
+                (reference(3), Some(session.state.owner_id), Some(11)),
+                (reference(4), Some(session.state.owner_id), Some(11)),
+                (reference(5), Some(session.state.owner_id), Some(12)),
+                (reference(6), Some(session.state.owner_id), Some(12)),
+                (reference(7), Some(session.state.owner_id), Some(22)),
+            ]
+            .into_iter()
+            .map(
+                |(reference, private_owner, event_id)| crate::EvidenceCandidate {
+                    reference,
+                    topic_id: session.state.topic_id,
+                    private_owner,
+                    event_id,
+                },
+            )
+            .collect(),
+            excluded_count: 0,
+            excluded_reason: "none".to_owned(),
+            authorization_position: 50,
+        };
         let assembled = ContextAssembler::private_question(
             &session,
             "private topic title",
             "private topic purpose",
             "current follow-up question",
-            reference(7),
-            22,
+            evidence,
         );
         for input in [
             "private topic title",
@@ -134,5 +172,43 @@ mod tests {
         let mut events = assembled.used_event_ids;
         events.sort_unstable();
         assert_eq!(events, vec![11, 12, 22]);
+    }
+
+    #[test]
+    fn excluded_candidates_never_enter_prompt_or_used_lineage() {
+        let session = AiSessionView {
+            state: AiSessionState {
+                session_id: Uuid::from_u128(100),
+                topic_id: Uuid::from_u128(101),
+                owner_id: Uuid::from_u128(102),
+                title: reference(1),
+                purpose: reference(2),
+                question_limit: 2,
+                questions_used: 0,
+                exhausted: false,
+                resumed: false,
+            },
+            version: 1,
+            authorization_position: 50,
+            turns: vec![],
+        };
+        let excluded = reference(99);
+        let assembled = ContextAssembler::private_question(
+            &session,
+            "title",
+            "purpose",
+            "question",
+            EvidenceFilterResult {
+                allowed: vec![],
+                excluded_count: 1,
+                excluded_reason: "topic_access".into(),
+                authorization_position: 50,
+            },
+        );
+        assert!(!assembled.prompt.contains(&excluded.content_id.to_string()));
+        assert!(!assembled.used_content.contains(&excluded));
+        assert!(assembled.used_event_ids.is_empty());
+        assert_eq!(assembled.excluded_count, 1);
+        assert_eq!(assembled.excluded_reason, "topic_access");
     }
 }

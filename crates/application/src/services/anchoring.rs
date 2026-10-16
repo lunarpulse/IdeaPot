@@ -42,6 +42,9 @@ where
             | DomainEvent::ConstitutionAmended(_)
             | DomainEvent::ConstitutionGenesis(_)
             | DomainEvent::RoundOpened(_)
+            | DomainEvent::TopicMemberAdmitted(_)
+            | DomainEvent::TopicMemberRemoved(_)
+            | DomainEvent::TopicMemberRelated(_)
             | DomainEvent::TopicOpened(_) => None,
         })
         .collect())

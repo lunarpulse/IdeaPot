@@ -6,9 +6,11 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
     ChaCha20Poly1305, Nonce,
 };
+use ideapot_application::TopicAccessFacts;
 use ideapot_application::{
     ports::{
-        AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort, TopicCommitError,
+        AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
+        TopicAccessSnapshot, TopicCommitError,
     },
     AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId,
 };
@@ -16,9 +18,11 @@ use ideapot_kernel::{hashchain::ActorKind, Uuid};
 use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
+use std::collections::BTreeSet;
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 
+#[derive(Clone)]
 pub struct PgTopicStore {
     pool: PgPool,
     cursor_key: [u8; 32],
@@ -301,6 +305,16 @@ impl CommitPort for PgTopicStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(storage_error)?;
+                sqlx::query(
+                    "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                     VALUES ($1, $2, $3)",
+                )
+                .bind(opened.topic_id)
+                .bind(opened.owner_id)
+                .bind(position)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
             }
             match &event.event {
                 DomainEvent::AiSession(AiSessionEvent::SessionOpened {
@@ -353,7 +367,76 @@ impl CommitPort for PgTopicStore {
                     .await
                     .map_err(storage_error)?;
                 }
+                DomainEvent::TopicMemberAdmitted(event) => {
+                    sqlx::query(
+                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) \
+                         DO UPDATE SET ledger_position = EXCLUDED.ledger_position",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                DomainEvent::TopicMemberRemoved(event) => {
+                    sqlx::query(
+                        "DELETE FROM topic_member_projection WHERE topic_id = $1 AND member_id = $2",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                    sqlx::query(
+                        "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                DomainEvent::TopicMemberRelated(event) => {
+                    sqlx::query(
+                        "INSERT INTO topic_related_projection \
+                         (topic_id, member_id, reason_content_id, reason_version, ledger_position) \
+                         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (topic_id, member_id) \
+                         DO UPDATE SET reason_content_id = EXCLUDED.reason_content_id, \
+                         reason_version = EXCLUDED.reason_version, ledger_position = EXCLUDED.ledger_position",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .bind(event.reason.content_id)
+                    .bind(i64::try_from(event.reason.version).map_err(storage_error)?)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
                 _ => {}
+            }
+            if matches!(
+                &event.event,
+                DomainEvent::TopicOpened(_)
+                    | DomainEvent::TopicMemberAdmitted(_)
+                    | DomainEvent::TopicMemberRemoved(_)
+                    | DomainEvent::TopicMemberRelated(_)
+            ) {
+                sqlx::query(
+                    "INSERT INTO topic_access_version_projection \
+                     (topic_id, stream_version, ledger_position) VALUES ($1, $2, $3) \
+                     ON CONFLICT (topic_id) DO UPDATE SET \
+                     stream_version = EXCLUDED.stream_version, \
+                     ledger_position = EXCLUDED.ledger_position",
+                )
+                .bind(stream_id)
+                .bind(i64::try_from(*stream_version).map_err(storage_error)?)
+                .bind(position)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
             }
         }
         let cursor_tokens = sequence_numbers
@@ -405,12 +488,11 @@ impl ContentStorePort for PgTopicStore {
 
 #[async_trait::async_trait]
 impl AiSessionReadPort for PgTopicStore {
-    async fn owned_session(
+    async fn session_content(
         &self,
         session_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<ideapot_application::AiSessionView>, TopicCommitError> {
-        let Some(row) = session_row(&self.pool, session_id, Some(owner_id)).await? else {
+        let Some(row) = session_row(&self.pool, session_id).await? else {
             return Ok(None);
         };
         let version: i64 = row.get("stream_version");
@@ -426,29 +508,24 @@ impl AiSessionReadPort for PgTopicStore {
         for row in events {
             let metadata: Json<AiSessionEventMetadata> = row.get("metadata");
             if let AiSessionEvent::QuestionAnswered {
-                owner_id: event_owner,
-                question,
-                answer,
-                ..
+                question, answer, ..
             } = metadata.0.event
             {
-                if event_owner == owner_id {
-                    let question_text = self
-                        .get(&question)
-                        .await?
-                        .ok_or_else(|| storage_error("missing question content"))?;
-                    let answer_text = self
-                        .get(&answer)
-                        .await?
-                        .ok_or_else(|| storage_error("missing answer content"))?;
-                    turns.push(ideapot_application::SessionTurn {
-                        question: question_text,
-                        answer: answer_text,
-                        question_ref: question,
-                        answer_ref: answer,
-                        event_id: metadata.0.event_id,
-                    });
-                }
+                let question_text = self
+                    .get(&question)
+                    .await?
+                    .ok_or_else(|| storage_error("missing question content"))?;
+                let answer_text = self
+                    .get(&answer)
+                    .await?
+                    .ok_or_else(|| storage_error("missing answer content"))?;
+                turns.push(ideapot_application::SessionTurn {
+                    question: question_text,
+                    answer: answer_text,
+                    question_ref: question,
+                    answer_ref: answer,
+                    event_id: metadata.0.event_id,
+                });
             }
         }
         Ok(Some(ideapot_application::AiSessionView {
@@ -459,32 +536,25 @@ impl AiSessionReadPort for PgTopicStore {
         }))
     }
 
-    async fn session_for_topic(
+    async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
-    ) -> Result<Option<ideapot_application::AiSessionView>, TopicCommitError> {
-        let session_id = sqlx::query_scalar::<_, Uuid>(
-            "SELECT session_id FROM ai_session_projection WHERE topic_id = $1 AND owner_id = $2",
+    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+        sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT session_id, owner_id FROM ai_session_projection WHERE topic_id = $1 ORDER BY session_id",
         )
         .bind(topic_id)
-        .bind(owner_id)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
-        .map_err(storage_error)?;
-        match session_id {
-            Some(id) => self.owned_session(id, owner_id).await,
-            None => Ok(None),
-        }
+        .map_err(storage_error)
     }
 
-    async fn owned_topic(
+    async fn topic_content(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<ideapot_application::TopicAiContext>, TopicCommitError> {
-        let Some(row) = sqlx::query("SELECT title_content_id, title_version, purpose_content_id, purpose_version FROM topic_list_projection WHERE topic_id = $1 AND owner_id = $2")
-            .bind(topic_id).bind(owner_id).fetch_optional(&self.pool).await.map_err(storage_error)? else { return Ok(None) };
+        let Some(row) = sqlx::query("SELECT title_content_id, title_version, purpose_content_id, purpose_version FROM topic_list_projection WHERE topic_id = $1")
+            .bind(topic_id).fetch_optional(&self.pool).await.map_err(storage_error)? else { return Ok(None) };
         let title = ContentRef {
             content_id: row.get("title_content_id"),
             version: u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?,
@@ -509,7 +579,6 @@ impl AiSessionReadPort for PgTopicStore {
             purpose_text,
         }))
     }
-
     async fn current_data_processing(
         &self,
     ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
@@ -541,11 +610,11 @@ impl AiSessionReadPort for PgTopicStore {
         })
         .transpose()
     }
-    async fn administrative_session_state(
+    async fn session_facts(
         &self,
         session_id: Uuid,
     ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
-        let Some(row) = session_row(&self.pool, session_id, None).await? else {
+        let Some(row) = session_row(&self.pool, session_id).await? else {
             return Ok(None);
         };
         let state = session_state(&row)?;
@@ -557,30 +626,15 @@ impl AiSessionReadPort for PgTopicStore {
     }
 }
 
-async fn session_row(
-    pool: &PgPool,
-    session_id: Uuid,
-    owner_id: Option<Uuid>,
-) -> Result<Option<PgRow>, TopicCommitError> {
-    match owner_id {
-        Some(owner_id) => sqlx::query(
-            "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
-             FROM ai_session_projection p WHERE p.session_id = $1 AND p.owner_id = $2",
-        )
-        .bind(session_id)
-        .bind(owner_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(storage_error),
-        None => sqlx::query(
-            "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
-             FROM ai_session_projection p WHERE p.session_id = $1",
-        )
-        .bind(session_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(storage_error),
-}
+async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, TopicCommitError> {
+    sqlx::query(
+        "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
+         FROM ai_session_projection p WHERE p.session_id = $1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(storage_error)
 }
 
 fn session_state(row: &PgRow) -> Result<AiSessionState, TopicCommitError> {
@@ -626,12 +680,15 @@ struct AiSessionEventMetadata {
     event_id: EventId,
 }
 
-#[async_trait::async_trait]
-impl ideapot_application::ports::TopicListPort for PgTopicStore {
-    async fn list_owned(
+#[derive(Deserialize)]
+struct TopicEventMetadata<T> {
+    event: T,
+}
+
+impl PgTopicStore {
+    async fn begin_topic_projection_read(
         &self,
-        principal_id: Uuid,
-    ) -> Result<Vec<ideapot_application::TopicListItem>, TopicCommitError> {
+    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, TopicCommitError> {
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         // Refresh the snapshot after the barrier wait for consistent catch-up.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -655,8 +712,9 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
             .await
             .map_err(storage_error)?;
         let rows = sqlx::query(
-            "SELECT sequence_number, metadata FROM events \
-             WHERE sequence_number > $1 AND sequence_number <= $2 AND event_type = 'TopicOpened' \
+            "SELECT sequence_number, stream_id, stream_version, event_type, metadata FROM events \
+             WHERE sequence_number > $1 AND sequence_number <= $2 AND event_type IN \
+             ('TopicOpened', 'TopicMemberAdmitted', 'TopicMemberRemoved', 'TopicMemberRelated') \
              ORDER BY sequence_number",
         )
         .bind(checkpoint)
@@ -666,20 +724,125 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
         .map_err(storage_error)?;
         for row in rows {
             let position: i64 = row.get("sequence_number");
-            let metadata: Json<TopicEventMetadata> = row.get("metadata");
-            let event = metadata.0.event;
+            let event_type: String = row.get("event_type");
+            let stream_id: Uuid = row.get("stream_id");
+            let stream_version: i64 = row.get("stream_version");
+            match event_type.as_str() {
+                "TopicOpened" => {
+                    let event = row
+                        .get::<Json<TopicEventMetadata<ideapot_application::TopicOpened>>, _>(
+                            "metadata",
+                        )
+                        .0
+                        .event;
+                    sqlx::query(
+                        "INSERT INTO topic_list_projection \
+                         (topic_id, owner_id, title_content_id, title_version, \
+                          purpose_content_id, purpose_version, ledger_position) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (topic_id) DO NOTHING",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.owner_id)
+                    .bind(event.title.content_id)
+                    .bind(i64::try_from(event.title.version).map_err(storage_error)?)
+                    .bind(event.purpose.content_id)
+                    .bind(i64::try_from(event.purpose.version).map_err(storage_error)?)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                    sqlx::query(
+                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) DO NOTHING",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.owner_id)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                "TopicMemberAdmitted" => {
+                    let event = row
+                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberAdmitted>>, _>(
+                            "metadata",
+                        )
+                        .0
+                        .event;
+                    sqlx::query(
+                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) \
+                         DO UPDATE SET ledger_position = EXCLUDED.ledger_position",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                "TopicMemberRemoved" => {
+                    let event = row
+                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberRemoved>>, _>(
+                            "metadata",
+                        )
+                        .0
+                        .event;
+                    sqlx::query(
+                        "DELETE FROM topic_member_projection WHERE topic_id = $1 AND member_id = $2",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                    sqlx::query(
+                        "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                "TopicMemberRelated" => {
+                    let event = row
+                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberRelated>>, _>(
+                            "metadata",
+                        )
+                        .0
+                        .event;
+                    sqlx::query(
+                        "INSERT INTO topic_related_projection \
+                         (topic_id, member_id, reason_content_id, reason_version, ledger_position) \
+                         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (topic_id, member_id) \
+                         DO UPDATE SET reason_content_id = EXCLUDED.reason_content_id, \
+                         reason_version = EXCLUDED.reason_version, ledger_position = EXCLUDED.ledger_position",
+                    )
+                    .bind(event.topic_id)
+                    .bind(event.member_id)
+                    .bind(event.reason.content_id)
+                    .bind(i64::try_from(event.reason.version).map_err(storage_error)?)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
+                unexpected => {
+                    return Err(storage_error(format!(
+                        "unexpected topic event: {unexpected}"
+                    )))
+                }
+            }
             sqlx::query(
-                "INSERT INTO topic_list_projection \
-                 (topic_id, owner_id, title_content_id, title_version, \
-                  purpose_content_id, purpose_version, ledger_position) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (topic_id) DO NOTHING",
+                "INSERT INTO topic_access_version_projection \
+                 (topic_id, stream_version, ledger_position) VALUES ($1, $2, $3) \
+                 ON CONFLICT (topic_id) DO UPDATE SET \
+                 stream_version = EXCLUDED.stream_version, \
+                 ledger_position = EXCLUDED.ledger_position",
             )
-            .bind(event.topic_id)
-            .bind(event.owner_id)
-            .bind(event.title.content_id)
-            .bind(i64::try_from(event.title.version).map_err(storage_error)?)
-            .bind(event.purpose.content_id)
-            .bind(i64::try_from(event.purpose.version).map_err(storage_error)?)
+            .bind(stream_id)
+            .bind(stream_version)
             .bind(position)
             .execute(&mut *tx)
             .await
@@ -692,12 +855,23 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
         .execute(&mut *tx)
         .await
         .map_err(storage_error)?;
+        Ok(tx)
+    }
+}
+
+#[async_trait::async_trait]
+impl ideapot_application::ports::TopicListPort for PgTopicStore {
+    async fn list_topics(
+        &self,
+        topic_ids: &[Uuid],
+    ) -> Result<Vec<ideapot_application::TopicListItem>, TopicCommitError> {
+        let mut tx = self.begin_topic_projection_read().await?;
 
         let topics = sqlx::query(
             "SELECT topic_id, title_content_id, title_version, ledger_position \
-             FROM topic_list_projection WHERE owner_id = $1 ORDER BY ledger_position",
+             FROM topic_list_projection WHERE topic_id = ANY($1) ORDER BY ledger_position",
         )
-        .bind(principal_id)
+        .bind(topic_ids.to_vec())
         .fetch_all(&mut *tx)
         .await
         .map_err(storage_error)?;
@@ -727,9 +901,85 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
     }
 }
 
-#[derive(Deserialize)]
-struct TopicEventMetadata {
-    event: ideapot_application::TopicOpened,
+#[async_trait::async_trait]
+impl AccessReadPort for PgTopicStore {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<TopicAccessSnapshot>, TopicCommitError> {
+        let mut tx = self.begin_topic_projection_read().await?;
+        let row = sqlx::query(
+            "SELECT t.topic_id, \
+                    COALESCE(array_agg(DISTINCT m.member_id) FILTER (WHERE m.member_id IS NOT NULL), ARRAY[]::uuid[]) AS members, \
+                    COALESCE(array_agg(DISTINCT r.member_id) FILTER (WHERE r.member_id IS NOT NULL), ARRAY[]::uuid[]) AS related, \
+                    COALESCE(v.stream_version, 0) AS topic_version, \
+                    (SELECT COALESCE(MAX(sequence_number), 0) FROM events) AS authorization_position \
+             FROM topic_list_projection t \
+             LEFT JOIN topic_access_version_projection v ON v.topic_id = t.topic_id \
+             LEFT JOIN topic_member_projection m ON m.topic_id = t.topic_id \
+             LEFT JOIN topic_related_projection r ON r.topic_id = t.topic_id \
+             WHERE t.topic_id = $1 \
+             GROUP BY t.topic_id, v.stream_version",
+        )
+        .bind(topic_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+        let snapshot = row.map(access_snapshot_from_row).transpose()?;
+        tx.commit().await.map_err(storage_error)?;
+        Ok(snapshot)
+    }
+
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<TopicAccessSnapshot>, TopicCommitError> {
+        let mut tx = self.begin_topic_projection_read().await?;
+        let rows = sqlx::query(
+            "SELECT t.topic_id, \
+                    COALESCE(array_agg(DISTINCT m.member_id) FILTER (WHERE m.member_id IS NOT NULL), ARRAY[]::uuid[]) AS members, \
+                    COALESCE(array_agg(DISTINCT r.member_id) FILTER (WHERE r.member_id IS NOT NULL), ARRAY[]::uuid[]) AS related, \
+                    COALESCE(v.stream_version, 0) AS topic_version, \
+                    (SELECT COALESCE(MAX(sequence_number), 0) FROM events) AS authorization_position \
+             FROM topic_list_projection t \
+             LEFT JOIN topic_access_version_projection v ON v.topic_id = t.topic_id \
+             LEFT JOIN topic_member_projection m ON m.topic_id = t.topic_id \
+             LEFT JOIN topic_related_projection r ON r.topic_id = t.topic_id \
+             WHERE EXISTS (SELECT 1 FROM topic_member_projection candidate \
+                           WHERE candidate.topic_id = t.topic_id AND candidate.member_id = $1) \
+             GROUP BY t.topic_id, v.stream_version \
+             ORDER BY t.topic_id",
+        )
+        .bind(principal)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+        let snapshots = rows
+            .into_iter()
+            .map(access_snapshot_from_row)
+            .collect::<Result<_, _>>()?;
+        tx.commit().await.map_err(storage_error)?;
+        Ok(snapshots)
+    }
+}
+
+fn access_snapshot_from_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<TopicAccessSnapshot, TopicCommitError> {
+    use sqlx::Row;
+    let topic_id: Uuid = row.get("topic_id");
+    let members: Vec<Uuid> = row.get("members");
+    let related: Vec<Uuid> = row.get("related");
+    let topic_version: i64 = row.get("topic_version");
+    Ok(TopicAccessSnapshot {
+        facts: TopicAccessFacts {
+            topic_id,
+            members: members.into_iter().collect::<BTreeSet<_>>(),
+            related: related.into_iter().collect::<BTreeSet<_>>(),
+            version: u64::try_from(topic_version).map_err(storage_error)?,
+        },
+        authorization_position: row.get("authorization_position"),
+    })
 }
 
 fn actor_kind_name(kind: &ActorKind) -> &'static str {

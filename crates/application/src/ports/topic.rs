@@ -29,10 +29,11 @@ pub struct TopicListItem {
     pub cursor: String,
 }
 
-/// Owner-scoped S-01 read, including synchronous projection catch-up.
+/// Candidate-body lookup for topic IDs already authorized by AccessService.
 #[async_trait]
 pub trait TopicListPort: Send + Sync {
-    async fn list_owned(&self, principal_id: Uuid) -> Result<Vec<TopicListItem>, TopicCommitError>;
+    async fn list_topics(&self, topic_ids: &[Uuid])
+        -> Result<Vec<TopicListItem>, TopicCommitError>;
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedStreamVersion {

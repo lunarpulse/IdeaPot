@@ -11,6 +11,7 @@ pub mod testkit;
 // Re-export domain types that adapters need (adapters depend on application, not domain).
 // Guard A: adapters NEVER import directly from ideapot-domain.
 pub use ideapot_domain::{
+    access::{decide_access, evolve_topic_access, AccessDecision, AccessTarget, TopicAccessFacts},
     ai_session::{
         AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, OpenAiSession,
         RaiseQuestionLimit, ResumeAiSession,
@@ -27,7 +28,10 @@ pub use ideapot_domain::{
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
     extract_policy_slice, open_round,
     substrate::AddComment,
-    topic::{decide as decide_open_topic, ContentRef, OpenTopic, TopicOpened},
+    topic::{
+        decide as decide_open_topic, ContentRef, OpenTopic, TopicMemberAdmitted,
+        TopicMemberRelated, TopicMemberRemoved, TopicOpened,
+    },
     AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
     CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
     ConstitutionState, DescentCheck, DescentVerificationInput, DomainError, DomainEvent,
@@ -71,6 +75,7 @@ pub use ideapot_kernel::EpistemicTier;
 pub use ideapot_kernel::Uuid;
 
 // Re-export determinism port traits (adapters and composition root depend on application).
+pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
@@ -101,8 +106,14 @@ pub use ports::topic::{
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
 };
+pub use services::access::{
+    AccessAuthorizationFilter, AccessResult, AccessService, EvidenceCandidate, EvidenceFilterResult,
+};
 pub use services::ai_session::{
     approve_data_processing, ask_question, open_ai_session, raise_question_limit,
     resume_ai_session, AiSessionCommandError, AiSessionResult,
+};
+pub use services::topic_membership::{
+    handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,
 };
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};

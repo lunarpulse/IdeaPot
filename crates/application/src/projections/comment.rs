@@ -115,6 +115,9 @@ fn fold_inner(
             | DomainEvent::ConstitutionAmended(_)
             | DomainEvent::ConstitutionGenesis(_)
             | DomainEvent::RoundOpened(_)
+            | DomainEvent::TopicMemberAdmitted(_)
+            | DomainEvent::TopicMemberRemoved(_)
+            | DomainEvent::TopicMemberRelated(_)
             | DomainEvent::TopicOpened(_) => {}
         }
     }

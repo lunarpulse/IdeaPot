@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -10,16 +10,18 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::{
-    ask_question, open_ai_session, raise_question_limit, resume_ai_session, AiSessionCommandError,
-    AiSessionEvent, AiSessionReadPort, AiSessionState, AiSessionView, ContentRef, ContentStorePort,
-    DataProcessingApproved, DomainEvent, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    Principal, SessionTurn, TopicAiContext, TopicCommitError,
+    ask_question, handle_membership, open_ai_session, raise_question_limit, resume_ai_session,
+    AccessReadPort, AiSessionCommandError, AiSessionEvent, AiSessionReadPort, AiSessionState,
+    AiSessionView, CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved,
+    DomainEvent, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, MembershipAction,
+    MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    Principal, RecordedDomainEvent, SessionTurn, TopicAiContext, TopicCommitError,
+    TopicMemberRemoved,
 };
 use ideapot_kernel::{
-    hashchain::{Actor, ActorKind},
+    hashchain::{Actor, ActorKind, EventHeader},
     Uuid,
 };
-
 struct ReadFixture {
     owner: Uuid,
     topic: Uuid,
@@ -28,26 +30,29 @@ struct ReadFixture {
 }
 #[async_trait]
 impl AiSessionReadPort for ReadFixture {
-    async fn owned_session(
+    async fn session_content(
         &self,
         session_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<AiSessionView>, TopicCommitError> {
-        Ok((owner_id == self.owner)
-            .then(|| self.session.clone())
-            .flatten()
+        Ok(self
+            .session
+            .clone()
             .filter(|view| view.state.session_id == session_id))
     }
-    async fn session_for_topic(
+    async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError> {
-        Ok((owner_id == self.owner && topic_id == self.topic)
-            .then(|| self.session.clone())
-            .flatten())
+    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+        Ok(if topic_id == self.topic {
+            self.session
+                .as_ref()
+                .map(|view| vec![(view.state.session_id, view.state.owner_id)])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        })
     }
-    async fn administrative_session_state(
+    async fn session_facts(
         &self,
         session_id: Uuid,
     ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
@@ -57,20 +62,17 @@ impl AiSessionReadPort for ReadFixture {
             .filter(|view| view.state.session_id == session_id)
             .map(|view| (view.state.clone(), view.version)))
     }
-    async fn owned_topic(
+    async fn topic_content(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<TopicAiContext>, TopicCommitError> {
-        Ok(
-            (owner_id == self.owner && topic_id == self.topic).then(|| TopicAiContext {
-                topic_id,
-                title: content_ref(4),
-                purpose: content_ref(5),
-                title_text: "private title".into(),
-                purpose_text: "private purpose".into(),
-            }),
-        )
+        Ok((topic_id == self.topic).then(|| TopicAiContext {
+            topic_id,
+            title: content_ref(4),
+            purpose: content_ref(5),
+            title_text: "private title".into(),
+            purpose_text: "private purpose".into(),
+        }))
     }
     async fn current_data_processing(
         &self,
@@ -79,7 +81,153 @@ impl AiSessionReadPort for ReadFixture {
     }
 }
 
+#[async_trait]
+impl ideapot_application::AccessReadPort for ReadFixture {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+        Ok(
+            (topic_id == self.topic).then(|| ideapot_application::TopicAccessSnapshot {
+                facts: ideapot_application::TopicAccessFacts {
+                    topic_id,
+                    members: [self.owner].into_iter().collect(),
+                    related: Default::default(),
+                    version: 0,
+                },
+                authorization_position: 1,
+            }),
+        )
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+        if principal == self.owner {
+            Ok(self
+                .topic_access_snapshot(self.topic)
+                .await?
+                .into_iter()
+                .collect())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+struct RemovalAwareReader {
+    inner: ReadFixture,
+    commit: Arc<MemoryCommitPort>,
+}
+#[async_trait]
+impl AiSessionReadPort for RemovalAwareReader {
+    async fn session_content(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<AiSessionView>, TopicCommitError> {
+        self.inner.session_content(session_id).await
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+        self.inner.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+        self.inner.session_facts(session_id).await
+    }
+    async fn topic_content(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<TopicAiContext>, TopicCommitError> {
+        self.inner.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+        self.inner.current_data_processing().await
+    }
+}
+#[async_trait]
+impl ideapot_application::AccessReadPort for RemovalAwareReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+        if self.commit.event_count() == 0 {
+            self.inner.topic_access_snapshot(topic_id).await
+        } else {
+            self.commit.topic_access_snapshot(topic_id).await
+        }
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+        self.inner.topic_access_snapshots(principal).await
+    }
+}
+
 struct Content;
+struct RemoveOwnerOnRead {
+    commit: Arc<MemoryCommitPort>,
+    owner: Uuid,
+    topic: Uuid,
+    removed: AtomicBool,
+}
+#[async_trait]
+impl ContentStorePort for RemoveOwnerOnRead {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, TopicCommitError> {
+        if !self.removed.swap(true, Ordering::SeqCst) {
+            let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+                schema_version: 1,
+                topic_id: self.topic,
+                member_id: self.owner,
+            });
+            self.commit
+                .commit(CommitBatch {
+                    expected_versions: vec![ExpectedStreamVersion {
+                        stream_id: self.topic,
+                        version: 0,
+                    }],
+                    events: vec![RecordedDomainEvent {
+                        header: EventHeader {
+                            schema_version: 1,
+                            event_id: 990,
+                            actor: principal(self.owner).actor,
+                            recorded_at: 1,
+                            stream_id: self.topic,
+                            payload: ideapot_application::canonicalize(&event),
+                        },
+                        event,
+                    }],
+                    content_writes: vec![],
+                    idempotency: IdempotencyRecord {
+                        key: IdempotencyKey {
+                            principal_id: self.owner,
+                            command_type: "TopicMember".into(),
+                            scope_marker: self.topic.to_string(),
+                            key: Uuid::from_u128(991),
+                        },
+                        request_digest: [1; 32],
+                        result_bytes: vec![],
+                    },
+                })
+                .await?;
+        }
+        Ok(Some(
+            if reference.content_id == Uuid::from_u128(4) {
+                "private title"
+            } else {
+                "private purpose"
+            }
+            .to_owned(),
+        ))
+    }
+}
 #[async_trait]
 impl ContentStorePort for Content {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, TopicCommitError> {
@@ -109,6 +257,7 @@ impl ModelPort for Model {
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
+            inaccessible_evidence_count: 0,
             follow_up: None,
         })
     }
@@ -132,6 +281,7 @@ impl ModelPort for BlockingFirstModel {
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
+            inaccessible_evidence_count: 0,
             follow_up: None,
         })
     }
@@ -661,6 +811,213 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
     assert_eq!(first, second);
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
     assert_eq!(commit.event_count(), 3);
+}
+
+#[tokio::test]
+async fn membership_removal_during_content_reads_conflicts_before_model_call() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let commit = Arc::new(MemoryCommitPort::default());
+    let reader = RemovalAwareReader {
+        inner: ReadFixture {
+            owner,
+            topic,
+            session: Some(state(owner, topic, 0, 2, false)),
+            approval: Some((approval(topic), 50)),
+        },
+        commit: Arc::clone(&commit),
+    };
+    let content = RemoveOwnerOnRead {
+        commit: Arc::clone(&commit),
+        owner,
+        topic,
+        removed: AtomicBool::new(false),
+    };
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ask_question(
+        commit.as_ref(),
+        &reader,
+        &content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(90),
+        "question after removal".into(),
+        "gpt-6-luna",
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 1);
+    assert!(matches!(
+        commit.events()[0].event,
+        DomainEvent::TopicMemberRemoved(_)
+    ));
+}
+
+#[tokio::test]
+async fn membership_change_during_model_call_conflicts_before_answer_or_debit_commit() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = Arc::new(ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 0, 2, false)),
+        approval: Some((approval(topic), 50)),
+    });
+    let commit = Arc::new(MemoryCommitPort::default());
+    let ids = Arc::new(FakeId::new(100, 200));
+    let clock = Arc::new(FakeClock::new(1));
+    let owner_principal = Arc::new(principal(owner));
+    let (entered, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let model = Arc::new(BlockingFirstModel {
+        calls: AtomicUsize::new(0),
+        entered,
+        release_first: tokio::sync::Mutex::new(Some(release_rx)),
+    });
+    let task_commit = Arc::clone(&commit);
+    let task_model = Arc::clone(&model);
+    let task_reader = Arc::clone(&reader);
+    let task_ids = Arc::clone(&ids);
+    let task_clock = Arc::clone(&clock);
+    let task_principal = Arc::clone(&owner_principal);
+    let question = tokio::spawn(async move {
+        ask_question(
+            task_commit.as_ref(),
+            task_reader.as_ref(),
+            &Content,
+            task_model.as_ref(),
+            task_ids.as_ref(),
+            task_clock.as_ref(),
+            task_principal.as_ref(),
+            Uuid::from_u128(10),
+            Uuid::from_u128(90),
+            "question while removal occurs".into(),
+            "gpt-6-luna",
+        )
+        .await
+    });
+    entered_rx.recv().await.expect("model entered");
+
+    let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+        schema_version: 1,
+        topic_id: topic,
+        member_id: owner,
+    });
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: topic,
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: 900,
+                    actor: owner_principal.actor.clone(),
+                    recorded_at: 1,
+                    stream_id: topic,
+                    payload: ideapot_application::canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: owner,
+                    command_type: "TopicMember".into(),
+                    scope_marker: topic.to_string(),
+                    key: Uuid::from_u128(91),
+                },
+                request_digest: [1; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .expect("membership removal commits while provider is blocked");
+    let folded = commit
+        .topic_access_snapshot(topic)
+        .await
+        .expect("memory access fold")
+        .expect("topic snapshot");
+    assert!(!folded.facts.members.contains(&owner));
+    assert_eq!(folded.facts.version, 1);
+    assert_eq!(folded.authorization_position, 1);
+    release.send(()).expect("release provider");
+    assert_eq!(
+        question.await.expect("question task"),
+        Err(AiSessionCommandError::Conflict)
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 1);
+    assert!(matches!(
+        commit.events()[0].event,
+        DomainEvent::TopicMemberRemoved(_)
+    ));
+}
+#[tokio::test]
+async fn unmembered_operator_can_admit_and_related_nonmember_is_rejected_without_commit() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let admin = Uuid::from_u128(31);
+    let outsider = Uuid::from_u128(32);
+    let reader = Arc::new(ReadFixture {
+        owner,
+        topic,
+        session: None,
+        approval: None,
+    });
+    let clock = FakeClock::new(1);
+    let ids = FakeId::new(100, 200);
+
+    let admit_commit = MemoryCommitPort::default();
+    handle_membership(
+        &admit_commit,
+        reader.clone(),
+        &ids,
+        &clock,
+        &principal(admin),
+        MembershipRequest {
+            command_id: Uuid::from_u128(40),
+            topic_id: topic,
+            member_id: outsider,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("trusted unmembered admin can admit");
+    assert!(matches!(
+        admit_commit.events()[0].event,
+        DomainEvent::TopicMemberAdmitted(_)
+    ));
+
+    let relate_commit = MemoryCommitPort::default();
+    assert_eq!(
+        handle_membership(
+            &relate_commit,
+            reader,
+            &ids,
+            &clock,
+            &principal(admin),
+            MembershipRequest {
+                command_id: Uuid::from_u128(41),
+                topic_id: topic,
+                member_id: outsider,
+                action: MembershipAction::Relate {
+                    reason: "not a member".into(),
+                },
+            },
+        )
+        .await,
+        Err(MembershipError::NotFound)
+    );
+    assert_eq!(relate_commit.event_count(), 0);
 }
 
 #[tokio::test]

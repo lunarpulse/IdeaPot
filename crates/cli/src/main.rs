@@ -20,12 +20,12 @@ async fn main() {
         Some("seed") => seed(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|data-processing · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|data-processing · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -46,11 +46,55 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         Some("account") => admin_account(args).await,
         Some("session-limit") => admin_session_limit(args).await,
+        Some("topic-member") => admin_topic_member(args).await,
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, or admin data-processing approve".into()),
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, or admin data-processing approve".into()),
     }
+}
+
+async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let action = match args.get(1).map(String::as_str) {
+        Some("admit") => ideapot_application::MembershipAction::Admit,
+        Some("remove") => ideapot_application::MembershipAction::Remove,
+        Some("relate") => ideapot_application::MembershipAction::Relate {
+            reason: argument(args, "--reason")?.to_owned(),
+        },
+        _ => return Err("topic-member action must be admit, remove, or relate".into()),
+    };
+    let topic_id = argument(args, "--topic")?.parse::<Uuid>()?;
+    let actor_id = argument(args, "--actor-id")?.parse::<Uuid>()?;
+    let member_handle = argument(args, "--member-handle")?;
+    let pool = database_pool().await?;
+    let member_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM accounts WHERE handle = $1")
+            .bind(member_handle)
+            .fetch_optional(&pool)
+            .await?
+            .ok_or("member account not found")?;
+    let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
+    let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
+    let result = ideapot_application::handle_membership(
+        store.as_ref(),
+        reads,
+        &UuidV7Id::default(),
+        &SystemClock::default(),
+        &admin_principal(actor_id),
+        ideapot_application::MembershipRequest {
+            command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id::default()),
+            topic_id,
+            member_id,
+            action,
+        },
+    )
+    .await?;
+    println!(
+        "recorded topic member action for {} in {} ({})",
+        result.member_id, result.topic_id, result.event_id
+    );
+    pool.close().await;
+    Ok(())
 }
 
 async fn admin_account(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -223,8 +267,16 @@ struct SeedTopic {
     owner: String,
     title: String,
     purpose: String,
+    members: Vec<String>,
+    related: Vec<SeedRelatedMember>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedRelatedMember {
+    handle: String,
+    reason: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeedDataProcessing {
@@ -259,6 +311,8 @@ struct SeedTopicResult {
     purpose: ideapot_application::ContentRef,
     version: u64,
     cursor: String,
+    members: Vec<Uuid>,
+    related: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,9 +332,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("seed requires --json".into());
     }
     let fixture: SeedFixture = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    if fixture.schema_version != 2 {
+    if fixture.schema_version != 3 {
         return Err(format!(
-            "unsupported fixture schema_version {}",
+            "unsupported fixture schema_version {} (expected 3)",
             fixture.schema_version
         )
         .into());
@@ -326,7 +380,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let store = ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())?;
+    let store = std::sync::Arc::new(ideapot_adapters::pg::topic_store::PgTopicStore::from_env(
+        pool.clone(),
+    )?);
     let ids = ideapot_adapters::determinism::UuidV7Id::default();
     let clock = ideapot_adapters::determinism::SystemClock::default();
     let mut topics = Vec::with_capacity(fixture.topics.len());
@@ -348,7 +404,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             },
         };
         let result = handle_open_topic(
-            &store,
+            store.as_ref(),
             &ids,
             &clock,
             &principal,
@@ -359,6 +415,85 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .await?;
+        let mut topic_members = vec![*account_id];
+        let mut unique_members = std::collections::HashSet::new();
+        unique_members.insert(topic.owner.as_str());
+        for handle in &topic.members {
+            if !unique_members.insert(handle.as_str()) {
+                return Err(format!("topic '{}' repeats member '{}'", topic.key, handle).into());
+            }
+            let member_id = *account_ids.get(handle).ok_or_else(|| {
+                format!(
+                    "topic '{}' references unknown member '{}'",
+                    topic.key, handle
+                )
+            })?;
+            let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
+            ideapot_application::handle_membership(
+                store.as_ref(),
+                reads,
+                &ids,
+                &clock,
+                &principal,
+                ideapot_application::MembershipRequest {
+                    command_id: stable_command_id(&format!("{}:admit:{handle}", topic.key)),
+                    topic_id: result.topic_id,
+                    member_id,
+                    action: ideapot_application::MembershipAction::Admit,
+                },
+            )
+            .await?;
+            topic_members.push(member_id);
+        }
+        let topic_member_handles: std::collections::HashSet<&str> =
+            std::iter::once(topic.owner.as_str())
+                .chain(topic.members.iter().map(String::as_str))
+                .collect();
+        let mut related_ids = Vec::with_capacity(topic.related.len());
+        let mut related_handles = std::collections::HashSet::new();
+        for related in &topic.related {
+            if !related_handles.insert(related.handle.as_str()) {
+                return Err(format!(
+                    "topic '{}' repeats related member '{}'",
+                    topic.key, related.handle
+                )
+                .into());
+            }
+            if !topic_member_handles.contains(related.handle.as_str()) {
+                return Err(format!(
+                    "related member '{}' must also be in topic members",
+                    related.handle
+                )
+                .into());
+            }
+            let member_id = *account_ids.get(&related.handle).ok_or_else(|| {
+                format!(
+                    "topic '{}' references unknown related member '{}'",
+                    topic.key, related.handle
+                )
+            })?;
+            let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
+            ideapot_application::handle_membership(
+                store.as_ref(),
+                reads,
+                &ids,
+                &clock,
+                &principal,
+                ideapot_application::MembershipRequest {
+                    command_id: stable_command_id(&format!(
+                        "{}:relate:{}",
+                        topic.key, related.handle
+                    )),
+                    topic_id: result.topic_id,
+                    member_id,
+                    action: ideapot_application::MembershipAction::Relate {
+                        reason: related.reason.clone(),
+                    },
+                },
+            )
+            .await?;
+            related_ids.push(member_id);
+        }
         topics.push(SeedTopicResult {
             key: topic.key.clone(),
             topic_id: result.topic_id,
@@ -366,6 +501,8 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             purpose: result.purpose,
             version: result.version,
             cursor: result.cursor,
+            members: topic_members,
+            related: related_ids,
         });
     }
     let approver_id = *account_ids
@@ -403,7 +540,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let approval_command_id = stable_command_id(&serde_json::to_string(&approval_command)?);
     approve_data_processing(
-        &store,
+        store.as_ref(),
         &ids,
         &clock,
         &approval_principal,
@@ -424,7 +561,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}",
         serde_json::to_string_pretty(&SeedOutput {
-            schema_version: 2,
+            schema_version: 3,
             people,
             topics,
             data_processing,

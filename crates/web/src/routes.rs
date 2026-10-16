@@ -127,11 +127,38 @@ async fn owned_ai_session(
         .ai_session_read
         .as_deref()
         .ok_or_else(|| ServerFnError::new("session unavailable"))?;
-    let view = reader
-        .owned_session(session_id, owner)
+    let (session_state, _) = reader
+        .session_facts(session_id)
         .await
-        .map_err(|_| ServerFnError::new("session unavailable"))?
+        .map_err(|_| ServerFnError::new("not found"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
+    let access = ideapot_application::AccessService::new(
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("not found"))?,
+    );
+    if access
+        .session_access(owner, session_state.topic_id, session_state.owner_id)
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?
+        .is_none_or(|decision| !decision.allowed)
+    {
+        return Err(ServerFnError::new("not found"));
+    }
+    let view = reader
+        .session_content(session_id)
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    if access
+        .session_access(owner, view.state.topic_id, view.state.owner_id)
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?
+        .is_none_or(|decision| !decision.allowed)
+    {
+        return Err(ServerFnError::new("not found"));
+    }
     Ok((state, view))
 }
 
@@ -151,6 +178,7 @@ fn session_payload(
                     evidence: answer.evidence,
                     hypotheses: answer.hypotheses,
                     unknowns: answer.unknowns,
+                    inaccessible_evidence_count: answer.inaccessible_evidence_count,
                     follow_up: answer.follow_up.map(|follow_up| AiFollowUpWire {
                         question: follow_up.question,
                         reason: follow_up.reason,
@@ -186,21 +214,58 @@ pub async fn load_topic_ai(
     let owner =
         Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let access = ideapot_application::AccessService::new(
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("not found"))?,
+    );
+    if access
+        .topic_access(owner, topic_id)
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?
+        .is_none_or(|decision| !decision.allowed)
+    {
+        return Err(ServerFnError::new("not found"));
+    }
     let reader = state
         .ai_session_read
         .as_deref()
         .ok_or_else(|| ServerFnError::new("topic unavailable"))?;
     let topic = reader
-        .owned_topic(topic_id, owner)
+        .topic_content(topic_id)
         .await
-        .map_err(|_| ServerFnError::new("topic unavailable"))?
+        .map_err(|_| ServerFnError::new("not found"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
-    let session = reader
-        .session_for_topic(topic_id, owner)
+    let mut session = None;
+    for (session_id, session_owner) in reader
+        .session_facts_for_topic(topic_id)
         .await
-        .map_err(|_| ServerFnError::new("topic unavailable"))?
-        .map(session_payload)
-        .transpose()?;
+        .map_err(|_| ServerFnError::new("not found"))?
+    {
+        if access
+            .session_access(owner, topic_id, session_owner)
+            .await
+            .map_err(|_| ServerFnError::new("not found"))?
+            .is_some_and(|decision| decision.allowed)
+        {
+            session = reader
+                .session_content(session_id)
+                .await
+                .map_err(|_| ServerFnError::new("not found"))?
+                .map(session_payload)
+                .transpose()?;
+            break;
+        }
+    }
+    if access
+        .topic_access(owner, topic_id)
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?
+        .is_none_or(|decision| !decision.allowed)
+    {
+        return Err(ServerFnError::new("not found"));
+    }
     Ok((
         topic_id.to_string(),
         topic.title_text,
@@ -359,15 +424,31 @@ pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, Serve
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
     let principal_id =
         Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+    let access = ideapot_application::AccessService::new(
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("topic list unavailable"))?,
+    );
+    let visible_ids = access
+        .visible_topic_ids(principal_id)
+        .await
+        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
     let topics = state
         .topic_list
         .as_ref()
         .ok_or_else(|| ServerFnError::new("topic list unavailable"))?
-        .list_owned(principal_id)
+        .list_topics(&visible_ids)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
+    let current_ids = access
+        .visible_topic_ids(principal_id)
+        .await
+        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
+    let current_ids: std::collections::HashSet<_> = current_ids.into_iter().collect();
     Ok(topics
         .into_iter()
+        .filter(|topic| current_ids.contains(&topic.topic_id))
         .map(|topic| ideapot_wire::TopicListItemWire {
             topic_id: topic.topic_id,
             title: topic.title,
@@ -1088,6 +1169,11 @@ fn Topic(id: String) -> Element {
                                         h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
                                         p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
+                                        if turn.answer.inaccessible_evidence_count > 0 {
+                                            p { class: "mt-1 text-ui text-ink-soft",
+                                                "{turn.answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible."
+                                            }
+                                        }
                                         if !turn.answer.evidence.is_empty() {
                                             h4 { class: "mt-2 font-semibold text-ink-soft", "Evidence" }
                                             for (item_index, item) in turn.answer.evidence.iter().enumerate() {
@@ -1230,6 +1316,7 @@ fn Topic(id: String) -> Element {
             main { class: "flex-1 overflow-auto p-doc-padding",
                 h1 { class: "text-page-title text-ink", "Topic unavailable" }
                 p { class: "mt-3 text-doc-body text-ink-soft", "This topic could not be loaded." }
+                p { class: "mt-2 text-ui text-ink-soft", "If you believe you should have access, ask a workspace admin." }
             }
         },
         Some(Ok(_)) | None => rsx! {

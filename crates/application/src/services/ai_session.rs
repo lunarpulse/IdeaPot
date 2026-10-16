@@ -4,9 +4,9 @@
 use crate::{
     canonicalize,
     ports::{
-        AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort, ContentWrite,
-        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, ModelPort, ModelRequest,
-        TopicCommitError,
+        AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort,
+        ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, ModelPort,
+        ModelRequest, TopicCommitError,
     },
     AiSessionEvent, ApproveDataProcessing, AskQuestion, DataProcessingApproved, DomainEvent,
     IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
@@ -117,15 +117,38 @@ pub async fn open_ai_session(
     question_limit: Option<u32>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     let owner = principal_id(principal)?;
+    let topic_snapshot = reader
+        .topic_access_snapshot(topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let topic_access =
+        super::access::AccessService::<dyn AccessReadPort>::topic_decision(owner, &topic_snapshot);
+    if !topic_access.allowed {
+        return Err(AiSessionCommandError::NotFound);
+    }
     let limit = question_limit
         .filter(|value| *value > 0)
         .ok_or(AiSessionCommandError::Denied)?;
-    if let Some(view) = reader
-        .session_for_topic(topic_id, owner)
+    for (session_id, session_owner) in reader
+        .session_facts_for_topic(topic_id)
         .await
         .map_err(map_commit)?
     {
-        return Ok(existing_session_result(view, topic_id));
+        if super::access::AccessService::<dyn AccessReadPort>::session_decision(
+            owner,
+            &topic_snapshot,
+            session_owner,
+        )
+        .allowed
+        {
+            let view = reader
+                .session_content(session_id)
+                .await
+                .map_err(map_commit)?
+                .ok_or(AiSessionCommandError::NotFound)?;
+            return Ok(existing_session_result(view, topic_id));
+        }
     }
     let key = IdempotencyKey {
         principal_id: owner,
@@ -145,7 +168,7 @@ pub async fn open_ai_session(
         );
     }
     let topic = reader
-        .owned_topic(topic_id, owner)
+        .topic_content(topic_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
@@ -180,10 +203,16 @@ pub async fn open_ai_session(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
     let receipt = commit
         .commit(CommitBatch {
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id: session_id,
-                version: 0,
-            }],
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: topic_id,
+                    version: topic_access.topic_version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: 0,
+                },
+            ],
             events: vec![recorded],
             content_writes: vec![],
             idempotency: IdempotencyRecord {
@@ -238,15 +267,33 @@ pub async fn ask_question(
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         );
     }
+    let (session_state, _) = reader
+        .session_facts(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let topic_snapshot = reader
+        .topic_access_snapshot(session_state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let topic_access = super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        owner,
+        &topic_snapshot,
+        session_state.owner_id,
+    );
+    if !topic_access.allowed {
+        return Err(AiSessionCommandError::NotFound);
+    }
     let view = reader
-        .owned_session(session_id, owner)
+        .session_content(session_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
     if view.state.questions_used >= view.state.question_limit {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
-    let (approval, authorization_position): (DataProcessingApproved, i64) = reader
+    let (approval, approval_position): (DataProcessingApproved, i64) = reader
         .current_data_processing()
         .await
         .map_err(map_commit)?
@@ -257,16 +304,6 @@ pub async fn ask_question(
     if view.state.exhausted && !view.state.resumed {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
-    let title = content
-        .get(&view.state.title)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Storage)?;
-    let purpose = content
-        .get(&view.state.purpose)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Storage)?;
     let question_ref = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -276,15 +313,89 @@ pub async fn ask_question(
         version: 1,
     };
     let question_event_id = ids.next_event_id();
-    let context = super::context_assembler::ContextAssembler::private_question(
-        &view,
-        &title,
-        &purpose,
-        &question,
-        question_ref.clone(),
-        question_event_id,
+    let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
+    evidence_candidates.push(crate::EvidenceCandidate {
+        reference: view.state.title.clone(),
+        topic_id: view.state.topic_id,
+        private_owner: None,
+        event_id: None,
+    });
+    evidence_candidates.push(crate::EvidenceCandidate {
+        reference: view.state.purpose.clone(),
+        topic_id: view.state.topic_id,
+        private_owner: None,
+        event_id: None,
+    });
+    evidence_candidates.push(crate::EvidenceCandidate {
+        reference: question_ref.clone(),
+        topic_id: view.state.topic_id,
+        private_owner: Some(owner),
+        event_id: Some(question_event_id),
+    });
+    for turn in &view.turns {
+        evidence_candidates.push(crate::EvidenceCandidate {
+            reference: turn.question_ref.clone(),
+            topic_id: view.state.topic_id,
+            private_owner: Some(owner),
+            event_id: Some(turn.event_id),
+        });
+        evidence_candidates.push(crate::EvidenceCandidate {
+            reference: turn.answer_ref.clone(),
+            topic_id: view.state.topic_id,
+            private_owner: Some(owner),
+            event_id: Some(turn.event_id),
+        });
+    }
+    let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+        owner,
+        evidence_candidates,
+        std::slice::from_ref(&topic_snapshot),
     );
-    let answer = model
+    let title = if evidence
+        .allowed
+        .iter()
+        .any(|candidate| candidate.reference == view.state.title)
+    {
+        content
+            .get(&view.state.title)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Storage)?
+    } else {
+        String::new()
+    };
+    let purpose = if evidence
+        .allowed
+        .iter()
+        .any(|candidate| candidate.reference == view.state.purpose)
+    {
+        content
+            .get(&view.state.purpose)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Storage)?
+    } else {
+        String::new()
+    };
+    let context = super::context_assembler::ContextAssembler::private_question(
+        &view, &title, &purpose, &question, evidence,
+    );
+    let refreshed_snapshot = reader
+        .topic_access_snapshot(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Conflict)?;
+    if refreshed_snapshot.facts.version != topic_snapshot.facts.version
+        || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+            owner,
+            &refreshed_snapshot,
+            view.state.owner_id,
+        )
+        .allowed
+    {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    let mut answer = model
         .answer(ModelRequest {
             model_id: model_id.to_owned(),
             prompt: context.prompt,
@@ -299,6 +410,7 @@ pub async fn ask_question(
     if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
         return Err(AiSessionCommandError::InvalidModelResponse);
     }
+    answer.inaccessible_evidence_count = context.excluded_count;
     let output =
         serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
     let command = AskQuestion {
@@ -310,7 +422,7 @@ pub async fn ask_question(
         used_event_ids: context.used_event_ids,
         model_id: model_id.to_owned(),
         assembly_version: "ai-thin-v1".to_owned(),
-        authorization_position,
+        authorization_position: topic_access.authorization_position.max(approval_position),
         excluded_count: context.excluded_count,
         excluded_reason: context.excluded_reason,
     };
@@ -351,10 +463,16 @@ pub async fn ask_question(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
     let receipt = commit
         .commit(CommitBatch {
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id: session_id,
-                version: view.version,
-            }],
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: view.state.topic_id,
+                    version: topic_access.topic_version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: view.version,
+                },
+            ],
             events: recorded,
             content_writes: vec![
                 ContentWrite {
@@ -408,7 +526,7 @@ pub async fn raise_question_limit(
         return Ok(());
     }
     let (state, version) = reader
-        .administrative_session_state(session_id)
+        .session_facts(session_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
@@ -471,8 +589,27 @@ pub async fn resume_ai_session(
     {
         return Ok(());
     }
+    let (session_state, _) = reader
+        .session_facts(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let topic_snapshot = reader
+        .topic_access_snapshot(session_state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        owner,
+        &topic_snapshot,
+        session_state.owner_id,
+    )
+    .allowed
+    {
+        return Err(AiSessionCommandError::NotFound);
+    }
     let view = reader
-        .owned_session(session_id, owner)
+        .session_content(session_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
@@ -487,10 +624,16 @@ pub async fn resume_ai_session(
         .ok_or(AiSessionCommandError::Storage)?;
     commit
         .commit(CommitBatch {
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id: session_id,
-                version: view.version,
-            }],
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: view.state.topic_id,
+                    version: topic_snapshot.facts.version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: view.version,
+                },
+            ],
             events: vec![record(
                 DomainEvent::AiSession(event),
                 principal,

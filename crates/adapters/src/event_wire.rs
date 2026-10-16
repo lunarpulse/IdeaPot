@@ -41,6 +41,9 @@ pub(crate) fn event_type_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ConstitutionGenesis(_) => "ConstitutionGenesis",
         DomainEvent::DataProcessingApproved(_) => "DataProcessingApproved",
         DomainEvent::RoundOpened(_) => "RoundOpened",
+        DomainEvent::TopicMemberAdmitted(_) => "TopicMemberAdmitted",
+        DomainEvent::TopicMemberRemoved(_) => "TopicMemberRemoved",
+        DomainEvent::TopicMemberRelated(_) => "TopicMemberRelated",
         DomainEvent::TopicOpened(_) => "TopicOpened",
     }
 }
@@ -58,6 +61,9 @@ pub(crate) fn domain_event_payload(event: &DomainEvent) -> Result<serde_json::Va
         DomainEvent::DataProcessingApproved(event) => serde_json::to_value(event),
         DomainEvent::RoundOpened(event) => Ok(round_opened_to_json(event)),
         DomainEvent::TopicOpened(event) => serde_json::to_value(event),
+        DomainEvent::TopicMemberAdmitted(event) => serde_json::to_value(event),
+        DomainEvent::TopicMemberRemoved(event) => serde_json::to_value(event),
+        DomainEvent::TopicMemberRelated(event) => serde_json::to_value(event),
     };
     payload.map_err(|error| format!("serialize {} event: {error}", event_type_name(event)))
 }

@@ -10,6 +10,7 @@
 #![deny(clippy::unimplemented)]
 #![deny(clippy::unreachable)]
 
+pub mod access;
 pub mod ai_session;
 pub mod artifact;
 pub mod comment;
@@ -146,6 +147,9 @@ pub enum DomainEvent {
     DataProcessingApproved(data_processing::DataProcessingApproved),
     RoundOpened(RoundOpened),
     TopicOpened(topic::TopicOpened),
+    TopicMemberAdmitted(topic::TopicMemberAdmitted),
+    TopicMemberRemoved(topic::TopicMemberRemoved),
+    TopicMemberRelated(topic::TopicMemberRelated),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -201,6 +205,9 @@ impl CanonicalEncode for DomainEvent {
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
             Self::DataProcessingApproved(event) => enc.field("DataProcessingApproved", event),
             Self::RoundOpened(event) => enc.field("RoundOpened", event),
+            Self::TopicMemberAdmitted(event) => enc.field("TopicMemberAdmitted", event),
+            Self::TopicMemberRemoved(event) => enc.field("TopicMemberRemoved", event),
+            Self::TopicMemberRelated(event) => enc.field("TopicMemberRelated", event),
             Self::TopicOpened(event) => enc.field("TopicOpened", event),
         }
         enc.finish_map();

@@ -170,6 +170,9 @@ pub async fn handle_open_round(
             | DomainEvent::CommentAnchored(_)
             | DomainEvent::ConstitutionAmended(_)
             | DomainEvent::ConstitutionGenesis(_)
+            | DomainEvent::TopicMemberAdmitted(_)
+            | DomainEvent::TopicMemberRemoved(_)
+            | DomainEvent::TopicMemberRelated(_)
             | DomainEvent::TopicOpened(_) => {}
         }
 
@@ -240,6 +243,9 @@ fn constitution_facts(
             | DomainEvent::CommentAdded(_)
             | DomainEvent::CommentAnchored(_)
             | DomainEvent::RoundOpened(_)
+            | DomainEvent::TopicMemberAdmitted(_)
+            | DomainEvent::TopicMemberRemoved(_)
+            | DomainEvent::TopicMemberRelated(_)
             | DomainEvent::TopicOpened(_) => {}
         }
     }

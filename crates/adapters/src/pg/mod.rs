@@ -7,5 +7,4 @@ pub mod ledger;
 pub mod migrate;
 pub mod projection;
 pub mod sessions;
-pub mod topic_authorization;
 pub mod topic_store;

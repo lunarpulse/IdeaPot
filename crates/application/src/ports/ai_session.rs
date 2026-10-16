@@ -18,6 +18,8 @@ pub struct ModelAnswer {
     pub evidence: Vec<String>,
     pub hypotheses: Vec<String>,
     pub unknowns: Vec<String>,
+    #[serde(default)]
+    pub inaccessible_evidence_count: u32,
     pub follow_up: Option<FollowUpQuestion>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,27 +61,23 @@ pub struct AiSessionView {
     pub turns: Vec<SessionTurn>,
 }
 #[async_trait]
-pub trait AiSessionReadPort: Send + Sync {
-    /// Returns a session only when `owner_id` owns it; missing and foreign are identical.
-    async fn owned_session(
+pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {
+    async fn session_content(
         &self,
         session_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<AiSessionView>, TopicCommitError>;
-    async fn session_for_topic(
+    async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError>;
-    /// Operator-only state lookup; must not include private content or turns.
-    async fn administrative_session_state(
+    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError>;
+    /// Session metadata only; application policy must authorize before reading content.
+    async fn session_facts(
         &self,
         session_id: Uuid,
     ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError>;
-    async fn owned_topic(
+    async fn topic_content(
         &self,
         topic_id: Uuid,
-        owner_id: Uuid,
     ) -> Result<Option<TopicAiContext>, TopicCommitError>;
     /// Latest approval and the authorization-ledger head observed in the same
     /// read snapshot.

@@ -149,12 +149,15 @@ match an older decision. Repeating an identical seed fixture remains idempotent;
 different fixture approvals have distinct command identities.
 
 The admin commands accept trusted account, topic, and session UUIDs; account
-and topic UUIDs are available in the seed JSON:
+and topic UUIDs are available in the seed JSON. Manage topic membership and
+participation explicitly (a related member must already be a member):
 
 ```bash
 SEED="$(cargo run --quiet -p ideapot-cli -- seed --fixture e2e/fixtures/tracer.json --json)"
 OWNER_ID="$(printf '%s' "$SEED" | jq -r '.people[] | select(.handle == "tracer_owner") | .account_id')"
 TOPIC_ID="$(printf '%s' "$SEED" | jq -r '.topics[] | select(.key == "tracer-owner-topic-v1") | .topic_id')"
+cargo run -p ideapot-cli -- admin topic-member admit \
+  --topic "$TOPIC_ID" --member-handle tracer_observer --actor-id "$OWNER_ID"
 cargo run -p ideapot-cli -- admin data-processing approve \
   --approver-id "$OWNER_ID" --provider openai --model gpt-6-luna \
   --purpose demo --topic-id "$TOPIC_ID"
@@ -190,8 +193,8 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/ai-session.spec.ts
 ```
 
-The fixture's seed result uses schema version 2 and includes account, topic,
-session-test, and processing-approval identifiers.
+The fixture's seed result uses schema version 3 and includes account, topic,
+member, related-member, session-test, and processing-approval identifiers.
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
@@ -203,17 +206,39 @@ test "$first_seed" = "$second_seed"
 printf '%s\n' "$second_seed"
 ```
 
-To exercise the owner-only flow locally, keep the server running and install
-Playwright 1.64.1 plus Chromium from the fixture package:
+To exercise the private-topic and membership boundary locally, keep the server
+running and install Playwright 1.64.1 plus Chromium from the fixture package:
 
 ```bash
 npm --prefix e2e ci
 npx --prefix e2e playwright install chromium
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
+  IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
-  npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/tracer.spec.ts
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
+
+The membership boundary spec checks an owner-specific synthetic answer marker
+independently of the owner's question. These request-derived markers are emitted
+only by the `test-kit` model's `fixed-answer` scenario.
+
+Authorization reads catch up topic projections before selecting candidates, so
+the first list or detail request after projection recovery needs no warm-up.
+Targeted regressions also cover removal during an in-flight detail read,
+upgrading populated pre-0010 topic/session data, and rerunning a schema-v3 seed
+with members and relatedness:
+
+```bash
+cargo test -p ideapot-server --test topic_detail_access
+cargo test -p ideapot-adapters --features pg --test pg_tracer \
+  --test pg_access_upgrade -- --ignored
+cargo test -p ideapot-cli --test seed_rerun -- --ignored
+```
+
+The PostgreSQL checks use `DATABASE_URL` and the SQLx credential environment
+fields described above. `pg_access_upgrade` creates an isolated schema; the
+existing tracer and seed-rerun harnesses require a role with `CREATEDB`.
 
 With Docker available, `docker compose --profile e2e run --rm --build playwright`
 starts the app and seed dependencies, then returns Playwright's exit code. Stop

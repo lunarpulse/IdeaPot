@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Exercises the CLI seed contract against PostgreSQL.
 
+use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{path::PathBuf, process::Command, str::FromStr};
 use testcontainers_modules::{postgres::Postgres, testcontainers::runners::AsyncRunner};
@@ -8,6 +9,73 @@ use testcontainers_modules::{postgres::Postgres, testcontainers::runners::AsyncR
 const CURSOR_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const OWNER_PASSWORD: &str = "seed-rerun-owner-password";
 const OBSERVER_PASSWORD: &str = "seed-rerun-observer-password";
+
+#[derive(Deserialize, Serialize)]
+struct SeedFixture {
+    schema_version: u32,
+    accounts: Vec<SeedAccount>,
+    topics: Vec<SeedTopic>,
+    data_processing: SeedDataProcessing,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SeedAccount {
+    handle: String,
+    password_env: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SeedTopic {
+    key: String,
+    owner: String,
+    title: String,
+    purpose: String,
+    members: Vec<String>,
+    related: Vec<SeedRelatedMember>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SeedRelatedMember {
+    handle: String,
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SeedDataProcessing {
+    provider: String,
+    model_id: String,
+    purpose: String,
+    store_responses: bool,
+    hosted_tools: Vec<String>,
+    approver: String,
+    approved_topics: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SeedOutput {
+    schema_version: u32,
+    people: Vec<SeedPersonResult>,
+    topics: Vec<SeedTopicResult>,
+    data_processing: SeedApprovalResult,
+}
+
+#[derive(Deserialize)]
+struct SeedPersonResult {
+    handle: String,
+    account_id: ideapot_kernel::Uuid,
+}
+
+#[derive(Deserialize)]
+struct SeedTopicResult {
+    topic_id: ideapot_kernel::Uuid,
+    members: Vec<ideapot_kernel::Uuid>,
+    related: Vec<ideapot_kernel::Uuid>,
+}
+
+#[derive(Deserialize)]
+struct SeedApprovalResult {
+    approved_topic_ids: Vec<ideapot_kernel::Uuid>,
+}
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL or Docker when run explicitly"]
@@ -33,10 +101,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         .connect_with(options.clone().database("postgres"))
         .await
         .expect("PostgreSQL admin connection");
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock")
-        .as_nanos();
+    let nonce = ideapot_kernel::Uuid::now_v7().simple().to_string();
     let database_name = format!("ideapot_seed_{}_{}", std::process::id(), nonce);
     sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
         .execute(&admin_pool)
@@ -51,18 +116,42 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     ideapot_adapters::pg::migrate::migrate(&pool)
         .await
         .expect("migrations");
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/tracer.json");
+    let fixture_source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/tracer.json");
+    let mut fixture_json: SeedFixture = serde_json::from_slice(
+        &tokio::fs::read(&fixture_source)
+            .await
+            .expect("read fixture"),
+    )
+    .expect("fixture JSON");
+    let reason = "Observer contributes direct experience of this topic";
+    fixture_json.topics[0].members = vec!["tracer_observer".to_owned()];
+    fixture_json.topics[0].related = vec![SeedRelatedMember {
+        handle: "tracer_observer".to_owned(),
+        reason: reason.to_owned(),
+    }];
+    let fixture = std::env::temp_dir().join(format!("ideapot-seed-populated-{nonce}.json"));
+    tokio::fs::write(
+        &fixture,
+        serde_json::to_vec(&fixture_json).expect("serialize populated fixture"),
+    )
+    .await
+    .expect("write populated fixture");
     let first = run_seed(&database_url, &fixture);
-    let output: serde_json::Value = serde_json::from_slice(&first).expect("seed JSON");
-    assert_eq!(output["schema_version"], 2);
-    let people = output["people"].as_array().expect("people array");
-    let owner_id = people
+    let output: SeedOutput = serde_json::from_slice(&first).expect("seed JSON");
+    assert_eq!(output.schema_version, 3);
+    let owner_id = output
+        .people
         .iter()
-        .find(|person| person["handle"] == "tracer_owner")
-        .and_then(|person| person["account_id"].as_str())
-        .expect("owner account ID")
-        .parse::<ideapot_kernel::Uuid>()
-        .expect("owner UUID");
+        .find(|person| person.handle == "tracer_owner")
+        .expect("owner account")
+        .account_id;
+    let observer_id = output
+        .people
+        .iter()
+        .find(|person| person.handle == "tracer_observer")
+        .expect("observer account")
+        .account_id;
     let password_hash_before: Vec<u8> =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE account_id = $1")
             .bind(owner_id)
@@ -75,11 +164,40 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         first, second,
         "rerunning the fixture must produce identical JSON"
     );
-    let topic_id = output["topics"][0]["topic_id"]
-        .as_str()
-        .expect("topic ID")
-        .parse::<ideapot_kernel::Uuid>()
-        .expect("topic UUID");
+    let topic_id = output.topics[0].topic_id;
+    assert_eq!(output.topics[0].members, vec![owner_id, observer_id]);
+    assert_eq!(output.topics[0].related, vec![observer_id]);
+    for event_type in ["TopicMemberAdmitted", "TopicMemberRelated"] {
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events WHERE stream_id = $1 AND event_type = $2",
+        )
+        .bind(topic_id)
+        .bind(event_type)
+        .fetch_one(&pool)
+        .await
+        .expect("membership event count after rerun");
+        assert_eq!(events, 1, "{event_type} must not be duplicated on rerun");
+    }
+    let mut members: Vec<ideapot_kernel::Uuid> =
+        sqlx::query_scalar("SELECT member_id FROM topic_member_projection WHERE topic_id = $1")
+            .bind(topic_id)
+            .fetch_all(&pool)
+            .await
+            .expect("persisted topic members");
+    members.sort();
+    let mut expected_members = vec![owner_id, observer_id];
+    expected_members.sort();
+    assert_eq!(members, expected_members);
+    let related: Vec<(ideapot_kernel::Uuid, String)> = sqlx::query_as(
+        "SELECT r.member_id, c.body FROM topic_related_projection r \
+         JOIN topic_content c ON c.content_id = r.reason_content_id \
+         AND c.version = r.reason_version WHERE r.topic_id = $1",
+    )
+    .bind(topic_id)
+    .fetch_all(&pool)
+    .await
+    .expect("persisted related member and reason");
+    assert_eq!(related, vec![(observer_id, reason.to_owned())]);
     let projected_topics: i64 =
         sqlx::query_scalar("SELECT count(*) FROM topic_list_projection WHERE topic_id = $1")
             .bind(topic_id)
@@ -87,13 +205,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             .await
             .expect("topic projection count");
     assert_eq!(projected_topics, 1);
-    assert_eq!(
-        output["data_processing"]["approved_topic_ids"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(output.data_processing.approved_topic_ids.len(), 1);
 
     let password_hash_after: Vec<u8> =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE account_id = $1")
@@ -103,27 +215,27 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             .expect("owner password hash after rerun");
     assert_eq!(password_hash_before, password_hash_after);
 
-    let mut next_fixture: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&fixture).expect("read fixture"))
-            .expect("fixture JSON");
+    let mut next_fixture = fixture_json;
     let next_topic_key = format!("second-topic-{nonce}");
-    next_fixture["topics"][0]["key"] = next_topic_key.clone().into();
-    next_fixture["topics"][0]["title"] = "Another private topic".into();
-    next_fixture["data_processing"]["approved_topics"] = serde_json::json!([next_topic_key]);
+    next_fixture.topics[0].key = next_topic_key.clone();
+    next_fixture.topics[0].title = "Another private topic".to_owned();
+    next_fixture.data_processing.approved_topics = vec![next_topic_key];
     let next_fixture_path = std::env::temp_dir().join(format!("ideapot-seed-{nonce}.json"));
-    std::fs::write(
+    tokio::fs::write(
         &next_fixture_path,
         serde_json::to_vec(&next_fixture).expect("serialize next fixture"),
     )
+    .await
     .expect("write next fixture");
     let next = run_seed(&database_url, &next_fixture_path);
-    std::fs::remove_file(&next_fixture_path).expect("remove next fixture");
-    let next: serde_json::Value = serde_json::from_slice(&next).expect("next seed JSON");
-    let next_topic_id = next["topics"][0]["topic_id"]
-        .as_str()
-        .expect("next topic ID")
-        .parse::<ideapot_kernel::Uuid>()
-        .expect("next topic UUID");
+    tokio::fs::remove_file(&next_fixture_path)
+        .await
+        .expect("remove next fixture");
+    tokio::fs::remove_file(&fixture)
+        .await
+        .expect("remove populated fixture");
+    let next: SeedOutput = serde_json::from_slice(&next).expect("next seed JSON");
+    let next_topic_id = next.topics[0].topic_id;
     assert_ne!(topic_id, next_topic_id);
 
     // Repeating an operator decision is new intent, not a retry of an old receipt.

@@ -53,6 +53,7 @@ impl ModelPort for AnswerModel {
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
+            inaccessible_evidence_count: 0,
             follow_up: None,
         })
     }
@@ -79,6 +80,7 @@ impl ModelPort for BlockingFirstModel {
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
+            inaccessible_evidence_count: 0,
             follow_up: None,
         })
     }
@@ -141,17 +143,20 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     )
     .await
     .expect("open topic");
-    assert_eq!(
-        store.owned_topic(topic.topic_id, other).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .owned_topic(Uuid::from_u128(999), owner)
+    let access = ideapot_application::AccessService::new(store.clone());
+    assert!(
+        !access
+            .topic_access(other, topic.topic_id)
             .await
-            .unwrap(),
-        None
+            .unwrap()
+            .expect("topic facts")
+            .allowed
     );
+    assert!(access
+        .topic_access(owner, Uuid::from_u128(999))
+        .await
+        .unwrap()
+        .is_none());
     approve_data_processing(
         store.as_ref(),
         ids.as_ref(),
@@ -181,16 +186,19 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     )
     .await
     .expect("open AI session");
-    assert!(store
-        .owned_session(opened.session_id, other)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        !access
+            .session_access(other, topic.topic_id, owner)
+            .await
+            .unwrap()
+            .expect("session access facts")
+            .allowed
+    );
     let view = store
-        .owned_session(opened.session_id, owner)
+        .session_content(opened.session_id)
         .await
         .unwrap()
-        .expect("owner session");
+        .expect("session content");
     assert_eq!(view.state.question_limit, 1);
     let before = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events WHERE stream_id = $1")
         .bind(opened.session_id)
@@ -265,12 +273,16 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     .unwrap();
     assert_eq!(evidence_position, authorization_head);
     assert_eq!(answer.remaining, 0);
-    assert_eq!(
-        store.owned_session(opened.session_id, other).await.unwrap(),
-        None
+    assert!(
+        !access
+            .session_access(other, topic.topic_id, owner)
+            .await
+            .unwrap()
+            .expect("session access facts")
+            .allowed
     );
     let exhausted_view = store
-        .owned_session(opened.session_id, owner)
+        .session_content(opened.session_id)
         .await
         .unwrap()
         .unwrap();
@@ -334,7 +346,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     assert_eq!(resumed_answer.remaining, 0);
     assert_eq!(
         store
-            .owned_session(opened.session_id, owner)
+            .session_content(opened.session_id)
             .await
             .unwrap()
             .unwrap()

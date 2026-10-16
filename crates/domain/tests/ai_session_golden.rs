@@ -131,3 +131,53 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
         );
     }
 }
+
+#[test]
+fn topic_membership_events_replay_static_canonical_goldens() {
+    use ideapot_domain::{
+        topic::{TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved},
+        DomainEvent,
+    };
+    let topic_id = Uuid::from_u128(2);
+    let member_id = Uuid::from_u128(3);
+    let cases = [
+        (
+            "topic_member_admitted",
+            DomainEvent::TopicMemberAdmitted(TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id,
+                member_id,
+            }),
+            include_str!("golden/topic_member_admitted.canonical.hex"),
+        ),
+        (
+            "topic_member_removed",
+            DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+                schema_version: 1,
+                topic_id,
+                member_id,
+            }),
+            include_str!("golden/topic_member_removed.canonical.hex"),
+        ),
+        (
+            "topic_member_related",
+            DomainEvent::TopicMemberRelated(TopicMemberRelated {
+                schema_version: 1,
+                topic_id,
+                member_id,
+                reason: ContentRef {
+                    content_id: Uuid::from_u128(4),
+                    version: 1,
+                },
+            }),
+            include_str!("golden/topic_member_related.canonical.hex"),
+        ),
+    ];
+    for (name, event, expected) in cases {
+        assert_eq!(
+            encode_hex(&event),
+            expected.trim(),
+            "canonical golden mismatch for {name}"
+        );
+    }
+}

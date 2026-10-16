@@ -34,7 +34,8 @@ use ideapot_application::{
     AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
     CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
     EventWithMeta, FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicySlice,
-    RecordedDomainEvent, RoundOpened, VoteBudgetPolicy, WeightFormula,
+    RecordedDomainEvent, RoundOpened, TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved,
+    TopicOpened, VoteBudgetPolicy, WeightFormula,
 };
 use ideapot_kernel::{
     canonical::CanonicalBytes,
@@ -1006,11 +1007,18 @@ fn reconstruct_event(
         "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
             event_json,
         )?)),
-        "TopicOpened" => {
-            let event = serde_json::from_value(event_json.clone())
-                .map_err(|e| format!("TopicOpened deserialize: {e}"))?;
-            Ok(DomainEvent::TopicOpened(event))
-        }
+        "TopicOpened" => serde_json::from_value::<TopicOpened>(event_json.clone())
+            .map(DomainEvent::TopicOpened)
+            .map_err(|error| format!("TopicOpened deserialize: {error}")),
+        "TopicMemberAdmitted" => serde_json::from_value::<TopicMemberAdmitted>(event_json.clone())
+            .map(DomainEvent::TopicMemberAdmitted)
+            .map_err(|error| format!("TopicMemberAdmitted deserialize: {error}")),
+        "TopicMemberRemoved" => serde_json::from_value::<TopicMemberRemoved>(event_json.clone())
+            .map(DomainEvent::TopicMemberRemoved)
+            .map_err(|error| format!("TopicMemberRemoved deserialize: {error}")),
+        "TopicMemberRelated" => serde_json::from_value::<TopicMemberRelated>(event_json.clone())
+            .map(DomainEvent::TopicMemberRelated)
+            .map_err(|error| format!("TopicMemberRelated deserialize: {error}")),
         other => Err(format!("unknown event_type: {other}")),
     }
 }

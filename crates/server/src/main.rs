@@ -10,8 +10,6 @@ use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 #[cfg(feature = "server")]
 use ideapot_adapters::pg::ledger::make_pg_ledger;
 #[cfg(feature = "server")]
-use ideapot_adapters::pg::topic_authorization::PgTopicAuthorizationFilter;
-#[cfg(feature = "server")]
 use ideapot_adapters::presence::PgPresence;
 #[cfg(feature = "server")]
 use ideapot_adapters::render::SharedRenderer;
@@ -83,6 +81,7 @@ fn main() {
         );
         let topic_commit: Arc<dyn ideapot_application::CommitPort> = topic_store.clone();
         let topic_content: Arc<dyn ideapot_application::ContentStorePort> = topic_store.clone();
+        let topic_access: Arc<dyn ideapot_application::AccessReadPort> = topic_store.clone();
         let topic_list: Arc<dyn ideapot_application::TopicListPort> = topic_store.clone();
         let ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort> =
             topic_store.clone();
@@ -101,7 +100,9 @@ fn main() {
             .filter(|limit| *limit > 0);
 
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
-        let authorization_filter = Arc::new(PgTopicAuthorizationFilter::new(pool.clone()));
+        let authorization_filter = Arc::new(ideapot_application::AccessAuthorizationFilter::new(
+            topic_access.clone(),
+        ));
 
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
         let presence: Arc<dyn PresencePort> = Arc::new(PgPresence::new(pool.clone()));
@@ -139,6 +140,7 @@ fn main() {
             presence_bus,
             topic_commit: Some(topic_commit),
             topic_content: Some(topic_content),
+            topic_access: Some(topic_access),
             topic_list: Some(topic_list),
             ai_session_read: Some(ai_session_read),
             ai_model,

@@ -129,7 +129,6 @@ test("a topic opened by one account is visible only to its owner", async ({ brow
     await expect(ownerPage.getByRole("heading", { name: topicTitle })).toBeVisible();
 
     await signIn(observerPage, observerAccount);
-    await expect(observerPage.getByText("No topics yet. Open one to get started.")).toBeVisible();
     await expect(observerPage.getByRole("heading", { name: topicTitle })).toHaveCount(0);
 
     const baseUrl = process.env.PLAYWRIGHT_BASE_URL ?? "http://app:8080";

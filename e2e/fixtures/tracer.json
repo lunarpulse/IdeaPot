@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "accounts": [
     {
       "handle": "tracer_owner",
@@ -15,7 +15,9 @@
       "key": "tracer-owner-topic-v1",
       "owner": "tracer_owner",
       "title": "Tracer private topic",
-      "purpose": "Verify topic visibility is limited to its owner"
+      "purpose": "Verify topic visibility is limited to its owner",
+      "members": [],
+      "related": []
     }
   ],
   "data_processing": {

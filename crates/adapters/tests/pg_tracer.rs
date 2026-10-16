@@ -9,9 +9,9 @@ use ideapot_adapters::pg::{
     accounts::PgAccounts, ledger::make_pg_ledger, sessions::PgSessions, topic_store::PgTopicStore,
 };
 use ideapot_application::{
-    handle_open_topic,
+    handle_membership, handle_open_topic,
     ports::{ClockPort, ContentStorePort, LedgerReaderPort, TopicListPort},
-    Actor, ActorKind, OpenTopicRequest, Principal, Uuid,
+    Actor, ActorKind, MembershipAction, MembershipRequest, OpenTopicRequest, Principal, Uuid,
 };
 use std::str::FromStr;
 
@@ -27,6 +27,14 @@ use testcontainers_modules::{
     testcontainers::{runners::AsyncRunner, ContainerAsync},
 };
 
+async fn list_visible(
+    store: &PgTopicStore,
+    principal_id: Uuid,
+) -> Vec<ideapot_application::TopicListItem> {
+    let access = ideapot_application::AccessService::new(std::sync::Arc::new(store.clone()));
+    let topic_ids = access.visible_topic_ids(principal_id).await.unwrap();
+    store.list_topics(&topic_ids).await.unwrap()
+}
 struct PgHarness {
     _container: Option<ContainerAsync<Postgres>>,
     admin_pool: sqlx::PgPool,
@@ -174,15 +182,9 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
             id: account.account_id.to_string(),
         },
     };
-    assert!(store
-        .list_owned(account.account_id)
+    assert!(list_visible(&store, account.account_id).await.is_empty());
+    assert!(list_visible(&store, other_account.account_id)
         .await
-        .unwrap()
-        .is_empty());
-    assert!(store
-        .list_owned(other_account.account_id)
-        .await
-        .unwrap()
         .is_empty());
     let request = OpenTopicRequest {
         command_id: Uuid::from_u128(9),
@@ -257,27 +259,99 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
     assert!(!payload
         .windows(b"private purpose body".len())
         .any(|window| window == b"private purpose body"));
-    // Rebuild the owner projection from the ledger to exercise read-after-write catch-up.
-    sqlx::query("DELETE FROM topic_list_projection")
+    handle_membership(
+        &store,
+        std::sync::Arc::new(store.clone()),
+        &ids,
+        &clock,
+        &principal,
+        MembershipRequest {
+            command_id: Uuid::from_u128(101),
+            topic_id: opened.topic_id,
+            member_id: account.account_id,
+            action: MembershipAction::Remove,
+        },
+    )
+    .await
+    .unwrap();
+    handle_membership(
+        &store,
+        std::sync::Arc::new(store.clone()),
+        &ids,
+        &clock,
+        &principal,
+        MembershipRequest {
+            command_id: Uuid::from_u128(102),
+            topic_id: opened.topic_id,
+            member_id: other_account.account_id,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let authorization_position: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for detail_first in [false, true] {
+        // Exercise both first-read paths without a known-topic list warm-up.
+        sqlx::query("DELETE FROM topic_related_projection")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM topic_member_projection")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM topic_access_version_projection")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM topic_list_projection")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE topic_projection_checkpoint SET ledger_position = 0 WHERE singleton = TRUE",
+        )
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE topic_projection_checkpoint SET ledger_position = 0 WHERE singleton = TRUE",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let owner_topics = store.list_owned(account.account_id).await.unwrap();
-    assert_eq!(owner_topics.len(), 1);
-    assert_cursor(&owner_topics[0].cursor);
-    assert_eq!(owner_topics[0].topic_id, opened.topic_id);
-    assert_eq!(owner_topics[0].title, "private title body");
-    assert!(store
-        .list_owned(other_account.account_id)
-        .await
-        .unwrap()
-        .is_empty());
+        if detail_first {
+            let access =
+                ideapot_application::AccessService::new(std::sync::Arc::new(store.clone()));
+            let admitted_access = access
+                .topic_access(other_account.account_id, opened.topic_id)
+                .await
+                .unwrap()
+                .expect("first detail read rebuilds the topic snapshot");
+            assert!(admitted_access.allowed);
+            assert_eq!(admitted_access.topic_version, 3);
+            assert_eq!(
+                admitted_access.authorization_position,
+                authorization_position
+            );
+            let removed_access = access
+                .topic_access(account.account_id, opened.topic_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!removed_access.allowed, "removed opener stays denied");
+            assert_eq!(removed_access.topic_version, 3);
+            assert_eq!(
+                removed_access.authorization_position,
+                authorization_position
+            );
+        }
+        let admitted_topics = list_visible(&store, other_account.account_id).await;
+        assert_eq!(admitted_topics.len(), 1, "admitted member survives rebuild");
+        assert_cursor(&admitted_topics[0].cursor);
+        assert_eq!(admitted_topics[0].topic_id, opened.topic_id);
+        assert_eq!(admitted_topics[0].title, "private title body");
+        let owner_topics = list_visible(&store, account.account_id).await;
+        assert!(owner_topics.is_empty(), "removed opener stays removed");
+    }
     assert_eq!(
         store.get(&opened.title).await.unwrap().as_deref(),
         Some("private title body")
