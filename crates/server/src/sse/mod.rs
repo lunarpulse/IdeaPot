@@ -10,7 +10,7 @@ use ideapot_adapters::event_wire::recorded_event_to_wire;
 use ideapot_application::ports::{
     authorization_filter::AuthorizationFilterPort,
     identity::IdentityPort,
-    realtime::{EventScope, RealtimeEventReaderPort, ReplayGapError},
+    realtime::{EventScope, ReplayGapError},
     ClockPort, PresenceBusPort, PresenceEntry, PresencePort, PresenceSnapshot,
 };
 use ideapot_application::services::authorization_filter::AllowAllAuthorizationFilter;
@@ -18,6 +18,7 @@ use ideapot_application::services::presence::{InMemoryPresence, LocalPresenceBus
 use ideapot_application::testkit::determinism_fakes::FakeClock;
 use ideapot_application::testkit::identity_stub::DevStubIdentity;
 use ideapot_application::{ActorKind, RecordedDomainEvent};
+use ideapot_application::{LedgerPosition, LedgerReaderPort, PortError};
 use ideapot_wire::{
     presence_state, ActorKindWire, ActorWire, DurableFrame, EphemeralFrame, PresenceStateWire,
     PresenceWire, SseFrame,
@@ -93,7 +94,7 @@ struct PresenceRuntime {
 
 pub struct SseState {
     hub: Arc<SseHub>,
-    reader: Arc<dyn RealtimeEventReaderPort>,
+    reader: Arc<dyn LedgerReaderPort>,
     identity: Arc<dyn IdentityPort>,
     authorization_filter: Arc<dyn AuthorizationFilterPort>,
     presence: Arc<dyn PresencePort>,
@@ -103,7 +104,7 @@ pub struct SseState {
 }
 
 impl SseState {
-    pub fn new(hub: Arc<SseHub>, reader: Arc<dyn RealtimeEventReaderPort>) -> Self {
+    pub fn new(hub: Arc<SseHub>, reader: Arc<dyn LedgerReaderPort>) -> Self {
         Self::new_with_authorization(
             hub,
             reader,
@@ -114,7 +115,7 @@ impl SseState {
 
     pub fn new_with_authorization(
         hub: Arc<SseHub>,
-        reader: Arc<dyn RealtimeEventReaderPort>,
+        reader: Arc<dyn LedgerReaderPort>,
         identity: Arc<dyn IdentityPort>,
         authorization_filter: Arc<dyn AuthorizationFilterPort>,
     ) -> Self {
@@ -129,7 +130,7 @@ impl SseState {
 
     pub fn new_with_reconcile_interval(
         hub: Arc<SseHub>,
-        reader: Arc<dyn RealtimeEventReaderPort>,
+        reader: Arc<dyn LedgerReaderPort>,
         reconcile_interval: Duration,
     ) -> Self {
         Self::new_full(
@@ -143,7 +144,7 @@ impl SseState {
 
     fn new_full(
         hub: Arc<SseHub>,
-        reader: Arc<dyn RealtimeEventReaderPort>,
+        reader: Arc<dyn LedgerReaderPort>,
         identity: Arc<dyn IdentityPort>,
         authorization_filter: Arc<dyn AuthorizationFilterPort>,
         reconcile_interval: Duration,
@@ -170,7 +171,7 @@ impl SseState {
 
     pub fn new_with_presence(
         hub: Arc<SseHub>,
-        reader: Arc<dyn RealtimeEventReaderPort>,
+        reader: Arc<dyn LedgerReaderPort>,
         identity: Arc<dyn IdentityPort>,
         authorization_filter: Arc<dyn AuthorizationFilterPort>,
         presence: Arc<dyn PresencePort>,
@@ -193,7 +194,7 @@ impl SseState {
 
     fn new_full_with_presence(
         hub: Arc<SseHub>,
-        reader: Arc<dyn RealtimeEventReaderPort>,
+        reader: Arc<dyn LedgerReaderPort>,
         identity: Arc<dyn IdentityPort>,
         authorization_filter: Arc<dyn AuthorizationFilterPort>,
         presence_runtime: PresenceRuntime,
@@ -336,14 +337,24 @@ fn parse_last_event_id(headers: &HeaderMap) -> Result<u64, StatusCode> {
 /// Read and validate durable frames from the event store. Doorbells trigger this
 /// pull but never supply events; the store remains the sole replay truth.
 pub async fn replay_frames(
-    reader: &dyn RealtimeEventReaderPort,
+    reader: &dyn LedgerReaderPort,
     after_cursor: u64,
     scope: &EventScope,
 ) -> Result<Vec<SseFrame>, StatusCode> {
     let batch = reader
-        .load_events_after_global(after_cursor, scope)
+        .load_events_after_global(LedgerPosition(after_cursor), scope)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| match error {
+            PortError::Conflict => StatusCode::CONFLICT,
+            PortError::NotFound => StatusCode::NOT_FOUND,
+            PortError::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            PortError::Denied => StatusCode::FORBIDDEN,
+        })?;
+    // Persistence permits cursors beyond head, but delivery must retain its
+    // terminal reset behavior for a resume cursor the current feed cannot honor.
+    if batch.watermark < LedgerPosition(after_cursor) {
+        return Err(StatusCode::NO_CONTENT);
+    }
     batch
         .validate_gap_free()
         .map_err(|gap_error| match gap_error {
@@ -362,7 +373,7 @@ pub async fn replay_frames(
         .iter()
         .map(|event| {
             recorded_event_to_wire(&event.recorded)
-                .map(|wire| SseFrame::Durable(DurableFrame::new(event.cursor, wire)))
+                .map(|wire| SseFrame::Durable(DurableFrame::new(event.cursor.get(), wire)))
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)

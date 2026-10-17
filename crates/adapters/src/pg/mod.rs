@@ -6,5 +6,6 @@ pub mod constitution_store;
 pub mod ledger;
 pub mod migrate;
 pub mod projection;
+pub mod projection_state;
 pub mod sessions;
 pub mod topic_store;

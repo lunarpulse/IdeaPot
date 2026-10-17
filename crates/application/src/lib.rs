@@ -71,8 +71,7 @@ impl From<RecordedDomainEvent> for EventWithMeta {
 
 // Re-export kernel types adapters need.
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
-pub use ideapot_kernel::EpistemicTier;
-pub use ideapot_kernel::Uuid;
+pub use ideapot_kernel::{EpistemicTier, LedgerPosition, Uuid};
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
@@ -87,9 +86,15 @@ pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, Anchori
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
 pub use ports::identity::{with_request_principal, IdentityPort, Principal, RequestIdentity};
+pub use ports::ledger::LedgerReaderPort;
 pub use ports::notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
+};
+pub use ports::persistence::{
+    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
+    ProjectionStorePort, ProjectionVersion, ProjectionWrite,
 };
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
@@ -98,11 +103,7 @@ pub use ports::render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
 pub use ports::signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
-pub use ports::topic::{
-    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
-    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem,
-    TopicListPort, TopicOpenResult,
-};
+pub use ports::topic::{TopicListItem, TopicListPort, TopicOpenResult};
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
 };

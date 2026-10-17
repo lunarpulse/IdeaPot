@@ -1,40 +1,69 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Minimal atomic in-memory implementation of the generic commit port.
+//! Atomic in-memory persistence backend for the shared conformance suite.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Weak},
 };
 
 use async_trait::async_trait;
-use ideapot_kernel::Uuid;
+use ideapot_kernel::{LedgerPosition, Uuid};
 use parking_lot::Mutex;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 
+use super::conformance::persistence::{CommitHold, CommitStage};
 use crate::{
+    ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
     ports::{
-        CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, IdempotencyKey,
-        TopicCommitError,
+        CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort,
+        IdempotencyKey, LedgerReaderPort, PortError, ProjectionSnapshot, ProjectionStorePort,
+        ProjectionVersion, ProjectionWrite,
     },
     ContentRef, RecordedDomainEvent,
 };
 
 #[derive(Default)]
 struct State {
-    events: Vec<(i64, RecordedDomainEvent)>,
+    events: Vec<(LedgerPosition, RecordedDomainEvent)>,
     content: HashMap<(Uuid, u64), String>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
+    projections: HashMap<String, ProjectionSnapshot>,
 }
 
-/// Mutex-serialized in-memory implementation used by application tests.
+/// A single mutex is the transaction and global ordering barrier.
 #[derive(Default)]
 pub struct MemoryCommitPort {
     state: Mutex<State>,
     command_guards: Mutex<HashMap<IdempotencyKey, Weak<AsyncMutex<()>>>>,
+    failure: Mutex<Option<CommitStage>>,
+    hold: Mutex<Option<PendingHold>>,
 }
 
 impl CommandExecutionGuard for OwnedMutexGuard<()> {}
+
+struct PendingHold {
+    reached: Arc<Notify>,
+    released: oneshot::Receiver<()>,
+}
+
+struct MemoryCommitHold {
+    reached: Arc<Notify>,
+    release: Option<oneshot::Sender<()>>,
+}
+
+#[async_trait]
+impl CommitHold for MemoryCommitHold {
+    async fn wait_held(&self) {
+        self.reached.notified().await;
+    }
+
+    fn release(mut self: Box<Self>) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
 
 impl MemoryCommitPort {
     pub fn events(&self) -> Vec<RecordedDomainEvent> {
@@ -57,6 +86,37 @@ impl MemoryCommitPort {
     pub fn event_count(&self) -> usize {
         self.state.lock().events.len()
     }
+
+    pub fn fail_next_commit_at(&self, stage: CommitStage) {
+        *self.failure.lock() = Some(stage);
+    }
+
+    /// Memory commits pause before taking the atomic ordering/state mutex.
+    pub fn hold_next_commit_at(&self, _stage: CommitStage) -> Box<dyn CommitHold> {
+        let reached = Arc::new(Notify::new());
+        let (release, released) = oneshot::channel();
+        let mut hold = self.hold.lock();
+        assert!(hold.is_none(), "only one commit hold may be armed");
+        *hold = Some(PendingHold {
+            reached: reached.clone(),
+            released,
+        });
+        Box::new(MemoryCommitHold {
+            reached,
+            release: Some(release),
+        })
+    }
+
+    fn fail_at(&self, stage: CommitStage) -> Result<(), PortError> {
+        let mut failure = self.failure.lock();
+        if *failure == Some(stage) {
+            *failure = None;
+            return Err(PortError::Unavailable(format!(
+                "injected {stage:?} failure"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -64,7 +124,7 @@ impl CommitPort for MemoryCommitPort {
     async fn acquire_command_guard(
         &self,
         key: &IdempotencyKey,
-    ) -> Result<Box<dyn CommandExecutionGuard>, TopicCommitError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         let lock = {
             let mut locks = self.command_guards.lock();
             locks.retain(|_, lock| lock.strong_count() > 0);
@@ -83,75 +143,110 @@ impl CommitPort for MemoryCommitPort {
         &self,
         key: &IdempotencyKey,
         request_digest: [u8; 32],
-    ) -> Result<Option<CommitReceipt>, TopicCommitError> {
+    ) -> Result<Option<CommitReceipt>, PortError> {
         let state = self.state.lock();
-        let Some((stored_digest, receipt)) = state.idempotency.get(key) else {
+        let Some((digest, receipt)) = state.idempotency.get(key) else {
             return Ok(None);
         };
-        if stored_digest != &request_digest {
-            return Err(TopicCommitError::Conflict);
+        if digest != &request_digest {
+            return Err(PortError::Conflict);
         }
         Ok(Some(receipt.clone()))
     }
 
-    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, TopicCommitError> {
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let hold = self.hold.lock().take();
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            let _ = hold.released.await;
+        }
         let mut state = self.state.lock();
-        if let Some((stored_digest, receipt)) = state.idempotency.get(&batch.idempotency.key) {
-            if stored_digest != &batch.idempotency.request_digest {
-                return Err(TopicCommitError::Conflict);
+        if let Some((digest, receipt)) = state.idempotency.get(&batch.idempotency.key) {
+            if digest != &batch.idempotency.request_digest {
+                return Err(PortError::Conflict);
             }
             return Ok(receipt.clone());
         }
-
+        let mut declared = HashSet::with_capacity(batch.expected_versions.len());
+        for expected in &batch.expected_versions {
+            if !declared.insert(expected.stream_id) {
+                return Err(PortError::Unavailable("duplicate expected stream".into()));
+            }
+        }
+        if batch
+            .events
+            .iter()
+            .any(|event| !declared.contains(&event.header.stream_id))
+        {
+            return Err(PortError::Unavailable(
+                "event stream has no expected version".into(),
+            ));
+        }
+        let mut references = HashSet::with_capacity(batch.content_writes.len());
+        for write in &batch.content_writes {
+            if !references.insert((write.reference.content_id, write.reference.version)) {
+                return Err(PortError::Unavailable("duplicate content reference".into()));
+            }
+        }
         for expected in &batch.expected_versions {
             if state
                 .versions
                 .get(&expected.stream_id)
                 .copied()
-                .unwrap_or_default()
+                .unwrap_or(0)
                 != expected.version
             {
-                return Err(TopicCommitError::Conflict);
+                return Err(PortError::Conflict);
             }
         }
-        if batch.events.iter().any(|event| {
-            !batch
-                .expected_versions
-                .iter()
-                .any(|expected| expected.stream_id == event.header.stream_id)
-        }) {
-            return Err(TopicCommitError::Conflict);
-        }
-        for write in &batch.content_writes {
-            if state
-                .content
-                .contains_key(&(write.reference.content_id, write.reference.version))
-            {
-                return Err(TopicCommitError::Conflict);
+        for reference in references {
+            if state.content.contains_key(&reference) {
+                return Err(PortError::Conflict);
             }
         }
-
+        // Stage all writes locally; fault injection never exposes partial state.
+        let mut events = Vec::with_capacity(batch.events.len());
         let mut sequence_numbers = Vec::with_capacity(batch.events.len());
         let mut cursor_tokens = Vec::with_capacity(batch.events.len());
-        for event in batch.events {
-            let sequence = state.events.len() as i64 + 1;
-            let version = state.versions.entry(event.header.stream_id).or_default();
-            *version += 1;
-            sequence_numbers.push(sequence);
-            cursor_tokens.push(format!("memory:{sequence}"));
-            state.events.push((sequence, event));
+        let mut versions = HashMap::new();
+        if !batch.content_writes.is_empty() {
+            self.fail_at(CommitStage::ContentWrite)?;
         }
+        for (index, event) in batch.events.into_iter().enumerate() {
+            let position = LedgerPosition((state.events.len() + index + 1) as u64);
+            let version = versions.entry(event.header.stream_id).or_insert_with(|| {
+                state
+                    .versions
+                    .get(&event.header.stream_id)
+                    .copied()
+                    .unwrap_or(0)
+            });
+            *version += 1;
+            sequence_numbers.push(position);
+            cursor_tokens.push(format!("memory:{}", position.0));
+            if matches!(&event.event, crate::DomainEvent::TopicOpened(_)) {
+                self.fail_at(CommitStage::ProjectionUpdate)?;
+            }
+            events.push((position, event));
+            if index == 0 {
+                self.fail_at(CommitStage::AfterFirstEvent)?;
+            }
+        }
+        self.fail_at(CommitStage::IdempotencyRecord)?;
+        self.fail_at(CommitStage::TransactionCommit)?;
+        let receipt = CommitReceipt {
+            result_bytes: batch.idempotency.result_bytes,
+            sequence_numbers,
+            cursor_tokens,
+        };
+        state.events.extend(events);
+        state.versions.extend(versions);
         for write in batch.content_writes {
             state.content.insert(
                 (write.reference.content_id, write.reference.version),
                 write.body,
             );
         }
-        let receipt = CommitReceipt {
-            result_bytes: batch.idempotency.result_bytes,
-            sequence_numbers,
-            cursor_tokens,
-        };
         state.idempotency.insert(
             batch.idempotency.key,
             (batch.idempotency.request_digest, receipt.clone()),
@@ -159,12 +254,175 @@ impl CommitPort for MemoryCommitPort {
         Ok(receipt)
     }
 }
+
+#[async_trait]
+impl ContentStorePort for MemoryCommitPort {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        Ok(self.content(reference))
+    }
+}
+
+#[async_trait]
+impl LedgerReaderPort for MemoryCommitPort {
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        self.load_events_from(stream_id, 0).await
+    }
+
+    async fn load_events_from(
+        &self,
+        stream_id: Uuid,
+        after_version: u64,
+    ) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        Ok(self
+            .state
+            .lock()
+            .events
+            .iter()
+            .filter(|(_, e)| e.header.stream_id == stream_id)
+            .skip(usize::try_from(after_version).unwrap_or(usize::MAX))
+            .map(|(_, e)| e.clone())
+            .collect())
+    }
+
+    async fn load_events_after_global(
+        &self,
+        after_cursor: LedgerPosition,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, PortError> {
+        let state = self.state.lock();
+        let watermark = state
+            .events
+            .last()
+            .map_or(LedgerPosition::ZERO, |(p, _)| *p);
+        let mut before = BTreeMap::new();
+        let mut heads = BTreeMap::new();
+        let mut events = Vec::new();
+        for (position, event) in &state.events {
+            if !scope.includes(event.header.stream_id) {
+                continue;
+            }
+            let version = heads.entry(event.header.stream_id).or_insert(0);
+            *version += 1;
+            if *position <= after_cursor {
+                before.insert(event.header.stream_id, *version);
+            } else {
+                events.push(SequencedEvent {
+                    cursor: *position,
+                    stream_version: *version,
+                    recorded: event.clone(),
+                });
+            }
+        }
+        Ok(ReplayBatch {
+            after_cursor,
+            watermark,
+            events,
+            stream_versions_before: before,
+            stream_versions_at_watermark: heads,
+        })
+    }
+}
+
+#[async_trait]
+impl ProjectionStorePort for MemoryCommitPort {
+    async fn read(&self, name: &str, keys: &[String]) -> Result<ProjectionSnapshot, PortError> {
+        let state = self.state.lock();
+        let stored = state.projections.get(name);
+        Ok(ProjectionSnapshot {
+            version: stored.map_or(
+                ProjectionVersion {
+                    generation: 0,
+                    checkpoint: LedgerPosition::ZERO,
+                },
+                |s| s.version,
+            ),
+            states: keys
+                .iter()
+                .filter_map(|key| {
+                    stored
+                        .and_then(|s| s.states.get(key))
+                        .map(|value| (key.clone(), value.clone()))
+                })
+                .collect(),
+        })
+    }
+
+    async fn publish_incremental(
+        &self,
+        name: &str,
+        expected: ProjectionVersion,
+        next: ProjectionVersion,
+        writes: Vec<ProjectionWrite>,
+    ) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        let stored =
+            state
+                .projections
+                .entry(name.to_owned())
+                .or_insert_with(|| ProjectionSnapshot {
+                    version: ProjectionVersion {
+                        generation: 0,
+                        checkpoint: LedgerPosition::ZERO,
+                    },
+                    states: BTreeMap::new(),
+                });
+        if stored.version != expected
+            || next.generation != expected.generation
+            || next.checkpoint <= expected.checkpoint
+        {
+            return Err(PortError::Conflict);
+        }
+        for write in writes {
+            match write {
+                ProjectionWrite::Put { key, state } => {
+                    stored.states.insert(key, state);
+                }
+                ProjectionWrite::Remove { key } => {
+                    stored.states.remove(&key);
+                }
+            }
+        }
+        stored.version = next;
+        Ok(())
+    }
+
+    async fn publish_rebuild(
+        &self,
+        name: &str,
+        expected: ProjectionVersion,
+        next: ProjectionVersion,
+        states: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        let current = state.projections.get(name).map_or(
+            ProjectionVersion {
+                generation: 0,
+                checkpoint: LedgerPosition::ZERO,
+            },
+            |s| s.version,
+        );
+        if current != expected
+            || expected.generation.checked_add(1) != Some(next.generation)
+            || next.checkpoint < expected.checkpoint
+        {
+            return Err(PortError::Conflict);
+        }
+        state.projections.insert(
+            name.to_owned(),
+            ProjectionSnapshot {
+                version: next,
+                states,
+            },
+        );
+        Ok(())
+    }
+}
 #[async_trait]
 impl crate::AccessReadPort for MemoryCommitPort {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<crate::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Option<crate::TopicAccessSnapshot>, PortError> {
         Ok(memory_access_snapshots(&self.state.lock())
             .into_iter()
             .find(|snapshot| snapshot.facts.topic_id == topic_id))
@@ -173,7 +431,7 @@ impl crate::AccessReadPort for MemoryCommitPort {
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<crate::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Vec<crate::TopicAccessSnapshot>, PortError> {
         Ok(memory_access_snapshots(&self.state.lock())
             .into_iter()
             .filter(|snapshot| {
@@ -204,7 +462,10 @@ fn memory_access_snapshots(state: &State) -> Vec<crate::TopicAccessSnapshot> {
         entry.1 += 1;
         crate::evolve_topic_access(&mut entry.0, &recorded.event, entry.1);
     }
-    let authorization_position = state.events.last().map_or(0, |(position, _)| *position);
+    let authorization_position = state
+        .events
+        .last()
+        .map_or(LedgerPosition::ZERO, |(position, _)| *position);
     let mut snapshots = topics
         .into_iter()
         .filter_map(|(topic_id, (mut facts, _))| {

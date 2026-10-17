@@ -78,7 +78,7 @@ fn sequenced(cursor: u64, stream_version: u64) -> SequencedEvent {
     recorded.header.event_id = cursor + 100;
     recorded.header.recorded_at = cursor as i64;
     SequencedEvent {
-        cursor,
+        cursor: ideapot_kernel::LedgerPosition(cursor),
         stream_version,
         recorded,
     }

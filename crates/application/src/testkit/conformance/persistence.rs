@@ -1,0 +1,1495 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Backend-neutral persistence scenarios. Transcripts contain no backend identities.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::{
+    canonicalize,
+    ports::realtime::{EventScope, ReplayBatch},
+    ports::*,
+    CommentAdded, CommentVisibility, ContentRef, DomainEvent, RecordedDomainEvent,
+};
+use async_trait::async_trait;
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind, EventHeader},
+    Decimal, LedgerPosition, Uuid,
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStage {
+    ContentWrite,
+    AfterFirstEvent,
+    ProjectionUpdate,
+    IdempotencyRecord,
+    TransactionCommit,
+}
+
+pub struct PersistencePorts {
+    pub commit: Arc<dyn CommitPort>,
+    pub content: Arc<dyn ContentStorePort>,
+    pub reader: Arc<dyn LedgerReaderPort>,
+    pub projections: Arc<dyn ProjectionStorePort>,
+}
+
+#[async_trait]
+pub trait PersistenceHarness: Send + Sync {
+    async fn fresh(&self) -> PersistencePorts;
+    async fn fail_next_commit_at(&self, stage: CommitStage);
+    async fn hold_next_commit_at(&self, stage: CommitStage) -> Box<dyn CommitHold>;
+    fn fixture_principals(&self) -> Vec<Uuid>;
+}
+
+/// Test-only control of a commit paused before it becomes visible.
+#[async_trait]
+pub trait CommitHold: Send {
+    async fn wait_held(&self);
+    fn release(self: Box<Self>);
+}
+
+fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitBatch {
+    let mut events = Vec::new();
+    for (stream, _, count) in streams {
+        for index in 0..*count {
+            let event = DomainEvent::CommentAdded(CommentAdded {
+                comment_id: identity as u64 * 100 + index as u64,
+                author_id: owner.to_string(),
+                body: "conformance".into(),
+                reputation_score: Decimal::new(100, 0),
+                parent_id: None,
+                visibility: CommentVisibility::Public,
+            });
+            events.push(RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: identity as u64 * 100 + events.len() as u64,
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: owner.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: *stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            });
+        }
+    }
+    CommitBatch {
+        expected_versions: streams
+            .iter()
+            .map(|(stream_id, version, _)| ExpectedStreamVersion {
+                stream_id: *stream_id,
+                version: *version,
+            })
+            .collect(),
+        events,
+        content_writes: vec![ContentWrite {
+            reference: ContentRef {
+                content_id: Uuid::from_u128(identity + 10000),
+                version: 1,
+            },
+            body: "body".into(),
+        }],
+        idempotency: IdempotencyRecord {
+            key: IdempotencyKey {
+                principal_id: owner,
+                command_type: "PersistenceConformance".into(),
+                scope_marker: "suite".into(),
+                key: Uuid::from_u128(identity),
+            },
+            request_digest: [1; 32],
+            result_bytes: vec![1, 2, 3],
+        },
+    }
+}
+
+async fn replay(p: &PersistencePorts, scenario: &str) -> ReplayBatch {
+    p.reader
+        .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
+        .await
+        .expect(scenario)
+}
+
+async fn assert_empty(p: &PersistencePorts, b: &CommitBatch, scenario: &str) {
+    let read = replay(p, scenario).await;
+    assert!(read.events.is_empty(), "{scenario}: partial global events");
+    read.validate_gap_free().expect(scenario);
+    for expected in &b.expected_versions {
+        assert!(
+            p.reader
+                .load_events(expected.stream_id)
+                .await
+                .expect(scenario)
+                .is_empty(),
+            "{scenario}: partial stream events"
+        );
+    }
+    for write in &b.content_writes {
+        assert!(
+            p.content
+                .get(&write.reference)
+                .await
+                .expect(scenario)
+                .is_none(),
+            "{scenario}: partial content"
+        );
+    }
+    assert!(
+        p.commit
+            .lookup_idempotent(&b.idempotency.key, b.idempotency.request_digest)
+            .await
+            .expect(scenario)
+            .is_none(),
+        "{scenario}: partial receipt"
+    );
+}
+
+/// Executes every scenario against fresh stores and returns deterministic evidence.
+pub async fn run(h: &impl PersistenceHarness) -> String {
+    let owner = h.fixture_principals()[0];
+    let a = Uuid::from_u128(100);
+    let b = Uuid::from_u128(101);
+    let c = Uuid::from_u128(102);
+    let mut transcript = String::new();
+    let p = h.fresh().await;
+    let multi = batch(owner, 1, &[(a, 0, 2), (b, 0, 2), (c, 0, 0)]);
+    let receipt = p
+        .commit
+        .commit(multi.clone())
+        .await
+        .expect("multi_stream_commit");
+    assert_eq!(receipt.sequence_numbers.len(), 4, "multi_stream_commit");
+    assert_eq!(
+        receipt.result_bytes, multi.idempotency.result_bytes,
+        "multi_stream_commit: result bytes"
+    );
+    assert_eq!(
+        receipt.cursor_tokens.len(),
+        multi.events.len(),
+        "multi_stream_commit: token per event"
+    );
+    assert!(
+        receipt.cursor_tokens.iter().all(|token| !token.is_empty()),
+        "multi_stream_commit: empty token"
+    );
+    assert_eq!(
+        receipt
+            .cursor_tokens
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        multi.events.len(),
+        "multi_stream_commit: tokens must identify distinct event positions"
+    );
+    assert!(
+        receipt.sequence_numbers.windows(2).all(|w| w[0] < w[1]),
+        "multi_stream_commit: positions"
+    );
+    let stream = p
+        .reader
+        .load_events(a)
+        .await
+        .expect("multi_stream_commit: stream read");
+    assert_eq!(
+        stream.iter().map(|e| &e.event).collect::<Vec<_>>(),
+        multi.events[..2]
+            .iter()
+            .map(|e| &e.event)
+            .collect::<Vec<_>>(),
+        "multi_stream_commit: immediate stream"
+    );
+    let incremental = p
+        .reader
+        .load_events_from(a, 1)
+        .await
+        .expect("multi_stream_commit: incremental read");
+    assert_eq!(
+        incremental.iter().map(|e| &e.event).collect::<Vec<_>>(),
+        multi.events[1..2]
+            .iter()
+            .map(|e| &e.event)
+            .collect::<Vec<_>>(),
+        "multi_stream_commit: stream checkpoint"
+    );
+    assert_eq!(
+        p.content
+            .get(&multi.content_writes[0].reference)
+            .await
+            .expect("multi_stream_commit: immediate content"),
+        Some("body".into()),
+        "multi_stream_commit: immediate content"
+    );
+    let all = replay(&p, "multi_stream_commit").await;
+    assert_eq!(
+        all.events
+            .iter()
+            .map(|e| (&e.recorded.event, e.recorded.header.stream_id))
+            .collect::<Vec<_>>(),
+        multi
+            .events
+            .iter()
+            .map(|e| (&e.event, e.header.stream_id))
+            .collect::<Vec<_>>(),
+        "multi_stream_commit: immediate global"
+    );
+    all.validate_gap_free().expect("multi_stream_commit");
+    assert_eq!(
+        receipt.sequence_numbers,
+        all.events
+            .iter()
+            .map(|event| event.cursor)
+            .collect::<Vec<_>>(),
+        "multi_stream_commit: receipt event order"
+    );
+    let retried = p
+        .commit
+        .commit(multi.clone())
+        .await
+        .expect("multi_stream_commit: token lookup");
+    assert_eq!(
+        retried
+            .sequence_numbers
+            .iter()
+            .zip(&retried.cursor_tokens)
+            .collect::<Vec<_>>(),
+        receipt
+            .sequence_numbers
+            .iter()
+            .zip(&receipt.cursor_tokens)
+            .collect::<Vec<_>>(),
+        "multi_stream_commit: stable ordered position/token correspondence"
+    );
+    let scoped = p
+        .reader
+        .load_events_after_global(LedgerPosition::ZERO, &EventScope::Streams([a].into()))
+        .await
+        .expect("scoped_read");
+    assert_eq!(
+        scoped
+            .events
+            .iter()
+            .map(|e| (&e.recorded.event, e.recorded.header.stream_id))
+            .collect::<Vec<_>>(),
+        multi.events[..2]
+            .iter()
+            .map(|e| (&e.event, e.header.stream_id))
+            .collect::<Vec<_>>(),
+        "scoped_read: ordered identities"
+    );
+    for heads in [
+        &scoped.stream_versions_before,
+        &scoped.stream_versions_at_watermark,
+    ] {
+        assert!(
+            heads.keys().all(|stream| *stream == a),
+            "scoped_read: foreign stream head"
+        );
+    }
+    scoped.validate_gap_free().expect("scoped_read");
+    transcript
+        .push_str("multi_stream_commit: atomic ordered readable\nscoped_read: ordered gap_free\n");
+    let beyond = p
+        .reader
+        .load_events_after_global(LedgerPosition(all.watermark.0 + 100), &EventScope::All)
+        .await
+        .expect("cursor_beyond_head");
+    assert!(beyond.events.is_empty(), "cursor_beyond_head");
+    assert_eq!(beyond.watermark, all.watermark, "cursor_beyond_head");
+    beyond
+        .validate_gap_free()
+        .expect("cursor_beyond_head: coherent snapshot");
+    transcript.push_str("cursor_beyond_head: empty watermark=head\n");
+
+    let p = h.fresh().await;
+    let first_content = batch(owner, 5, &[]);
+    let mut second_content = batch(owner, 6, &[]);
+    second_content.content_writes[0].reference = ContentRef {
+        content_id: first_content.content_writes[0].reference.content_id,
+        version: 2,
+    };
+    second_content.content_writes[0].body = "second body".into();
+    p.commit
+        .commit(first_content.clone())
+        .await
+        .expect("content_versions: first commit");
+    p.commit
+        .commit(second_content.clone())
+        .await
+        .expect("content_versions: second commit");
+    for write in [
+        &first_content.content_writes[0],
+        &second_content.content_writes[0],
+    ] {
+        assert_eq!(
+            p.content
+                .get(&write.reference)
+                .await
+                .expect("content_versions: historical read"),
+            Some(write.body.clone()),
+            "content_versions: historical body"
+        );
+    }
+    let missing = ContentRef {
+        content_id: first_content.content_writes[0].reference.content_id,
+        version: 3,
+    };
+    assert_eq!(
+        p.content
+            .get(&missing)
+            .await
+            .expect("content_versions: missing read"),
+        None,
+        "content_versions: missing version"
+    );
+    transcript.push_str("content_versions: historical distinct missing_none\n");
+
+    for (index, scenario) in [
+        "stale_read_only_stream",
+        "duplicate_expected",
+        "undeclared_stream",
+        "duplicate_content",
+        "existing_content",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = h.fresh().await;
+        let mut candidate = batch(
+            owner,
+            10 + index as u128,
+            &[(a, 0, 2), (b, 0, 1), (c, 0, 0)],
+        );
+        match index {
+            0 => {
+                p.commit
+                    .commit(batch(owner, 98, &[(c, 0, 1)]))
+                    .await
+                    .expect(scenario);
+            }
+            1 => candidate
+                .expected_versions
+                .push(candidate.expected_versions[0].clone()),
+            2 => {
+                candidate.expected_versions.remove(0);
+            }
+            3 => candidate
+                .content_writes
+                .push(candidate.content_writes[0].clone()),
+            4 => {
+                let mut seed = batch(owner, 99, &[]);
+                seed.content_writes = candidate.content_writes.clone();
+                p.commit.commit(seed).await.expect(scenario);
+            }
+            _ => unreachable!(),
+        }
+        let error = p
+            .commit
+            .commit(candidate.clone())
+            .await
+            .expect_err(scenario);
+        if (1..=3).contains(&index) {
+            assert!(
+                matches!(error, PortError::Unavailable(_)),
+                "{scenario}: {error:?}"
+            );
+        } else {
+            assert_eq!(error, PortError::Conflict, "{scenario}");
+        }
+        if index == 0 {
+            let seeded = batch(owner, 98, &[(c, 0, 1)]);
+            let all = replay(&p, scenario).await;
+            assert_eq!(
+                all.events.len(),
+                1,
+                "{scenario}: candidate events persisted"
+            );
+            assert_eq!(
+                all.events[0].recorded.event, seeded.events[0].event,
+                "{scenario}: seed changed"
+            );
+            assert_eq!(all.events[0].recorded.header.stream_id, c, "{scenario}");
+            all.validate_gap_free().expect(scenario);
+            let stream = p.reader.load_events(c).await.expect(scenario);
+            assert_eq!(stream.len(), 1, "{scenario}: read-only stream changed");
+            assert_eq!(
+                stream[0].event, seeded.events[0].event,
+                "{scenario}: read-only stream changed"
+            );
+            for stream in [a, b] {
+                assert!(
+                    p.reader
+                        .load_events(stream)
+                        .await
+                        .expect(scenario)
+                        .is_empty(),
+                    "{scenario}: candidate stream persisted"
+                );
+            }
+            assert!(
+                p.content
+                    .get(&candidate.content_writes[0].reference)
+                    .await
+                    .expect(scenario)
+                    .is_none(),
+                "{scenario}: candidate content persisted"
+            );
+            assert!(
+                p.commit
+                    .lookup_idempotent(
+                        &candidate.idempotency.key,
+                        candidate.idempotency.request_digest
+                    )
+                    .await
+                    .expect(scenario)
+                    .is_none(),
+                "{scenario}: candidate receipt persisted"
+            );
+        } else if index != 4 {
+            assert_empty(&p, &candidate, scenario).await;
+        } else {
+            assert!(replay(&p, scenario).await.events.is_empty(), "{scenario}");
+            assert!(
+                p.reader.load_events(a).await.expect(scenario).is_empty(),
+                "{scenario}: partial stream"
+            );
+            assert_eq!(
+                p.content
+                    .get(&candidate.content_writes[0].reference)
+                    .await
+                    .expect(scenario),
+                Some("body".into()),
+                "{scenario}: existing content mutated"
+            );
+            assert!(
+                p.commit
+                    .lookup_idempotent(
+                        &candidate.idempotency.key,
+                        candidate.idempotency.request_digest
+                    )
+                    .await
+                    .expect(scenario)
+                    .is_none(),
+                "{scenario}: receipt persisted"
+            );
+        }
+        transcript.push_str(&format!("{scenario}: rejected atomic\n"));
+    }
+
+    let p = h.fresh().await;
+    let original = batch(owner, 30, &[(a, 0, 2)]);
+    let first = p
+        .commit
+        .commit(original.clone())
+        .await
+        .expect("idempotency");
+    p.commit
+        .commit(batch(owner, 31, &[(a, 2, 1)]))
+        .await
+        .expect("idempotency advance");
+    assert_eq!(
+        p.commit
+            .commit(original.clone())
+            .await
+            .expect("lost_response_retry"),
+        first,
+        "lost_response_retry"
+    );
+    assert_eq!(
+        p.commit
+            .lookup_idempotent(&original.idempotency.key, [1; 32])
+            .await
+            .expect("lost_response_retry: receipt_lookup"),
+        Some(first),
+        "receipt_lookup"
+    );
+    let mut changed = original.clone();
+    changed.idempotency.request_digest = [2; 32];
+    assert_eq!(
+        p.commit.commit(changed).await.expect_err("digest_conflict"),
+        PortError::Conflict,
+        "digest_conflict"
+    );
+    assert_eq!(
+        p.commit
+            .lookup_idempotent(&original.idempotency.key, [2; 32])
+            .await
+            .expect_err("digest_conflict_lookup"),
+        PortError::Conflict,
+        "digest_conflict_lookup"
+    );
+    assert_eq!(
+        replay(&p, "digest_conflict").await.events.len(),
+        3,
+        "idempotency: event count"
+    );
+    transcript.push_str("lost_response_retry: original receipt unchanged_count\ndigest_conflict: rejected unchanged\n");
+
+    let second_principal = h
+        .fixture_principals()
+        .into_iter()
+        .find(|principal| *principal != owner)
+        .unwrap_or(Uuid::from_u128(999_999));
+    let p = h.fresh().await;
+    let base = batch(owner, 32, &[(a, 0, 1)]);
+    let mut candidates = vec![base.clone()];
+    for index in 0..3 {
+        let mut candidate = batch(owner, 33 + index, &[(Uuid::from_u128(110 + index), 0, 1)]);
+        candidate.idempotency.key = base.idempotency.key.clone();
+        match index {
+            0 => candidate.idempotency.key.principal_id = second_principal,
+            1 => candidate.idempotency.key.command_type = "OtherCommand".into(),
+            2 => candidate.idempotency.key.scope_marker = "other_scope".into(),
+            _ => unreachable!(),
+        }
+        candidate.idempotency.result_bytes = vec![index as u8 + 10];
+        candidates.push(candidate);
+    }
+    let mut expected = Vec::new();
+    let mut positions = std::collections::BTreeSet::new();
+    for candidate in candidates {
+        let receipt = p
+            .commit
+            .commit(candidate.clone())
+            .await
+            .expect("idempotency_scope: commit");
+        assert_eq!(
+            receipt.result_bytes, candidate.idempotency.result_bytes,
+            "idempotency_scope: separate result"
+        );
+        assert_eq!(
+            receipt.sequence_numbers.len(),
+            1,
+            "idempotency_scope: separate effect"
+        );
+        assert!(
+            positions.insert(receipt.sequence_numbers[0]),
+            "idempotency_scope: reused effect"
+        );
+        assert_eq!(
+            p.commit
+                .lookup_idempotent(
+                    &candidate.idempotency.key,
+                    candidate.idempotency.request_digest
+                )
+                .await
+                .expect("idempotency_scope: lookup"),
+            Some(receipt),
+            "idempotency_scope: separate receipt"
+        );
+        expected.extend(candidate.events);
+    }
+    let read = replay(&p, "idempotency_scope").await;
+    assert_eq!(
+        read.events
+            .iter()
+            .map(|e| (&e.recorded.event, e.recorded.header.stream_id))
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|e| (&e.event, e.header.stream_id))
+            .collect::<Vec<_>>(),
+        "idempotency_scope: separate ordered effects"
+    );
+    transcript.push_str("idempotency_scope: principal command scope independent\n");
+
+    for same_key in [false, true] {
+        let scenario = if same_key {
+            "concurrent_duplicate"
+        } else {
+            "concurrent_same_version"
+        };
+        let p = h.fresh().await;
+        let mut tasks = Vec::new();
+        let start = Arc::new(tokio::sync::Barrier::new(9));
+        for index in 0..8 {
+            let commit = p.commit.clone();
+            let start = start.clone();
+            let candidate = batch(owner, if same_key { 40 } else { 40 + index }, &[(a, 0, 2)]);
+            tasks.push(tokio::spawn(async move {
+                start.wait().await;
+                commit.commit(candidate).await
+            }));
+        }
+        start.wait().await;
+        let mut receipts = Vec::new();
+        let mut conflicts = 0;
+        for task in tasks {
+            match task.await.expect(scenario) {
+                Ok(receipt) => receipts.push(receipt),
+                Err(PortError::Conflict) => conflicts += 1,
+                Err(PortError::Unavailable(message)) => {
+                    panic!("{scenario}: unavailable {message}")
+                }
+                Err(PortError::Denied) => panic!("{scenario}: denied"),
+                Err(PortError::NotFound) => panic!("{scenario}: not found"),
+            }
+        }
+        if same_key {
+            assert_eq!(receipts.len(), 8, "concurrent_duplicate");
+            assert!(
+                receipts.iter().all(|r| r == &receipts[0]),
+                "concurrent_duplicate: receipts"
+            );
+            transcript.push_str("concurrent_duplicate: ok=8 batches=1 same_receipt\n");
+        } else {
+            assert_eq!(
+                (receipts.len(), conflicts),
+                (1, 7),
+                "concurrent_same_version"
+            );
+            transcript.push_str("concurrent_same_version: ok=1 conflict=7\n");
+        }
+        assert_eq!(
+            replay(&p, scenario).await.events.len(),
+            2,
+            "concurrent same stream count"
+        );
+    }
+
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = h.fresh().await;
+        let mut candidate = batch(owner, 60, &[(a, 0, 1), (b, 0, 1)]);
+        let title = candidate.content_writes[0].reference.clone();
+        let event = DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+            topic_id: a,
+            owner_id: owner,
+            title: title.clone(),
+            purpose: title,
+        }));
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        h.fail_next_commit_at(stage).await;
+        assert!(
+            matches!(
+                p.commit.commit(candidate.clone()).await,
+                Err(PortError::Unavailable(_))
+            ),
+            "fault_{stage:?}: wrong result"
+        );
+        assert_empty(&p, &candidate, &format!("fault_{stage:?}")).await;
+        p.commit
+            .commit(candidate.clone())
+            .await
+            .expect("fault recovery same batch");
+        assert_eq!(
+            replay(&p, &format!("fault_{stage:?}")).await.events.len(),
+            2,
+            "fault_{stage:?}: recovery"
+        );
+        for stream in [a, b] {
+            assert_eq!(
+                p.reader
+                    .load_events(stream)
+                    .await
+                    .expect("fault recovery: stream read")
+                    .iter()
+                    .map(|event| &event.event)
+                    .collect::<Vec<_>>(),
+                candidate
+                    .events
+                    .iter()
+                    .filter(|event| event.header.stream_id == stream)
+                    .map(|event| &event.event)
+                    .collect::<Vec<_>>(),
+                "fault_{stage:?}: recovered stream identities"
+            );
+        }
+        transcript.push_str(&format!("fault_{stage:?}: unavailable atomic recovered\n"));
+    }
+
+    concurrent_reads(h, owner, &mut transcript).await;
+    projections(h, &mut transcript).await;
+    let p = h.fresh().await;
+    let key = batch(owner, 90, &[]).idempotency.key;
+    let held = p
+        .commit
+        .acquire_command_guard(&key)
+        .await
+        .expect("command_guard");
+    let commit = p.commit.clone();
+    let key2 = key.clone();
+    let mut waiting = tokio::spawn(async move { commit.acquire_command_guard(&key2).await });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut waiting)
+            .await
+            .is_err(),
+        "command_guard: same key must wait while first guard is held"
+    );
+    let mut other = key.clone();
+    other.key = Uuid::from_u128(91);
+    let independent = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        p.commit.acquire_command_guard(&other),
+    )
+    .await
+    .expect("command_guard: unrelated key blocked")
+    .expect("command_guard: unrelated key acquisition");
+    drop(independent);
+    for dimension in 0..3 {
+        let mut scoped = key.clone();
+        match dimension {
+            0 => scoped.principal_id = second_principal,
+            1 => scoped.command_type = "OtherCommand".into(),
+            2 => scoped.scope_marker = "other_scope".into(),
+            _ => unreachable!(),
+        }
+        let independent = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            p.commit.acquire_command_guard(&scoped),
+        )
+        .await
+        .expect("command_guard_scope: scoped identity blocked")
+        .expect("command_guard_scope: acquisition");
+        drop(independent);
+    }
+    drop(held);
+    drop(
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("command_guard: drop must release")
+            .expect("command_guard: waiting task")
+            .expect("command_guard: same key acquisition after drop"),
+    );
+    transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
+    transcript
+}
+
+async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    in_flight_reads(h, owner).await;
+    let p = h.fresh().await;
+    let start = Arc::new(tokio::sync::Barrier::new(9));
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let commit = p.commit.clone();
+        let start = start.clone();
+        tasks.push(tokio::spawn(async move {
+            start.wait().await;
+            commit
+                .commit(batch(
+                    owner,
+                    100 + index,
+                    &[(Uuid::from_u128(1000 + index), 0, 3)],
+                ))
+                .await
+                .expect("concurrent_different_streams")
+        }));
+    }
+    start.wait().await;
+    let mut cursor = LedgerPosition::ZERO;
+    let mut observed = Vec::new();
+    loop {
+        let read = p
+            .reader
+            .load_events_after_global(cursor, &EventScope::All)
+            .await
+            .expect("global_monotonicity");
+        read.validate_gap_free().expect("snapshot_read: gap free");
+        assert!(
+            read.watermark >= cursor,
+            "global_monotonicity: watermark regression"
+        );
+        assert_eq!(read.events.len() % 3, 0, "snapshot_read: partial batch");
+        for event in &read.events {
+            assert!(
+                event.cursor > cursor,
+                "global_monotonicity: late event below watermark"
+            );
+        }
+        observed.extend(read.events);
+        cursor = read.watermark;
+        for index in 0..8 {
+            let stream = p
+                .reader
+                .load_events(Uuid::from_u128(1000 + index))
+                .await
+                .expect("snapshot_read");
+            assert!(
+                stream.is_empty() || stream.len() == 3,
+                "snapshot_read: partial stream"
+            );
+        }
+        if tasks.iter().all(|task| task.is_finished()) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let mut receipts = Vec::new();
+    for task in tasks {
+        receipts.push(task.await.expect("concurrent_different_streams"));
+    }
+    let final_read = p
+        .reader
+        .load_events_after_global(cursor, &EventScope::All)
+        .await
+        .expect("global_monotonicity: final read");
+    final_read
+        .validate_gap_free()
+        .expect("global_monotonicity final");
+    observed.extend(final_read.events);
+    assert_eq!(observed.len(), 24, "global_monotonicity: missing events");
+    for chunk in observed.chunks_exact(3) {
+        assert!(
+            chunk
+                .iter()
+                .all(|e| e.recorded.header.stream_id == chunk[0].recorded.header.stream_id),
+            "concurrent_different_streams: interleaved batch"
+        );
+        assert_eq!(
+            chunk.iter().map(|e| e.stream_version).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "concurrent_different_streams: stream ordering"
+        );
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.sequence_numbers == chunk.iter().map(|e| e.cursor).collect::<Vec<_>>()),
+            "concurrent_different_streams: receipt ordering"
+        );
+    }
+    transcript.push_str("concurrent_different_streams: ok=8 contiguous_batches\nsnapshot_read: all_or_none gap_free\nglobal_monotonicity: no_late_events\n");
+}
+
+async fn in_flight_reads(h: &impl PersistenceHarness, owner: Uuid) {
+    let p = h.fresh().await;
+    let x = Uuid::from_u128(2000);
+    let y = Uuid::from_u128(2001);
+    let x2 = Uuid::from_u128(2002);
+    let y2 = Uuid::from_u128(2003);
+    let held_batch = batch(owner, 200, &[(x, 0, 1), (x2, 0, 2)]);
+    let expected_held = held_batch.clone();
+    let hold = h.hold_next_commit_at(CommitStage::AfterFirstEvent).await;
+    let commit = p.commit.clone();
+    let held = tokio::spawn(async move { commit.commit(held_batch).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), hold.wait_held())
+        .await
+        .expect("snapshot_read: writer must be held in flight");
+    assert!(!held.is_finished(), "snapshot_read: hold must stop commit");
+    for stream in [x, x2] {
+        assert!(
+            p.reader
+                .load_events(stream)
+                .await
+                .expect("snapshot_read: held stream")
+                .is_empty(),
+            "snapshot_read: held stream must be invisible"
+        );
+    }
+    assert_eq!(
+        p.content
+            .get(&expected_held.content_writes[0].reference)
+            .await
+            .expect("snapshot_read: held content"),
+        None,
+        "snapshot_read: held content must be invisible"
+    );
+    assert_eq!(
+        p.commit
+            .lookup_idempotent(
+                &expected_held.idempotency.key,
+                expected_held.idempotency.request_digest
+            )
+            .await
+            .expect("snapshot_read: held receipt"),
+        None,
+        "snapshot_read: held receipt must be invisible"
+    );
+
+    let commit = p.commit.clone();
+    let mut other = tokio::spawn(async move {
+        commit
+            .commit(batch(owner, 201, &[(y, 0, 1), (y2, 0, 2)]))
+            .await
+    });
+    // A nonblocking backend can finish Y before R; an ordering barrier may
+    // instead keep both waiting until X is released.
+    let other_result = tokio::time::timeout(std::time::Duration::from_millis(100), &mut other)
+        .await
+        .ok();
+    let reader = p.reader.clone();
+    let mut reading = tokio::spawn(async move {
+        reader
+            .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
+            .await
+    });
+    let read_result = tokio::time::timeout(std::time::Duration::from_millis(100), &mut reading)
+        .await
+        .ok();
+    if let Some(result) = &read_result {
+        let before_release = result
+            .as_ref()
+            .expect("snapshot_read: held global task")
+            .as_ref()
+            .expect("snapshot_read: held global read");
+        assert!(
+            before_release
+                .events
+                .iter()
+                .all(|event| ![x, x2].contains(&event.recorded.header.stream_id)),
+            "snapshot_read: held batch visible before release"
+        );
+    }
+    assert!(!held.is_finished(), "snapshot_read: writer escaped hold");
+    hold.release();
+    held.await
+        .expect("snapshot_read: held task")
+        .expect("snapshot_read: held commit");
+    match other_result {
+        Some(result) => result,
+        None => other.await,
+    }
+    .expect("snapshot_read: concurrent task")
+    .expect("snapshot_read: concurrent commit");
+    let read = match read_result {
+        Some(result) => result,
+        None => reading.await,
+    }
+    .expect("snapshot_read: overlapping read task")
+    .expect("snapshot_read: overlapping global read");
+    read.validate_gap_free()
+        .expect("snapshot_read: in-flight gap free");
+    for streams in [[x, x2], [y, y2]] {
+        let counts = streams.map(|stream| {
+            read.events
+                .iter()
+                .filter(|event| event.recorded.header.stream_id == stream)
+                .count()
+        });
+        assert!(
+            counts == [0, 0] || counts == [1, 2],
+            "snapshot_read: partial multistream batch"
+        );
+    }
+    let all = replay(&p, "snapshot_read: completed global read").await;
+    all.validate_gap_free()
+        .expect("snapshot_read: completed gap free");
+    for expected in [&expected_held, &batch(owner, 201, &[(y, 0, 1), (y2, 0, 2)])] {
+        let streams = expected
+            .expected_versions
+            .iter()
+            .map(|version| version.stream_id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            all.events
+                .iter()
+                .filter(|event| streams.contains(&event.recorded.header.stream_id))
+                .map(|event| (&event.recorded.event, event.recorded.header.stream_id))
+                .collect::<Vec<_>>(),
+            expected
+                .events
+                .iter()
+                .map(|event| (&event.event, event.header.stream_id))
+                .collect::<Vec<_>>(),
+            "snapshot_read: completed batch identities"
+        );
+    }
+    let identity = |event: &crate::ports::realtime::SequencedEvent| {
+        (
+            event.cursor,
+            event.recorded.header.stream_id,
+            event.stream_version,
+        )
+    };
+    assert_eq!(
+        all.events
+            .iter()
+            .filter(|event| event.cursor <= read.watermark)
+            .map(identity)
+            .collect::<Vec<_>>(),
+        read.events.iter().map(identity).collect::<Vec<_>>(),
+        "global_monotonicity: late event below observed watermark"
+    );
+    let suffix = p
+        .reader
+        .load_events_after_global(read.watermark, &EventScope::All)
+        .await
+        .expect("global_monotonicity: continue observed cursor");
+    suffix
+        .validate_gap_free()
+        .expect("global_monotonicity: suffix gap free");
+    assert_eq!(
+        all.events.iter().map(identity).collect::<Vec<_>>(),
+        read.events
+            .iter()
+            .chain(&suffix.events)
+            .map(identity)
+            .collect::<Vec<_>>(),
+        "global_monotonicity: exact prefix and suffix identities"
+    );
+    assert_eq!(
+        read.events.len() + suffix.events.len(),
+        6,
+        "global_monotonicity: cursor continuation lost events"
+    );
+}
+
+fn version(generation: u64, checkpoint: u64) -> ProjectionVersion {
+    ProjectionVersion {
+        generation,
+        checkpoint: LedgerPosition(checkpoint),
+    }
+}
+
+async fn projections(h: &impl PersistenceHarness, transcript: &mut String) {
+    let p = h.fresh().await;
+    let keys = vec!["a".into(), "b".into(), "c".into(), "sentinel".into()];
+    let other = ProjectionSnapshot {
+        version: version(1, 7),
+        states: BTreeMap::from([
+            ("a".into(), vec![70]),
+            ("b".into(), vec![71]),
+            ("sentinel".into(), vec![72]),
+        ]),
+    };
+    p.projections
+        .publish_rebuild(
+            "other_view",
+            version(0, 0),
+            other.version,
+            other.states.clone(),
+        )
+        .await
+        .expect("projection_names: seed");
+    let initial = p
+        .projections
+        .read("view", &keys)
+        .await
+        .expect("projection_unpublished");
+    assert_eq!(initial.version, version(0, 0), "projection_unpublished");
+    assert!(
+        initial.states.is_empty(),
+        "projection_unpublished: empty state"
+    );
+    assert_eq!(
+        p.projections
+            .publish_incremental(
+                "view",
+                version(0, 0),
+                version(0, 0),
+                vec![ProjectionWrite::Put {
+                    key: "c".into(),
+                    state: vec![99],
+                }],
+            )
+            .await
+            .expect_err("projection_initial_equal_checkpoint"),
+        PortError::Conflict,
+        "projection_initial_equal_checkpoint"
+    );
+    assert_eq!(
+        p.projections
+            .read("view", &keys)
+            .await
+            .expect("projection_initial_equal_checkpoint"),
+        initial,
+        "projection_initial_equal_checkpoint: mutation"
+    );
+    for (name, expected, next) in [
+        ("view", version(0, 0), version(0, 10)),
+        ("view", version(0, 10), version(0, 19)),
+    ] {
+        let mut tasks = Vec::new();
+        let start = Arc::new(tokio::sync::Barrier::new(9));
+        for index in 0..8u8 {
+            let store = p.projections.clone();
+            let start = start.clone();
+            tasks.push(tokio::spawn(async move {
+                start.wait().await;
+                let mut writes = vec![ProjectionWrite::Put {
+                    key: "a".into(),
+                    state: vec![next.checkpoint.0 as u8, index],
+                }];
+                if expected == version(0, 0) {
+                    writes.push(ProjectionWrite::Put {
+                        key: "sentinel".into(),
+                        state: vec![88],
+                    });
+                }
+                let result = store
+                    .publish_incremental(name, expected, next, writes)
+                    .await;
+                (result, index)
+            }));
+        }
+        start.wait().await;
+        loop {
+            let snapshot = p
+                .projections
+                .read(name, &keys)
+                .await
+                .expect("projection_snapshot concurrent read");
+            assert!(
+                snapshot.version == expected || snapshot.version == next,
+                "projection_snapshot: impossible version"
+            );
+            if snapshot.version == version(0, 0) {
+                assert!(
+                    snapshot.states.is_empty(),
+                    "projection_snapshot: unpublished state"
+                );
+            } else {
+                assert_eq!(
+                    snapshot.states.len(),
+                    2,
+                    "projection_snapshot: state/version split"
+                );
+                assert_eq!(
+                    snapshot.states["a"][0], snapshot.version.checkpoint.0 as u8,
+                    "projection_snapshot: state/version split"
+                );
+                assert_eq!(
+                    snapshot.states["sentinel"],
+                    vec![88],
+                    "projection_snapshot: retained sentinel"
+                );
+            }
+            if tasks.iter().all(|task| task.is_finished()) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let mut winner = None;
+        let mut conflicts = 0;
+        for task in tasks {
+            let (result, index) = task.await.expect("projection_concurrent");
+            match result {
+                Ok(()) => {
+                    assert!(
+                        winner.replace(index).is_none(),
+                        "projection_concurrent: multiple winners"
+                    );
+                }
+                Err(PortError::Conflict) => conflicts += 1,
+                Err(PortError::Unavailable(message)) => panic!("projection_concurrent: {message}"),
+                Err(PortError::Denied) => panic!("projection_concurrent: denied"),
+                Err(PortError::NotFound) => panic!("projection_concurrent: not found"),
+            }
+        }
+        assert_eq!(
+            (usize::from(winner.is_some()), conflicts),
+            (1, 7),
+            "projection_concurrent"
+        );
+        let snapshot = p
+            .projections
+            .read(name, &keys)
+            .await
+            .expect("projection_concurrent");
+        assert_eq!(snapshot.version, next, "projection_snapshot");
+        let winner = winner.expect("projection_concurrent: winner");
+        assert_eq!(
+            snapshot.states,
+            BTreeMap::from([
+                ("a".into(), vec![next.checkpoint.0 as u8, winner]),
+                ("sentinel".into(), vec![88]),
+            ]),
+            "projection_concurrent: entire snapshot belongs to winner"
+        );
+    }
+    for (requested, states) in [
+        (
+            vec!["a".into(), "missing".into()],
+            BTreeMap::from([(
+                "a".into(),
+                p.projections
+                    .read("view", &keys)
+                    .await
+                    .expect("projection_keyed: full read")
+                    .states["a"]
+                    .clone(),
+            )]),
+        ),
+        (vec!["missing".into()], BTreeMap::new()),
+        (Vec::new(), BTreeMap::new()),
+    ] {
+        assert_eq!(
+            p.projections
+                .read("view", &requested)
+                .await
+                .expect("projection_keyed: read"),
+            ProjectionSnapshot {
+                version: version(0, 19),
+                states
+            },
+            "projection_keyed: exact subset and shared version"
+        );
+    }
+    p.projections
+        .publish_incremental(
+            "view",
+            version(0, 19),
+            version(0, 20),
+            vec![
+                ProjectionWrite::Remove { key: "a".into() },
+                ProjectionWrite::Put {
+                    key: "b".into(),
+                    state: vec![42],
+                },
+            ],
+        )
+        .await
+        .expect("projection_incremental_advancing_checkpoint");
+    let snapshot = p
+        .projections
+        .read("view", &keys)
+        .await
+        .expect("projection_incremental");
+    assert_eq!(
+        snapshot.states,
+        BTreeMap::from([("b".into(), vec![42]), ("sentinel".into(), vec![88])]),
+        "projection_remove"
+    );
+    assert_eq!(
+        p.projections
+            .read("other_view", &keys)
+            .await
+            .expect("projection_names: after incremental"),
+        other,
+        "projection_names: incremental isolation"
+    );
+    for (expected, next) in [
+        (version(0, 10), version(0, 30)),
+        (version(0, 20), version(0, 20)),
+        (version(0, 20), version(0, 19)),
+        (version(0, 20), version(1, 30)),
+    ] {
+        assert_eq!(
+            p.projections
+                .publish_incremental(
+                    "view",
+                    expected,
+                    next,
+                    vec![ProjectionWrite::Remove { key: "b".into() }]
+                )
+                .await
+                .expect_err("projection_invalid_incremental"),
+            PortError::Conflict,
+            "projection_invalid_incremental"
+        );
+        assert_eq!(
+            p.projections
+                .read("view", &keys)
+                .await
+                .expect("projection_invalid_incremental"),
+            snapshot,
+            "projection_invalid_incremental: mutation"
+        );
+    }
+    p.projections
+        .publish_rebuild(
+            "view",
+            version(0, 20),
+            version(1, 20),
+            BTreeMap::from([("c".into(), vec![9])]),
+        )
+        .await
+        .expect("projection_rebuild");
+    let rebuilt = p
+        .projections
+        .read("view", &keys)
+        .await
+        .expect("projection_rebuild");
+    assert_eq!(
+        rebuilt.version,
+        version(1, 20),
+        "projection_rebuild: version"
+    );
+    assert_eq!(
+        rebuilt.states,
+        BTreeMap::from([("c".into(), vec![9])]),
+        "projection_rebuild replaces"
+    );
+    assert_eq!(
+        p.projections
+            .read("other_view", &keys)
+            .await
+            .expect("projection_names: after rebuild"),
+        other,
+        "projection_names: rebuild isolation"
+    );
+    for (expected, next) in [
+        (version(0, 20), version(1, 30)),
+        (version(1, 20), version(2, 19)),
+        (version(1, 20), version(1, 30)),
+        (version(1, 20), version(3, 30)),
+    ] {
+        assert_eq!(
+            p.projections
+                .publish_rebuild("view", expected, next, BTreeMap::new())
+                .await
+                .expect_err("projection_invalid_rebuild"),
+            PortError::Conflict,
+            "projection_invalid_rebuild"
+        );
+        assert_eq!(
+            p.projections
+                .read("view", &keys)
+                .await
+                .expect("projection_invalid_rebuild"),
+            rebuilt,
+            "projection_invalid_rebuild: mutation"
+        );
+    }
+    p.projections
+        .publish_incremental(
+            "view",
+            version(1, 20),
+            version(1, 21),
+            vec![ProjectionWrite::Put {
+                key: "b".into(),
+                state: vec![43],
+            }],
+        )
+        .await
+        .expect("projection_post_rebuild: incremental");
+    let post_rebuild = ProjectionSnapshot {
+        version: version(1, 21),
+        states: BTreeMap::from([("b".into(), vec![43]), ("c".into(), vec![9])]),
+    };
+    assert_eq!(
+        p.projections
+            .read("view", &keys)
+            .await
+            .expect("projection_post_rebuild: read"),
+        post_rebuild,
+        "projection_post_rebuild: retained keys"
+    );
+    assert_eq!(
+        p.projections
+            .publish_incremental(
+                "view",
+                version(0, 20),
+                version(0, 22),
+                vec![ProjectionWrite::Remove { key: "c".into() }]
+            )
+            .await
+            .expect_err("projection_post_rebuild: stale"),
+        PortError::Conflict,
+        "projection_post_rebuild: stale generation"
+    );
+    assert_eq!(
+        p.projections
+            .read("view", &keys)
+            .await
+            .expect("projection_post_rebuild: unchanged"),
+        post_rebuild,
+        "projection_post_rebuild: stale mutation"
+    );
+    p.projections
+        .publish_rebuild("view", version(1, 21), version(2, 30), BTreeMap::new())
+        .await
+        .expect("projection_rebuild advancing checkpoint");
+    let advanced = p
+        .projections
+        .read("view", &keys)
+        .await
+        .expect("projection_rebuild advancing snapshot");
+    assert_eq!(
+        advanced.version,
+        version(2, 30),
+        "projection_rebuild advancing checkpoint"
+    );
+    assert!(
+        advanced.states.is_empty(),
+        "projection_rebuild empty replacement"
+    );
+    let start = Arc::new(tokio::sync::Barrier::new(8));
+    let mut tasks = Vec::new();
+    for index in 0..8u8 {
+        let projections = p.projections.clone();
+        let start = start.clone();
+        tasks.push(tokio::spawn(async move {
+            let states =
+                BTreeMap::from([("a".into(), vec![index]), ("c".into(), vec![index, index])]);
+            let next = version(3, 40 + u64::from(index));
+            start.wait().await;
+            let result = projections
+                .publish_rebuild("view", version(2, 30), next, states.clone())
+                .await;
+            (result, next, states)
+        }));
+    }
+    let mut winner = None;
+    let mut conflicts = 0;
+    for task in tasks {
+        let (result, next, states) = task.await.expect("projection_concurrent_rebuild");
+        match result {
+            Ok(()) => {
+                assert!(
+                    winner.is_none(),
+                    "projection_concurrent_rebuild: multiple winners"
+                );
+                winner = Some((next, states));
+            }
+            Err(PortError::Conflict) => conflicts += 1,
+            Err(error) => panic!("projection_concurrent_rebuild: unexpected {error:?}"),
+        }
+    }
+    assert_eq!(conflicts, 7, "projection_concurrent_rebuild: conflicts");
+    let (next, states) = winner.expect("projection_concurrent_rebuild: one winner");
+    assert_eq!(
+        p.projections
+            .read("view", &keys)
+            .await
+            .expect("projection_concurrent_rebuild"),
+        ProjectionSnapshot {
+            version: next,
+            states
+        },
+        "projection_concurrent_rebuild: version and entire state belong to winner"
+    );
+    assert_eq!(
+        p.projections
+            .read("other_view", &keys)
+            .await
+            .expect("projection_names: final read"),
+        other,
+        "projection_names: concurrent rebuild isolation"
+    );
+    let view = p
+        .projections
+        .read("view", &keys)
+        .await
+        .expect("projection_names: primary before secondary update");
+    p.projections
+        .publish_incremental(
+            "other_view",
+            other.version,
+            version(1, 8),
+            vec![
+                ProjectionWrite::Remove { key: "a".into() },
+                ProjectionWrite::Put {
+                    key: "b".into(),
+                    state: vec![73],
+                },
+            ],
+        )
+        .await
+        .expect("projection_names: secondary incremental");
+    assert_eq!(
+        p.projections
+            .read("other_view", &keys)
+            .await
+            .expect("projection_names: secondary updated read"),
+        ProjectionSnapshot {
+            version: version(1, 8),
+            states: BTreeMap::from([("b".into(), vec![73]), ("sentinel".into(), vec![72]),]),
+        },
+        "projection_names: secondary incremental state"
+    );
+    assert_eq!(
+        p.projections
+            .read("view", &keys)
+            .await
+            .expect("projection_names: primary after secondary update"),
+        view,
+        "projection_names: secondary update isolation"
+    );
+    transcript.push_str("projection_keyed: subset absent empty same_version\nprojection_names: overlapping_keys isolated\nprojection_post_rebuild: incremental retained stale_rejected\n");
+    transcript.push_str("projection_unpublished: version=0,0 empty\nprojection_concurrent: first_and_existing ok=1 conflict=7\nprojection_incremental: put_remove strictly_advancing equal_checkpoint_rejected stale_rejected\nprojection_rebuild: generation_cas replacement stale_rejected\n");
+}

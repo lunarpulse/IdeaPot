@@ -107,6 +107,19 @@ fn ai_session_failure(error: ideapot_application::AiSessionCommandError) -> Serv
 }
 
 #[cfg(feature = "server")]
+fn persistence_failure(error: ideapot_application::PortError, operation: &str) -> ServerFnError {
+    use ideapot_application::PortError;
+    match error {
+        PortError::Conflict => {
+            ServerFnError::new(format!("{operation} conflicts with current state"))
+        }
+        PortError::NotFound => ServerFnError::new("not found"),
+        PortError::Unavailable(_) => ServerFnError::new(format!("{operation} unavailable")),
+        PortError::Denied => ServerFnError::new("request denied"),
+    }
+}
+
+#[cfg(feature = "server")]
 async fn owned_ai_session(
     session_id: &str,
 ) -> Result<
@@ -130,7 +143,7 @@ async fn owned_ai_session(
     let (session_state, _) = reader
         .session_facts(session_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "session"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
     let access = ideapot_application::AccessService::new(
         state
@@ -141,7 +154,7 @@ async fn owned_ai_session(
     if access
         .session_access(owner, session_state.topic_id, session_state.owner_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "session access"))?
         .is_none_or(|decision| !decision.allowed)
     {
         return Err(ServerFnError::new("not found"));
@@ -149,12 +162,12 @@ async fn owned_ai_session(
     let view = reader
         .session_content(session_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "session"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
     if access
         .session_access(owner, view.state.topic_id, view.state.owner_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "session access"))?
         .is_none_or(|decision| !decision.allowed)
     {
         return Err(ServerFnError::new("not found"));
@@ -223,7 +236,7 @@ pub async fn load_topic_ai(
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "topic access"))?
         .is_none_or(|decision| !decision.allowed)
     {
         return Err(ServerFnError::new("not found"));
@@ -235,24 +248,24 @@ pub async fn load_topic_ai(
     let topic = reader
         .topic_content(topic_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "topic"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
     let mut session = None;
     for (session_id, session_owner) in reader
         .session_facts_for_topic(topic_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "topic sessions"))?
     {
         if access
             .session_access(owner, topic_id, session_owner)
             .await
-            .map_err(|_| ServerFnError::new("not found"))?
+            .map_err(|error| persistence_failure(error, "session access"))?
             .is_some_and(|decision| decision.allowed)
         {
             session = reader
                 .session_content(session_id)
                 .await
-                .map_err(|_| ServerFnError::new("not found"))?
+                .map_err(|error| persistence_failure(error, "session"))?
                 .map(session_payload)
                 .transpose()?;
             break;
@@ -261,7 +274,7 @@ pub async fn load_topic_ai(
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|_| ServerFnError::new("not found"))?
+        .map_err(|error| persistence_failure(error, "topic access"))?
         .is_none_or(|decision| !decision.allowed)
     {
         return Err(ServerFnError::new("not found"));
@@ -433,18 +446,18 @@ pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, Serve
     let visible_ids = access
         .visible_topic_ids(principal_id)
         .await
-        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
+        .map_err(|error| persistence_failure(error, "topic list"))?;
     let topics = state
         .topic_list
         .as_ref()
         .ok_or_else(|| ServerFnError::new("topic list unavailable"))?
         .list_topics(&visible_ids)
         .await
-        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
+        .map_err(|error| persistence_failure(error, "topic list"))?;
     let current_ids = access
         .visible_topic_ids(principal_id)
         .await
-        .map_err(|_| ServerFnError::new("topic list unavailable"))?;
+        .map_err(|error| persistence_failure(error, "topic list"))?;
     let current_ids: std::collections::HashSet<_> = current_ids.into_iter().collect();
     Ok(topics
         .into_iter()
@@ -514,7 +527,7 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
         .ledger_reader
         .load_events(stream_id)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        .map_err(|error| persistence_failure(error, "artifact"))?;
 
     let summary = ArtifactSummary::fold(stream_id, &events);
 
@@ -705,7 +718,7 @@ pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, S
         .ledger_reader
         .load_events(comment_stream_id)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        .map_err(|error| persistence_failure(error, "comments"))?;
 
     let view =
         CommentProjection::fold_with_renderer(comment_stream_id, &events, state.renderer.as_ref());

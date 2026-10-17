@@ -46,7 +46,7 @@ fn sequenced(cursor: u64, stream_id: Uuid, stream_version: u64) -> SequencedEven
         visibility: CommentVisibility::Public,
     });
     SequencedEvent {
-        cursor,
+        cursor: ideapot_application::LedgerPosition(cursor),
         stream_version,
         recorded: RecordedDomainEvent {
             header: EventHeader {

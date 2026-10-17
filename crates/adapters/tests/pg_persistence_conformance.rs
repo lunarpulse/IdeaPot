@@ -1,0 +1,676 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Runs the backend-neutral persistence contract against PostgreSQL 18.6.
+
+#![allow(clippy::expect_used)]
+
+use std::{str::FromStr, sync::Arc};
+
+use async_trait::async_trait;
+use ideapot_adapters::pg::{
+    ledger::PgLedgerReader, projection_state::PgProjectionStateStore, topic_store::PgTopicStore,
+};
+use ideapot_application::{
+    canonicalize,
+    ports::{
+        realtime::EventScope, CommandExecutionGuard, CommitPort, ContentWrite,
+        ExpectedStreamVersion, IdempotencyRecord, PortError, ProjectionVersion, ProjectionWrite,
+    },
+    testkit::conformance::persistence::{
+        run, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+    },
+    CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentRef, DomainEvent,
+    IdempotencyKey, RecordedDomainEvent,
+};
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind, EventHeader},
+    Decimal, LedgerPosition, Uuid,
+};
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgConnection, PgPool,
+};
+use testcontainers_modules::{
+    postgres::Postgres,
+    testcontainers::{runners::AsyncRunner, ContainerAsync, ImageExt},
+};
+use tokio::sync::Mutex;
+
+struct TemporaryDatabase {
+    name: String,
+    pool: Option<PgPool>,
+}
+
+#[derive(Default)]
+struct Databases {
+    created: Vec<TemporaryDatabase>,
+    active: Option<Arc<FaultDatabase>>,
+}
+
+struct PgHarness {
+    _container: Option<ContainerAsync<Postgres>>,
+    admin_pool: PgPool,
+    options: PgConnectOptions,
+    databases: Mutex<Databases>,
+}
+
+impl PgHarness {
+    async fn start() -> Self {
+        let mut container = None;
+        let database_url = if let Ok(url) = std::env::var("DATABASE_URL") {
+            url
+        } else {
+            let started = Postgres::default()
+                .with_tag("18.6-alpine")
+                .start()
+                .await
+                .expect("start PostgreSQL 18.6 container");
+            let host = started.get_host().await.expect("PostgreSQL container host");
+            let port = started
+                .get_host_port_ipv4(5432)
+                .await
+                .expect("PostgreSQL container port");
+            let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+            container = Some(started);
+            url
+        };
+        let options = PgConnectOptions::from_str(&database_url).expect("valid DATABASE_URL");
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.clone().database("postgres"))
+            .await
+            .expect("PostgreSQL admin connection");
+        let server_version: String = sqlx::query_scalar("SHOW server_version")
+            .fetch_one(&admin_pool)
+            .await
+            .expect("read PostgreSQL server_version");
+        let server_version_num: String = sqlx::query_scalar("SHOW server_version_num")
+            .fetch_one(&admin_pool)
+            .await
+            .expect("read PostgreSQL server_version_num");
+        assert_eq!(
+            server_version_num, "180006",
+            "persistence conformance requires PostgreSQL 18.6; server_version={server_version}"
+        );
+        Self {
+            _container: container,
+            admin_pool,
+            options,
+            databases: Mutex::new(Databases::default()),
+        }
+    }
+
+    async fn finish(&self) {
+        let databases = {
+            let mut state = self.databases.lock().await;
+            state.active = None;
+            std::mem::take(&mut state.created)
+        };
+        let mut failures = Vec::new();
+        for database in databases {
+            if let Some(pool) = database.pool {
+                pool.close().await;
+            }
+            if let Err(error) =
+                sqlx::query(&format!("DROP DATABASE \"{}\" WITH (FORCE)", database.name))
+                    .execute(&self.admin_pool)
+                    .await
+            {
+                failures.push(format!("{}: {error}", database.name));
+            }
+        }
+        self.admin_pool.close().await;
+        assert!(
+            failures.is_empty(),
+            "throwaway database cleanup failed: {}",
+            failures.join("; ")
+        );
+    }
+}
+
+#[async_trait]
+impl PersistenceHarness for PgHarness {
+    async fn fresh(&self) -> PersistencePorts {
+        let database_name = format!("ideapot_conformance_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
+            .execute(&self.admin_pool)
+            .await
+            .expect("create throwaway conformance database");
+        // Register the database before connecting or migrating so those failures
+        // still pass through finish() and cannot leave a DATABASE_URL database.
+        let database_index = {
+            let mut state = self.databases.lock().await;
+            let index = state.created.len();
+            state.created.push(TemporaryDatabase {
+                name: database_name.clone(),
+                pool: None,
+            });
+            index
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(16)
+            .connect_with(self.options.clone().database(&database_name))
+            .await
+            .expect("throwaway conformance database pool");
+        self.databases.lock().await.created[database_index].pool = Some(pool.clone());
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("conformance migrations");
+        for (index, principal_id) in self.fixture_principals().into_iter().enumerate() {
+            // These disabled, synthetic accounts only satisfy projection FKs;
+            // no authentication path is exercised by the persistence contract.
+            sqlx::query(
+                "INSERT INTO accounts (account_id, handle, password_salt, password_hash) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(principal_id)
+            .bind(format!("conformance-{index}"))
+            .bind(b"conformance-only".as_slice())
+            .bind(b"disabled-conformance-account".as_slice())
+            .execute(&pool)
+            .await
+            .expect("seed fixture principal");
+        }
+        let database = Arc::new(FaultDatabase {
+            pool: pool.clone(),
+            fault_table: Mutex::new(None),
+        });
+        self.databases.lock().await.active = Some(Arc::clone(&database));
+        let store = Arc::new(PgTopicStore::new(pool.clone(), [7; 32]));
+        PersistencePorts {
+            commit: Arc::new(HarnessCommitPort {
+                store: Arc::clone(&store),
+                database,
+            }),
+            content: store,
+            reader: Arc::new(PgLedgerReader::new(pool.clone())),
+            projections: Arc::new(PgProjectionStateStore::new(pool)),
+        }
+    }
+
+    async fn fail_next_commit_at(&self, stage: CommitStage) {
+        let database = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before arming a fault");
+        database.arm(stage).await;
+    }
+
+    async fn hold_next_commit_at(&self, stage: CommitStage) -> Box<dyn CommitHold> {
+        let database = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before arming a hold");
+        database.hold(stage).await
+    }
+
+    fn fixture_principals(&self) -> Vec<Uuid> {
+        vec![Uuid::from_u128(0x100), Uuid::from_u128(0x101)]
+    }
+}
+
+struct FaultDatabase {
+    pool: PgPool,
+    fault_table: Mutex<Option<&'static str>>,
+}
+
+// Separate session owns the lock until release; no adapter hooks are involved.
+struct PgCommitHold {
+    pool: PgPool,
+    connection: Option<PgConnection>,
+}
+
+#[async_trait]
+impl CommitHold for PgCommitHold {
+    async fn wait_held(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' \
+                     AND classid = 1440001 AND objid = 1 AND NOT granted \
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+                )
+                .fetch_one(&self.pool)
+                .await
+                .expect("observe held commit lock waiter");
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("commit must reach database hold trigger");
+    }
+
+    fn release(mut self: Box<Self>) {
+        // A detached connection closes its session on drop, releasing the lock.
+        drop(self.connection.take());
+    }
+}
+impl FaultDatabase {
+    async fn hold(&self, stage: CommitStage) -> Box<dyn CommitHold> {
+        let (table, hold_insert) = match stage {
+            CommitStage::ContentWrite => ("topic_content", 1),
+            CommitStage::AfterFirstEvent => ("events", 2),
+            CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
+            CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
+                ("command_idempotency", 1)
+            }
+        };
+        let mut connection = self.pool.acquire().await.expect("hold session").detach();
+        sqlx::query("SELECT pg_advisory_lock(1440001, 1)")
+            .execute(&mut connection)
+            .await
+            .expect("acquire harness hold lock");
+        let trigger = if matches!(stage, CommitStage::TransactionCommit) {
+            format!(
+                "CREATE CONSTRAINT TRIGGER ideapot_conformance_hold \
+                 AFTER INSERT ON {table} DEFERRABLE INITIALLY DEFERRED \
+                 FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_hold()"
+            )
+        } else {
+            format!(
+                "CREATE TRIGGER ideapot_conformance_hold BEFORE INSERT ON {table} \
+                 FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_hold()"
+            )
+        };
+        sqlx::raw_sql(&format!(
+            "CREATE SEQUENCE ideapot_conformance_hold_counter; \
+             CREATE FUNCTION ideapot_conformance_hold() RETURNS trigger \
+             LANGUAGE plpgsql AS $hold$ \
+             BEGIN \
+                 IF nextval('ideapot_conformance_hold_counter') = {hold_insert} THEN \
+                     PERFORM pg_advisory_xact_lock(1440001, 1); \
+                 END IF; \
+                 RETURN NEW; \
+             END; $hold$; {trigger};"
+        ))
+        .execute(&self.pool)
+        .await
+        .expect("install database-only commit hold");
+        Box::new(PgCommitHold {
+            pool: self.pool.clone(),
+            connection: Some(connection),
+        })
+    }
+
+    async fn arm(&self, stage: CommitStage) {
+        let (table, failure_insert) = match stage {
+            CommitStage::ContentWrite => ("topic_content", 1),
+            CommitStage::AfterFirstEvent => ("events", 2),
+            CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
+            CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
+                ("command_idempotency", 1)
+            }
+        };
+        {
+            let mut fault_table = self.fault_table.lock().await;
+            assert!(fault_table.is_none(), "only one commit fault may be armed");
+            *fault_table = Some(table);
+        }
+        let trigger = if matches!(stage, CommitStage::TransactionCommit) {
+            format!(
+                "CREATE CONSTRAINT TRIGGER ideapot_conformance_fail_commit \
+                 AFTER INSERT ON {table} DEFERRABLE INITIALLY DEFERRED \
+                 FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_fail_commit()"
+            )
+        } else {
+            format!(
+                "CREATE TRIGGER ideapot_conformance_fail_commit BEFORE INSERT ON {table} \
+                 FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_fail_commit()"
+            )
+        };
+        // Sequence increments survive rollback, so AfterFirstEvent really
+        // allows one event INSERT and fails the second, even in an aborted tx.
+        sqlx::raw_sql(&format!(
+            "CREATE SEQUENCE ideapot_conformance_fault_counter; \
+             CREATE FUNCTION ideapot_conformance_fail_commit() RETURNS trigger \
+             LANGUAGE plpgsql AS $fault$ \
+             BEGIN \
+                 IF nextval('ideapot_conformance_fault_counter') = {failure_insert} THEN \
+                     RAISE EXCEPTION 'conformance commit fault: {stage:?}' \
+                         USING ERRCODE = 'P0001'; \
+                 END IF; \
+                 RETURN NEW; \
+             END; \
+             $fault$; \
+             {trigger};"
+        ))
+        .execute(&self.pool)
+        .await
+        .expect("install database-only commit fault");
+    }
+
+    async fn clear_fault(&self) {
+        let table = self.fault_table.lock().await.take();
+        if let Some(table) = table {
+            sqlx::raw_sql(&format!(
+                "DROP TRIGGER ideapot_conformance_fail_commit ON {table}; \
+                 DROP FUNCTION ideapot_conformance_fail_commit(); \
+                 DROP SEQUENCE ideapot_conformance_fault_counter;"
+            ))
+            .execute(&self.pool)
+            .await
+            .expect("remove database-only commit fault");
+        }
+    }
+}
+
+// The wrapper only removes test-installed database objects after an attempt;
+// every write and every injected failure still occurs inside the real adapter.
+struct HarnessCommitPort {
+    store: Arc<PgTopicStore>,
+    database: Arc<FaultDatabase>,
+}
+
+#[async_trait]
+impl CommitPort for HarnessCommitPort {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.store.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.store.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let result = self.store.commit(batch).await;
+        self.database.clear_fault().await;
+        result
+    }
+}
+
+// PostgreSQL-only classification checks deliberately do not contribute to the
+// shared transcript. All injected objects live in registered throwaway databases.
+fn denied_commit_batch(owner: Uuid) -> CommitBatch {
+    let stream_id = Uuid::from_u128(0x42501);
+    let event = DomainEvent::CommentAdded(CommentAdded {
+        comment_id: 1,
+        author_id: owner.to_string(),
+        body: "permission-denial conformance".into(),
+        reputation_score: Decimal::new(100, 0),
+        parent_id: None,
+        visibility: CommentVisibility::Public,
+    });
+    CommitBatch {
+        expected_versions: vec![ExpectedStreamVersion {
+            stream_id,
+            version: 0,
+        }],
+        events: vec![RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: 1,
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: owner.to_string(),
+                },
+                recorded_at: 1,
+                stream_id,
+                payload: canonicalize(&event),
+            },
+            event,
+        }],
+        content_writes: [1, 2]
+            .into_iter()
+            .map(|version| ContentWrite {
+                reference: ContentRef {
+                    content_id: Uuid::from_u128(0x42502),
+                    version,
+                },
+                body: format!("denial fixture version {version}"),
+            })
+            .collect(),
+        idempotency: IdempotencyRecord {
+            key: IdempotencyKey {
+                principal_id: owner,
+                command_type: "PgPermissionDenial".into(),
+                scope_marker: "pg-only".into(),
+                key: Uuid::from_u128(0x42503),
+            },
+            request_digest: [1; 32],
+            result_bytes: vec![4, 2, 5],
+        },
+    }
+}
+
+async fn pg_permission_denials(harness: &PgHarness) {
+    // The content trigger fails on the second write; the idempotency trigger
+    // fails after all content and events. Both must roll back the whole batch.
+    for (scenario, table, condition) in [
+        (
+            "pg_denied_content",
+            "topic_content",
+            "WHEN (NEW.version = 2)",
+        ),
+        ("pg_denied_commit", "command_idempotency", ""),
+    ] {
+        let ports = harness.fresh().await;
+        let pool = harness
+            .databases
+            .lock()
+            .await
+            .active
+            .as_ref()
+            .expect(scenario)
+            .pool
+            .clone();
+        sqlx::raw_sql(&format!(
+            "CREATE FUNCTION conformance_deny() RETURNS trigger LANGUAGE plpgsql AS $deny$ \
+             BEGIN RAISE EXCEPTION 'conformance permission denied' USING ERRCODE = '42501'; \
+             END; $deny$; \
+             CREATE TRIGGER conformance_deny BEFORE INSERT ON {table} \
+             FOR EACH ROW {condition} EXECUTE FUNCTION conformance_deny();"
+        ))
+        .execute(&pool)
+        .await
+        .expect(scenario);
+        let batch = denied_commit_batch(harness.fixture_principals()[0]);
+        let error = ports
+            .commit
+            .commit(batch.clone())
+            .await
+            .expect_err(scenario);
+        assert!(matches!(error, PortError::Denied), "{scenario}: {error:?}");
+        for table in ["topic_content", "events", "command_idempotency"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .expect(scenario);
+            assert_eq!(count, 0, "{scenario}: rollback left rows in {table}");
+        }
+        assert!(
+            ports
+                .commit
+                .lookup_idempotent(&batch.idempotency.key, batch.idempotency.request_digest)
+                .await
+                .expect(scenario)
+                .is_none(),
+            "{scenario}: rollback left an idempotency receipt"
+        );
+        sqlx::raw_sql(&format!(
+            "DROP TRIGGER conformance_deny ON {table}; DROP FUNCTION conformance_deny();"
+        ))
+        .execute(&pool)
+        .await
+        .expect(scenario);
+        let receipt = ports.commit.commit(batch.clone()).await.expect(scenario);
+        assert_eq!(receipt.sequence_numbers.len(), 1, "{scenario}: recovery");
+        assert_eq!(
+            ports
+                .commit
+                .lookup_idempotent(&batch.idempotency.key, batch.idempotency.request_digest)
+                .await
+                .expect(scenario),
+            Some(receipt),
+            "{scenario}: recovery receipt"
+        );
+        let content_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM topic_content")
+            .fetch_one(&pool)
+            .await
+            .expect(scenario);
+        assert_eq!(content_count, 2, "{scenario}: recovery content");
+
+        if table == "command_idempotency" {
+            // A volatile predicate on a populated view raises during the real
+            // global reader's watermark SELECT, including for a superuser.
+            // Renaming preserves dependencies; no cluster-wide role is needed.
+            let scenario = "pg_denied_global_read";
+            sqlx::raw_sql(
+                "ALTER TABLE events RENAME TO conformance_events; \
+                 CREATE FUNCTION conformance_deny_read() RETURNS boolean \
+                 LANGUAGE plpgsql VOLATILE AS $deny$ \
+                 BEGIN RAISE EXCEPTION 'conformance read denied' USING ERRCODE = '42501'; \
+                 END; $deny$; \
+                 CREATE VIEW events AS SELECT * FROM conformance_events \
+                 WHERE conformance_deny_read();",
+            )
+            .execute(&pool)
+            .await
+            .expect(scenario);
+            let error = ports
+                .reader
+                .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
+                .await
+                .expect_err(scenario);
+            assert!(matches!(error, PortError::Denied), "{scenario}: {error:?}");
+            sqlx::raw_sql(
+                "DROP VIEW events; DROP FUNCTION conformance_deny_read(); \
+                 ALTER TABLE conformance_events RENAME TO events;",
+            )
+            .execute(&pool)
+            .await
+            .expect(scenario);
+            let recovered = ports
+                .reader
+                .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
+                .await
+                .expect(scenario);
+            assert_eq!(recovered.events.len(), 1, "{scenario}: recovery");
+        }
+    }
+
+    let scenario = "pg_denied_projection";
+    let ports = harness.fresh().await;
+    let pool = harness
+        .databases
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .expect(scenario)
+        .pool
+        .clone();
+    sqlx::raw_sql(
+        "CREATE FUNCTION conformance_deny() RETURNS trigger LANGUAGE plpgsql AS $deny$ \
+         BEGIN RAISE EXCEPTION 'conformance projection denied' USING ERRCODE = '42501'; \
+         END; $deny$; \
+         CREATE TRIGGER conformance_deny BEFORE INSERT ON projection_state_entries \
+         FOR EACH ROW WHEN (NEW.state_key = 'denied') EXECUTE FUNCTION conformance_deny();",
+    )
+    .execute(&pool)
+    .await
+    .expect(scenario);
+    let expected = ProjectionVersion {
+        generation: 0,
+        checkpoint: LedgerPosition::ZERO,
+    };
+    let next = ProjectionVersion {
+        generation: 0,
+        checkpoint: LedgerPosition(1),
+    };
+    let writes = vec![
+        ProjectionWrite::Put {
+            key: "allowed".into(),
+            state: vec![1],
+        },
+        ProjectionWrite::Put {
+            key: "denied".into(),
+            state: vec![2],
+        },
+    ];
+    let error = ports
+        .projections
+        .publish_incremental("denial", expected, next, writes.clone())
+        .await
+        .expect_err(scenario);
+    assert!(matches!(error, PortError::Denied), "{scenario}: {error:?}");
+    for table in ["projection_state_versions", "projection_state_entries"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .expect(scenario);
+        assert_eq!(count, 0, "{scenario}: rollback left rows in {table}");
+    }
+    let keys = vec!["allowed".into(), "denied".into()];
+    let rolled_back = ports
+        .projections
+        .read("denial", &keys)
+        .await
+        .expect(scenario);
+    assert_eq!(
+        rolled_back.version, expected,
+        "{scenario}: rollback version"
+    );
+    assert!(rolled_back.states.is_empty(), "{scenario}: rollback state");
+    sqlx::raw_sql(
+        "DROP TRIGGER conformance_deny ON projection_state_entries; \
+         DROP FUNCTION conformance_deny();",
+    )
+    .execute(&pool)
+    .await
+    .expect(scenario);
+    ports
+        .projections
+        .publish_incremental("denial", expected, next, writes)
+        .await
+        .expect(scenario);
+    let recovered = ports
+        .projections
+        .read("denial", &keys)
+        .await
+        .expect(scenario);
+    assert_eq!(recovered.version, next, "{scenario}: recovery version");
+    assert_eq!(
+        recovered.states,
+        [("allowed".into(), vec![1]), ("denied".into(), vec![2])].into(),
+        "{scenario}: recovery state"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn pg_persistence_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    // Join rather than awaiting inline so scenario panics also clean up every
+    // temporary database before their original labeled payload is rethrown.
+    let result = tokio::spawn(async move {
+        let transcript = run(suite_harness.as_ref()).await;
+        pg_permission_denials(suite_harness.as_ref()).await;
+        transcript
+    })
+    .await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(path, transcript).expect("write PostgreSQL conformance transcript");
+    }
+}

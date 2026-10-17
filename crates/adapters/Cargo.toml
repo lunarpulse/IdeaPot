@@ -63,6 +63,11 @@ path = "tests/pg_tracer.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_persistence_conformance"
+path = "tests/pg_persistence_conformance.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "pg_access_upgrade"
 path = "tests/pg_access_upgrade.rs"
 required-features = ["pg"]

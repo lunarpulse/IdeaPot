@@ -99,7 +99,7 @@ mod tests {
                 resumed: false,
             },
             version: 7,
-            authorization_position: 50,
+            authorization_position: ideapot_kernel::LedgerPosition(50),
             turns: vec![
                 SessionTurn {
                     question: "first private question".into(),
@@ -139,7 +139,7 @@ mod tests {
             .collect(),
             excluded_count: 0,
             excluded_reason: "none".to_owned(),
-            authorization_position: 50,
+            authorization_position: ideapot_kernel::LedgerPosition(50),
         };
         let assembled = ContextAssembler::private_question(
             &session,
@@ -189,7 +189,7 @@ mod tests {
                 resumed: false,
             },
             version: 1,
-            authorization_position: 50,
+            authorization_position: ideapot_kernel::LedgerPosition(50),
             turns: vec![],
         };
         let excluded = reference(99);
@@ -202,7 +202,7 @@ mod tests {
                 allowed: vec![],
                 excluded_count: 1,
                 excluded_reason: "topic_access".into(),
-                authorization_position: 50,
+                authorization_position: ideapot_kernel::LedgerPosition(50),
             },
         );
         assert!(!assembled.prompt.contains(&excluded.content_id.to_string()));

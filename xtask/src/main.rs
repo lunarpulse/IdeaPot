@@ -17,6 +17,7 @@ fn main() {
         Some("verify") => cmd_verify(),
         Some("regen-golden") => cmd_regen_golden(),
         Some("check-license-headers") => cmd_check_license_headers(&args[2..]),
+        Some("conformance") => cmd_conformance(),
         Some(other) => {
             eprintln!("xtask: unknown subcommand '{other}'");
             print_usage();
@@ -31,7 +32,7 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("usage: cargo xtask <verify | regen-golden | check-license-headers [paths...]>");
+    eprintln!("usage: cargo xtask <verify | conformance | regen-golden | check-license-headers [paths...]>");
 }
 
 /// Run a cargo subcommand with color forced off so output is machine-parseable.
@@ -53,6 +54,88 @@ fn assert_status(out: &Output, label: &str) -> Result<(), String> {
         return Err(format!("{label} exited non-zero: {}", stderr.trim()));
     }
     Ok(())
+}
+
+/// Run both real backend entrypoints, then compare normalized scenario evidence.
+fn cmd_conformance() -> i32 {
+    let directory = env::temp_dir().join(format!("ideapot-conformance-{}", std::process::id()));
+    if let Err(error) = std::fs::create_dir(&directory) {
+        eprintln!("conformance: cannot create report directory: {error}");
+        return 1;
+    }
+    let result = (|| -> Result<(), String> {
+        let mut reports = Vec::new();
+        for (backend, args) in [
+            (
+                "memory",
+                vec![
+                    "test",
+                    "-p",
+                    "ideapot-application",
+                    "--test",
+                    "persistence_conformance",
+                    "--",
+                    "--nocapture",
+                ],
+            ),
+            (
+                "postgres",
+                vec![
+                    "test",
+                    "-p",
+                    "ideapot-adapters",
+                    "--features",
+                    "pg",
+                    "--test",
+                    "pg_persistence_conformance",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ],
+            ),
+        ] {
+            let report = directory.join(format!("{backend}.txt"));
+            let output = Command::new("cargo")
+                .env("CARGO_TERM_COLOR", "never")
+                .env("IDEAPOT_CONFORMANCE_REPORT", &report)
+                .args(args)
+                .output()
+                .map_err(|error| format!("{backend}: failed to run suite: {error}"))?;
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            assert_status(&output, backend)?;
+            reports.push(
+                std::fs::read(report)
+                    .map_err(|error| format!("{backend}: missing transcript: {error}"))?,
+            );
+        }
+        if reports[0] != reports[1] {
+            let left = String::from_utf8_lossy(&reports[0]);
+            let right = String::from_utf8_lossy(&reports[1]);
+            let left_lines: Vec<_> = left.lines().collect();
+            let right_lines: Vec<_> = right.lines().collect();
+            for index in 0..left_lines.len().max(right_lines.len()) {
+                let memory = left_lines.get(index).copied().unwrap_or("<missing>");
+                let postgres = right_lines.get(index).copied().unwrap_or("<missing>");
+                if memory != postgres {
+                    return Err(format!("first differing scenario at line {}: memory={memory:?}; postgres={postgres:?}", index + 1));
+                }
+            }
+            return Err("transcript bytes differ (line endings or trailing bytes)".into());
+        }
+        println!("conformance: both backends passed; normalized transcripts identical");
+        Ok(())
+    })();
+    if let Err(error) = std::fs::remove_dir_all(&directory) {
+        eprintln!("conformance: report cleanup failed: {error}");
+    }
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("conformance: {error}");
+            1
+        }
+    }
 }
 
 /// Token-match a forbidden crate name against `cargo tree --prefix none` lines.

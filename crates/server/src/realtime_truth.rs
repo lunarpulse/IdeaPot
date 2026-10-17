@@ -158,7 +158,7 @@ pub fn run_realtime_truth_harness_with(
 
     // Live delivery in global cursor order, routed through the fault seam.
     for event in fixture.iter() {
-        let cursor = event.cursor;
+        let cursor = event.cursor.get();
         let session = session_of_cursor(cursor);
         let first_client = session * CONNECTIONS_PER_SESSION;
         let last_client = first_client + CONNECTIONS_PER_SESSION;
@@ -211,7 +211,7 @@ pub fn run_realtime_truth_harness_with(
         match batch.validate_gap_free() {
             Ok(()) => {
                 for recovered in &batch.events {
-                    if client.delivered.insert(recovered.cursor) {
+                    if client.delivered.insert(recovered.cursor.get()) {
                         replayed_events += 1;
                     }
                 }
@@ -285,7 +285,7 @@ fn fixture_event(cursor: u64, stream_id: Uuid, stream_version: u64) -> Sequenced
         visibility: CommentVisibility::Public,
     });
     SequencedEvent {
-        cursor,
+        cursor: ideapot_application::LedgerPosition(cursor),
         stream_version,
         recorded: RecordedDomainEvent {
             header: EventHeader {
@@ -345,15 +345,15 @@ fn build_replay_batch(
         .iter()
         .filter(|event| {
             event.recorded.header.stream_id == stream_id
-                && event.cursor > after_cursor
-                && event.cursor <= watermark_cursor
-                && !omissions.contains(&event.cursor)
+                && event.cursor.get() > after_cursor
+                && event.cursor.get() <= watermark_cursor
+                && !omissions.contains(&event.cursor.get())
         })
         .cloned()
         .collect();
     ReplayBatch {
-        after_cursor,
-        watermark: watermark_cursor,
+        after_cursor: ideapot_application::LedgerPosition(after_cursor),
+        watermark: ideapot_application::LedgerPosition(watermark_cursor),
         events,
         stream_versions_before: BTreeMap::from([(stream_id, before_version)]),
         stream_versions_at_watermark: BTreeMap::from([(stream_id, session_head)]),

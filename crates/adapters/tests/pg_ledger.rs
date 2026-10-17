@@ -30,7 +30,7 @@ use ideapot_application::{
     canonicalize,
     ports::{
         ledger::{LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
-        realtime::{EventScope, RealtimeEventReaderPort},
+        realtime::EventScope,
     },
     testkit::conformance::ledger::ledger_conformance_suite,
     CommentAdded, CommentVisibility, DomainEvent, RecordedDomainEvent,
@@ -287,14 +287,14 @@ async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
 
     let scope = EventScope::Streams(BTreeSet::from([stream_a]));
     let batch = reader
-        .load_events_after_global(1, &scope)
+        .load_events_after_global(ideapot_application::LedgerPosition(1), &scope)
         .await
         .expect("global replay");
     assert_eq!(
         batch
             .events
             .iter()
-            .map(|event| event.cursor)
+            .map(|event| event.cursor.get())
             .collect::<Vec<_>>(),
         vec![3, 5]
     );
@@ -314,7 +314,7 @@ async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
 /// Legacy rows (pre-Story-3.1) store no `metadata.event_id`. The reader
 /// falls back to the historic `stream_version` as `event_id` so those rows
 /// remain readable without a migration — both via the regular
-/// `LedgerReaderPort` and the realtime `RealtimeEventReaderPort`.
+/// `LedgerReaderPort` and the realtime `LedgerReaderPort`.
 #[tokio::test]
 #[ignore = "requires Docker for testcontainers"]
 async fn pg_legacy_row_without_metadata_event_id_reads() {
@@ -350,7 +350,7 @@ async fn pg_legacy_row_without_metadata_event_id_reads() {
 
     // Realtime read: same fallback.
     let batch = reader
-        .load_events_after_global(0, &EventScope::All)
+        .load_events_after_global(ideapot_application::LedgerPosition(0), &EventScope::All)
         .await
         .expect("global replay");
     assert_eq!(batch.events.len(), 1);
@@ -455,12 +455,32 @@ async fn pg_advisory_barrier_serializes_replay_against_writer() {
     // sequence_number <= watermark is from a committed transaction. The
     // reader does not advance past a missing committed predecessor.
     let batch = reader
-        .load_events_after_global(0, &EventScope::All)
+        .load_events_after_global(ideapot_application::LedgerPosition(0), &EventScope::All)
         .await
         .expect("global replay");
 
     assert_eq!(batch.events.len(), 1);
-    assert_eq!(batch.events[0].cursor, 1);
-    assert_eq!(batch.watermark, 1);
+    assert_eq!(
+        batch.events[0].cursor,
+        ideapot_application::LedgerPosition(1)
+    );
+    assert_eq!(batch.watermark, ideapot_application::LedgerPosition(1));
     assert_eq!(batch.validate_gap_free(), Ok(()));
+}
+
+#[tokio::test]
+#[ignore = "requires Docker for testcontainers"]
+async fn global_reader_rejects_position_outside_bigint_range() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (_, reader) = make_pg_ledger(pool);
+    let result = reader
+        .load_events_after_global(
+            ideapot_application::LedgerPosition(u64::MAX),
+            &EventScope::All,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(ideapot_application::PortError::Unavailable(_))
+    ));
 }

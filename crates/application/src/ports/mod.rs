@@ -13,6 +13,7 @@ pub mod determinism;
 pub mod identity;
 pub mod ledger;
 pub mod notification;
+pub mod persistence;
 pub mod presence;
 pub mod projection;
 pub mod realtime;
@@ -34,27 +35,23 @@ pub use delivery_fault::{DeliveryAttempt, DeliveryFault, DeliveryFaultPort};
 pub use determinism::{ClockPort, IdPort, RngPort};
 pub use ideapot_kernel::EpistemicTier;
 pub use identity::{IdentityPort, Principal};
-pub use ledger::{
-    AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-};
+pub use ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort};
 pub use notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,
+};
+pub use persistence::{
+    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
+    ProjectionStorePort, ProjectionVersion, ProjectionWrite,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
 pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
-pub use realtime::{
-    EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, ReplayGapError,
-    SequencedEvent,
-};
+pub use realtime::{EventScope, ReplayBatch, ReplayGapError, SequencedEvent};
 pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
 pub use signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
-pub use topic::{
-    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
-    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, TopicCommitError, TopicListItem,
-    TopicListPort, TopicOpenResult,
-};
+pub use topic::{TopicListItem, TopicListPort, TopicOpenResult};

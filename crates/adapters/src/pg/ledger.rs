@@ -24,12 +24,9 @@ use crate::event_wire::{domain_event_payload, event_type_name};
 
 use ideapot_application::{
     ports::{
-        ledger::{
-            AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-        },
-        realtime::{
-            EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, SequencedEvent,
-        },
+        ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
+        persistence::PortError,
+        realtime::{EventScope, ReplayBatch, SequencedEvent},
     },
     AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
     CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
@@ -37,6 +34,7 @@ use ideapot_application::{
     RecordedDomainEvent, RoundOpened, TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved,
     TopicOpened, VoteBudgetPolicy, WeightFormula,
 };
+use ideapot_kernel::LedgerPosition;
 use ideapot_kernel::{
     canonical::CanonicalBytes,
     hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
@@ -387,10 +385,7 @@ impl LedgerWriterPort for PgLedgerWriter {
 
 #[async_trait]
 impl LedgerReaderPort for PgLedgerReader {
-    async fn load_events(
-        &self,
-        stream_id: Uuid,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError> {
         load_events_from_pool(&self.pool, stream_id, None).await
     }
 
@@ -398,25 +393,21 @@ impl LedgerReaderPort for PgLedgerReader {
         &self,
         stream_id: Uuid,
         after_version: u64,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+    ) -> Result<Vec<RecordedDomainEvent>, PortError> {
         load_events_from_pool(&self.pool, stream_id, Some(after_version)).await
     }
-}
-
-#[async_trait]
-impl RealtimeEventReaderPort for PgLedgerReader {
     async fn load_events_after_global(
         &self,
-        after_cursor: u64,
+        after_cursor: LedgerPosition,
         scope: &EventScope,
-    ) -> Result<ReplayBatch, RealtimeReadError> {
+    ) -> Result<ReplayBatch, PortError> {
         let after_cursor_sql = i64::try_from(after_cursor)
-            .map_err(|_| RealtimeReadError::Storage("cursor exceeds BIGINT".to_owned()))?;
+            .map_err(|_| PortError::Unavailable("cursor exceeds BIGINT".to_owned()))?;
         let mut transaction = self
             .pool
             .begin()
             .await
-            .map_err(|error| RealtimeReadError::Storage(format!("begin replay: {error}")))?;
+            .map_err(|error| read_database_error(error, "begin replay"))?;
 
         // Acquire the global advisory commit-safe barrier before deriving
         // the watermark and hold it through the entire replay read. This
@@ -430,9 +421,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             .bind(PG_ADVISORY_LEDGER_BARRIER)
             .execute(&mut *transaction)
             .await
-            .map_err(|error| {
-                RealtimeReadError::Storage(format!("acquire advisory replay barrier: {error}"))
-            })?;
+            .map_err(|error| read_database_error(error, "acquire advisory replay barrier"))?;
 
         let watermark_row = sqlx::query(
             "WITH snapshot_boundary AS MATERIALIZED ( \
@@ -444,17 +433,15 @@ impl RealtimeEventReaderPort for PgLedgerReader {
         )
         .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| {
-            RealtimeReadError::Storage(format!("derive commit-safe watermark: {error}"))
-        })?;
+        .map_err(|error| read_database_error(error, "derive commit-safe watermark"))?;
         let snapshot_xmin: String = watermark_row.get("snapshot_xmin");
         tracing::debug!(
             snapshot_xmin = %snapshot_xmin,
             "replay watermark derived under advisory barrier (xmin is protocol evidence, not standalone safety proof)"
         );
         let watermark_sql: i64 = watermark_row.get("watermark");
-        let watermark = u64::try_from(watermark_sql)
-            .map_err(|_| RealtimeReadError::Storage("negative replay watermark".to_owned()))?;
+        let watermark = LedgerPosition::try_from(watermark_sql)
+            .map_err(|_| PortError::Unavailable("negative replay watermark".to_owned()))?;
 
         let stream_ids = match scope {
             EventScope::All => None,
@@ -478,9 +465,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             .bind(stream_ids)
             .fetch_all(&mut *transaction)
             .await
-            .map_err(|error| {
-                RealtimeReadError::Storage(format!("load scoped global replay: {error}"))
-            })?,
+            .map_err(|error| read_database_error(error, "load scoped global replay"))?,
             None => sqlx::query(
                 "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
                         actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
@@ -494,7 +479,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             .bind(watermark_sql)
             .fetch_all(&mut *transaction)
             .await
-            .map_err(|error| RealtimeReadError::Storage(format!("load global replay: {error}")))?,
+            .map_err(|error| read_database_error(error, "load global replay"))?,
         };
 
         let head_rows = match stream_ids.as_deref() {
@@ -514,9 +499,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             .bind(stream_ids)
             .fetch_all(&mut *transaction)
             .await
-            .map_err(|error| {
-                RealtimeReadError::Storage(format!("load scoped replay heads: {error}"))
-            })?,
+            .map_err(|error| read_database_error(error, "load scoped replay heads"))?,
             None => sqlx::query(
                 "SELECT stream_id, \
                         MAX(stream_version) FILTER (WHERE sequence_number <= $1)::bigint \
@@ -531,27 +514,27 @@ impl RealtimeEventReaderPort for PgLedgerReader {
             .bind(watermark_sql)
             .fetch_all(&mut *transaction)
             .await
-            .map_err(|error| RealtimeReadError::Storage(format!("load replay heads: {error}")))?,
+            .map_err(|error| read_database_error(error, "load replay heads"))?,
         };
 
         // All reads complete under the advisory barrier; release it.
-        transaction.commit().await.map_err(|error| {
-            RealtimeReadError::Storage(format!("commit replay transaction: {error}"))
-        })?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| read_database_error(error, "commit replay transaction"))?;
 
         let mut events = Vec::with_capacity(event_rows.len());
         for row in &event_rows {
             let cursor_sql: i64 = row.get("sequence_number");
             let stream_version_sql: i64 = row.get("stream_version");
             events.push(SequencedEvent {
-                cursor: u64::try_from(cursor_sql).map_err(|_| {
-                    RealtimeReadError::Storage("negative event sequence number".to_owned())
+                cursor: LedgerPosition::try_from(cursor_sql).map_err(|_| {
+                    PortError::Unavailable("negative event sequence number".to_owned())
                 })?,
-                stream_version: u64::try_from(stream_version_sql).map_err(|_| {
-                    RealtimeReadError::Storage("negative stream version".to_owned())
-                })?,
+                stream_version: u64::try_from(stream_version_sql)
+                    .map_err(|_| PortError::Unavailable("negative stream version".to_owned()))?,
                 recorded: decode_recorded_row(row)
-                    .map_err(|error| RealtimeReadError::Storage(error.to_string()))?,
+                    .map_err(|error| PortError::Unavailable(error.to_string()))?,
             });
         }
 
@@ -563,7 +546,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
                 stream_versions_before.insert(
                     stream_id,
                     u64::try_from(version).map_err(|_| {
-                        RealtimeReadError::Storage("negative prior stream version".to_owned())
+                        PortError::Unavailable("negative prior stream version".to_owned())
                     })?,
                 );
             }
@@ -571,7 +554,7 @@ impl RealtimeEventReaderPort for PgLedgerReader {
                 stream_versions_at_watermark.insert(
                     stream_id,
                     u64::try_from(version).map_err(|_| {
-                        RealtimeReadError::Storage("negative watermark stream version".to_owned())
+                        PortError::Unavailable("negative watermark stream version".to_owned())
                     })?,
                 );
             }
@@ -587,11 +570,24 @@ impl RealtimeEventReaderPort for PgLedgerReader {
     }
 }
 
+fn read_database_error(error: sqlx::Error, operation: &str) -> PortError {
+    if error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some("42501")
+    {
+        PortError::Denied
+    } else {
+        PortError::Unavailable(format!("{operation}: {error}"))
+    }
+}
+
 async fn load_events_from_pool(
     pool: &PgPool,
     stream_id: Uuid,
     after_version: Option<u64>,
-) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+) -> Result<Vec<RecordedDomainEvent>, PortError> {
     let rows = if let Some(after) = after_version {
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
@@ -602,10 +598,13 @@ async fn load_events_from_pool(
              ORDER BY stream_version ASC",
         )
         .bind(stream_id)
-        .bind(after as i64)
+        .bind(
+            i64::try_from(after)
+                .map_err(|_| PortError::Unavailable("stream version exceeds BIGINT".to_owned()))?,
+        )
         .fetch_all(pool)
         .await
-        .map_err(|e| LedgerReadError::StorageError(format!("load_events_from: {e}")))?
+        .map_err(|e| read_database_error(e, "load_events_from"))?
     } else {
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
@@ -618,32 +617,31 @@ async fn load_events_from_pool(
         .bind(stream_id)
         .fetch_all(pool)
         .await
-        .map_err(|e| LedgerReadError::StorageError(format!("load_events: {e}")))?
+        .map_err(|e| read_database_error(e, "load_events"))?
     };
 
     rows.iter().map(decode_recorded_row).collect()
 }
 
-fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, LedgerReadError> {
+fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, PortError> {
     let event_type: String = row.get("event_type");
     let actor_kind_raw: String = row.get("actor_kind");
     let actor_id: String = row.get("actor_id");
     let payload_bytes: Vec<u8> = row.get("payload");
     let metadata: serde_json::Value = row.get("metadata");
     let schema_version: i32 = row.get("schema_version");
-    let schema_version = u32::try_from(schema_version).map_err(|_| {
-        LedgerReadError::StorageError(format!("negative schema version for {event_type}"))
-    })?;
+    let schema_version = u32::try_from(schema_version)
+        .map_err(|_| PortError::Unavailable(format!("negative schema version for {event_type}")))?;
     let stream_version_sql: i64 = row.get("stream_version");
 
     // Metadata is non-authoritative: reconstruct the typed event, then verify
     // its canonical bytes against the hash-bound payload column.
     let domain_event = reconstruct_event(&event_type, &metadata).map_err(|error| {
-        LedgerReadError::StorageError(format!("event reconstruction ({event_type}): {error}"))
+        PortError::Unavailable(format!("event reconstruction ({event_type}): {error}"))
     })?;
     let payload = CanonicalBytes::from_storage(payload_bytes);
     verify_reconstructed_event_payload(&event_type, &domain_event, &payload).map_err(|error| {
-        LedgerReadError::StorageError(format!("event payload integrity ({event_type}): {error}"))
+        PortError::Unavailable(format!("event payload integrity ({event_type}): {error}"))
     })?;
     let event_id = match metadata.get("event_id") {
         None | Some(serde_json::Value::Null) => {
@@ -651,7 +649,7 @@ fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, LedgerReadErr
             // Fall back to the historic stream_version so those rows
             // remain readable without a migration.
             u64::try_from(stream_version_sql).map_err(|_| {
-                LedgerReadError::StorageError(format!(
+                PortError::Unavailable(format!(
                     "negative stream version for legacy event_id ({event_type})"
                 ))
             })?
@@ -659,7 +657,7 @@ fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, LedgerReadErr
         Some(value) => value.as_u64().ok_or_else(|| {
             // event_id is present but malformed (not a u64) — real
             // corruption, preserve the failure.
-            LedgerReadError::StorageError(format!(
+            PortError::Unavailable(format!(
                 "metadata event_id malformed for {event_type}: {value}"
             ))
         })?,

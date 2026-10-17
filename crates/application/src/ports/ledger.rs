@@ -7,8 +7,12 @@
 //! is no catch-and-ignore path.
 
 use async_trait::async_trait;
-use ideapot_kernel::Uuid;
+use ideapot_kernel::{LedgerPosition, Uuid};
 
+use super::{
+    persistence::PortError,
+    realtime::{EventScope, ReplayBatch},
+};
 use crate::{EventWithMeta, RecordedDomainEvent};
 
 // ── Outcome types ─────────────────────────────────────────────────────────────
@@ -78,22 +82,6 @@ impl core::fmt::Display for LedgerWriteError {
 
 impl std::error::Error for LedgerWriteError {}
 
-/// Typed read-path outcomes.
-#[derive(Debug)]
-pub enum LedgerReadError {
-    StorageError(String),
-}
-
-impl core::fmt::Display for LedgerReadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::StorageError(msg) => write!(f, "ledger read error: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for LedgerReadError {}
-
 // ── Port traits ───────────────────────────────────────────────────────────────
 
 /// Port for appending events to a stream (D31, Pattern-4).
@@ -137,10 +125,7 @@ pub trait LedgerWriterPort: Send + Sync {
 #[async_trait]
 pub trait LedgerReaderPort: Send + Sync {
     /// Load all events for the stream, ordered by `stream_version ASC`.
-    async fn load_events(
-        &self,
-        stream_id: Uuid,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError>;
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError>;
 
     /// Load events after a known version checkpoint (for incremental reload).
     /// Returns events with `stream_version > after_version`, ordered ASC.
@@ -148,5 +133,12 @@ pub trait LedgerReaderPort: Send + Sync {
         &self,
         stream_id: Uuid,
         after_version: u64,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError>;
+    ) -> Result<Vec<RecordedDomainEvent>, PortError>;
+
+    /// Reads a commit-safe snapshot ordered by global ledger position.
+    async fn load_events_after_global(
+        &self,
+        after_cursor: LedgerPosition,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, PortError>;
 }

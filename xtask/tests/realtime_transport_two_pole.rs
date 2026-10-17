@@ -27,7 +27,7 @@ fn event(cursor: u64, stream_id: Uuid, stream_version: u64) -> SequencedEvent {
         visibility: CommentVisibility::Public,
     });
     SequencedEvent {
-        cursor,
+        cursor: ideapot_application::LedgerPosition(cursor),
         stream_version,
         recorded: RecordedDomainEvent {
             header: EventHeader {
@@ -58,8 +58,8 @@ fn skip_first_committed_event_mutant(batch: &ReplayBatch) -> ReplayBatch {
 fn last_event_id_gap_free_two_pole_rejects_skipped_committed_event() {
     let stream = Uuid::from_u128(31);
     let batch = ReplayBatch {
-        after_cursor: 0,
-        watermark: 3,
+        after_cursor: ideapot_application::LedgerPosition(0),
+        watermark: ideapot_application::LedgerPosition(3),
         events: vec![event(1, stream, 1), event(3, stream, 2)],
         stream_versions_before: BTreeMap::new(),
         stream_versions_at_watermark: BTreeMap::from([(stream, 2)]),

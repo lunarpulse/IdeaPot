@@ -4,7 +4,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{AiSessionState, ContentRef, DataProcessingApproved, EventId, TopicCommitError, Uuid};
+use crate::{
+    AiSessionState, ContentRef, DataProcessingApproved, EventId, LedgerPosition, PortError, Uuid,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequest {
@@ -57,31 +59,23 @@ pub struct SessionTurn {
 pub struct AiSessionView {
     pub state: AiSessionState,
     pub version: u64,
-    pub authorization_position: i64,
+    pub authorization_position: LedgerPosition,
     pub turns: Vec<SessionTurn>,
 }
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {
-    async fn session_content(
-        &self,
-        session_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError>;
-    async fn session_facts_for_topic(
-        &self,
-        topic_id: Uuid,
-    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError>;
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError>;
+    async fn session_facts_for_topic(&self, topic_id: Uuid)
+        -> Result<Vec<(Uuid, Uuid)>, PortError>;
     /// Session metadata only; application policy must authorize before reading content.
     async fn session_facts(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError>;
-    async fn topic_content(
-        &self,
-        topic_id: Uuid,
-    ) -> Result<Option<TopicAiContext>, TopicCommitError>;
+    ) -> Result<Option<(AiSessionState, u64)>, PortError>;
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError>;
     /// Latest approval and the authorization-ledger head observed in the same
     /// read snapshot.
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError>;
+    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError>;
 }

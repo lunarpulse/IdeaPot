@@ -5,14 +5,13 @@
 //! verifies the pinned constitution exists in CAS, calls the pure domain
 //! `open_round`, assembles the ledger header, then appends one event.
 
+use crate::PortError;
 use ideapot_kernel::canonical::{CanonicalBytes, Hash};
 use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 use ideapot_kernel::Uuid;
 
 use crate::ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
-use crate::ports::ledger::{
-    AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-};
+use crate::ports::ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort};
 use crate::{
     open_round, ConstitutionAmended, DomainError, DomainEvent, EventWithMeta, FrozenPolicyInputs,
     RecordedDomainEvent, VerifiedGenesis,
@@ -47,7 +46,7 @@ pub enum OpenRoundError {
     ConstitutionStore(String),
     Conflict,
     Storage(String),
-    Read(LedgerReadError),
+    Read(PortError),
     InvalidEventCount {
         count: usize,
     },

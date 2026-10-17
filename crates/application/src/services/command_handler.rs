@@ -11,13 +11,12 @@
 //! For 1.3a tests, callers pass hardcoded fixture values.
 //! For 1.3b, `IdPort`/`ClockPort` inject them at the composition root.
 
+use crate::PortError;
 use ideapot_kernel::canonical::CanonicalBytes;
 use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 
 use crate::{
-    ports::ledger::{
-        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-    },
+    ports::ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
     EventWithMeta, RecordedDomainEvent,
 };
 use ideapot_domain::substrate::{decide, evolve, initial_state, AddComment};
@@ -55,7 +54,7 @@ pub enum CommandError {
     /// Storage error that cannot be retried.
     Storage(String),
     /// Read error.
-    Read(LedgerReadError),
+    Read(PortError),
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
     /// Domain-minted event_id overflowed when adding the batch offset.

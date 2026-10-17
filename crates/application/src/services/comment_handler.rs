@@ -17,15 +17,14 @@
 //! field (Story 1.5a reserved it; Story 1.9 fills it). The artifact handler
 //! continues to pass `provenance: None` (backward-compatible).
 
+use crate::PortError;
 use ideapot_kernel::canonical::CanonicalBytes;
 use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 use ideapot_kernel::Uuid;
 
 use crate::{
     artifact_evolve, comment_evolve, initial_artifact_state, initial_comment_state,
-    ports::ledger::{
-        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-    },
+    ports::ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
     AnchorComment, DomainError, DomainEvent, EventWithMeta, RecordedDomainEvent, Span,
 };
 
@@ -76,7 +75,7 @@ pub enum CommentCommandError {
     /// Storage error that cannot be retried.
     Storage(String),
     /// Read error.
-    Read(LedgerReadError),
+    Read(PortError),
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
     /// Domain-minted event_id overflowed when adding the batch offset.

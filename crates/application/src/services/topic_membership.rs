@@ -13,7 +13,7 @@ use crate::{
     canonicalize,
     ports::{
         AccessReadPort, CommitBatch, CommitPort, ContentWrite, ExpectedStreamVersion,
-        IdempotencyKey, IdempotencyRecord, TopicCommitError,
+        IdempotencyKey, IdempotencyRecord, PortError,
     },
     ClockPort, ContentRef, IdPort, Principal, RecordedDomainEvent,
 };
@@ -166,9 +166,11 @@ pub async fn handle_membership(
     serde_json::from_slice(&receipt.result_bytes).map_err(|_| MembershipError::Unavailable)
 }
 
-fn map_commit_error(error: TopicCommitError) -> MembershipError {
+fn map_commit_error(error: PortError) -> MembershipError {
     match error {
-        TopicCommitError::Conflict => MembershipError::Conflict,
-        TopicCommitError::Storage(_) => MembershipError::Unavailable,
+        PortError::Conflict => MembershipError::Conflict,
+        PortError::NotFound => MembershipError::NotFound,
+        PortError::Denied => MembershipError::NotFound,
+        PortError::Unavailable(_) => MembershipError::Unavailable,
     }
 }

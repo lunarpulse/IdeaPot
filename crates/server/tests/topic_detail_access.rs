@@ -22,8 +22,7 @@ use ideapot_application::testkit::{
 use ideapot_application::{
     handle_membership, handle_open_topic, AccessReadPort, AiSessionReadPort, AiSessionState,
     AiSessionView, DataProcessingApproved, MembershipAction, MembershipRequest, ModelAnswer,
-    OpenTopicRequest, Principal, SessionTurn, TopicAccessSnapshot, TopicAiContext,
-    TopicCommitError,
+    OpenTopicRequest, PortError, Principal, SessionTurn, TopicAccessSnapshot, TopicAiContext,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -49,31 +48,28 @@ impl AccessReadPort for PausedDetailReader {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
         self.access.topic_access_snapshot(topic_id).await
     }
 
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
         self.access.topic_access_snapshots(principal).await
     }
 }
 
 #[async_trait]
 impl AiSessionReadPort for PausedDetailReader {
-    async fn session_content(
-        &self,
-        session_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError> {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
         Ok((session_id == self.session.state.session_id).then(|| self.session.clone()))
     }
 
     async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         Ok(if topic_id == self.topic.topic_id {
             vec![(self.session.state.session_id, self.session.state.owner_id)]
         } else {
@@ -84,15 +80,12 @@ impl AiSessionReadPort for PausedDetailReader {
     async fn session_facts(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
         Ok((session_id == self.session.state.session_id)
             .then(|| (self.session.state.clone(), self.session.version)))
     }
 
-    async fn topic_content(
-        &self,
-        topic_id: Uuid,
-    ) -> Result<Option<TopicAiContext>, TopicCommitError> {
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
         if topic_id != self.topic.topic_id {
             return Ok(None);
         }
@@ -105,7 +98,8 @@ impl AiSessionReadPort for PausedDetailReader {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
         Ok(None)
     }
 }
@@ -164,7 +158,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
                 resumed: false,
             },
             version: 4,
-            authorization_position: 1,
+            authorization_position: ideapot_kernel::LedgerPosition(1),
             turns: vec![SessionTurn {
                 question: "Protected private question".into(),
                 answer: serde_json::to_string(&answer).expect("serialize fixture answer"),

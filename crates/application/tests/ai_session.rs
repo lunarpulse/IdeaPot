@@ -15,8 +15,7 @@ use ideapot_application::{
     AiSessionView, CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved,
     DomainEvent, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, MembershipAction,
     MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    Principal, RecordedDomainEvent, SessionTurn, TopicAiContext, TopicCommitError,
-    TopicMemberRemoved,
+    PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext, TopicMemberRemoved,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -26,14 +25,11 @@ struct ReadFixture {
     owner: Uuid,
     topic: Uuid,
     session: Option<AiSessionView>,
-    approval: Option<(DataProcessingApproved, i64)>,
+    approval: Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>,
 }
 #[async_trait]
 impl AiSessionReadPort for ReadFixture {
-    async fn session_content(
-        &self,
-        session_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError> {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
         Ok(self
             .session
             .clone()
@@ -42,7 +38,7 @@ impl AiSessionReadPort for ReadFixture {
     async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         Ok(if topic_id == self.topic {
             self.session
                 .as_ref()
@@ -55,17 +51,14 @@ impl AiSessionReadPort for ReadFixture {
     async fn session_facts(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
         Ok(self
             .session
             .as_ref()
             .filter(|view| view.state.session_id == session_id)
             .map(|view| (view.state.clone(), view.version)))
     }
-    async fn topic_content(
-        &self,
-        topic_id: Uuid,
-    ) -> Result<Option<TopicAiContext>, TopicCommitError> {
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
         Ok((topic_id == self.topic).then(|| TopicAiContext {
             topic_id,
             title: content_ref(4),
@@ -76,7 +69,8 @@ impl AiSessionReadPort for ReadFixture {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
         Ok(self.approval.clone())
     }
 }
@@ -86,7 +80,7 @@ impl ideapot_application::AccessReadPort for ReadFixture {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
         Ok(
             (topic_id == self.topic).then(|| ideapot_application::TopicAccessSnapshot {
                 facts: ideapot_application::TopicAccessFacts {
@@ -95,14 +89,14 @@ impl ideapot_application::AccessReadPort for ReadFixture {
                     related: Default::default(),
                     version: 0,
                 },
-                authorization_position: 1,
+                authorization_position: ideapot_kernel::LedgerPosition(1),
             }),
         )
     }
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
         if principal == self.owner {
             Ok(self
                 .topic_access_snapshot(self.topic)
@@ -121,33 +115,28 @@ struct RemovalAwareReader {
 }
 #[async_trait]
 impl AiSessionReadPort for RemovalAwareReader {
-    async fn session_content(
-        &self,
-        session_id: Uuid,
-    ) -> Result<Option<AiSessionView>, TopicCommitError> {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
         self.inner.session_content(session_id).await
     }
     async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         self.inner.session_facts_for_topic(topic_id).await
     }
     async fn session_facts(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
         self.inner.session_facts(session_id).await
     }
-    async fn topic_content(
-        &self,
-        topic_id: Uuid,
-    ) -> Result<Option<TopicAiContext>, TopicCommitError> {
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
         self.inner.topic_content(topic_id).await
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
         self.inner.current_data_processing().await
     }
 }
@@ -156,7 +145,7 @@ impl ideapot_application::AccessReadPort for RemovalAwareReader {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
         if self.commit.event_count() == 0 {
             self.inner.topic_access_snapshot(topic_id).await
         } else {
@@ -166,7 +155,7 @@ impl ideapot_application::AccessReadPort for RemovalAwareReader {
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
         self.inner.topic_access_snapshots(principal).await
     }
 }
@@ -180,7 +169,7 @@ struct RemoveOwnerOnRead {
 }
 #[async_trait]
 impl ContentStorePort for RemoveOwnerOnRead {
-    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, TopicCommitError> {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if !self.removed.swap(true, Ordering::SeqCst) {
             let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
                 schema_version: 1,
@@ -230,7 +219,7 @@ impl ContentStorePort for RemoveOwnerOnRead {
 }
 #[async_trait]
 impl ContentStorePort for Content {
-    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, TopicCommitError> {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         Ok(Some(
             if reference.content_id == Uuid::from_u128(4) {
                 "private title"
@@ -306,7 +295,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
             resumed: false,
         },
         version: 0,
-        authorization_position: 25,
+        authorization_position: ideapot_kernel::LedgerPosition(25),
         turns: Vec::<SessionTurn>::new(),
     }
 }
@@ -338,7 +327,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         owner,
         topic,
         session: Some(state(owner, topic, 0, 2, false)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
     let model = Model {
@@ -433,7 +422,7 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
         owner,
         topic,
         session: None,
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
     let ids = FakeId::new(100, 200);
@@ -483,7 +472,10 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
         owner,
         topic,
         session: Some(state(owner, topic, 0, 2, false)),
-        approval: Some((approval(Uuid::from_u128(21)), 50)),
+        approval: Some((
+            approval(Uuid::from_u128(21)),
+            ideapot_application::LedgerPosition(50),
+        )),
     };
     let model = Model {
         calls: AtomicUsize::new(0),
@@ -508,7 +500,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
     );
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     let allowed = ReadFixture {
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
         ..out_of_scope
     };
     let failing = Model {
@@ -552,11 +544,26 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
     let mut has_hosted_tools = baseline;
     has_hosted_tools.hosted_tools = vec!["web_search".into()];
     let cases = [
-        ("provider", Some((wrong_provider, 50))),
-        ("model", Some((wrong_model, 50))),
-        ("purpose", Some((wrong_purpose, 50))),
-        ("response storage", Some((stores_responses, 50))),
-        ("hosted tools", Some((has_hosted_tools, 50))),
+        (
+            "provider",
+            Some((wrong_provider, ideapot_application::LedgerPosition(50))),
+        ),
+        (
+            "model",
+            Some((wrong_model, ideapot_application::LedgerPosition(50))),
+        ),
+        (
+            "purpose",
+            Some((wrong_purpose, ideapot_application::LedgerPosition(50))),
+        ),
+        (
+            "response storage",
+            Some((stores_responses, ideapot_application::LedgerPosition(50))),
+        ),
+        (
+            "hosted tools",
+            Some((has_hosted_tools, ideapot_application::LedgerPosition(50))),
+        ),
         ("missing approval", None),
     ];
 
@@ -608,7 +615,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
         owner,
         topic,
         session: Some(state(owner, topic, 0, 2, false)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
     let ids = FakeId::new(100, 200);
@@ -669,7 +676,7 @@ async fn reopening_session_with_changed_deployment_limit_keeps_creation_limit() 
         owner,
         topic,
         session: None,
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
     let ids = FakeId::new(100, 200);
@@ -725,7 +732,7 @@ async fn spent_budget_prevents_provider_call() {
         owner,
         topic,
         session: Some(state(owner, topic, 2, 2, true)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let model = Model {
         calls: AtomicUsize::new(0),
@@ -757,7 +764,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
         owner,
         topic,
         session: Some(state(owner, topic, 0, 2, false)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     });
     let commit = Arc::new(MemoryCommitPort::default());
     let ids = Arc::new(FakeId::new(100, 200));
@@ -823,7 +830,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
             owner,
             topic,
             session: Some(state(owner, topic, 0, 2, false)),
-            approval: Some((approval(topic), 50)),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
         },
         commit: Arc::clone(&commit),
     };
@@ -868,7 +875,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
         owner,
         topic,
         session: Some(state(owner, topic, 0, 2, false)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     });
     let commit = Arc::new(MemoryCommitPort::default());
     let ids = Arc::new(FakeId::new(100, 200));
@@ -948,7 +955,10 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
         .expect("topic snapshot");
     assert!(!folded.facts.members.contains(&owner));
     assert_eq!(folded.facts.version, 1);
-    assert_eq!(folded.authorization_position, 1);
+    assert_eq!(
+        folded.authorization_position,
+        ideapot_application::LedgerPosition(1)
+    );
     release.send(()).expect("release provider");
     assert_eq!(
         question.await.expect("question task"),
@@ -1028,7 +1038,7 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
         owner,
         topic,
         session: Some(state(owner, topic, 0, 1, false)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
     let model = Model {
@@ -1096,7 +1106,7 @@ async fn successful_question_limit_raise_retry_returns_original_success() {
         owner,
         topic,
         session: Some(state(owner, topic, 1, 1, true)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let command_id = Uuid::from_u128(86);
     raise_question_limit(
@@ -1141,7 +1151,7 @@ async fn successful_resume_retry_returns_original_success() {
         owner,
         topic,
         session: Some(state(owner, topic, 1, 2, true)),
-        approval: Some((approval(topic), 50)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let command_id = Uuid::from_u128(87);
     resume_ai_session(

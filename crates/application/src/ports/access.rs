@@ -4,13 +4,13 @@
 use async_trait::async_trait;
 use ideapot_domain::access::TopicAccessFacts;
 
-use crate::{TopicCommitError, Uuid};
+use crate::{LedgerPosition, PortError, Uuid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicAccessSnapshot {
     pub facts: TopicAccessFacts,
     /// Latest authorization-relevant ledger position observed with these facts.
-    pub authorization_position: i64,
+    pub authorization_position: LedgerPosition,
 }
 
 #[async_trait]
@@ -19,11 +19,11 @@ pub trait AccessReadPort: Send + Sync {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<TopicAccessSnapshot>, TopicCommitError>;
+    ) -> Result<Option<TopicAccessSnapshot>, PortError>;
 
     /// Reads candidate topics for a principal and their facts in one snapshot.
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<TopicAccessSnapshot>, TopicCommitError>;
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError>;
 }

@@ -1,6 +1,6 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-tracer-plan.md`
   summary: Make ledger event identifiers durable across processes (UUIDv7) instead of the process-local `IdPort::next_event_id` counter.
-  evidence: `UuidV7Id::next_event_id` starts at 0 per process, so the seed CLI and the server both persist `metadata.event_id = 0` for their first event and every restart repeats values; no DB constraint depends on it today (the baseline `FakeId::new(1,1)` behaved the same), but AD-7 causation/correlation and entry 4's conformance suite need unambiguous event identity.
+  evidence: `UuidV7Id::next_event_id` starts at 0 per process, so the seed CLI and the server both persist `metadata.event_id = 0` for their first event and every restart repeats values; no DB constraint depends on it today (the baseline `FakeId::new(1,1)` behaved the same). Entry 1.4's persistence suite does not depend on event identity: it identifies events by stream/version and ledger position. Durable identity and the AD-7 causation/correlation envelope require a separate ticket before entry 11, without changing existing event bytes in entry 1.4.
 
 ## Deferred from: code review of story-tracer-plan (2026-10-15)
 
@@ -15,3 +15,25 @@
   summary: Verify stale AI-session responses across A→B→A navigation before changing the topic-ID completion guard.
   verdict: maybe-false; medium if an earlier visit's response can overwrite newer session state or a draft.
   evidence: `crates/web/src/routes.rs:1173` compares only the loaded topic UUID; open and resume use the same pattern. A delayed response could pass after returning to the same topic if Dioxus preserves the relevant component/signals, but that component lifetime was not established. A browser reproduction with a delayed answer, A→B→A navigation, and a newer draft/snapshot must settle whether an old completion can mutate the revisited page.
+
+## Deferred from: persistence port conformance (2026-10-16)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
+  summary: Add AD-12 content deletion conformance scenarios in epic 8 (`epic-audit-and-deletion`).
+  evidence: Deletion must implement AD-4 dependent-copy invalidation and completion semantics; the current suite deliberately covers versioned writes and reads only.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
+  summary: Add attachment upload reservations to ContentStorePort in epic 3 (`epic-inputs-and-change`).
+  evidence: Attachment reservations and BlobStorePort are outside the atomic text-content contract fixed by entry 1.4.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
+  summary: Convert PostgreSQL UUID columns to canonical text representation in epic 2 (`epic-backend-parity`).
+  evidence: Backend parity requires canonical lowercase hyphenated UUID text; existing PostgreSQL UUID storage is intentionally unchanged by entry 1.4.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
+  summary: Integrate existing topic/access/AI projections with ProjectionStorePort and bound global replay memory use in entry 8.
+  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Existing projection behavior stays intact; `crates/adapters/src/pg/ledger.rs` global replay still uses unbounded `fetch_all` and needs a bounded replay design alongside projection rebuild integration.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
+  summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new ticket before entry 11.
+  evidence: UUIDv7 identity changes event hash inputs and goldens, so it must be a deliberate migration separate from the persistence conformance clean cutover.

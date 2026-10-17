@@ -11,7 +11,7 @@ use crate::{
     canonicalize, decide_open_topic,
     ports::{
         CommitBatch, CommitPort, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-        IdempotencyRecord, TopicCommitError, TopicOpenResult,
+        IdempotencyRecord, PortError, TopicOpenResult,
     },
     ClockPort, ContentRef, DomainEvent, IdPort, OpenTopic, Principal, RecordedDomainEvent,
 };
@@ -149,9 +149,11 @@ fn request_digest(request: &OpenTopicRequest) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn map_commit_error(error: TopicCommitError) -> OpenTopicError {
+fn map_commit_error(error: PortError) -> OpenTopicError {
     match error {
-        TopicCommitError::Conflict => OpenTopicError::Conflict,
-        TopicCommitError::Storage(_) => OpenTopicError::Storage,
+        PortError::Conflict => OpenTopicError::Conflict,
+        PortError::NotFound => OpenTopicError::Storage,
+        PortError::Denied => OpenTopicError::Storage,
+        PortError::Unavailable(_) => OpenTopicError::Storage,
     }
 }

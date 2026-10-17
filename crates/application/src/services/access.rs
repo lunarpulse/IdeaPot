@@ -5,14 +5,12 @@ use std::sync::Arc;
 
 use ideapot_domain::access::{decide_access, AccessDecision, AccessDenial, AccessTarget};
 
-use crate::{
-    ports::AccessReadPort, ContentRef, EventId, TopicAccessSnapshot, TopicCommitError, Uuid,
-};
+use crate::{ports::AccessReadPort, ContentRef, EventId, PortError, TopicAccessSnapshot, Uuid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessResult {
     pub allowed: bool,
-    pub authorization_position: i64,
+    pub authorization_position: crate::LedgerPosition,
     pub topic_version: u64,
 }
 
@@ -29,7 +27,7 @@ pub struct EvidenceFilterResult {
     pub allowed: Vec<EvidenceCandidate>,
     pub excluded_count: u32,
     pub excluded_reason: String,
-    pub authorization_position: i64,
+    pub authorization_position: crate::LedgerPosition,
 }
 
 pub struct AccessService<P: ?Sized> {
@@ -41,7 +39,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
     }
 
     /// Returns topic identifiers only after evaluating each candidate with the domain policy.
-    pub async fn visible_topic_ids(&self, principal: Uuid) -> Result<Vec<Uuid>, TopicCommitError> {
+    pub async fn visible_topic_ids(&self, principal: Uuid) -> Result<Vec<Uuid>, PortError> {
         let snapshots = self.reads.topic_access_snapshots(principal).await?;
         Ok(snapshots
             .into_iter()
@@ -58,7 +56,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         &self,
         principal: Uuid,
         topic_id: Uuid,
-    ) -> Result<Option<AccessResult>, TopicCommitError> {
+    ) -> Result<Option<AccessResult>, PortError> {
         let Some(snapshot) = self.reads.topic_access_snapshot(topic_id).await? else {
             return Ok(None);
         };
@@ -71,7 +69,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         principal: Uuid,
         topic_id: Uuid,
         owner: Uuid,
-    ) -> Result<Option<AccessResult>, TopicCommitError> {
+    ) -> Result<Option<AccessResult>, PortError> {
         let Some(snapshot) = self.reads.topic_access_snapshot(topic_id).await? else {
             return Ok(None);
         };
@@ -95,7 +93,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         principal: Uuid,
         topic_id: Uuid,
         private_owner: Option<Uuid>,
-    ) -> Result<Option<AccessResult>, TopicCommitError> {
+    ) -> Result<Option<AccessResult>, PortError> {
         let Some(snapshot) = self.reads.topic_access_snapshot(topic_id).await? else {
             return Ok(None);
         };
@@ -110,7 +108,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         &self,
         principal: Uuid,
         candidates: Vec<EvidenceCandidate>,
-    ) -> Result<EvidenceFilterResult, TopicCommitError> {
+    ) -> Result<EvidenceFilterResult, PortError> {
         let snapshots = self.reads.topic_access_snapshots(principal).await?;
         Ok(Self::filter_evidence_snapshot(
             principal, candidates, &snapshots,
@@ -236,7 +234,7 @@ mod tests {
                 related: BTreeSet::new(),
                 version: 7,
             },
-            authorization_position: 19,
+            authorization_position: ideapot_kernel::LedgerPosition(19),
         };
         let candidate = |id, private_owner| EvidenceCandidate {
             reference: ContentRef {
@@ -256,7 +254,7 @@ mod tests {
         assert_eq!(result.allowed[0].reference.content_id, Uuid::from_u128(3));
         assert_eq!(result.excluded_count, 1);
         assert_eq!(result.excluded_reason, "private_owner");
-        assert_eq!(result.authorization_position, 19);
+        assert_eq!(result.authorization_position, crate::LedgerPosition(19));
     }
     struct AccessFixture(Vec<TopicAccessSnapshot>);
 
@@ -265,7 +263,7 @@ mod tests {
         async fn topic_access_snapshot(
             &self,
             topic_id: Uuid,
-        ) -> Result<Option<TopicAccessSnapshot>, TopicCommitError> {
+        ) -> Result<Option<TopicAccessSnapshot>, PortError> {
             Ok(self
                 .0
                 .iter()
@@ -276,7 +274,7 @@ mod tests {
         async fn topic_access_snapshots(
             &self,
             principal: Uuid,
-        ) -> Result<Vec<TopicAccessSnapshot>, TopicCommitError> {
+        ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
             Ok(self
                 .0
                 .iter()
@@ -301,7 +299,7 @@ mod tests {
                 related,
                 version: 1,
             },
-            authorization_position: 7,
+            authorization_position: ideapot_kernel::LedgerPosition(7),
         };
         let reads = Arc::new(AccessFixture(vec![
             snapshot(

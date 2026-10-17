@@ -12,7 +12,7 @@ use ideapot_application::{
     canonicalize, decide_open_topic, handle_open_topic,
     ports::{
         ClockPort, CommitBatch, CommitPort, ContentWrite, ExpectedStreamVersion, IdPort,
-        IdempotencyKey, IdempotencyRecord, TopicCommitError,
+        IdempotencyKey, IdempotencyRecord, PortError,
     },
     testkit::commit_memory::MemoryCommitPort,
     Actor, ActorKind, ContentRef, DomainEvent, OpenTopic, OpenTopicError, OpenTopicRequest,
@@ -219,7 +219,7 @@ async fn version_mismatch_rejects_multi_stream_batch_without_partial_commit() {
             },
         })
         .await;
-    assert_eq!(error, Err(TopicCommitError::Conflict));
+    assert_eq!(error, Err(PortError::Conflict));
     assert!(commit.events().is_empty());
     assert!(commit.content(&title).is_none());
     assert!(commit.content(&purpose).is_none());

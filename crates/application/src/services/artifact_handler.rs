@@ -6,15 +6,14 @@
 //! `AcquisitionPort`. The pure `decide_import`/`decide_reimport` functions live in
 //! `ideapot_domain::artifact` and are called here.
 
+use crate::PortError;
 use ideapot_kernel::canonical::CanonicalBytes;
 use ideapot_kernel::hashchain::{Actor, EventHeader, EventId};
 use ideapot_kernel::Uuid;
 
 use crate::{
     ports::acquisition::{AcquisitionError, AcquisitionPort, AcquisitionRequest},
-    ports::ledger::{
-        AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-    },
+    ports::ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
     AcquisitionError as AcqError, DomainError, DomainEvent, EventWithMeta, ImportArtifact,
     RecordedDomainEvent, ReimportArtifact, SourceRef,
 };
@@ -52,7 +51,7 @@ pub enum ArtifactCommandError {
     /// Storage error that cannot be retried.
     Storage(String),
     /// Read error.
-    Read(LedgerReadError),
+    Read(PortError),
     /// Acquisition error.
     Acquisition(AcquisitionError),
     /// The decide function returned != 1 event. Single-event invariant enforced.

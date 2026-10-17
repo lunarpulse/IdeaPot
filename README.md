@@ -99,9 +99,39 @@ cargo test --workspace
 
 # Run all quality guards and positive controls
 cargo xtask verify
+
+# Compare the shared persistence contract on memory and PostgreSQL 18.6
+# Uses DATABASE_URL when set, otherwise Docker (postgres:18.6-alpine).
+cargo xtask conformance
 ```
 
 For a comprehensive list of system packages and Rust dependencies, refer to [System and Crate Dependencies](docs/dependencies.md).
+
+`cargo xtask conformance` runs the same atomicity, ordering, idempotency,
+command-guard, and projection CAS scenarios on both backends and requires
+byte-identical normalized transcripts. A failure identifies its scenario.
+Snapshot and cursor-monotonicity checks hold a multistream commit in flight
+while another batch commits and a global read runs. Content reads distinguish
+historical versions; idempotency and command guards isolate every identity field.
+Projection checks cover requested keys, independent names, untouched incremental
+state, and incremental updates after rebuild. Incremental and rebuild publication
+races both verify that the complete snapshot belongs to the successful publisher.
+PostgreSQL-only permission faults verify `Denied` classification and rollback
+without adding backend-specific lines to the shared transcript.
+Incremental projection publication must strictly advance its checkpoint; use a
+generation-incrementing rebuild to replace state without new ledger input.
+The PostgreSQL harness requires exactly PostgreSQL 18.6 and a role with
+`CREATEDB`; every scenario uses an isolated temporary database. For example:
+
+```bash
+DATABASE_URL=postgres://ideapot:ideapot@127.0.0.1:5432/ideapot cargo xtask conformance
+```
+
+Without `DATABASE_URL`, the conformance CI job starts the pinned container.
+The PostgreSQL conformance test is ignored in `cargo test --workspace`, so
+that command needs neither Docker nor a database; the memory suite is always on.
+`IDEAPOT_CONFORMANCE_REPORT` optionally selects the transcript output file when
+running a backend test directly (the xtask sets separate files automatically).
 
 ## Tracer Account Setup
 

@@ -330,7 +330,8 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
             assert_eq!(admitted_access.topic_version, 3);
             assert_eq!(
                 admitted_access.authorization_position,
-                authorization_position
+                ideapot_application::LedgerPosition::try_from(authorization_position)
+                    .expect("nonnegative position")
             );
             let removed_access = access
                 .topic_access(account.account_id, opened.topic_id)
@@ -341,7 +342,8 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
             assert_eq!(removed_access.topic_version, 3);
             assert_eq!(
                 removed_access.authorization_position,
-                authorization_position
+                ideapot_application::LedgerPosition::try_from(authorization_position)
+                    .expect("nonnegative position")
             );
         }
         let admitted_topics = list_visible(&store, other_account.account_id).await;

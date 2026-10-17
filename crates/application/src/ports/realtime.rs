@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use async_trait::async_trait;
-use ideapot_kernel::Uuid;
+use ideapot_kernel::{LedgerPosition, Uuid};
 
 use crate::RecordedDomainEvent;
 
@@ -22,15 +21,15 @@ impl EventScope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequencedEvent {
-    pub cursor: u64,
+    pub cursor: LedgerPosition,
     pub stream_version: u64,
     pub recorded: RecordedDomainEvent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayBatch {
-    pub after_cursor: u64,
-    pub watermark: u64,
+    pub after_cursor: LedgerPosition,
+    pub watermark: LedgerPosition,
     pub events: Vec<SequencedEvent>,
     pub stream_versions_before: BTreeMap<Uuid, u64>,
     pub stream_versions_at_watermark: BTreeMap<Uuid, u64>,
@@ -38,7 +37,7 @@ pub struct ReplayBatch {
 
 impl ReplayBatch {
     pub fn validate_gap_free(&self) -> Result<(), ReplayGapError> {
-        if self.watermark < self.after_cursor {
+        if self.watermark < self.after_cursor && !self.events.is_empty() {
             return Err(ReplayGapError::InvalidBounds {
                 after_cursor: self.after_cursor,
                 watermark: self.watermark,
@@ -104,13 +103,13 @@ impl ReplayBatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayGapError {
     InvalidBounds {
-        after_cursor: u64,
-        watermark: u64,
+        after_cursor: LedgerPosition,
+        watermark: LedgerPosition,
     },
     CursorOutOfBounds {
-        previous: u64,
-        cursor: u64,
-        watermark: u64,
+        previous: LedgerPosition,
+        cursor: LedgerPosition,
+        watermark: LedgerPosition,
     },
     StreamVersionGap {
         stream_id: Uuid,
@@ -169,27 +168,3 @@ impl core::fmt::Display for ReplayGapError {
 }
 
 impl std::error::Error for ReplayGapError {}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RealtimeReadError {
-    Storage(String),
-}
-
-impl core::fmt::Display for RealtimeReadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Storage(message) => write!(f, "realtime read error: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for RealtimeReadError {}
-
-#[async_trait]
-pub trait RealtimeEventReaderPort: Send + Sync {
-    async fn load_events_after_global(
-        &self,
-        after_cursor: u64,
-        scope: &EventScope,
-    ) -> Result<ReplayBatch, RealtimeReadError>;
-}

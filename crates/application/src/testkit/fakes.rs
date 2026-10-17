@@ -10,6 +10,7 @@
 //! Hash-chain is NOT computed here; the port interface does not expose
 //! `event_hash`/`prev_hash`. Hash correctness is a Pg integration concern.
 
+use crate::PortError;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,12 +21,8 @@ use ideapot_kernel::Uuid;
 
 use crate::{
     ports::{
-        ledger::{
-            AppendResult, LedgerReadError, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-        },
-        realtime::{
-            EventScope, RealtimeEventReaderPort, RealtimeReadError, ReplayBatch, SequencedEvent,
-        },
+        ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
+        realtime::{EventScope, ReplayBatch, SequencedEvent},
     },
     EventWithMeta, RecordedDomainEvent,
 };
@@ -200,7 +197,7 @@ impl LedgerWriterPort for InMemoryLedgerWriter {
                     LedgerWriteError::StorageError("stream version overflow".to_owned())
                 })?;
             store.global_events.push(SequencedEvent {
-                cursor,
+                cursor: crate::LedgerPosition(cursor),
                 stream_version,
                 recorded: event.recorded.clone(),
             });
@@ -241,10 +238,7 @@ impl LedgerWriterPort for InMemoryLedgerWriter {
 
 #[async_trait]
 impl LedgerReaderPort for InMemoryLedgerReader {
-    async fn load_events(
-        &self,
-        stream_id: Uuid,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError> {
         let store = self.storage.lock();
         Ok(store
             .events
@@ -257,7 +251,7 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         &self,
         stream_id: Uuid,
         after_version: u64,
-    ) -> Result<Vec<RecordedDomainEvent>, LedgerReadError> {
+    ) -> Result<Vec<RecordedDomainEvent>, PortError> {
         let store = self.storage.lock();
         let all: Vec<RecordedDomainEvent> = store
             .events
@@ -269,11 +263,18 @@ impl LedgerReaderPort for InMemoryLedgerReader {
         let skip = after_version as usize;
         Ok(all.into_iter().skip(skip).collect())
     }
+    async fn load_events_after_global(
+        &self,
+        after_cursor: crate::LedgerPosition,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, PortError> {
+        self.read_global(after_cursor, scope).await
+    }
 }
 
 fn stream_heads(
     events: &[SequencedEvent],
-    through_cursor: u64,
+    through_cursor: crate::LedgerPosition,
     scope: &EventScope,
 ) -> BTreeMap<Uuid, u64> {
     let mut heads = BTreeMap::new();
@@ -288,19 +289,19 @@ fn stream_heads(
     heads
 }
 
-#[async_trait]
-impl RealtimeEventReaderPort for InMemoryLedgerReader {
-    async fn load_events_after_global(
+impl InMemoryLedgerReader {
+    async fn read_global(
         &self,
-        after_cursor: u64,
+        after_cursor: crate::LedgerPosition,
         scope: &EventScope,
-    ) -> Result<ReplayBatch, RealtimeReadError> {
+    ) -> Result<ReplayBatch, PortError> {
         let store = self.storage.lock();
         let watermark = store
             .next_sequence
             .checked_sub(1)
             .and_then(|value| u64::try_from(value).ok())
-            .unwrap_or(0);
+            .map(crate::LedgerPosition)
+            .unwrap_or_default();
         let events = store
             .global_events
             .iter()

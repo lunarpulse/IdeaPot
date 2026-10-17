@@ -6,7 +6,7 @@ use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort,
         ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, ModelPort,
-        ModelRequest, TopicCommitError,
+        ModelRequest, PortError,
     },
     AiSessionEvent, ApproveDataProcessing, AskQuestion, DataProcessingApproved, DomainEvent,
     IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
@@ -293,7 +293,7 @@ pub async fn ask_question(
     if view.state.questions_used >= view.state.question_limit {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
-    let (approval, approval_position): (DataProcessingApproved, i64) = reader
+    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
         .current_data_processing()
         .await
         .map_err(map_commit)?
@@ -422,7 +422,10 @@ pub async fn ask_question(
         used_event_ids: context.used_event_ids,
         model_id: model_id.to_owned(),
         assembly_version: "ai-thin-v1".to_owned(),
-        authorization_position: topic_access.authorization_position.max(approval_position),
+        authorization_position: i64::try_from(
+            topic_access.authorization_position.max(approval_position),
+        )
+        .map_err(|_| AiSessionCommandError::Storage)?,
         excluded_count: context.excluded_count,
         excluded_reason: context.excluded_reason,
     };
@@ -691,10 +694,12 @@ fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
-fn map_commit(error: TopicCommitError) -> AiSessionCommandError {
+fn map_commit(error: PortError) -> AiSessionCommandError {
     match error {
-        TopicCommitError::Conflict => AiSessionCommandError::Conflict,
-        TopicCommitError::Storage(_) => AiSessionCommandError::Storage,
+        PortError::Conflict => AiSessionCommandError::Conflict,
+        PortError::NotFound => AiSessionCommandError::NotFound,
+        PortError::Denied => AiSessionCommandError::Denied,
+        PortError::Unavailable(_) => AiSessionCommandError::Storage,
     }
 }
 fn decode_result(bytes: Vec<u8>, cursor: String) -> Result<AiSessionResult, AiSessionCommandError> {

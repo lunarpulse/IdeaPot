@@ -1,0 +1,146 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Backend-neutral atomic persistence contracts.
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use ideapot_kernel::{LedgerPosition, Uuid};
+
+use crate::{ContentRef, RecordedDomainEvent};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortError {
+    Conflict,
+    NotFound,
+    Unavailable(String),
+    Denied,
+}
+
+impl core::fmt::Display for PortError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Conflict => f.write_str("operation conflicts with prior state"),
+            Self::NotFound => f.write_str("required persistence target not found"),
+            Self::Unavailable(_) => f.write_str("persistence unavailable"),
+            Self::Denied => f.write_str("persistence access denied"),
+        }
+    }
+}
+
+impl std::error::Error for PortError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentWrite {
+    pub reference: ContentRef,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedStreamVersion {
+    pub stream_id: Uuid,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IdempotencyKey {
+    pub principal_id: Uuid,
+    pub command_type: String,
+    pub scope_marker: String,
+    pub key: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyRecord {
+    pub key: IdempotencyKey,
+    pub request_digest: [u8; 32],
+    pub result_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitBatch {
+    /// Expected versions for every stream read or written by the command.
+    pub expected_versions: Vec<ExpectedStreamVersion>,
+    pub events: Vec<RecordedDomainEvent>,
+    pub content_writes: Vec<ContentWrite>,
+    pub idempotency: IdempotencyRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitReceipt {
+    pub result_bytes: Vec<u8>,
+    pub sequence_numbers: Vec<LedgerPosition>,
+    /// Opaque tokens for the committed event positions.
+    pub cursor_tokens: Vec<String>,
+}
+
+/// Opaque RAII token; dropping it releases the scoped command identity lock.
+pub trait CommandExecutionGuard: Send {}
+
+/// Atomically verifies all expected versions and commits events, content and idempotency.
+#[async_trait]
+pub trait CommitPort: Send + Sync {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError>;
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError>;
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError>;
+}
+
+/// Version-aware content reads; writes share the CommitPort transaction.
+#[async_trait]
+pub trait ContentStorePort: Send + Sync {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError>;
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectionVersion {
+    pub generation: u64,
+    pub checkpoint: LedgerPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectionWrite {
+    Put { key: String, state: Vec<u8> },
+    Remove { key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectionSnapshot {
+    pub version: ProjectionVersion,
+    pub states: BTreeMap<String, Vec<u8>>,
+}
+
+/// Version and keyed states are read and published atomically. An unpublished
+/// name has version (0, 0). Invalid transitions leave all state unchanged.
+/// Incremental publication preserves generation and strictly advances checkpoint;
+/// rebuilding increments generation and may retain checkpoint to replace state
+/// without new ledger input. Every successful publication changes the version.
+#[async_trait]
+pub trait ProjectionStorePort: Send + Sync {
+    async fn read(&self, name: &str, keys: &[String]) -> Result<ProjectionSnapshot, PortError>;
+
+    /// Requires the expected version, unchanged generation and nondecreasing checkpoint.
+    async fn publish_incremental(
+        &self,
+        name: &str,
+        expected: ProjectionVersion,
+        next: ProjectionVersion,
+        writes: Vec<ProjectionWrite>,
+    ) -> Result<(), PortError>;
+
+    /// Requires the expected version, generation + 1 and nondecreasing checkpoint.
+    async fn publish_rebuild(
+        &self,
+        name: &str,
+        expected: ProjectionVersion,
+        next: ProjectionVersion,
+        states: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), PortError>;
+}

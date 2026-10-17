@@ -10,11 +10,11 @@ use ideapot_application::TopicAccessFacts;
 use ideapot_application::{
     ports::{
         AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
-        TopicAccessSnapshot, TopicCommitError,
+        PortError, TopicAccessSnapshot,
     },
     AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId,
 };
-use ideapot_kernel::{hashchain::ActorKind, Uuid};
+use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
 use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
@@ -42,13 +42,14 @@ impl PgTopicStore {
         Ok(Self::new(pool, cursor_key))
     }
 
-    fn cursor_token(&self, position: i64) -> Result<String, TopicCommitError> {
+    fn cursor_token(&self, position: i64) -> Result<String, PortError> {
+        LedgerPosition::try_from(position).map_err(storage_error)?;
         let cipher = ChaCha20Poly1305::new((&self.cursor_key).into());
         let mut nonce = [0u8; 12];
         OsRng.fill_bytes(&mut nonce);
         let ciphertext = cipher
             .encrypt(Nonce::from_slice(&nonce), position.to_be_bytes().as_slice())
-            .map_err(|_| TopicCommitError::Storage("cursor encryption failed".to_owned()))?;
+            .map_err(|_| PortError::Unavailable("cursor encryption failed".to_owned()))?;
         let mut token = Vec::with_capacity(nonce.len() + ciphertext.len());
         token.extend_from_slice(&nonce);
         token.extend_from_slice(&ciphertext);
@@ -58,29 +59,33 @@ impl PgTopicStore {
         result_bytes: Vec<u8>,
         sequence_numbers: Vec<i64>,
         cursor_tokens: Vec<String>,
-    ) -> ideapot_application::CommitReceipt {
-        ideapot_application::CommitReceipt {
+    ) -> Result<ideapot_application::CommitReceipt, PortError> {
+        Ok(ideapot_application::CommitReceipt {
             result_bytes,
-            sequence_numbers,
+            sequence_numbers: sequence_numbers
+                .into_iter()
+                .map(LedgerPosition::try_from)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage_error)?,
             cursor_tokens,
-        }
+        })
     }
 
     fn decode_receipt(
         &self,
         row: Option<PgRow>,
         request_digest: [u8; 32],
-    ) -> Result<Option<ideapot_application::CommitReceipt>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::CommitReceipt>, PortError> {
         let Some(row) = row else { return Ok(None) };
         let stored_digest: Vec<u8> = row.get("request_digest");
         if stored_digest.as_slice() != request_digest.as_slice() {
-            return Err(TopicCommitError::Conflict);
+            return Err(PortError::Conflict);
         }
         Ok(Some(Self::receipt(
             row.get("result_bytes"),
             row.get("sequence_numbers"),
             row.get("cursor_tokens"),
-        )))
+        )?))
     }
 }
 
@@ -95,11 +100,11 @@ impl CommitPort for PgTopicStore {
     async fn acquire_command_guard(
         &self,
         key: &ideapot_application::IdempotencyKey,
-    ) -> Result<Box<dyn CommandExecutionGuard>, TopicCommitError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         // Detach the lock connection from the pool while it waits and is held.
         // Dropping the connection ends the PostgreSQL session and releases the
         // advisory lock, including on cancellation.
-        let mut connection = self.pool.acquire().await.map_err(storage_error)?.detach();
+        let mut connection = self.pool.acquire().await.map_err(database_error)?.detach();
         sqlx::query(
             "SELECT pg_advisory_lock(hashtextextended( \
                  jsonb_build_array($1::text, $2::text, $3::text, $4::text, $5::text)::text, 0))",
@@ -111,7 +116,7 @@ impl CommitPort for PgTopicStore {
         .bind(key.key)
         .execute(&mut connection)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         Ok(Box::new(PgCommandExecutionGuard {
             _connection: connection,
         }))
@@ -120,7 +125,7 @@ impl CommitPort for PgTopicStore {
         &self,
         key: &ideapot_application::IdempotencyKey,
         request_digest: [u8; 32],
-    ) -> Result<Option<ideapot_application::CommitReceipt>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::CommitReceipt>, PortError> {
         let row = sqlx::query(
             "SELECT request_digest, result_bytes, sequence_numbers, cursor_tokens \
              FROM command_idempotency \
@@ -133,32 +138,32 @@ impl CommitPort for PgTopicStore {
         .bind(key.key)
         .fetch_optional(&self.pool)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         self.decode_receipt(row, request_digest)
     }
 
     async fn commit(
         &self,
         batch: ideapot_application::CommitBatch,
-    ) -> Result<ideapot_application::CommitReceipt, TopicCommitError> {
+    ) -> Result<ideapot_application::CommitReceipt, PortError> {
         use std::collections::HashMap;
 
         use ideapot_application::DomainEvent;
         use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash};
 
-        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
         // Use READ COMMITTED so statements after acquiring the ordering barrier
         // see commits made by a request we waited behind.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
             .bind(PG_ADVISORY_LEDGER_NS)
             .bind(PG_ADVISORY_LEDGER_BARRIER)
             .execute(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
 
         let duplicate = sqlx::query(
             "SELECT request_digest, result_bytes, sequence_numbers, cursor_tokens \
@@ -172,9 +177,9 @@ impl CommitPort for PgTopicStore {
         .bind(batch.idempotency.key.key)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         if let Some(receipt) = self.decode_receipt(duplicate, batch.idempotency.request_digest)? {
-            tx.rollback().await.map_err(storage_error)?;
+            tx.rollback().await.map_err(database_error)?;
             return Ok(receipt);
         }
 
@@ -184,7 +189,21 @@ impl CommitPort for PgTopicStore {
                 .insert(version.stream_id, version.version)
                 .is_some()
             {
-                return Err(TopicCommitError::Conflict);
+                return Err(storage_error("duplicate expected stream"));
+            }
+        }
+        if batch
+            .events
+            .iter()
+            .any(|event| !expected.contains_key(&event.header.stream_id))
+        {
+            return Err(storage_error("event stream has no expected version"));
+        }
+        let mut content_references =
+            std::collections::HashSet::with_capacity(batch.content_writes.len());
+        for write in &batch.content_writes {
+            if !content_references.insert((write.reference.content_id, write.reference.version)) {
+                return Err(storage_error("duplicate content reference in batch"));
             }
         }
         let mut versions = HashMap::with_capacity(expected.len());
@@ -196,10 +215,10 @@ impl CommitPort for PgTopicStore {
             .bind(stream_id)
             .fetch_one(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
             let actual = u64::try_from(current).map_err(storage_error)?;
             if actual != *expected_version {
-                return Err(TopicCommitError::Conflict);
+                return Err(PortError::Conflict);
             }
             let tail = if actual == 0 {
                 genesis_prev_hash()
@@ -211,10 +230,10 @@ impl CommitPort for PgTopicStore {
                 .bind(stream_id)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(storage_error)?;
+                .map_err(database_error)?;
                 let mut hash = [0_u8; 32];
                 if bytes.len() != hash.len() {
-                    return Err(TopicCommitError::Storage(
+                    return Err(PortError::Unavailable(
                         "invalid stream tail hash length".to_owned(),
                     ));
                 }
@@ -224,13 +243,6 @@ impl CommitPort for PgTopicStore {
             versions.insert(*stream_id, actual);
             tails.insert(*stream_id, tail);
         }
-        if batch
-            .events
-            .iter()
-            .any(|event| !expected.contains_key(&event.header.stream_id))
-        {
-            return Err(TopicCommitError::Conflict);
-        }
         for write in &batch.content_writes {
             sqlx::query("INSERT INTO topic_content(content_id, version, body) VALUES ($1, $2, $3)")
                 .bind(write.reference.content_id)
@@ -238,7 +250,7 @@ impl CommitPort for PgTopicStore {
                 .bind(&write.body)
                 .execute(&mut *tx)
                 .await
-                .map_err(storage_error)?;
+                .map_err(content_insert_error)?;
         }
 
         let mut sequence_numbers = Vec::with_capacity(batch.events.len());
@@ -246,17 +258,17 @@ impl CommitPort for PgTopicStore {
             let stream_id = event.header.stream_id;
             let stream_version = versions
                 .get_mut(&stream_id)
-                .ok_or(TopicCommitError::Conflict)?;
+                .ok_or_else(|| storage_error("event stream has no expected version"))?;
             *stream_version += 1;
             let previous_hash = tails
                 .get(&stream_id)
                 .copied()
-                .ok_or(TopicCommitError::Conflict)?;
+                .ok_or_else(|| storage_error("event stream has no expected tail"))?;
             let current_hash = event_hash(&previous_hash, &event.header);
             tails.insert(stream_id, current_hash);
             let metadata = serde_json::json!({
                 "event": crate::event_wire::domain_event_payload(&event.event)
-                    .map_err(TopicCommitError::Storage)?,
+                    .map_err(PortError::Unavailable)?,
                 "event_id": event.header.event_id,
                 "causation_id": batch.idempotency.key.key,
                 "correlation_id": batch.idempotency.key.key,
@@ -284,8 +296,9 @@ impl CommitPort for PgTopicStore {
             .bind(event.header.recorded_at)
             .fetch_one(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
             let position: i64 = row.get("sequence_number");
+            LedgerPosition::try_from(position).map_err(storage_error)?;
             sequence_numbers.push(position);
 
             if let DomainEvent::TopicOpened(opened) = &event.event {
@@ -304,7 +317,7 @@ impl CommitPort for PgTopicStore {
                 .bind(position)
                 .execute(&mut *tx)
                 .await
-                .map_err(storage_error)?;
+                .map_err(database_error)?;
                 sqlx::query(
                     "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
                      VALUES ($1, $2, $3)",
@@ -314,7 +327,7 @@ impl CommitPort for PgTopicStore {
                 .bind(position)
                 .execute(&mut *tx)
                 .await
-                .map_err(storage_error)?;
+                .map_err(database_error)?;
             }
             match &event.event {
                 DomainEvent::AiSession(AiSessionEvent::SessionOpened {
@@ -342,7 +355,7 @@ impl CommitPort for PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 DomainEvent::AiSession(session_event) => {
                     update_ai_session_projection(&mut tx, session_event, position).await?;
@@ -365,7 +378,7 @@ impl CommitPort for PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 DomainEvent::TopicMemberAdmitted(event) => {
                     sqlx::query(
@@ -378,7 +391,7 @@ impl CommitPort for PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 DomainEvent::TopicMemberRemoved(event) => {
                     sqlx::query(
@@ -388,7 +401,7 @@ impl CommitPort for PgTopicStore {
                     .bind(event.member_id)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                     sqlx::query(
                         "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
                     )
@@ -396,7 +409,7 @@ impl CommitPort for PgTopicStore {
                     .bind(event.member_id)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 DomainEvent::TopicMemberRelated(event) => {
                     sqlx::query(
@@ -413,7 +426,7 @@ impl CommitPort for PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 _ => {}
             }
@@ -436,7 +449,7 @@ impl CommitPort for PgTopicStore {
                 .bind(position)
                 .execute(&mut *tx)
                 .await
-                .map_err(storage_error)?;
+                .map_err(database_error)?;
             }
         }
         let cursor_tokens = sequence_numbers
@@ -460,20 +473,20 @@ impl CommitPort for PgTopicStore {
         .bind(&cursor_tokens)
         .execute(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
 
-        tx.commit().await.map_err(storage_error)?;
-        Ok(Self::receipt(
+        tx.commit().await.map_err(database_error)?;
+        Self::receipt(
             batch.idempotency.result_bytes,
             sequence_numbers,
             cursor_tokens,
-        ))
+        )
     }
 }
 
 #[async_trait::async_trait]
 impl ContentStorePort for PgTopicStore {
-    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, TopicCommitError> {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         let version = i64::try_from(reference.version).map_err(storage_error)?;
         sqlx::query_scalar::<_, String>(
             "SELECT body FROM topic_content WHERE content_id = $1 AND version = $2",
@@ -482,7 +495,7 @@ impl ContentStorePort for PgTopicStore {
         .bind(version)
         .fetch_optional(&self.pool)
         .await
-        .map_err(storage_error)
+        .map_err(database_error)
     }
 }
 
@@ -491,7 +504,7 @@ impl AiSessionReadPort for PgTopicStore {
     async fn session_content(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<ideapot_application::AiSessionView>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::AiSessionView>, PortError> {
         let Some(row) = session_row(&self.pool, session_id).await? else {
             return Ok(None);
         };
@@ -501,9 +514,9 @@ impl AiSessionReadPort for PgTopicStore {
             sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
                 .fetch_one(&self.pool)
                 .await
-                .map_err(storage_error)?;
+                .map_err(database_error)?;
         let events = sqlx::query("SELECT metadata FROM events WHERE stream_id = $1 AND event_type = 'AiSession' ORDER BY stream_version")
-            .bind(session_id).fetch_all(&self.pool).await.map_err(storage_error)?;
+            .bind(session_id).fetch_all(&self.pool).await.map_err(database_error)?;
         let mut turns = Vec::new();
         for row in events {
             let metadata: Json<AiSessionEventMetadata> = row.get("metadata");
@@ -531,7 +544,8 @@ impl AiSessionReadPort for PgTopicStore {
         Ok(Some(ideapot_application::AiSessionView {
             state,
             version: u64::try_from(version).map_err(storage_error)?,
-            authorization_position,
+            authorization_position: LedgerPosition::try_from(authorization_position)
+                .map_err(storage_error)?,
             turns,
         }))
     }
@@ -539,22 +553,22 @@ impl AiSessionReadPort for PgTopicStore {
     async fn session_facts_for_topic(
         &self,
         topic_id: Uuid,
-    ) -> Result<Vec<(Uuid, Uuid)>, TopicCommitError> {
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         sqlx::query_as::<_, (Uuid, Uuid)>(
             "SELECT session_id, owner_id FROM ai_session_projection WHERE topic_id = $1 ORDER BY session_id",
         )
         .bind(topic_id)
         .fetch_all(&self.pool)
         .await
-        .map_err(storage_error)
+        .map_err(database_error)
     }
 
     async fn topic_content(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<ideapot_application::TopicAiContext>, TopicCommitError> {
+    ) -> Result<Option<ideapot_application::TopicAiContext>, PortError> {
         let Some(row) = sqlx::query("SELECT title_content_id, title_version, purpose_content_id, purpose_version FROM topic_list_projection WHERE topic_id = $1")
-            .bind(topic_id).fetch_optional(&self.pool).await.map_err(storage_error)? else { return Ok(None) };
+            .bind(topic_id).fetch_optional(&self.pool).await.map_err(database_error)? else { return Ok(None) };
         let title = ContentRef {
             content_id: row.get("title_content_id"),
             version: u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?,
@@ -581,7 +595,7 @@ impl AiSessionReadPort for PgTopicStore {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, i64)>, TopicCommitError> {
+    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
         let row = sqlx::query(
             "SELECT a.provider, a.model_id, a.purpose, a.store_responses, a.hosted_tools, \
                     a.approver_id, a.approved_topic_ids, \
@@ -592,7 +606,7 @@ impl AiSessionReadPort for PgTopicStore {
         )
         .fetch_optional(&self.pool)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         row.map(|row| {
             let hosted_tools: Json<Vec<String>> = row.get("hosted_tools");
             Ok((
@@ -605,7 +619,8 @@ impl AiSessionReadPort for PgTopicStore {
                     approver_id: row.get("approver_id"),
                     approved_topic_ids: row.get("approved_topic_ids"),
                 },
-                row.get("authorization_position"),
+                LedgerPosition::try_from(row.get::<i64, _>("authorization_position"))
+                    .map_err(storage_error)?,
             ))
         })
         .transpose()
@@ -613,7 +628,7 @@ impl AiSessionReadPort for PgTopicStore {
     async fn session_facts(
         &self,
         session_id: Uuid,
-    ) -> Result<Option<(AiSessionState, u64)>, TopicCommitError> {
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
         let Some(row) = session_row(&self.pool, session_id).await? else {
             return Ok(None);
         };
@@ -626,7 +641,7 @@ impl AiSessionReadPort for PgTopicStore {
     }
 }
 
-async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, TopicCommitError> {
+async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, PortError> {
     sqlx::query(
         "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
          FROM ai_session_projection p WHERE p.session_id = $1",
@@ -634,10 +649,10 @@ async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, T
     .bind(session_id)
     .fetch_optional(pool)
     .await
-    .map_err(storage_error)
+    .map_err(database_error)
 }
 
-fn session_state(row: &PgRow) -> Result<AiSessionState, TopicCommitError> {
+fn session_state(row: &PgRow) -> Result<AiSessionState, PortError> {
     Ok(AiSessionState {
         session_id: row.get("session_id"),
         topic_id: row.get("topic_id"),
@@ -663,12 +678,12 @@ async fn update_ai_session_projection(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event: &AiSessionEvent,
     position: i64,
-) -> Result<(), TopicCommitError> {
+) -> Result<(), PortError> {
     match event {
-        AiSessionEvent::QuestionBudgetDebited { session_id, used } => sqlx::query("UPDATE ai_session_projection SET questions_used = $2, resumed = FALSE, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*used).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
-        AiSessionEvent::QuestionBudgetExhausted { session_id } => sqlx::query("UPDATE ai_session_projection SET exhausted = TRUE, resumed = FALSE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
-        AiSessionEvent::QuestionLimitRaised { session_id, new_limit } => sqlx::query("UPDATE ai_session_projection SET question_limit = $2, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*new_limit).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
-        AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(storage_error)?,
+        AiSessionEvent::QuestionBudgetDebited { session_id, used } => sqlx::query("UPDATE ai_session_projection SET questions_used = $2, resumed = FALSE, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*used).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
+        AiSessionEvent::QuestionBudgetExhausted { session_id } => sqlx::query("UPDATE ai_session_projection SET exhausted = TRUE, resumed = FALSE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(database_error)?,
+        AiSessionEvent::QuestionLimitRaised { session_id, new_limit } => sqlx::query("UPDATE ai_session_projection SET question_limit = $2, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*new_limit).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
+        AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. } | AiSessionEvent::SessionOpened { .. } => return Ok(()),
     };
     Ok(())
@@ -688,29 +703,29 @@ struct TopicEventMetadata<T> {
 impl PgTopicStore {
     async fn begin_topic_projection_read(
         &self,
-    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, TopicCommitError> {
-        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
         // Refresh the snapshot after the barrier wait for consistent catch-up.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
             .bind(PG_ADVISORY_LEDGER_NS)
             .bind(PG_ADVISORY_LEDGER_BARRIER)
             .execute(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
         let checkpoint: i64 = sqlx::query_scalar(
             "SELECT ledger_position FROM topic_projection_checkpoint WHERE singleton = TRUE",
         )
         .fetch_one(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         let head: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
             .fetch_one(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
         let rows = sqlx::query(
             "SELECT sequence_number, stream_id, stream_version, event_type, metadata FROM events \
              WHERE sequence_number > $1 AND sequence_number <= $2 AND event_type IN \
@@ -721,7 +736,7 @@ impl PgTopicStore {
         .bind(head)
         .fetch_all(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         for row in rows {
             let position: i64 = row.get("sequence_number");
             let event_type: String = row.get("event_type");
@@ -750,7 +765,7 @@ impl PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                     sqlx::query(
                         "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
                          VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) DO NOTHING",
@@ -760,7 +775,7 @@ impl PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 "TopicMemberAdmitted" => {
                     let event = row
@@ -779,7 +794,7 @@ impl PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 "TopicMemberRemoved" => {
                     let event = row
@@ -795,7 +810,7 @@ impl PgTopicStore {
                     .bind(event.member_id)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                     sqlx::query(
                         "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
                     )
@@ -803,7 +818,7 @@ impl PgTopicStore {
                     .bind(event.member_id)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 "TopicMemberRelated" => {
                     let event = row
@@ -826,7 +841,7 @@ impl PgTopicStore {
                     .bind(position)
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(database_error)?;
                 }
                 unexpected => {
                     return Err(storage_error(format!(
@@ -846,7 +861,7 @@ impl PgTopicStore {
             .bind(position)
             .execute(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
         }
         sqlx::query(
             "UPDATE topic_projection_checkpoint SET ledger_position = $1 WHERE singleton = TRUE",
@@ -854,7 +869,7 @@ impl PgTopicStore {
         .bind(head)
         .execute(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         Ok(tx)
     }
 }
@@ -864,7 +879,7 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
     async fn list_topics(
         &self,
         topic_ids: &[Uuid],
-    ) -> Result<Vec<ideapot_application::TopicListItem>, TopicCommitError> {
+    ) -> Result<Vec<ideapot_application::TopicListItem>, PortError> {
         let mut tx = self.begin_topic_projection_read().await?;
 
         let topics = sqlx::query(
@@ -874,7 +889,7 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
         .bind(topic_ids.to_vec())
         .fetch_all(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         let mut list = Vec::with_capacity(topics.len());
         for topic in topics {
             let topic_id: Uuid = topic.get("topic_id");
@@ -887,7 +902,7 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
             .bind(title_version)
             .fetch_one(&mut *tx)
             .await
-            .map_err(storage_error)?;
+            .map_err(database_error)?;
             let position: i64 = topic.get("ledger_position");
             list.push(ideapot_application::TopicListItem {
                 topic_id,
@@ -896,7 +911,7 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
                 cursor: self.cursor_token(position)?,
             });
         }
-        tx.commit().await.map_err(storage_error)?;
+        tx.commit().await.map_err(database_error)?;
         Ok(list)
     }
 }
@@ -906,7 +921,7 @@ impl AccessReadPort for PgTopicStore {
     async fn topic_access_snapshot(
         &self,
         topic_id: Uuid,
-    ) -> Result<Option<TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
         let mut tx = self.begin_topic_projection_read().await?;
         let row = sqlx::query(
             "SELECT t.topic_id, \
@@ -924,16 +939,16 @@ impl AccessReadPort for PgTopicStore {
         .bind(topic_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         let snapshot = row.map(access_snapshot_from_row).transpose()?;
-        tx.commit().await.map_err(storage_error)?;
+        tx.commit().await.map_err(database_error)?;
         Ok(snapshot)
     }
 
     async fn topic_access_snapshots(
         &self,
         principal: Uuid,
-    ) -> Result<Vec<TopicAccessSnapshot>, TopicCommitError> {
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
         let mut tx = self.begin_topic_projection_read().await?;
         let rows = sqlx::query(
             "SELECT t.topic_id, \
@@ -953,19 +968,17 @@ impl AccessReadPort for PgTopicStore {
         .bind(principal)
         .fetch_all(&mut *tx)
         .await
-        .map_err(storage_error)?;
+        .map_err(database_error)?;
         let snapshots = rows
             .into_iter()
             .map(access_snapshot_from_row)
             .collect::<Result<_, _>>()?;
-        tx.commit().await.map_err(storage_error)?;
+        tx.commit().await.map_err(database_error)?;
         Ok(snapshots)
     }
 }
 
-fn access_snapshot_from_row(
-    row: sqlx::postgres::PgRow,
-) -> Result<TopicAccessSnapshot, TopicCommitError> {
+fn access_snapshot_from_row(row: sqlx::postgres::PgRow) -> Result<TopicAccessSnapshot, PortError> {
     use sqlx::Row;
     let topic_id: Uuid = row.get("topic_id");
     let members: Vec<Uuid> = row.get("members");
@@ -978,7 +991,10 @@ fn access_snapshot_from_row(
             related: related.into_iter().collect::<BTreeSet<_>>(),
             version: u64::try_from(topic_version).map_err(storage_error)?,
         },
-        authorization_position: row.get("authorization_position"),
+        authorization_position: LedgerPosition::try_from(
+            row.get::<i64, _>("authorization_position"),
+        )
+        .map_err(storage_error)?,
     })
 }
 
@@ -990,6 +1006,32 @@ fn actor_kind_name(kind: &ActorKind) -> &'static str {
     }
 }
 
-fn storage_error(error: impl std::fmt::Display) -> TopicCommitError {
-    TopicCommitError::Storage(error.to_string())
+fn storage_error(error: impl std::fmt::Display) -> PortError {
+    PortError::Unavailable(error.to_string())
+}
+
+fn database_error(error: sqlx::Error) -> PortError {
+    if error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some("42501")
+    {
+        PortError::Denied
+    } else {
+        storage_error(error)
+    }
+}
+
+fn content_insert_error(error: sqlx::Error) -> PortError {
+    if error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some("23505")
+    {
+        PortError::Conflict
+    } else {
+        database_error(error)
+    }
 }
