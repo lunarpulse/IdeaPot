@@ -31,6 +31,7 @@ pub struct AppState {
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
     pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
+    pub workbench_read: Option<Arc<dyn ideapot_application::ports::workbench::WorkbenchReadPort>>,
     pub ai_session_read: Option<Arc<dyn AiSessionReadPort>>,
     pub ai_model: Option<Arc<dyn ModelPort>>,
     pub ai_model_id: Option<String>,

@@ -1,0 +1,1124 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Workbench commands and the authorization-first deterministic read model.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use async_trait::async_trait;
+use ideapot_application::testkit::{
+    commit_memory::MemoryCommitPort, conformance::persistence::CommitStage,
+};
+use ideapot_application::*;
+use ideapot_wire::workbench::*;
+use parking_lot::Mutex;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+struct Ids(AtomicU64);
+impl IdPort for Ids {
+    fn next_event_id(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst)
+    }
+    fn next_uuid(&self) -> Uuid {
+        Uuid::from_u128(u128::from(self.0.fetch_add(1, Ordering::SeqCst)) + 1000)
+    }
+}
+struct Clock;
+impl ClockPort for Clock {
+    fn now_millis(&self) -> i64 {
+        1_700_000_000_000
+    }
+    fn freeze(&self) {}
+    fn unfreeze(&self) {}
+    fn is_frozen(&self) -> bool {
+        false
+    }
+    fn has_window_elapsed(&self, _: i64, _: i64) -> bool {
+        false
+    }
+}
+fn principal(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+struct Fixture {
+    store: Arc<MemoryCommitPort>,
+    ids: Arc<Ids>,
+    owner: Uuid,
+    member: Uuid,
+    topic: Uuid,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let store = Arc::new(MemoryCommitPort::default());
+        let ids = Arc::new(Ids(AtomicU64::new(1)));
+        let owner = Uuid::from_u128(1);
+        let member = Uuid::from_u128(2);
+        store.set_handle(owner, "junho");
+        store.set_handle(member, "jimin");
+        let opened = handle_open_topic(
+            store.as_ref(),
+            ids.as_ref(),
+            &Clock,
+            &principal(owner),
+            OpenTopicRequest {
+                command_id: ids.next_uuid(),
+                title: "Topic A".into(),
+                purpose: "Initial purpose".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let topic = opened.topic_id;
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            ids.as_ref(),
+            &Clock,
+            &principal(owner),
+            MembershipRequest {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                member_id: member,
+                action: MembershipAction::Admit,
+            },
+        )
+        .await
+        .unwrap();
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            ids.as_ref(),
+            &Clock,
+            &principal(owner),
+            MembershipRequest {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                member_id: member,
+                action: MembershipAction::Relate {
+                    reason: "Product perspective".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        Self {
+            store,
+            ids,
+            owner,
+            member,
+            topic,
+        }
+    }
+    fn service(&self) -> TopicWorkbenchService {
+        TopicWorkbenchService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            Arc::new(Clock),
+        )
+    }
+    fn request(&self, action: WorkbenchActionWire) -> WorkbenchCommandWire {
+        WorkbenchCommandWire {
+            command_id: self.ids.next_uuid(),
+            topic_id: self.topic,
+            action,
+        }
+    }
+    async fn execute(
+        &self,
+        who: Uuid,
+        action: WorkbenchActionWire,
+    ) -> Result<WorkbenchResultWire, WorkbenchError> {
+        self.retry(who, self.request(action)).await
+    }
+    async fn retry(
+        &self,
+        who: Uuid,
+        request: WorkbenchCommandWire,
+    ) -> Result<WorkbenchResultWire, WorkbenchError> {
+        handle_workbench(
+            self.store.as_ref(),
+            self.store.clone(),
+            self.store.clone(),
+            self.ids.as_ref(),
+            &Clock,
+            &principal(who),
+            request,
+        )
+        .await
+    }
+    async fn material(&self, audience: &str, title: &str) -> Uuid {
+        self.execute(self.owner, material_action(audience, title))
+            .await
+            .unwrap()
+            .target_id
+    }
+    async fn claim(&self, state: &str, body: &str, evidence: Vec<MaterialCitationWire>) -> Uuid {
+        self.execute(self.owner, claim_action(state, body, evidence))
+            .await
+            .unwrap()
+            .target_id
+    }
+}
+fn material_action(audience: &str, title: &str) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: "memo.md".into(),
+        title: title.into(),
+        body: format!("# {title}\nMarkdown body"),
+        audience: audience.into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+    }
+}
+fn cite(id: Uuid) -> MaterialCitationWire {
+    MaterialCitationWire {
+        material_id: id,
+        version: 1,
+    }
+}
+fn claim_action(
+    state: &str,
+    body: &str,
+    evidence: Vec<MaterialCitationWire>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::RecordClaim {
+        body: body.into(),
+        form: "Insight".into(),
+        state: state.into(),
+        evidence,
+        condition: (state == "Conditional assumption").then(|| "Confirm with a pilot".into()),
+        scope: Some("This topic".into()),
+        review_result: (state == "Verified fact").then(|| "Reviewed source".into()),
+    }
+}
+
+#[tokio::test]
+async fn shared_material_metadata_and_private_citations_are_filtered_before_content_reads() {
+    let f = Fixture::new().await;
+    let shared = f.material("Topic members", "Shared memo").await;
+    let private = f.material("Only me", "SECRET_PRIVATE_MATERIAL").await;
+    let uncited = f.material("Only me", "SECRET_UNCITED").await;
+    f.claim(
+        "Conditional assumption",
+        "Shared assumption",
+        vec![cite(private), cite(shared)],
+    )
+    .await;
+    let owner = f.service().read(f.owner, f.topic).await.unwrap();
+    let member = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(owner.materials.len(), 3);
+    assert_eq!(member.materials.len(), 1);
+    let material = &member.materials[0];
+    assert_eq!(material.contributor, "junho");
+    assert_eq!(material.version, 1);
+    assert_eq!(material.registered_at_micros, 1_700_000_000_000_000);
+    assert_eq!(material.original_location, "Unknown");
+    assert_eq!(material.source_revision, "Unknown");
+    assert_eq!(material.authored_at_micros, None);
+    assert_eq!(member.related_members[0].handle, "jimin");
+    assert_eq!(member.related_members[0].reason, "Product perspective");
+    assert_eq!(member.claims[0].inaccessible_evidence_count, 1);
+    assert_eq!(member.claims[0].evidence, vec![cite(shared)]);
+    let serialized = serde_json::to_string(&member).unwrap();
+    for forbidden in [
+        private.to_string(),
+        uncited.to_string(),
+        "SECRET_PRIVATE_MATERIAL".into(),
+        "SECRET_UNCITED".into(),
+    ] {
+        assert!(!serialized.contains(&forbidden));
+    }
+    assert!(serialized.contains("1 evidence item you cannot access"));
+    assert!(!serialized.contains("2 evidence items you cannot access"));
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let private_refs: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|recorded| match &recorded.event {
+            DomainEvent::MaterialRegistered(e)
+                if e.material_id == private || e.material_id == uncited =>
+            {
+                Some([e.title.content_id, e.body.content_id])
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let spy = Arc::new(ContentSpy {
+        store: f.store.clone(),
+        reads: Mutex::new(Vec::new()),
+    });
+    TopicWorkbenchService::new(
+        f.store.clone(),
+        f.store.clone(),
+        spy.clone(),
+        Arc::new(Clock),
+    )
+    .read(f.member, f.topic)
+    .await
+    .unwrap();
+    assert!(spy.reads.lock().iter().all(|id| !private_refs.contains(id)));
+    assert_eq!(
+        f.service().material(f.member, f.topic, private).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        f.service()
+            .material(f.member, f.topic, Uuid::from_u128(999))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    let detail = f
+        .service()
+        .material(f.owner, f.topic, private)
+        .await
+        .unwrap();
+    assert!(detail.body.contains("SECRET_PRIVATE_MATERIAL"));
+}
+struct ContentSpy {
+    store: Arc<MemoryCommitPort>,
+    reads: Mutex<Vec<Uuid>>,
+}
+#[async_trait]
+impl ContentStorePort for ContentSpy {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        self.reads.lock().push(reference.content_id);
+        self.store.get(reference).await
+    }
+}
+
+#[tokio::test]
+async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targets_are_indistinguishable(
+) {
+    let f = Fixture::new().await;
+    let private = f.material("Only me", "Private").await;
+    let mut invalid = vec![material_action("", "No audience")];
+    for (filename, body) in [("memo.txt", "text"), ("memo.md", "  ")] {
+        invalid.push(WorkbenchActionWire::RegisterMaterial {
+            filename: filename.into(),
+            title: "Bad input".into(),
+            body: body.into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+        });
+    }
+    invalid.push(claim_action("Verified fact", "No evidence", Vec::new()));
+    invalid.push(WorkbenchActionWire::RecordClaim {
+        body: "No review".into(),
+        form: "Claim".into(),
+        state: "Verified fact".into(),
+        evidence: vec![cite(private)],
+        condition: None,
+        scope: None,
+        review_result: None,
+    });
+    invalid.push(WorkbenchActionWire::RecordClaim {
+        body: "No condition".into(),
+        form: "Opinion".into(),
+        state: "Conditional assumption".into(),
+        evidence: Vec::new(),
+        condition: None,
+        scope: None,
+        review_result: None,
+    });
+    invalid.push(WorkbenchActionWire::RevisePurpose {
+        purpose_version: 1,
+        purpose: "New".into(),
+        reason: " ".into(),
+    });
+    for action in invalid {
+        let count = f.store.event_count();
+        assert!(matches!(
+            f.execute(f.owner, action).await,
+            Err(WorkbenchError::Invalid(_))
+        ));
+        assert_eq!(f.store.event_count(), count);
+    }
+    for evidence in [private, Uuid::from_u128(987)] {
+        let count = f.store.event_count();
+        assert_eq!(
+            f.execute(
+                f.member,
+                claim_action(
+                    "Conditional assumption",
+                    "Denied evidence",
+                    vec![cite(evidence)]
+                )
+            )
+            .await,
+            Err(WorkbenchError::NotFound)
+        );
+        assert_eq!(f.store.event_count(), count);
+    }
+    let other = handle_open_topic(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Other".into(),
+            purpose: "Other purpose".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let request = WorkbenchCommandWire {
+        command_id: f.ids.next_uuid(),
+        topic_id: other.topic_id,
+        action: claim_action("Uncertainty", "Foreign claim", Vec::new()),
+    };
+    let foreign = f.retry(f.owner, request).await.unwrap().target_id;
+    let own = f.claim("Uncertainty", "Own claim", Vec::new()).await;
+    let before = f.store.event_count();
+    for related_claim_id in [foreign, Uuid::from_u128(986)] {
+        assert_eq!(
+            f.execute(
+                f.owner,
+                WorkbenchActionWire::RelateClaim {
+                    claim_id: own,
+                    related_claim_id,
+                    kind: "Depends on".into()
+                }
+            )
+            .await,
+            Err(WorkbenchError::NotFound)
+        );
+    }
+    assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn reviews_preserve_previous_state_actor_time_result_and_reject_if_premise_promotion() {
+    let f = Fixture::new().await;
+    let evidence = f.material("Topic members", "Evidence").await;
+    let conditional = f
+        .claim("Conditional assumption", "Pilot succeeds", Vec::new())
+        .await;
+    f.execute(
+        f.member,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: conditional,
+            version: 1,
+            condition: None,
+            state: "Verified fact".into(),
+            evidence: vec![cite(evidence)],
+            result: "Pilot measured and checked".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let premise = f
+        .claim("If premise", "If resources were unlimited", Vec::new())
+        .await;
+    let before = f.store.event_count();
+    assert!(matches!(
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: premise,
+                version: 1,
+                condition: None,
+                state: "Verified fact".into(),
+                evidence: vec![cite(evidence)],
+                result: "Cannot verify a counterfactual".into()
+            }
+        )
+        .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(f.store.event_count(), before);
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let claim = view
+        .claims
+        .iter()
+        .find(|claim| claim.claim_id == conditional)
+        .unwrap();
+    assert_eq!(claim.state, "Verified fact");
+    assert_eq!(claim.form, "Insight");
+    assert_eq!(claim.contributor, "junho");
+    let review = claim.review_history.last().unwrap();
+    assert_eq!(
+        review.previous_state.as_deref(),
+        Some("Conditional assumption")
+    );
+    assert_eq!(review.reviewer, "jimin");
+    assert_eq!(review.recorded_at_micros, 1_700_000_000_000_000);
+    assert_eq!(review.result.as_deref(), Some("Pilot measured and checked"));
+}
+
+#[tokio::test]
+async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolved_disputes() {
+    let f = Fixture::new().await;
+    let shared = f.material("Topic members", "Measured evidence").await;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "Decide safely".into(),
+            reason: "Clarified goal".into(),
+        },
+    )
+    .await
+    .unwrap();
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ProposeInvariant {
+            statement: "Keep rollback possible".into(),
+            source: "Safety policy".into(),
+            applicability: "Pilot".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let fact = f
+        .claim("Verified fact", "Observation", vec![cite(shared)])
+        .await;
+    let conditional = f
+        .claim("Conditional assumption", "Pilot scales", Vec::new())
+        .await;
+    let premise = f.claim("If premise", "Unlimited budget", Vec::new()).await;
+    let uncertainty = f
+        .claim("Uncertainty", "Unknown operating cost", Vec::new())
+        .await;
+    for target in [conditional, premise] {
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::RelateClaim {
+                claim_id: fact,
+                related_claim_id: target,
+                kind: "Depends on".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    for from in [uncertainty, conditional] {
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::RelateClaim {
+                claim_id: from,
+                related_claim_id: fact,
+                kind: "Disputes".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let before = f.store.event_count();
+    for (from, to, kind) in [
+        (fact, fact, "Depends on"),
+        (fact, conditional, "Depends on"),
+    ] {
+        assert!(matches!(
+            f.execute(
+                f.owner,
+                WorkbenchActionWire::RelateClaim {
+                    claim_id: from,
+                    related_claim_id: to,
+                    kind: kind.into()
+                }
+            )
+            .await,
+            Err(WorkbenchError::Invalid(_))
+        ));
+    }
+    assert_eq!(f.store.event_count(), before);
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(
+        view.summary,
+        f.service().read(f.member, f.topic).await.unwrap().summary
+    );
+    assert_eq!(
+        view.summary
+            .iter()
+            .map(|section| section.heading.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "Current purpose",
+            "Current judgments",
+            "Key evidence",
+            "Conditions",
+            "Disagreements and limits",
+            "Next actions"
+        ]
+    );
+    let judgment = &view.summary[1].items[0];
+    assert!(judgment
+        .text
+        .contains("depends on an unverified conditional assumption"));
+    assert!(judgment
+        .text
+        .contains("depends on an if-premise (not adopted as true)"));
+    assert!(judgment.text.contains("Confirm with a pilot"));
+    assert!(judgment.claim_ids.contains(&conditional));
+    assert!(judgment.claim_ids.contains(&premise));
+    assert!(view.summary[3]
+        .items
+        .iter()
+        .any(|item| item.text.contains("Keep rollback possible — Proposed")));
+    assert_eq!(
+        view.summary[4]
+            .items
+            .iter()
+            .filter(|item| item.text.contains("— unresolved"))
+            .count(),
+        2
+    );
+    assert!(view.summary[4]
+        .items
+        .iter()
+        .any(|item| item.text.contains("Unknown operating cost")));
+}
+
+#[tokio::test]
+async fn purpose_revisions_preserve_content_identity_and_membership_uses_real_stream_head() {
+    let f = Fixture::new().await;
+    let original = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::TopicOpened(event) => Some(event.purpose),
+            _ => None,
+        })
+        .unwrap();
+    let request = f.request(WorkbenchActionWire::RevisePurpose {
+        purpose_version: 1,
+        purpose: "Current purpose v2".into(),
+        reason: "New information".into(),
+    });
+    let first = f.retry(f.owner, request.clone()).await.unwrap();
+    let before = f.store.event_count();
+    assert_eq!(first, f.retry(f.owner, request.clone()).await.unwrap());
+    assert_eq!(before, f.store.event_count());
+    let mut changed = request;
+    changed.action = WorkbenchActionWire::RevisePurpose {
+        purpose_version: 1,
+        purpose: "Different".into(),
+        reason: "Different".into(),
+    };
+    assert_eq!(
+        f.retry(f.owner, changed).await,
+        Err(WorkbenchError::Conflict)
+    );
+    let revised = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::TopicPurposeRevised(event) => Some(event),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(revised.purpose.content_id, original.content_id);
+    assert_eq!(revised.purpose.version, 2);
+    assert_eq!(
+        f.store.get(&original).await.unwrap().as_deref(),
+        Some("Initial purpose")
+    );
+    assert_eq!(
+        f.store.get(&revised.purpose).await.unwrap().as_deref(),
+        Some("Current purpose v2")
+    );
+    handle_membership(
+        f.store.as_ref(),
+        f.store.clone(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        MembershipRequest {
+            command_id: f.ids.next_uuid(),
+            topic_id: f.topic,
+            member_id: Uuid::from_u128(3),
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let snapshot = f
+        .store
+        .topic_access_snapshot(f.topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot.facts.version,
+        f.store
+            .events()
+            .iter()
+            .filter(|recorded| recorded.header.stream_id == f.topic)
+            .count() as u64
+    );
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.purpose, "Current purpose v2");
+    assert_eq!(view.purpose_version, 2);
+}
+
+#[tokio::test]
+async fn missing_and_denied_topics_return_the_same_read_and_write_errors() {
+    let f = Fixture::new().await;
+    let outsider = Uuid::from_u128(99);
+    let absent = Uuid::from_u128(999);
+    assert_eq!(
+        f.service().read(outsider, f.topic).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        f.service().read(outsider, absent).await,
+        Err(WorkbenchError::NotFound)
+    );
+    for topic_id in [f.topic, absent] {
+        let request = WorkbenchCommandWire {
+            command_id: f.ids.next_uuid(),
+            topic_id,
+            action: material_action("Topic members", "Hidden target"),
+        };
+        assert_eq!(
+            f.retry(outsider, request).await,
+            Err(WorkbenchError::NotFound)
+        );
+    }
+}
+
+#[tokio::test]
+async fn topic_or_relation_target_changed_after_snapshot_causes_atomic_conflict() {
+    for change_target in [false, true] {
+        let f = Arc::new(Fixture::new().await);
+        let from = f.claim("Uncertainty", "Judgment", Vec::new()).await;
+        let to = f.claim("Uncertainty", "Premise", Vec::new()).await;
+        let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+        let writer = f.clone();
+        let pending = tokio::spawn(async move {
+            writer
+                .execute(
+                    writer.owner,
+                    WorkbenchActionWire::RelateClaim {
+                        claim_id: from,
+                        related_claim_id: to,
+                        kind: "Depends on".into(),
+                    },
+                )
+                .await
+        });
+        hold.wait_held().await;
+        if change_target {
+            f.execute(
+                f.member,
+                WorkbenchActionWire::ReviewClaim {
+                    claim_id: to,
+                    version: 1,
+                    condition: None,
+                    state: "Uncertainty".into(),
+                    evidence: Vec::new(),
+                    result: "Still unknown".into(),
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            f.execute(
+                f.member,
+                WorkbenchActionWire::RevisePurpose {
+                    purpose_version: 1,
+                    purpose: "Concurrent goal".into(),
+                    reason: "Concurrent change".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let before = f.store.event_count();
+        hold.release();
+        assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+        assert_eq!(f.store.event_count(), before);
+    }
+}
+
+struct AiReader {
+    store: Arc<MemoryCommitPort>,
+}
+#[async_trait]
+impl AccessReadPort for AiReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
+        self.store.topic_access_snapshot(topic).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
+        self.store.topic_access_snapshots(principal).await
+    }
+}
+#[async_trait]
+impl AiSessionReadPort for AiReader {
+    async fn session_facts(
+        &self,
+        session: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        let mut state = None;
+        let mut version = 0;
+        for recorded in self
+            .store
+            .events()
+            .iter()
+            .filter(|recorded| recorded.header.stream_id == session)
+        {
+            version += 1;
+            if let DomainEvent::AiSession(event) = &recorded.event {
+                ideapot_domain::ai_session::evolve(&mut state, event);
+            }
+        }
+        Ok(state.map(|state| (state, version)))
+    }
+    async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        Ok(self
+            .session_facts(session)
+            .await?
+            .map(|(state, version)| AiSessionView {
+                state,
+                version,
+                authorization_position: LedgerPosition(self.store.event_count() as u64),
+                turns: Vec::new(),
+            }))
+    }
+    async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        Ok(self
+            .store
+            .events()
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                    session_id,
+                    topic_id,
+                    owner_id,
+                    ..
+                }) if *topic_id == topic => Some((*session_id, *owner_id)),
+                _ => None,
+            })
+            .collect())
+    }
+    async fn topic_content(&self, topic: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        let mut title = None;
+        let mut purpose = None;
+        for recorded in self
+            .store
+            .events()
+            .iter()
+            .filter(|recorded| recorded.header.stream_id == topic)
+        {
+            match &recorded.event {
+                DomainEvent::TopicOpened(event) => {
+                    title = Some(event.title.clone());
+                    purpose = Some(event.purpose.clone());
+                }
+                DomainEvent::TopicPurposeRevised(event) => purpose = Some(event.purpose.clone()),
+                _ => {}
+            }
+        }
+        let (Some(title), Some(purpose)) = (title, purpose) else {
+            return Ok(None);
+        };
+        let title_text = self.store.get(&title).await?.ok_or(PortError::NotFound)?;
+        let purpose_text = self.store.get(&purpose).await?.ok_or(PortError::NotFound)?;
+        Ok(Some(TopicAiContext {
+            topic_id: topic,
+            title,
+            purpose,
+            title_text,
+            purpose_text,
+        }))
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        Ok(self
+            .store
+            .events()
+            .into_iter()
+            .rev()
+            .find_map(|recorded| match recorded.event {
+                DomainEvent::DataProcessingApproved(event) => {
+                    Some((event, LedgerPosition(self.store.event_count() as u64)))
+                }
+                _ => None,
+            }))
+    }
+}
+struct CaptureModel(Mutex<Vec<ModelRequest>>);
+#[async_trait]
+impl ModelPort for CaptureModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.0.lock().push(request);
+        Ok(ModelAnswer {
+            evidence: Vec::new(),
+            hypotheses: vec!["A hypothesis".into()],
+            unknowns: vec!["Still unknown".into()],
+            inaccessible_evidence_count: 0,
+            follow_up: None,
+        })
+    }
+}
+#[tokio::test]
+async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topic_version() {
+    let f = Fixture::new().await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    approve_data_processing(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        ApproveDataProcessing {
+            provider: "openai".into(),
+            model_id: "gpt-6-luna".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: Vec::new(),
+            approver_id: f.owner,
+            approved_topic_ids: vec![f.topic],
+        },
+        f.ids.next_uuid(),
+    )
+    .await
+    .unwrap();
+    let session = open_ai_session(
+        f.store.as_ref(),
+        &reader,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        f.topic,
+        Some(10),
+    )
+    .await
+    .unwrap();
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "CURRENT_PURPOSE_V2".into(),
+            reason: "Clarification".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session.session_id,
+        f.ids.next_uuid(),
+        "What is our purpose?".into(),
+        "gpt-6-luna",
+    )
+    .await
+    .unwrap();
+    let requests = model.0.lock();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].prompt.contains("CURRENT_PURPOSE_V2"));
+    assert!(!requests[0].prompt.contains("Initial purpose"));
+}
+
+#[tokio::test]
+async fn invariant_revision_requires_reason_and_retains_proposed_status() {
+    let f = Fixture::new().await;
+    let invariant = f
+        .execute(
+            f.owner,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: "Keep provenance".into(),
+                source: "Policy".into(),
+                applicability: "Pilot".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let before = f.store.event_count();
+    assert!(matches!(
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::ReviseInvariant {
+                invariant_id: invariant,
+                version: 1,
+                statement: "Keep exact provenance".into(),
+                source: "Policy".into(),
+                applicability: "All stages".into(),
+                reason: " ".into(),
+            }
+        )
+        .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(f.store.event_count(), before);
+    f.execute(
+        f.member,
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id: invariant,
+            version: 1,
+            statement: "Keep exact provenance".into(),
+            source: "Policy".into(),
+            applicability: "All stages".into(),
+            reason: "Clarify scope".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.invariants.len(), 1);
+    assert_eq!(view.invariants[0].invariant_id, invariant);
+    assert_eq!(view.invariants[0].status, "Proposed");
+    assert_eq!(view.invariants[0].statement, "Keep exact provenance");
+    assert_eq!(view.invariants[0].applicability, "All stages");
+    let events = f.store.events();
+    let event = events
+        .iter()
+        .find_map(|recorded| match &recorded.event {
+            DomainEvent::TopicInvariantRevised(event) => Some(event),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        f.store.get(&event.reason).await.unwrap().as_deref(),
+        Some("Clarify scope")
+    );
+}
+
+#[tokio::test]
+async fn viewed_versions_reject_stale_replacements_and_preserve_receipts() {
+    let f = Fixture::new().await;
+    let initial = f.service().read(f.owner, f.topic).await.unwrap();
+    let revise_purpose = |purpose_version| WorkbenchActionWire::RevisePurpose {
+        purpose_version,
+        purpose: "Team's current purpose".into(),
+        reason: "New information".into(),
+    };
+    let request = f.request(revise_purpose(initial.purpose_version));
+    let result = f.retry(f.owner, request.clone()).await.unwrap();
+    let count = f.store.event_count();
+    assert_eq!(f.retry(f.owner, request).await.unwrap(), result);
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(
+        f.execute(f.member, revise_purpose(initial.purpose_version))
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(f.store.event_count(), count);
+
+    let invariant = f
+        .execute(
+            f.owner,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: "Preserve provenance".into(),
+                source: "Team".into(),
+                applicability: "Pilot".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let revise_invariant = |version| WorkbenchActionWire::ReviseInvariant {
+        invariant_id: invariant,
+        version,
+        statement: "Preserve exact provenance".into(),
+        source: "Team".into(),
+        applicability: "All stages".into(),
+        reason: "Clarification".into(),
+    };
+    f.execute(f.member, revise_invariant(1)).await.unwrap();
+    let count = f.store.event_count();
+    assert_eq!(
+        f.execute(f.owner, revise_invariant(1)).await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(f.store.event_count(), count);
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.purpose_version, initial.purpose_version + 1);
+    assert_eq!(view.invariants[0].version, 2);
+    f.execute(f.owner, revise_invariant(view.invariants[0].version))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.service().read(f.owner, f.topic).await.unwrap().invariants[0].version,
+        3
+    );
+}
+
+#[tokio::test]
+async fn review_conditions_are_versioned_without_counting_relations() {
+    let f = Fixture::new().await;
+    let claim = f.claim("Uncertainty", "Needs investigation", vec![]).await;
+    let other = f.claim("Uncertainty", "Other claim", vec![]).await;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: claim,
+            related_claim_id: other,
+            kind: "Depends on".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let review = |version, condition| WorkbenchActionWire::ReviewClaim {
+        claim_id: claim,
+        version,
+        state: "Conditional assumption".into(),
+        condition,
+        evidence: vec![],
+        result: "Review recorded".into(),
+    };
+    let before = f.store.event_count();
+    assert!(matches!(
+        f.execute(f.owner, review(1, None)).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(f.store.event_count(), before);
+    f.execute(f.member, review(1, Some("Run pilot".into())))
+        .await
+        .unwrap();
+    let before = f.store.event_count();
+    assert_eq!(
+        f.execute(f.owner, review(1, Some("Stale condition".into())))
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(f.store.event_count(), before);
+    f.execute(f.owner, review(2, Some("Run extended pilot".into())))
+        .await
+        .unwrap();
+    f.execute(f.member, review(3, None)).await.unwrap();
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let current = view.claims.iter().find(|c| c.claim_id == claim).unwrap();
+    assert_eq!(current.version, 4);
+    assert_eq!(current.condition.as_deref(), Some("Run extended pilot"));
+    assert_eq!(current.review_history[0].condition, None);
+    assert_eq!(
+        current.review_history[1].condition.as_deref(),
+        Some("Run pilot")
+    );
+    assert_eq!(
+        current.review_history[2].condition.as_deref(),
+        Some("Run extended pilot")
+    );
+    assert_eq!(
+        current.review_history[3].condition.as_deref(),
+        Some("Run extended pilot")
+    );
+}

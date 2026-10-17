@@ -330,6 +330,10 @@ async fn upgrade_existing_data(pool: &PgPool) {
     .unwrap();
     assert_eq!(checkpoint, head);
 
+    // The current commit path also maintains the 0012 workbench stream index;
+    // later migrations add no backfill that could mask a missing 0010 one.
+    migrate_through(pool, 12).await;
+
     // Relating the already-member owner requires optimistic concurrency at version 1,
     // and leaves the other account denied rather than admitting it as a side effect.
     handle_membership(

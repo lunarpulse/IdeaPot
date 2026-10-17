@@ -20,6 +20,8 @@ pub mod realtime;
 pub mod render;
 pub mod signing_key;
 pub mod topic;
+pub mod workbench;
+pub use workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 
 pub use access::{AccessReadPort, TopicAccessSnapshot};
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};

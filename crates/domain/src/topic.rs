@@ -213,6 +213,265 @@ pub fn decide_member(
     })
 }
 
+/// Topic workbench state, separate from access facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TopicWorkbenchState {
+    pub topic_id: Option<Uuid>,
+    pub purpose: Option<ContentRef>,
+    pub invariants: std::collections::BTreeMap<Uuid, TopicInvariant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicInvariant {
+    pub invariant_id: Uuid,
+    pub statement: ContentRef,
+    pub source: ContentRef,
+    pub applicability: ContentRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisePurpose {
+    pub topic_id: Uuid,
+    pub purpose: ContentRef,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicPurposeRevised {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub purpose: ContentRef,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposeInvariant {
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub statement: ContentRef,
+    pub source: ContentRef,
+    pub applicability: ContentRef,
+    pub proposed_by: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicInvariantProposed {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub statement: ContentRef,
+    pub source: ContentRef,
+    pub applicability: ContentRef,
+    pub proposed_by: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviseInvariant {
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub statement: ContentRef,
+    pub source: ContentRef,
+    pub applicability: ContentRef,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicInvariantRevised {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub statement: ContentRef,
+    pub source: ContentRef,
+    pub applicability: ContentRef,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
+}
+
+impl CanonicalEncode for TopicPurposeRevised {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("purpose", &self.purpose);
+        enc.field("reason", &self.reason);
+        enc.field("revised_by", &self.revised_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+impl CanonicalEncode for TopicInvariantProposed {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("applicability", &self.applicability);
+        enc.field("invariant_id", &self.invariant_id);
+        enc.field("proposed_by", &self.proposed_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("source", &self.source);
+        enc.field("statement", &self.statement);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+impl CanonicalEncode for TopicInvariantRevised {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("applicability", &self.applicability);
+        enc.field("invariant_id", &self.invariant_id);
+        enc.field("reason", &self.reason);
+        enc.field("revised_by", &self.revised_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("source", &self.source);
+        enc.field("statement", &self.statement);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicWorkbenchError {
+    TopicMismatch,
+    PurposeVersion,
+    InvariantExists,
+    InvariantMissing,
+    InvalidContentReference,
+}
+impl core::fmt::Display for TopicWorkbenchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::TopicMismatch => "topic not found",
+            Self::PurposeVersion => {
+                "purpose must retain its content ID and advance exactly one version"
+            }
+            Self::InvariantExists => "invariant already proposed",
+            Self::InvariantMissing => "invariant not found",
+            Self::InvalidContentReference => {
+                "content and reason references require a positive version"
+            }
+        })
+    }
+}
+impl std::error::Error for TopicWorkbenchError {}
+
+pub fn decide_purpose(
+    state: &TopicWorkbenchState,
+    command: RevisePurpose,
+) -> Result<TopicPurposeRevised, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    let purpose = state
+        .purpose
+        .as_ref()
+        .ok_or(TopicWorkbenchError::PurposeVersion)?;
+    if command.purpose.content_id != purpose.content_id
+        || purpose.version.checked_add(1) != Some(command.purpose.version)
+    {
+        return Err(TopicWorkbenchError::PurposeVersion);
+    }
+    if command.reason.version == 0 {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    Ok(TopicPurposeRevised {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        purpose: command.purpose,
+        reason: command.reason,
+        revised_by: command.revised_by,
+    })
+}
+
+pub fn decide_propose_invariant(
+    state: &TopicWorkbenchState,
+    command: ProposeInvariant,
+) -> Result<TopicInvariantProposed, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    if state.invariants.contains_key(&command.invariant_id) {
+        return Err(TopicWorkbenchError::InvariantExists);
+    }
+    if [&command.statement, &command.source, &command.applicability]
+        .iter()
+        .any(|r| r.version == 0)
+    {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    Ok(TopicInvariantProposed {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        invariant_id: command.invariant_id,
+        statement: command.statement,
+        source: command.source,
+        applicability: command.applicability,
+        proposed_by: command.proposed_by,
+    })
+}
+
+pub fn decide_revise_invariant(
+    state: &TopicWorkbenchState,
+    command: ReviseInvariant,
+) -> Result<TopicInvariantRevised, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    if !state.invariants.contains_key(&command.invariant_id) {
+        return Err(TopicWorkbenchError::InvariantMissing);
+    }
+    if [
+        &command.statement,
+        &command.source,
+        &command.applicability,
+        &command.reason,
+    ]
+    .iter()
+    .any(|r| r.version == 0)
+    {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    Ok(TopicInvariantRevised {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        invariant_id: command.invariant_id,
+        statement: command.statement,
+        source: command.source,
+        applicability: command.applicability,
+        reason: command.reason,
+        revised_by: command.revised_by,
+    })
+}
+
+pub fn evolve_workbench(state: &mut TopicWorkbenchState, event: &crate::DomainEvent) {
+    match event {
+        crate::DomainEvent::TopicOpened(e) => {
+            state.topic_id = Some(e.topic_id);
+            state.purpose = Some(e.purpose.clone());
+        }
+        crate::DomainEvent::TopicPurposeRevised(e) if state.topic_id == Some(e.topic_id) => {
+            state.purpose = Some(e.purpose.clone());
+        }
+        crate::DomainEvent::TopicInvariantProposed(e) if state.topic_id == Some(e.topic_id) => {
+            state.invariants.insert(
+                e.invariant_id,
+                TopicInvariant {
+                    invariant_id: e.invariant_id,
+                    statement: e.statement.clone(),
+                    source: e.source.clone(),
+                    applicability: e.applicability.clone(),
+                },
+            );
+        }
+        crate::DomainEvent::TopicInvariantRevised(e) if state.topic_id == Some(e.topic_id) => {
+            state.invariants.insert(
+                e.invariant_id,
+                TopicInvariant {
+                    invariant_id: e.invariant_id,
+                    statement: e.statement.clone(),
+                    source: e.source.clone(),
+                    applicability: e.applicability.clone(),
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -623,7 +623,7 @@ async fn load_events_from_pool(
     rows.iter().map(decode_recorded_row).collect()
 }
 
-fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, PortError> {
+pub(super) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, PortError> {
     let event_type: String = row.get("event_type");
     let actor_kind_raw: String = row.get("actor_kind");
     let actor_id: String = row.get("actor_id");
@@ -952,6 +952,13 @@ fn build_metadata(
     Ok(metadata)
 }
 
+/// Reconstruct the `DomainEvent` of an `events` row selecting `event_type` and `metadata`.
+pub(super) fn reconstruct_row_event(row: &PgRow) -> Result<DomainEvent, PortError> {
+    let event_type: String = row.get("event_type");
+    let metadata: serde_json::Value = row.get("metadata");
+    reconstruct_event(&event_type, &metadata).map_err(PortError::Unavailable)
+}
+
 /// Reconstruct a `DomainEvent` from the stored event_type and metadata JSON.
 fn reconstruct_event(
     event_type: &str,
@@ -1017,6 +1024,41 @@ fn reconstruct_event(
         "TopicMemberRelated" => serde_json::from_value::<TopicMemberRelated>(event_json.clone())
             .map(DomainEvent::TopicMemberRelated)
             .map_err(|error| format!("TopicMemberRelated deserialize: {error}")),
+        "TopicPurposeRevised" => {
+            serde_json::from_value::<ideapot_application::TopicPurposeRevised>(event_json.clone())
+                .map(DomainEvent::TopicPurposeRevised)
+                .map_err(|error| error.to_string())
+        }
+        "TopicInvariantProposed" => serde_json::from_value::<
+            ideapot_application::TopicInvariantProposed,
+        >(event_json.clone())
+        .map(DomainEvent::TopicInvariantProposed)
+        .map_err(|error| error.to_string()),
+        "TopicInvariantRevised" => {
+            serde_json::from_value::<ideapot_application::TopicInvariantRevised>(event_json.clone())
+                .map(DomainEvent::TopicInvariantRevised)
+                .map_err(|error| error.to_string())
+        }
+        "MaterialRegistered" => {
+            serde_json::from_value::<ideapot_application::MaterialRegistered>(event_json.clone())
+                .map(DomainEvent::MaterialRegistered)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimRecorded" => {
+            serde_json::from_value::<ideapot_application::ClaimRecorded>(event_json.clone())
+                .map(DomainEvent::ClaimRecorded)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimReviewed" => {
+            serde_json::from_value::<ideapot_application::ClaimReviewed>(event_json.clone())
+                .map(DomainEvent::ClaimReviewed)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimRelated" => {
+            serde_json::from_value::<ideapot_application::ClaimRelated>(event_json.clone())
+                .map(DomainEvent::ClaimRelated)
+                .map_err(|error| error.to_string())
+        }
         other => Err(format!("unknown event_type: {other}")),
     }
 }

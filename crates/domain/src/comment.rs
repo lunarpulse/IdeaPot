@@ -162,6 +162,13 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
         | DomainEvent::TopicMemberAdmitted(_)
         | DomainEvent::TopicMemberRemoved(_)
         | DomainEvent::TopicMemberRelated(_)
+        | DomainEvent::TopicPurposeRevised(_)
+        | DomainEvent::TopicInvariantProposed(_)
+        | DomainEvent::TopicInvariantRevised(_)
+        | DomainEvent::MaterialRegistered(_)
+        | DomainEvent::ClaimRecorded(_)
+        | DomainEvent::ClaimReviewed(_)
+        | DomainEvent::ClaimRelated(_)
         | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this aggregate ignores non-comment events.
         }

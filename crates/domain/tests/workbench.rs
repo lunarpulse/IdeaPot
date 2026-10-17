@@ -1,0 +1,348 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use ideapot_domain::{
+    access::{evolve_topic_access, TopicAccessFacts},
+    claim::*,
+    source::{MaterialAudience, MaterialState, RegisterMaterial, SourceError},
+    topic::*,
+    DomainEvent,
+};
+use ideapot_kernel::Uuid;
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+fn r(n: u128, version: u64) -> ContentRef {
+    ContentRef {
+        content_id: id(n),
+        version,
+    }
+}
+fn record(state: EpistemicState) -> RecordClaim {
+    RecordClaim {
+        claim_id: id(3),
+        topic_id: id(1),
+        body: r(4, 1),
+        form: ContributionForm::Opinion,
+        state,
+        evidence: vec![],
+        condition: None,
+        scope: None,
+        review_result: None,
+        contributor: id(2),
+    }
+}
+fn recorded(state: EpistemicState) -> ClaimState {
+    let mut command = record(state);
+    command.condition = Some(r(5, 1));
+    command.evidence = vec![MaterialCitation {
+        material_id: id(6),
+        version: 1,
+    }];
+    command.review_result = Some(r(7, 1));
+    let event = decide_record(&ClaimState::default(), command).unwrap();
+    let mut state = ClaimState::default();
+    evolve(&mut state, &DomainEvent::ClaimRecorded(event));
+    state
+}
+fn review(state: EpistemicState) -> ReviewClaim {
+    ReviewClaim {
+        claim_id: id(3),
+        topic_id: id(1),
+        state,
+        evidence: vec![MaterialCitation {
+            material_id: id(6),
+            version: 1,
+        }],
+        condition: None,
+        result: r(7, 1),
+        reviewer: id(8),
+    }
+}
+#[test]
+fn verified_claims_require_evidence_and_result_and_conditional_requires_condition() {
+    assert_eq!(
+        decide_record(&ClaimState::default(), record(EpistemicState::VerifiedFact)),
+        Err(ClaimError::EvidenceRequired)
+    );
+    let mut command = record(EpistemicState::VerifiedFact);
+    command.evidence.push(MaterialCitation {
+        material_id: id(6),
+        version: 1,
+    });
+    assert_eq!(
+        decide_record(&ClaimState::default(), command.clone()),
+        Err(ClaimError::ReviewResultRequired)
+    );
+    command.review_result = Some(r(7, 1));
+    assert!(decide_record(&ClaimState::default(), command).is_ok());
+    assert_eq!(
+        decide_record(
+            &ClaimState::default(),
+            record(EpistemicState::ConditionalAssumption)
+        ),
+        Err(ClaimError::ConditionRequired)
+    );
+    assert!(decide_record(&ClaimState::default(), record(EpistemicState::IfPremise)).is_ok());
+    assert!(decide_record(&ClaimState::default(), record(EpistemicState::Uncertainty)).is_ok());
+}
+#[test]
+fn review_preserves_condition_and_requires_valid_transition_and_evidence() {
+    let hypothetical = recorded(EpistemicState::IfPremise);
+    assert_eq!(
+        decide_review(&hypothetical, review(EpistemicState::VerifiedFact)),
+        Err(ClaimError::IfPremiseCannotBeVerified)
+    );
+    let mut verification = review(EpistemicState::VerifiedFact);
+    verification.condition = Some(r(9, 1));
+    assert_eq!(
+        decide_review(&hypothetical, verification),
+        Err(ClaimError::IfPremiseCannotBeVerified)
+    );
+    let no_condition = ClaimState {
+        claim: Some(
+            decide_record(&ClaimState::default(), record(EpistemicState::Uncertainty)).unwrap(),
+        ),
+        relations: vec![],
+    };
+    assert_eq!(
+        decide_review(&no_condition, review(EpistemicState::ConditionalAssumption)),
+        Err(ClaimError::ConditionRequired)
+    );
+    let mut state = recorded(EpistemicState::ConditionalAssumption);
+    let mut command = review(EpistemicState::VerifiedFact);
+    command.evidence.clear();
+    assert_eq!(
+        decide_review(&state, command),
+        Err(ClaimError::EvidenceRequired)
+    );
+    let event = decide_review(&state, review(EpistemicState::VerifiedFact)).unwrap();
+    evolve(&mut state, &DomainEvent::ClaimReviewed(event));
+    let claim = state.claim.unwrap();
+    assert_eq!(claim.state, EpistemicState::VerifiedFact);
+    assert_eq!(claim.condition, Some(r(5, 1)));
+    assert_eq!(claim.contributor, id(2));
+}
+#[test]
+fn conditionless_claims_can_be_reviewed_as_conditional_only_with_a_condition() {
+    for initial in [EpistemicState::Uncertainty, EpistemicState::IfPremise] {
+        let original = decide_record(&ClaimState::default(), record(initial)).unwrap();
+        let mut state = ClaimState::default();
+        evolve(&mut state, &DomainEvent::ClaimRecorded(original.clone()));
+        let mut command = review(EpistemicState::ConditionalAssumption);
+        assert_eq!(
+            decide_review(&state, command.clone()),
+            Err(ClaimError::ConditionRequired)
+        );
+        command.condition = Some(r(9, 0));
+        assert_eq!(
+            decide_review(&state, command.clone()),
+            Err(ClaimError::InvalidContentReference)
+        );
+        command.condition = Some(r(9, 1));
+        let event = decide_review(&state, command).unwrap();
+        assert_eq!(event.condition, Some(r(9, 1)));
+        evolve(&mut state, &DomainEvent::ClaimReviewed(event));
+        let claim = state.claim.unwrap();
+        assert_eq!(claim.state, EpistemicState::ConditionalAssumption);
+        assert_eq!(claim.condition, Some(r(9, 1)));
+        assert_eq!(original.condition, None);
+    }
+}
+
+#[test]
+fn review_replaces_condition_without_rewriting_historical_events() {
+    let original = decide_record(
+        &ClaimState::default(),
+        RecordClaim {
+            condition: Some(r(5, 1)),
+            ..record(EpistemicState::ConditionalAssumption)
+        },
+    )
+    .unwrap();
+    let mut state = ClaimState::default();
+    evolve(&mut state, &DomainEvent::ClaimRecorded(original.clone()));
+    let mut command = review(EpistemicState::ConditionalAssumption);
+    command.condition = Some(r(9, 1));
+    let replacement = decide_review(&state, command).unwrap();
+    evolve(&mut state, &DomainEvent::ClaimReviewed(replacement.clone()));
+    let preservation =
+        decide_review(&state, review(EpistemicState::ConditionalAssumption)).unwrap();
+    assert_eq!(preservation.condition, None);
+    evolve(&mut state, &DomainEvent::ClaimReviewed(preservation));
+    assert_eq!(state.claim.as_ref().unwrap().condition, Some(r(9, 1)));
+    assert_eq!(original.condition, Some(r(5, 1)));
+    assert_eq!(replacement.condition, Some(r(9, 1)));
+
+    let mut replayed = ClaimState::default();
+    evolve(&mut replayed, &DomainEvent::ClaimRecorded(original));
+    assert_eq!(replayed.claim.as_ref().unwrap().condition, Some(r(5, 1)));
+    evolve(&mut replayed, &DomainEvent::ClaimReviewed(replacement));
+    assert_eq!(replayed, state);
+}
+#[test]
+fn relations_are_directed_typed_same_topic_nonself_and_unique() {
+    let mut from = recorded(EpistemicState::Uncertainty);
+    let mut to = recorded(EpistemicState::IfPremise);
+    to.claim.as_mut().unwrap().claim_id = id(9);
+    let relation = RelateClaim {
+        claim_id: id(3),
+        topic_id: id(1),
+        related_claim_id: id(9),
+        kind: RelationKind::DependsOn,
+        recorded_by: id(2),
+    };
+    let mut self_relation = relation.clone();
+    self_relation.related_claim_id = id(3);
+    assert_eq!(
+        decide_relate(&from, &from, self_relation),
+        Err(ClaimError::SelfRelation)
+    );
+    let event = decide_relate(&from, &to, relation.clone()).unwrap();
+    evolve(&mut from, &DomainEvent::ClaimRelated(event));
+    assert_eq!(
+        decide_relate(&from, &to, relation.clone()),
+        Err(ClaimError::DuplicateRelation)
+    );
+    let mut dispute = relation.clone();
+    dispute.kind = RelationKind::Disputes;
+    assert!(decide_relate(&from, &to, dispute).is_ok());
+    let reverse = RelateClaim {
+        claim_id: id(9),
+        related_claim_id: id(3),
+        ..relation.clone()
+    };
+    assert!(decide_relate(&to, &from, reverse).is_ok());
+    to.claim.as_mut().unwrap().topic_id = id(10);
+    assert_eq!(
+        decide_relate(&from, &to, relation),
+        Err(ClaimError::TopicMismatch)
+    );
+}
+#[test]
+fn purpose_advances_same_content_and_all_topic_events_advance_access_head() {
+    let mut state = TopicWorkbenchState::default();
+    let opened = DomainEvent::TopicOpened(decide(OpenTopic {
+        topic_id: id(1),
+        owner_id: id(2),
+        title: r(3, 1),
+        purpose: r(4, 1),
+    }));
+    evolve_workbench(&mut state, &opened);
+    let command = RevisePurpose {
+        topic_id: id(1),
+        purpose: r(4, 2),
+        reason: r(5, 1),
+        revised_by: id(2),
+    };
+    for purpose in [r(6, 2), r(4, 1), r(4, 3)] {
+        assert_eq!(
+            decide_purpose(
+                &state,
+                RevisePurpose {
+                    purpose,
+                    ..command.clone()
+                }
+            ),
+            Err(TopicWorkbenchError::PurposeVersion)
+        );
+    }
+    assert_eq!(
+        decide_purpose(
+            &state,
+            RevisePurpose {
+                reason: r(5, 0),
+                ..command.clone()
+            }
+        ),
+        Err(TopicWorkbenchError::InvalidContentReference)
+    );
+    let revised = DomainEvent::TopicPurposeRevised(decide_purpose(&state, command).unwrap());
+    evolve_workbench(&mut state, &revised);
+    assert_eq!(state.purpose, Some(r(4, 2)));
+    let proposed = ProposeInvariant {
+        topic_id: id(1),
+        invariant_id: id(6),
+        statement: r(7, 1),
+        source: r(8, 1),
+        applicability: r(9, 1),
+        proposed_by: id(2),
+    };
+    let proposed_event = DomainEvent::TopicInvariantProposed(
+        decide_propose_invariant(&state, proposed.clone()).unwrap(),
+    );
+    evolve_workbench(&mut state, &proposed_event);
+    assert_eq!(
+        decide_propose_invariant(&state, proposed),
+        Err(TopicWorkbenchError::InvariantExists)
+    );
+    let revision = ReviseInvariant {
+        topic_id: id(1),
+        invariant_id: id(6),
+        statement: r(7, 2),
+        source: r(8, 1),
+        applicability: r(9, 1),
+        reason: r(10, 0),
+        revised_by: id(2),
+    };
+    assert_eq!(
+        decide_revise_invariant(&state, revision.clone()),
+        Err(TopicWorkbenchError::InvalidContentReference)
+    );
+    let revised_event = DomainEvent::TopicInvariantRevised(
+        decide_revise_invariant(
+            &state,
+            ReviseInvariant {
+                reason: r(10, 1),
+                ..revision
+            },
+        )
+        .unwrap(),
+    );
+    evolve_workbench(&mut state, &revised_event);
+    assert_eq!(state.invariants[&id(6)].statement, r(7, 2));
+    let mut facts = TopicAccessFacts {
+        topic_id: id(1),
+        members: Default::default(),
+        related: Default::default(),
+        version: 0,
+    };
+    for (index, event) in [opened, revised, proposed_event, revised_event]
+        .iter()
+        .enumerate()
+    {
+        evolve_topic_access(&mut facts, event, index as u64 + 1);
+        assert_eq!(facts.version, index as u64 + 1);
+    }
+    assert_eq!(facts.members, [id(2)].into_iter().collect());
+}
+#[test]
+fn material_registration_is_single_and_replays_provenance_and_explicit_audience() {
+    let command = RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+    };
+    let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
+    assert_eq!(event.audience, MaterialAudience::Registrant);
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
+    assert_eq!(
+        ideapot_domain::source::decide(&state, command.clone()),
+        Err(SourceError::AlreadyRegistered)
+    );
+    assert_eq!(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                body: r(5, 0),
+                ..command
+            }
+        ),
+        Err(SourceError::InvalidContentReference)
+    );
+}

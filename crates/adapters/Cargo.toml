@@ -98,6 +98,11 @@ path = "tests/pg_ai_session.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_workbench"
+path = "tests/pg_workbench.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "sanitizer_two_pole"
 path = "tests/sanitizer_two_pole.rs"
 required-features = ["render"]

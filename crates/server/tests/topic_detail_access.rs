@@ -190,6 +190,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         topic_content: None,
         topic_access: Some(access.clone()),
         topic_list: None,
+        workbench_read: Some(access.clone()),
         ai_session_read: Some(reader.clone()),
         ai_model: None,
         ai_model_id: None,

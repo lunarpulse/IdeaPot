@@ -313,15 +313,23 @@ pub async fn ask_question(
         version: 1,
     };
     let question_event_id = ids.next_event_id();
+    // The current topic title and purpose, not the snapshot taken when the
+    // session opened; a revision after this read changes the topic version,
+    // which the re-check below and the commit's expected version both catch.
+    let topic = reader
+        .topic_content(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
     evidence_candidates.push(crate::EvidenceCandidate {
-        reference: view.state.title.clone(),
+        reference: topic.title.clone(),
         topic_id: view.state.topic_id,
         private_owner: None,
         event_id: None,
     });
     evidence_candidates.push(crate::EvidenceCandidate {
-        reference: view.state.purpose.clone(),
+        reference: topic.purpose.clone(),
         topic_id: view.state.topic_id,
         private_owner: None,
         event_id: None,
@@ -354,10 +362,10 @@ pub async fn ask_question(
     let title = if evidence
         .allowed
         .iter()
-        .any(|candidate| candidate.reference == view.state.title)
+        .any(|candidate| candidate.reference == topic.title)
     {
         content
-            .get(&view.state.title)
+            .get(&topic.title)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Storage)?
@@ -367,10 +375,10 @@ pub async fn ask_question(
     let purpose = if evidence
         .allowed
         .iter()
-        .any(|candidate| candidate.reference == view.state.purpose)
+        .any(|candidate| candidate.reference == topic.purpose)
     {
         content
-            .get(&view.state.purpose)
+            .get(&topic.purpose)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Storage)?

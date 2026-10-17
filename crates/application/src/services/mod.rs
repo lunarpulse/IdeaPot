@@ -13,3 +13,4 @@ pub mod presence;
 pub mod round_opening;
 pub mod topic_membership;
 pub mod topic_opening;
+pub mod workbench;

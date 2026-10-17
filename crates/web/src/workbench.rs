@@ -1,0 +1,575 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-02: authorized exploration, explicit contributions, and deterministic summary.
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::*;
+use std::collections::BTreeMap;
+
+#[cfg(feature = "server")]
+fn service(
+) -> Result<ideapot_application::services::workbench::TopicWorkbenchService, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(
+        ideapot_application::services::workbench::TopicWorkbenchService::new(
+            state
+                .workbench_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state
+                .topic_access
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state
+                .topic_content
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state.clock_port.clone(),
+        ),
+    )
+}
+
+#[cfg(feature = "server")]
+async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
+    crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("not found"))
+}
+
+#[server]
+pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    service()?
+        .read(actor_id, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[server]
+pub async fn read_workbench_material(
+    topic_id: String,
+    material_id: String,
+) -> Result<MaterialDetailWire, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    service()?
+        .material(actor_id, topic_id, material_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[server]
+pub async fn submit_workbench(
+    request: WorkbenchCommandWire,
+) -> Result<WorkbenchResultWire, ServerFnError> {
+    let actor = principal().await?;
+    let state = crate::app_state::app_state();
+    ideapot_application::services::workbench::handle_workbench(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &actor,
+        request,
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+// Gregorian conversion, including pre-epoch timestamps; no browser-local timezone.
+fn utc(micros: i64) -> String {
+    let seconds = micros.div_euclid(1_000_000);
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        day_seconds / 3600,
+        day_seconds / 60 % 60,
+        day_seconds % 60
+    )
+}
+
+fn inaccessible_evidence(count: u32) -> String {
+    format!(
+        "{count} evidence {} you cannot access",
+        if count == 1 { "item" } else { "items" }
+    )
+}
+
+fn claim_title(claims: &[ClaimWire], claim_id: Uuid) -> &str {
+    claims
+        .iter()
+        .find(|claim| claim.claim_id == claim_id)
+        .map_or("Claim", |claim| claim.body.as_str())
+}
+
+#[component]
+pub fn TopicWorkbench(topic_id: String) -> Element {
+    let mut resource = use_resource(use_reactive!(|topic_id| async move {
+        read_topic_workbench(topic_id).await
+    }));
+    let mut official = use_signal(|| false);
+    let mut hydrated = use_signal(|| false);
+    use_effect(move || hydrated.set(true));
+    match &*resource.read_unchecked() {
+        Some(Ok(data)) => rsx! {
+            section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}",
+                header {
+                    h1 { class: "mt-4 text-display text-ink", "{data.title}" }
+                    p { class: "mt-2 whitespace-pre-wrap text-doc-body", "{data.purpose}" }
+                    p { "Purpose v{data.purpose_version} · Topic v{data.topic_version}" }
+                    p { "Read at {utc(data.read_at_micros)}" }
+                    h2 { class: "mt-4 text-doc-h3", "Related members" }
+                    if data.related_members.is_empty() { p { "None yet" } }
+                    for member in &data.related_members { p { "{member.handle}: {member.reason}" } }
+                }
+                div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
+                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }
+                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{official}", onclick: move |_| official.set(true), "Official view" }
+                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| resource.restart(), "Reload workbench" }
+                }
+                if official() {
+                    section { class: "mt-5 rounded border border-rule p-5",
+                        h2 { "No official content yet" }
+                        p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." }
+                    }
+                }
+                div { hidden: official(),
+                    section { "aria-label": "Core summary", class: "mt-5 rounded border border-rule p-5",
+                        h2 { class: "text-doc-h3", "Core summary" }
+                        p { "Deterministic summary of the content you can access; not AI-generated." }
+                        for section in &data.summary {
+                            h3 { class: "mt-3 font-semibold", "{section.heading}" }
+                            if section.items.is_empty() { p { "None yet" } }
+                            for item in &section.items {
+                                p { "{item.text}" }
+                                for claim_id in &item.claim_ids {
+                                    a { class: "mr-3 inline-block underline", href: "#claim-{claim_id}", "View claim: {claim_title(&data.claims, *claim_id)}" }
+                                }
+                            }
+                        }
+                    }
+                    section { "aria-label": "Invariants", class: "mt-5",
+                        h2 { class: "text-doc-h3", "Invariants" }
+                        if data.invariants.is_empty() { p { "None yet" } }
+                        for invariant in &data.invariants {
+                            article { key: "{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
+                                p { "{invariant.statement}" } p { "{invariant.status}" }
+                                p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                            }
+                        }
+                    }
+                    section { "aria-label": "Materials", class: "mt-5",
+                        h2 { class: "text-doc-h3", "Materials" }
+                        if data.materials.is_empty() { p { "None yet" } }
+                        for material in &data.materials {
+                            MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone() }
+                        }
+                    }
+                    section { "aria-label": "Claims", class: "mt-5",
+                        h2 { class: "text-doc-h3", "Claims" }
+                        if data.claims.is_empty() { p { "None yet" } }
+                        for claim in &data.claims {
+                            article { key: "{claim.claim_id}", id: "claim-{claim.claim_id}", class: "mt-3 rounded border border-rule p-4",
+                                h3 { class: "font-semibold", "{claim.body}" }
+                                p { "{claim.state} · {claim.form} · Contributor: {claim.contributor}" }
+                                if claim.state == "If premise" { p { "Not adopted as true" } }
+                                p { "Condition: {claim.condition.as_deref().unwrap_or(\"Unknown\")}" }
+                                p { "Valid scope: {claim.scope.as_deref().unwrap_or(\"Unknown\")}" }
+                                for citation in &claim.evidence {
+                                    if let Some(material) = data.materials.iter().find(|m| m.material_id == citation.material_id) {
+                                        a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" }
+                                    }
+                                }
+                                if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
+                                details {
+                                    summary { "Review history" }
+                                    if claim.review_history.is_empty() { p { "None yet" } }
+                                    for review in &claim.review_history {
+                                        p { "{review.previous_state.as_deref().unwrap_or(\"Recorded\")} → {review.state} · {review.reviewer} · {utc(review.recorded_at_micros)}" }
+                                        p { "{review.result.as_deref().unwrap_or(\"Unknown\")}" }
+                                        p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
+                                    }
+                                }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                            }
+                        }
+                    }
+                    section { "aria-label": "Directed relations", class: "mt-5",
+                        h2 { class: "text-doc-h3", "Directed relations" }
+                        if data.relations.is_empty() { p { "None yet" } }
+                        for relation in &data.relations {
+                            p {
+                                a { class: "underline", href: "#claim-{relation.claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }
+                                " {relation.kind} "
+                                a { class: "underline", href: "#claim-{relation.related_claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.related_claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }
+                                " · {relation.status}"
+                            }
+                        }
+                    }
+                    for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
+                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                    }
+                }
+            }
+        },
+        Some(Err(error)) => rsx! { section { role: "alert",
+            h1 { if error.to_string().contains("not found") { "Topic unavailable" } else { "Workbench unavailable" } }
+            p { "This workbench could not be loaded." }
+            button { onclick: move |_| resource.restart(), "Retry workbench" }
+        } },
+        None => rsx! { p { role: "status", "Loading workbench…" } },
+    }
+}
+
+#[component]
+fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
+    let mut detail = use_signal(|| None::<MaterialDetailWire>);
+    let mut pending = use_signal(|| false);
+    let mut error = use_signal(|| false);
+    rsx! {
+        article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
+            h3 { class: "font-semibold", "{material.title}" }
+            p { "{material.contributor} · v{material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
+            p { "Original location: {material.original_location}" }
+            p { "Original version: {material.source_revision}" }
+            p { "Authored on: {material.authored_at_micros.map(utc_date).unwrap_or_else(|| \"Unknown\".into())}" }
+            button { r#type: "button", disabled: pending(), onclick: move |_| {
+                if detail().is_some() { detail.set(None); return; }
+                pending.set(true); error.set(false);
+                spawn(async move {
+                    match read_workbench_material(topic_id.to_string(), material.material_id.to_string()).await {
+                        Ok(value) => detail.set(Some(value)),
+                        Err(_) => { detail.set(None); error.set(true); }
+                    }
+                    pending.set(false);
+                });
+            }, if detail().is_some() { "Close material" } else { "Open material" } }
+            if pending() { p { role: "status", "Loading material…" } }
+            if error() { p { role: "alert", "Material unavailable" } }
+            if let Some(value) = detail() { pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" } }
+        }
+    }
+}
+
+type Fields = BTreeMap<String, String>;
+fn value(fields: &Fields, name: &str) -> String {
+    fields.get(name).cloned().unwrap_or_default()
+}
+fn optional(fields: &Fields, name: &str) -> Option<String> {
+    let text = value(fields, name);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+const AUTHORED_ON: &str = "Authored on (UTC date)";
+
+/// Midnight UTC of an ISO `YYYY-MM-DD` date as Unix microseconds.
+fn date_micros(value: &str) -> Option<i64> {
+    let mut parts = value.trim().splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468).checked_mul(86_400_000_000)
+}
+
+fn utc_date(micros: i64) -> String {
+    let stamp = utc(micros);
+    match stamp.split_once(' ') {
+        Some((date, _)) => format!("{date} UTC"),
+        None => stamp,
+    }
+}
+
+#[component]
+fn TextField(
+    name: &'static str,
+    fields: Signal<Fields>,
+    #[props(default)] multiline: bool,
+) -> Element {
+    let current = value(&fields.read(), name);
+    rsx! {
+        label { class: "mt-3 flex flex-col gap-1", "{name}"
+            if multiline {
+                textarea { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", oninput: move |event| { fields.write().insert(name.into(), event.value()); } }
+            } else {
+                input { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", oninput: move |event| { fields.write().insert(name.into(), event.value()); } }
+            }
+        }
+    }
+}
+
+#[component]
+fn Choice(name: &'static str, options: Vec<(String, String)>, fields: Signal<Fields>) -> Element {
+    let current = value(&fields.read(), name);
+    rsx! { label { class: "mt-3 flex flex-col gap-1", "{name}"
+        select { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", onchange: move |event| { fields.write().insert(name.into(), event.value()); },
+            option { value: "", "Choose explicitly" }
+            for (key, label) in options { option { value: "{key}", "{label}" } }
+        }
+    } }
+}
+
+fn submission_failure(error: ServerFnError) -> (String, bool) {
+    match error {
+        ServerFnError::ServerError { message, .. } => {
+            let conflict = message == "Context changed since you loaded it; reload to compare";
+            let text = if message == "not found" {
+                "Topic unavailable".into()
+            } else {
+                format!("Not committed: {message}. Your inputs are retained.")
+            };
+            (text, conflict)
+        }
+        _ => (
+            "Outcome unknown: the response did not arrive. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
+            false,
+        ),
+    }
+}
+
+#[component]
+fn WorkbenchForm(
+    topic_id: Uuid,
+    mode: &'static str,
+    materials: Vec<MaterialWire>,
+    claims: Vec<ClaimWire>,
+    oncommitted: EventHandler<()>,
+    target: Option<Uuid>,
+    viewed_version: u64,
+) -> Element {
+    let mut fields = use_signal(Fields::new);
+    let mut evidence = use_signal(Vec::<MaterialCitationWire>::new);
+    let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
+    let mut draft_version = use_signal(|| None::<u64>);
+    let mut pending = use_signal(|| false);
+    let mut file_pending = use_signal(|| false);
+    let mut file_valid = use_signal(|| false);
+    let mut file_generation = use_signal(|| 0_u64);
+    let mut message = use_signal(|| None::<String>);
+    let state_options = [
+        "Verified fact",
+        "Conditional assumption",
+        "If premise",
+        "Uncertainty",
+    ]
+    .map(|s| (s.into(), s.into()))
+    .to_vec();
+    let feedback_id = format!(
+        "workbench-{}-{}",
+        mode.replace(' ', "-"),
+        target.unwrap_or(topic_id)
+    );
+    rsx! {
+        details { class: "mt-5 rounded border border-rule p-4",
+            summary { "{mode}" }
+            form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
+                oninput: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                onchange: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                onsubmit: move |event| {
+                event.prevent_default();
+                if pending() || file_pending() { return; }
+                if mode == "Register material" && !file_valid() { message.set(Some("Choose a non-empty UTF-8 .md file.".into())); return; }
+                let version = *draft_version.write().get_or_insert(viewed_version);
+                let f = fields();
+                let get = |name| value(&f, name);
+                let action = match mode {
+                    "Revise purpose" => WorkbenchActionWire::RevisePurpose { purpose_version: version, purpose: get("Purpose"), reason: get("Change reason") },
+                    "Propose invariant" => WorkbenchActionWire::ProposeInvariant { statement: get("Statement"), source: get("Source"), applicability: get("Applicability") },
+                    "Revise invariant" => { let Some(invariant_id) = target else { return; }; WorkbenchActionWire::ReviseInvariant { invariant_id, version, statement: get("Statement"), source: get("Source"), applicability: get("Applicability"), reason: get("Change reason") } },
+                    "Register material" => {
+                        let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
+                            Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
+                        };
+                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros }
+                    },
+                    "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
+                    "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
+                    "Relate claims" => {
+                        let (Ok(claim_id), Ok(related_claim_id)) = (Uuid::parse_str(&get("From claim")), Uuid::parse_str(&get("To claim"))) else { message.set(Some("Choose both claims.".into())); return; };
+                        WorkbenchActionWire::RelateClaim { claim_id, related_claim_id, kind: get("Relation kind") }
+                    },
+                    _ => return,
+                };
+                let request = retry().filter(|r| r.action == action).unwrap_or_else(|| WorkbenchCommandWire { command_id: Uuid::now_v7(), topic_id, action });
+                retry.set(Some(request.clone())); pending.set(true); message.set(None);
+                spawn(async move {
+                    match submit_workbench(request).await {
+                        Ok(_) => {
+                            retry.set(None);
+                            draft_version.set(None);
+                            if mode == "Register material" {
+                                fields.write().insert("Audience".into(), String::new());
+                                file_valid.set(false);
+                            }
+                            message.set(Some("Committed.".into()));
+                            oncommitted.call(());
+                        },
+                        Err(error) => {
+                            let (text, conflict) = submission_failure(error);
+                            if conflict { draft_version.set(None); }
+                            message.set(Some(text));
+                        }
+                    }
+                    pending.set(false);
+                });
+            },
+                fieldset { disabled: pending(),
+                    p { class: "mt-3", "Contributions are visible to all topic members. Material visibility follows your explicit Audience selection." }
+                    if mode == "Revise purpose" { TextField { name: "Purpose", fields, multiline: true } }
+                    if mode == "Propose invariant" || mode == "Revise invariant" {
+                        TextField { name: "Statement", fields, multiline: true }
+                        TextField { name: "Source", fields }
+                        TextField { name: "Applicability", fields }
+                    }
+                    if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, multiline: true } }
+                    if mode == "Register material" {
+                        TextField { name: "Material title", fields }
+                        label { class: "mt-3 block", "Markdown file"
+                            input { r#type: "file", accept: ".md", onchange: move |event| {
+                                let generation = file_generation() + 1;
+                                file_generation.set(generation); file_valid.set(false); file_pending.set(true); message.set(None);
+                                let selected = event.files().into_iter().next();
+                                spawn(async move {
+                                    let result = async {
+                                        let file = selected.ok_or("Choose a .md file.")?;
+                                        if !file.name().to_ascii_lowercase().ends_with(".md") { return Err("Only .md files are supported."); }
+                                        let bytes = file.read_bytes().await.map_err(|_| "The file could not be read.")?;
+                                        let body = std::str::from_utf8(&bytes).map_err(|_| "The file must be valid UTF-8.")?;
+                                        if body.trim().is_empty() { return Err("The Markdown file must not be empty."); }
+                                        Ok((file.name(), body.to_owned()))
+                                    }.await;
+                                    if file_generation() != generation { return; }
+                                    match result {
+                                        Ok((name, body)) => { fields.write().insert("Filename".into(), name); fields.write().insert("Markdown".into(), body); file_valid.set(true); },
+                                        Err(reason) => message.set(Some(reason.into())),
+                                    }
+                                    file_pending.set(false);
+                                });
+                            } }
+                        }
+                        if file_pending() { p { role: "status", "Reading Markdown…" } }
+                        h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
+                        pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
+                        Choice { name: "Audience", fields, options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
+                        TextField { name: "Original location", fields }
+                        TextField { name: "Original version", fields }
+                        label { class: "mt-3 flex flex-col gap-1", "{AUTHORED_ON}"
+                            input { r#type: "date", class: "rounded border border-border-default bg-surface-base p-3", value: "{value(&fields.read(), AUTHORED_ON)}", oninput: move |event| { fields.write().insert(AUTHORED_ON.into(), event.value()); } }
+                        }
+                    }
+                    if mode == "Record claim" || mode == "Review claim" {
+                        if mode == "Record claim" {
+                            TextField { name: "Claim body", fields, multiline: true }
+                            Choice { name: "Contribution form", fields, options: ["Claim", "Opinion", "Insight"].map(|s| (s.into(), s.into())).to_vec() }
+                            TextField { name: "Valid scope", fields }
+                        }
+                        TextField { name: "Confirmation condition", fields, multiline: true }
+                        Choice { name: "Verification state", fields, options: state_options }
+                        TextField { name: "Review result", fields, multiline: true }
+                        fieldset { class: "mt-3", legend { "Readable evidence" }
+                            if materials.is_empty() { p { "None yet" } }
+                            for material in &materials {
+                                label { class: "block",
+                                    input { r#type: "checkbox", checked: evidence.read().iter().any(|e| e.material_id == material.material_id), onchange: {
+                                        let material_id = material.material_id; let version = material.version;
+                                        move |event: Event<FormData>| {
+                                            evidence.write().retain(|e| e.material_id != material_id);
+                                            if event.checked() { evidence.write().push(MaterialCitationWire { material_id, version }); }
+                                        }
+                                    } }
+                                    "{material.title} v{material.version}"
+                                }
+                            }
+                        }
+                    }
+                    if mode == "Relate claims" {
+                        Choice { name: "From claim", fields, options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
+                        Choice { name: "Relation kind", fields, options: ["Depends on", "Disputes"].map(|s| (s.into(), s.into())).to_vec() }
+                        Choice { name: "To claim", fields, options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
+                        p { "Direction: From claim depends on or disputes To claim. All disputes remain unresolved." }
+                    }
+                    button { r#type: "submit", disabled: pending() || file_pending(), class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", if pending() { "Committing…" } else { "{mode}" } }
+                }
+                p { id: "{feedback_id}", role: if message().as_deref() == Some("Committed.") { "status" } else { "alert" },
+                    if let Some(text) = message() { "{text}" }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submission_failures_distinguish_rejection_from_unknown_outcomes() {
+        assert_eq!(
+            submission_failure(ServerFnError::new("not found")),
+            ("Topic unavailable".into(), false)
+        );
+        let (message, reset) = submission_failure(ServerFnError::new(
+            "Context changed since you loaded it; reload to compare",
+        ));
+        assert!(reset);
+        assert!(message.starts_with("Not committed:"));
+        assert!(message.contains("Your inputs are retained."));
+        let (message, reset) = submission_failure(ServerFnError::new("A condition is required"));
+        assert!(!reset);
+        assert!(message.starts_with("Not committed:"));
+        let (message, reset) =
+            submission_failure(ServerFnError::StreamError("not found conflict".into()));
+        assert!(!reset);
+        assert!(message.starts_with("Outcome unknown:"));
+        assert!(message.contains("same request is reused"));
+    }
+
+    #[test]
+    fn authored_dates_round_trip_through_utc_microseconds() {
+        assert_eq!(date_micros("1970-01-01"), Some(0));
+        assert_eq!(date_micros("1969-12-31"), Some(-86_400_000_000));
+        for date in [
+            "1969-12-31",
+            "2000-02-29",
+            "2024-03-01",
+            "2026-10-17",
+            "1600-01-01",
+        ] {
+            assert_eq!(utc_date(date_micros(date).unwrap()), format!("{date} UTC"));
+        }
+        assert_eq!(date_micros("2026-13-01"), None);
+        assert_eq!(date_micros("not a date"), None);
+    }
+}

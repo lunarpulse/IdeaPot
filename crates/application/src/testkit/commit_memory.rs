@@ -29,6 +29,7 @@ struct State {
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
     projections: HashMap<String, ProjectionSnapshot>,
+    handles: BTreeMap<Uuid, String>,
 }
 
 /// A single mutex is the transaction and global ordering barrier.
@@ -66,6 +67,10 @@ impl CommitHold for MemoryCommitHold {
 }
 
 impl MemoryCommitPort {
+    /// Associates account handles with principals for workbench read-model tests.
+    pub fn set_handle(&self, principal: Uuid, handle: impl Into<String>) {
+        self.state.lock().handles.insert(principal, handle.into());
+    }
     pub fn events(&self) -> Vec<RecordedDomainEvent> {
         self.state
             .lock()
@@ -479,4 +484,40 @@ fn memory_access_snapshots(state: &State) -> Vec<crate::TopicAccessSnapshot> {
         .collect::<Vec<_>>();
     snapshots.sort_by_key(|snapshot| snapshot.facts.topic_id);
     snapshots
+}
+
+#[async_trait]
+impl crate::WorkbenchReadPort for MemoryCommitPort {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<crate::WorkbenchSnapshot>, PortError> {
+        let state = self.state.lock();
+        let Some(access) = memory_access_snapshots(&state)
+            .into_iter()
+            .find(|snapshot| snapshot.facts.topic_id == topic_id)
+        else {
+            return Ok(None);
+        };
+        let events = state
+            .events
+            .iter()
+            .filter_map(|(_, recorded)| {
+                use crate::DomainEvent;
+                let belongs = match &recorded.event {
+                    DomainEvent::MaterialRegistered(event) => event.topic_id == topic_id,
+                    DomainEvent::ClaimRecorded(event) => event.topic_id == topic_id,
+                    DomainEvent::ClaimReviewed(event) => event.topic_id == topic_id,
+                    DomainEvent::ClaimRelated(event) => event.topic_id == topic_id,
+                    _ => recorded.header.stream_id == topic_id,
+                };
+                belongs.then(|| recorded.clone())
+            })
+            .collect();
+        Ok(Some(crate::WorkbenchSnapshot {
+            access,
+            events,
+            handles: state.handles.clone(),
+        }))
+    }
 }

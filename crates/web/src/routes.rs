@@ -419,7 +419,7 @@ pub async fn resume_topic_ai_session(
 }
 
 #[cfg(feature = "server")]
-async fn request_principal(
+pub(crate) async fn request_principal(
     identity: &dyn ideapot_application::ports::IdentityPort,
 ) -> Option<ideapot_application::Principal> {
     identity.current_principal().await.or_else(|| {
@@ -1149,7 +1149,7 @@ fn Topic(id: String) -> Element {
     let mut resume_retry = use_signal(|| None::<String>);
 
     match &*resource.read_unchecked() {
-        Some(Ok((loaded_id, title, purpose, loaded_session))) if loaded_id == &id => {
+        Some(Ok((loaded_id, _title, _purpose, loaded_session))) if loaded_id == &id => {
             if loaded_topic_id() != Some(id.clone()) {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
@@ -1163,8 +1163,7 @@ fn Topic(id: String) -> Element {
                 main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
-                        h1 { class: "mt-4 text-display text-ink", "{title}" }
-                        p { class: "mt-2 whitespace-pre-wrap text-doc-body text-ink-soft", "{purpose}" }
+                        crate::workbench::TopicWorkbench { key: "{id}", topic_id: id.clone() }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
                             "aria-labelledby": "private-ai-heading",

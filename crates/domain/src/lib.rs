@@ -13,10 +13,12 @@
 pub mod access;
 pub mod ai_session;
 pub mod artifact;
+pub mod claim;
 pub mod comment;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
+pub mod source;
 pub mod substrate;
 pub mod topic;
 pub mod value;
@@ -150,6 +152,13 @@ pub enum DomainEvent {
     TopicMemberAdmitted(topic::TopicMemberAdmitted),
     TopicMemberRemoved(topic::TopicMemberRemoved),
     TopicMemberRelated(topic::TopicMemberRelated),
+    TopicPurposeRevised(topic::TopicPurposeRevised),
+    TopicInvariantProposed(topic::TopicInvariantProposed),
+    TopicInvariantRevised(topic::TopicInvariantRevised),
+    MaterialRegistered(source::MaterialRegistered),
+    ClaimRecorded(claim::ClaimRecorded),
+    ClaimReviewed(claim::ClaimReviewed),
+    ClaimRelated(claim::ClaimRelated),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -209,6 +218,13 @@ impl CanonicalEncode for DomainEvent {
             Self::TopicMemberRemoved(event) => enc.field("TopicMemberRemoved", event),
             Self::TopicMemberRelated(event) => enc.field("TopicMemberRelated", event),
             Self::TopicOpened(event) => enc.field("TopicOpened", event),
+            Self::TopicPurposeRevised(event) => enc.field("TopicPurposeRevised", event),
+            Self::TopicInvariantProposed(event) => enc.field("TopicInvariantProposed", event),
+            Self::TopicInvariantRevised(event) => enc.field("TopicInvariantRevised", event),
+            Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
+            Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),
+            Self::ClaimReviewed(event) => enc.field("ClaimReviewed", event),
+            Self::ClaimRelated(event) => enc.field("ClaimRelated", event),
         }
         enc.finish_map();
     }

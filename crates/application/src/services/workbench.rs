@@ -1,0 +1,1064 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-02 orchestration: reference-only decisions, atomic commands, authorized read models.
+use crate::{
+    AccessReadPort, AccessService, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort,
+    ContentRef, ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
+    EvidenceCandidate, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
+    MaterialAudience, MaterialCitation, MaterialRegistered, PortError, Principal,
+    RecordedDomainEvent, RelationKind, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+};
+use ideapot_kernel::{
+    hashchain::EventHeader,
+    sha2::{Digest, Sha256},
+};
+use ideapot_wire::workbench::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkbenchError {
+    NotFound,
+    Conflict,
+    Unavailable,
+    Invalid(String),
+}
+impl core::fmt::Display for WorkbenchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "not found",
+            Self::Conflict => "Context changed since you loaded it; reload to compare",
+            Self::Unavailable => "Topic workbench unavailable",
+            Self::Invalid(reason) => reason.as_str(),
+        })
+    }
+}
+impl std::error::Error for WorkbenchError {}
+impl From<PortError> for WorkbenchError {
+    fn from(error: PortError) -> Self {
+        match error {
+            PortError::NotFound | PortError::Denied => Self::NotFound,
+            PortError::Conflict => Self::Conflict,
+            PortError::Unavailable(_) => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct InvariantRefs {
+    version: u64,
+    statement: ContentRef,
+    source: ContentRef,
+    applicability: ContentRef,
+}
+#[derive(Clone)]
+struct ReviewRefs {
+    previous: Option<EpistemicState>,
+    state: EpistemicState,
+    reviewer: Uuid,
+    at: i64,
+    result: Option<ContentRef>,
+    condition: Option<ContentRef>,
+}
+struct ClaimRefs {
+    current: ClaimRecorded,
+    version: u64,
+    reviews: Vec<ReviewRefs>,
+}
+struct Fold {
+    title: Option<ContentRef>,
+    purpose: Option<ContentRef>,
+    invariants: BTreeMap<Uuid, InvariantRefs>,
+    materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
+    claims: BTreeMap<Uuid, ClaimRefs>,
+    relations: Vec<ClaimRelated>,
+    related: BTreeMap<Uuid, ContentRef>,
+    versions: BTreeMap<Uuid, u64>,
+}
+impl Fold {
+    fn from_snapshot(snapshot: &WorkbenchSnapshot) -> Self {
+        let mut fold = Self {
+            title: None,
+            purpose: None,
+            invariants: BTreeMap::new(),
+            materials: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            relations: Vec::new(),
+            related: BTreeMap::new(),
+            versions: BTreeMap::new(),
+        };
+        for recorded in &snapshot.events {
+            *fold.versions.entry(recorded.header.stream_id).or_default() += 1;
+            match &recorded.event {
+                DomainEvent::TopicOpened(e) => {
+                    fold.title = Some(e.title.clone());
+                    fold.purpose = Some(e.purpose.clone());
+                }
+                DomainEvent::TopicPurposeRevised(e) => fold.purpose = Some(e.purpose.clone()),
+                DomainEvent::TopicInvariantProposed(e) => {
+                    fold.invariants.insert(
+                        e.invariant_id,
+                        InvariantRefs {
+                            version: 1,
+                            statement: e.statement.clone(),
+                            source: e.source.clone(),
+                            applicability: e.applicability.clone(),
+                        },
+                    );
+                }
+                DomainEvent::TopicInvariantRevised(e) => {
+                    fold.invariants.insert(
+                        e.invariant_id,
+                        InvariantRefs {
+                            version: fold
+                                .invariants
+                                .get(&e.invariant_id)
+                                .map_or(1, |v| v.version + 1),
+                            statement: e.statement.clone(),
+                            source: e.source.clone(),
+                            applicability: e.applicability.clone(),
+                        },
+                    );
+                }
+                DomainEvent::TopicMemberRelated(e) => {
+                    fold.related.insert(e.member_id, e.reason.clone());
+                }
+                DomainEvent::TopicMemberRemoved(e) => {
+                    fold.related.remove(&e.member_id);
+                }
+                DomainEvent::MaterialRegistered(e) => {
+                    fold.materials
+                        .insert(e.material_id, (e.clone(), recorded.header.recorded_at));
+                }
+                DomainEvent::ClaimRecorded(e) => {
+                    fold.claims.insert(
+                        e.claim_id,
+                        ClaimRefs {
+                            current: e.clone(),
+                            version: 1,
+                            reviews: vec![ReviewRefs {
+                                previous: None,
+                                state: e.state,
+                                reviewer: e.contributor,
+                                at: recorded.header.recorded_at,
+                                result: e.review_result.clone(),
+                                condition: e.condition.clone(),
+                            }],
+                        },
+                    );
+                }
+                DomainEvent::ClaimReviewed(e) => {
+                    if let Some(claim) = fold.claims.get_mut(&e.claim_id) {
+                        claim.reviews.push(ReviewRefs {
+                            previous: Some(claim.current.state),
+                            state: e.state,
+                            reviewer: e.reviewer,
+                            at: recorded.header.recorded_at,
+                            result: Some(e.result.clone()),
+                            condition: e
+                                .condition
+                                .clone()
+                                .or_else(|| claim.current.condition.clone()),
+                        });
+                        claim.version += 1;
+                        if let Some(condition) = &e.condition {
+                            claim.current.condition = Some(condition.clone());
+                        }
+                        claim.current.state = e.state;
+                        claim.current.evidence = e.evidence.clone();
+                        claim.current.review_result = Some(e.result.clone());
+                    }
+                }
+                DomainEvent::ClaimRelated(e) => fold.relations.push(e.clone()),
+                _ => {}
+            }
+        }
+        fold
+    }
+}
+fn state_label(state: EpistemicState) -> &'static str {
+    match state {
+        EpistemicState::VerifiedFact => "Verified fact",
+        EpistemicState::ConditionalAssumption => "Conditional assumption",
+        EpistemicState::IfPremise => "If premise",
+        EpistemicState::Uncertainty => "Uncertainty",
+    }
+}
+fn form_label(form: ContributionForm) -> &'static str {
+    match form {
+        ContributionForm::Claim => "Claim",
+        ContributionForm::Opinion => "Opinion",
+        ContributionForm::Insight => "Insight",
+    }
+}
+fn relation_label(kind: RelationKind) -> &'static str {
+    match kind {
+        RelationKind::DependsOn => "Depends on",
+        RelationKind::Disputes => "Disputes",
+    }
+}
+fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
+    snapshot
+        .handles
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| id.to_string())
+}
+fn private_owner(material: &MaterialRegistered) -> Option<Uuid> {
+    match material.audience {
+        MaterialAudience::TopicMembers => None,
+        MaterialAudience::Registrant => Some(material.registered_by),
+    }
+}
+fn allowed_materials(principal: Uuid, snapshot: &WorkbenchSnapshot, fold: &Fold) -> BTreeSet<Uuid> {
+    let candidates = fold
+        .materials
+        .values()
+        .map(|(material, _)| EvidenceCandidate {
+            reference: material.body.clone(),
+            topic_id: material.topic_id,
+            private_owner: private_owner(material),
+            event_id: None,
+        })
+        .collect();
+    let allowed = AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+        principal,
+        candidates,
+        std::slice::from_ref(&snapshot.access),
+    );
+    let refs: BTreeSet<_> = allowed
+        .allowed
+        .iter()
+        .map(|candidate| candidate.reference.content_id)
+        .collect();
+    fold.materials
+        .iter()
+        .filter_map(|(id, (material, _))| refs.contains(&material.body.content_id).then_some(*id))
+        .collect()
+}
+
+pub struct TopicWorkbenchService {
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    content: Arc<dyn ContentStorePort>,
+    clock: Arc<dyn ClockPort>,
+}
+impl TopicWorkbenchService {
+    pub fn new(
+        reads: Arc<dyn WorkbenchReadPort>,
+        access: Arc<dyn AccessReadPort>,
+        content: Arc<dyn ContentStorePort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            reads,
+            access,
+            content,
+            clock,
+        }
+    }
+    async fn body(&self, reference: &ContentRef) -> Result<String, WorkbenchError> {
+        self.content
+            .get(reference)
+            .await?
+            .ok_or(WorkbenchError::Unavailable)
+    }
+    async fn optional_body(
+        &self,
+        reference: Option<&ContentRef>,
+    ) -> Result<Option<String>, WorkbenchError> {
+        match reference {
+            Some(reference) => Ok(Some(self.body(reference).await?)),
+            None => Ok(None),
+        }
+    }
+    async fn snapshot(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<WorkbenchSnapshot, WorkbenchError> {
+        let snapshot = self
+            .reads
+            .workbench_snapshot(topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !AccessService::<dyn AccessReadPort>::topic_decision(principal, &snapshot.access).allowed
+        {
+            return Err(WorkbenchError::NotFound);
+        }
+        Ok(snapshot)
+    }
+    async fn reauthorize(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+    ) -> Result<(), WorkbenchError> {
+        let decision = AccessService::new(self.access.clone())
+            .topic_access(principal, snapshot.access.facts.topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !decision.allowed {
+            return Err(WorkbenchError::NotFound);
+        }
+        if decision.topic_version != snapshot.access.facts.version {
+            return Err(WorkbenchError::Conflict);
+        }
+        Ok(())
+    }
+    async fn material_metadata(
+        &self,
+        snapshot: &WorkbenchSnapshot,
+        material: &MaterialRegistered,
+        at: i64,
+    ) -> Result<MaterialWire, WorkbenchError> {
+        Ok(MaterialWire {
+            material_id: material.material_id,
+            title: self.body(&material.title).await?,
+            contributor: handle(snapshot, material.registered_by),
+            registered_at_micros: at,
+            version: material.body.version,
+            audience: match material.audience {
+                MaterialAudience::TopicMembers => "Topic members",
+                MaterialAudience::Registrant => "Only me",
+            }
+            .into(),
+            original_location: self
+                .optional_body(material.original_location.as_ref())
+                .await?
+                .unwrap_or_else(|| "Unknown".into()),
+            source_revision: self
+                .optional_body(material.source_revision.as_ref())
+                .await?
+                .unwrap_or_else(|| "Unknown".into()),
+            authored_at_micros: material.authored_at_micros,
+        })
+    }
+    pub async fn material(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+        material_id: Uuid,
+    ) -> Result<MaterialDetailWire, WorkbenchError> {
+        let snapshot = self.snapshot(principal, topic_id).await?;
+        let fold = Fold::from_snapshot(&snapshot);
+        if !allowed_materials(principal, &snapshot, &fold).contains(&material_id) {
+            return Err(WorkbenchError::NotFound);
+        }
+        let (material, at) = fold
+            .materials
+            .get(&material_id)
+            .ok_or(WorkbenchError::NotFound)?;
+        let detail = MaterialDetailWire {
+            material: self.material_metadata(&snapshot, material, *at).await?,
+            body: self.body(&material.body).await?,
+        };
+        self.reauthorize(principal, &snapshot).await?;
+        Ok(detail)
+    }
+    pub async fn read(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<TopicWorkbenchWire, WorkbenchError> {
+        let snapshot = self.snapshot(principal, topic_id).await?;
+        let fold = Fold::from_snapshot(&snapshot);
+        let allowed = allowed_materials(principal, &snapshot, &fold);
+        let purpose = fold.purpose.as_ref().ok_or(WorkbenchError::Unavailable)?;
+        let mut view = TopicWorkbenchWire {
+            schema_version: 1,
+            topic_id,
+            title: self
+                .body(fold.title.as_ref().ok_or(WorkbenchError::Unavailable)?)
+                .await?,
+            purpose: self.body(purpose).await?,
+            purpose_version: purpose.version,
+            topic_version: snapshot.access.facts.version,
+            read_at_micros: self.clock.now_micros(),
+            related_members: Vec::new(),
+            invariants: Vec::new(),
+            materials: Vec::new(),
+            claims: Vec::new(),
+            relations: Vec::new(),
+            summary: Vec::new(),
+        };
+        for (id, reason) in &fold.related {
+            view.related_members.push(RelatedMemberWire {
+                handle: handle(&snapshot, *id),
+                reason: self.body(reason).await?,
+            });
+        }
+        for (id, refs) in &fold.invariants {
+            view.invariants.push(InvariantWire {
+                invariant_id: *id,
+                version: refs.version,
+                statement: self.body(&refs.statement).await?,
+                source: self.body(&refs.source).await?,
+                applicability: self.body(&refs.applicability).await?,
+                status: "Proposed".into(),
+            });
+        }
+        for id in &allowed {
+            let (material, at) = &fold.materials[id];
+            view.materials
+                .push(self.material_metadata(&snapshot, material, *at).await?);
+        }
+        let mut denied = BTreeSet::new();
+        for (id, refs) in &fold.claims {
+            let current = &refs.current;
+            let mut evidence = Vec::new();
+            let mut claim_denied = BTreeSet::new();
+            for citation in &current.evidence {
+                if allowed.contains(&citation.material_id) {
+                    evidence.push(MaterialCitationWire {
+                        material_id: citation.material_id,
+                        version: citation.version,
+                    });
+                } else {
+                    claim_denied.insert(citation.material_id);
+                    denied.insert(citation.material_id);
+                }
+            }
+            let mut review_history = Vec::new();
+            for review in &refs.reviews {
+                review_history.push(ClaimReviewWire {
+                    previous_state: review.previous.map(|state| state_label(state).into()),
+                    state: state_label(review.state).into(),
+                    reviewer: handle(&snapshot, review.reviewer),
+                    recorded_at_micros: review.at,
+                    result: self.optional_body(review.result.as_ref()).await?,
+                    condition: self.optional_body(review.condition.as_ref()).await?,
+                });
+            }
+            view.claims.push(ClaimWire {
+                claim_id: *id,
+                version: refs.version,
+                body: self.body(&current.body).await?,
+                form: form_label(current.form).into(),
+                state: state_label(current.state).into(),
+                contributor: handle(&snapshot, current.contributor),
+                evidence,
+                inaccessible_evidence_count: u32::try_from(claim_denied.len()).unwrap_or(u32::MAX),
+                condition: self.optional_body(current.condition.as_ref()).await?,
+                scope: self.optional_body(current.scope.as_ref()).await?,
+                review_history,
+            });
+        }
+        for relation in &fold.relations {
+            view.relations.push(ClaimRelationWire {
+                claim_id: relation.claim_id,
+                related_claim_id: relation.related_claim_id,
+                kind: relation_label(relation.kind).into(),
+                status: if relation.kind == RelationKind::Disputes {
+                    "unresolved"
+                } else {
+                    "Recorded"
+                }
+                .into(),
+            });
+        }
+        self.reauthorize(principal, &snapshot).await?;
+        view.summary = summarize(&view, denied.len());
+        Ok(view)
+    }
+}
+fn summary_item(text: impl Into<String>, claim_ids: Vec<Uuid>) -> SummaryItemWire {
+    SummaryItemWire {
+        text: text.into(),
+        claim_ids,
+    }
+}
+fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire> {
+    let mut sections: Vec<_> = [
+        "Current purpose",
+        "Current judgments",
+        "Key evidence",
+        "Conditions",
+        "Disagreements and limits",
+        "Next actions",
+    ]
+    .into_iter()
+    .map(|heading| SummarySectionWire {
+        heading: heading.into(),
+        items: Vec::new(),
+    })
+    .collect();
+    sections[0]
+        .items
+        .push(summary_item(&view.purpose, Vec::new()));
+    let by_id: BTreeMap<_, _> = view
+        .claims
+        .iter()
+        .map(|claim| (claim.claim_id, claim))
+        .collect();
+    let judgments: BTreeSet<_> = view
+        .relations
+        .iter()
+        .filter(|relation| relation.kind == "Depends on")
+        .map(|relation| relation.claim_id)
+        .collect();
+    for id in judgments {
+        let Some(claim) = by_id.get(&id) else {
+            continue;
+        };
+        let mut text = format!("{} — {}", claim.body, claim.state);
+        let mut links = vec![id];
+        let mut visited = BTreeSet::from([id]);
+        let mut pending = vec![id];
+        while let Some(from) = pending.pop() {
+            for relation in view
+                .relations
+                .iter()
+                .filter(|relation| relation.kind == "Depends on" && relation.claim_id == from)
+            {
+                if !visited.insert(relation.related_claim_id) {
+                    continue;
+                }
+                let Some(premise) = by_id.get(&relation.related_claim_id) else {
+                    continue;
+                };
+                let qualification = match premise.state.as_str() {
+                    "Conditional assumption" => "depends on an unverified conditional assumption",
+                    "If premise" => "depends on an if-premise (not adopted as true)",
+                    _ => "depends on",
+                };
+                text.push_str(&format!(
+                    "; {qualification}: {} [{}]",
+                    premise.body, premise.state
+                ));
+                if let Some(condition) = &premise.condition {
+                    text.push_str(&format!("; condition: {condition}"));
+                }
+                links.push(premise.claim_id);
+                pending.push(premise.claim_id);
+            }
+        }
+        sections[1].items.push(summary_item(text, links));
+    }
+    for claim in &view.claims {
+        match claim.state.as_str() {
+            "Verified fact" => {
+                // A reviewed observation may still be a conditional judgment in this context.
+                let item = sections[1]
+                    .items
+                    .iter()
+                    .find(|item| item.claim_ids.first() == Some(&claim.claim_id))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        summary_item(
+                            format!("{} — Verified fact", claim.body),
+                            vec![claim.claim_id],
+                        )
+                    });
+                sections[2].items.push(item);
+            }
+            "Conditional assumption" | "If premise" => {
+                let qualifier = if claim.state == "If premise" {
+                    " (not adopted as true)"
+                } else {
+                    " (unverified)"
+                };
+                let condition = claim.condition.as_deref().unwrap_or("none recorded");
+                sections[3].items.push(summary_item(
+                    format!(
+                        "{} — {}{qualifier}; condition: {condition}",
+                        claim.body, claim.state
+                    ),
+                    vec![claim.claim_id],
+                ));
+            }
+            "Uncertainty" => sections[4].items.push(summary_item(
+                format!("{} — Uncertainty", claim.body),
+                vec![claim.claim_id],
+            )),
+            _ => {}
+        }
+    }
+    for invariant in &view.invariants {
+        sections[3].items.push(summary_item(
+            format!(
+                "{} — Proposed; source: {}; applicability: {}",
+                invariant.statement, invariant.source, invariant.applicability
+            ),
+            Vec::new(),
+        ));
+    }
+    for relation in view
+        .relations
+        .iter()
+        .filter(|relation| relation.kind == "Disputes")
+    {
+        if let (Some(from), Some(to)) = (
+            by_id.get(&relation.claim_id),
+            by_id.get(&relation.related_claim_id),
+        ) {
+            sections[4].items.push(summary_item(
+                format!("{} disputes {} — unresolved", from.body, to.body),
+                vec![from.claim_id, to.claim_id],
+            ));
+        }
+    }
+    if denied > 0 {
+        sections[4].items.push(summary_item(
+            format!(
+                "{denied} evidence item{} you cannot access",
+                if denied == 1 { "" } else { "s" }
+            ),
+            Vec::new(),
+        ));
+    }
+    for action in ["Register evidence", "Record a claim", "Ask AI privately"] {
+        sections[5].items.push(summary_item(action, Vec::new()));
+    }
+    for claim in view
+        .claims
+        .iter()
+        .filter(|claim| claim.state == "Conditional assumption" && claim.condition.is_some())
+    {
+        sections[5].items.push(summary_item(
+            format!("Review conditional assumption: {}", claim.body),
+            vec![claim.claim_id],
+        ));
+    }
+    sections
+}
+
+fn required(value: &str, reason: &'static str) -> Result<(), WorkbenchError> {
+    if value.trim().is_empty() {
+        Err(WorkbenchError::Invalid(reason.into()))
+    } else {
+        Ok(())
+    }
+}
+fn parse_state(value: &str) -> Result<EpistemicState, WorkbenchError> {
+    match value {
+        "Verified fact" => Ok(EpistemicState::VerifiedFact),
+        "Conditional assumption" => Ok(EpistemicState::ConditionalAssumption),
+        "If premise" => Ok(EpistemicState::IfPremise),
+        "Uncertainty" => Ok(EpistemicState::Uncertainty),
+        _ => Err(WorkbenchError::Invalid(
+            "Choose a verification state".into(),
+        )),
+    }
+}
+fn parse_form(value: &str) -> Result<ContributionForm, WorkbenchError> {
+    match value {
+        "Claim" => Ok(ContributionForm::Claim),
+        "Opinion" => Ok(ContributionForm::Opinion),
+        "Insight" => Ok(ContributionForm::Insight),
+        _ => Err(WorkbenchError::Invalid("Choose a contribution form".into())),
+    }
+}
+fn content(writes: &mut Vec<ContentWrite>, ids: &dyn IdPort, body: String) -> ContentRef {
+    let reference = ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    writes.push(ContentWrite {
+        reference: reference.clone(),
+        body,
+    });
+    reference
+}
+fn optional_content(
+    writes: &mut Vec<ContentWrite>,
+    ids: &dyn IdPort,
+    body: Option<String>,
+) -> Option<ContentRef> {
+    body.filter(|body| !body.trim().is_empty())
+        .map(|body| content(writes, ids, body))
+}
+fn citations(
+    citations: Vec<MaterialCitationWire>,
+    allowed: &BTreeSet<Uuid>,
+    fold: &Fold,
+    expected: &mut BTreeMap<Uuid, u64>,
+) -> Result<Vec<MaterialCitation>, WorkbenchError> {
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    for citation in citations {
+        let (material, _) = fold
+            .materials
+            .get(&citation.material_id)
+            .ok_or(WorkbenchError::NotFound)?;
+        if !allowed.contains(&citation.material_id) || citation.version != material.body.version {
+            return Err(WorkbenchError::NotFound);
+        }
+        expected.insert(
+            citation.material_id,
+            fold.versions
+                .get(&citation.material_id)
+                .copied()
+                .unwrap_or_default(),
+        );
+        if seen.insert((citation.material_id, citation.version)) {
+            result.push(MaterialCitation {
+                material_id: citation.material_id,
+                version: citation.version,
+            });
+        }
+    }
+    Ok(result)
+}
+fn claim_state(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> ideapot_domain::claim::ClaimState {
+    let mut state = ideapot_domain::claim::ClaimState::default();
+    for recorded in snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == claim_id)
+    {
+        ideapot_domain::claim::evolve(&mut state, &recorded.event);
+    }
+    state
+}
+fn domain_error(error: impl core::fmt::Display) -> WorkbenchError {
+    WorkbenchError::Invalid(error.to_string())
+}
+
+/// Executes one authenticated command. The receipt is checked before reading mutable state.
+pub async fn handle_workbench(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    _access: Arc<dyn AccessReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: WorkbenchCommandWire,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    use ideapot_domain::{claim, source, topic};
+    let principal_id = principal
+        .actor
+        .id
+        .parse::<Uuid>()
+        .map_err(|_| WorkbenchError::NotFound)?;
+    let digest: [u8; 32] =
+        Sha256::digest(serde_json::to_vec(&request).map_err(|_| WorkbenchError::Unavailable)?)
+            .into();
+    let command_type = match &request.action {
+        WorkbenchActionWire::RevisePurpose { .. } => "RevisePurpose",
+        WorkbenchActionWire::ProposeInvariant { .. } => "ProposeInvariant",
+        WorkbenchActionWire::ReviseInvariant { .. } => "ReviseInvariant",
+        WorkbenchActionWire::RegisterMaterial { .. } => "RegisterMaterial",
+        WorkbenchActionWire::RecordClaim { .. } => "RecordClaim",
+        WorkbenchActionWire::ReviewClaim { .. } => "ReviewClaim",
+        WorkbenchActionWire::RelateClaim { .. } => "RelateClaim",
+    };
+    let key = IdempotencyKey {
+        principal_id,
+        command_type: command_type.into(),
+        scope_marker: request.topic_id.to_string(),
+        key: request.command_id,
+    };
+    let _guard = commit.acquire_command_guard(&key).await?;
+    if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
+        return serde_json::from_slice(&receipt.result_bytes)
+            .map_err(|_| WorkbenchError::Unavailable);
+    }
+    let snapshot = reads
+        .workbench_snapshot(request.topic_id)
+        .await?
+        .ok_or(WorkbenchError::NotFound)?;
+    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
+    {
+        return Err(WorkbenchError::NotFound);
+    }
+    let fold = Fold::from_snapshot(&snapshot);
+    let allowed = allowed_materials(principal_id, &snapshot, &fold);
+    let mut expected = BTreeMap::from([(request.topic_id, snapshot.access.facts.version)]);
+    let mut writes = Vec::new();
+    let mut topic_state = topic::TopicWorkbenchState::default();
+    for recorded in snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == request.topic_id)
+    {
+        topic::evolve_workbench(&mut topic_state, &recorded.event);
+    }
+    let (target_id, event) = match request.action {
+        WorkbenchActionWire::RevisePurpose {
+            purpose_version,
+            purpose,
+            reason,
+        } => {
+            required(&purpose, "Purpose is required")?;
+            required(&reason, "A change reason is required")?;
+            let previous = fold.purpose.as_ref().ok_or(WorkbenchError::NotFound)?;
+            if previous.version != purpose_version {
+                return Err(WorkbenchError::Conflict);
+            }
+            let reference = ContentRef {
+                content_id: previous.content_id,
+                version: previous
+                    .version
+                    .checked_add(1)
+                    .ok_or(WorkbenchError::Conflict)?,
+            };
+            writes.push(ContentWrite {
+                reference: reference.clone(),
+                body: purpose,
+            });
+            let reason = content(&mut writes, ids, reason);
+            let event = topic::decide_purpose(
+                &topic_state,
+                topic::RevisePurpose {
+                    topic_id: request.topic_id,
+                    purpose: reference,
+                    reason,
+                    revised_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (request.topic_id, DomainEvent::TopicPurposeRevised(event))
+        }
+        WorkbenchActionWire::ProposeInvariant {
+            statement,
+            source,
+            applicability,
+        } => {
+            required(&statement, "Invariant statement is required")?;
+            required(&source, "Invariant source is required")?;
+            required(&applicability, "Invariant applicability is required")?;
+            let invariant_id = ids.next_uuid();
+            let event = topic::decide_propose_invariant(
+                &topic_state,
+                topic::ProposeInvariant {
+                    topic_id: request.topic_id,
+                    invariant_id,
+                    statement: content(&mut writes, ids, statement),
+                    source: content(&mut writes, ids, source),
+                    applicability: content(&mut writes, ids, applicability),
+                    proposed_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (request.topic_id, DomainEvent::TopicInvariantProposed(event))
+        }
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id,
+            version,
+            statement,
+            source,
+            applicability,
+            reason,
+        } => {
+            let invariant = fold
+                .invariants
+                .get(&invariant_id)
+                .ok_or(WorkbenchError::NotFound)?;
+            if invariant.version != version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&statement, "Invariant statement is required")?;
+            required(&source, "Invariant source is required")?;
+            required(&applicability, "Invariant applicability is required")?;
+            required(&reason, "A change reason is required")?;
+            let event = topic::decide_revise_invariant(
+                &topic_state,
+                topic::ReviseInvariant {
+                    topic_id: request.topic_id,
+                    invariant_id,
+                    statement: content(&mut writes, ids, statement),
+                    source: content(&mut writes, ids, source),
+                    applicability: content(&mut writes, ids, applicability),
+                    reason: content(&mut writes, ids, reason),
+                    revised_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (request.topic_id, DomainEvent::TopicInvariantRevised(event))
+        }
+        WorkbenchActionWire::RegisterMaterial {
+            filename,
+            title,
+            body,
+            audience,
+            original_location,
+            source_revision,
+            authored_at_micros,
+        } => {
+            if !filename.to_ascii_lowercase().ends_with(".md") {
+                return Err(WorkbenchError::Invalid("Choose a .md file".into()));
+            }
+            required(&body, "The Markdown file must not be empty")?;
+            required(&title, "Material title is required")?;
+            let audience = match audience.as_str() {
+                "Topic members" => MaterialAudience::TopicMembers,
+                "Only me" => MaterialAudience::Registrant,
+                _ => {
+                    return Err(WorkbenchError::Invalid(
+                        "Choose who can access this material".into(),
+                    ))
+                }
+            };
+            let material_id = ids.next_uuid();
+            expected.insert(material_id, 0);
+            let event = source::decide(
+                &source::MaterialState::default(),
+                source::RegisterMaterial {
+                    material_id,
+                    topic_id: request.topic_id,
+                    title: content(&mut writes, ids, title),
+                    body: content(&mut writes, ids, body),
+                    original_location: optional_content(&mut writes, ids, original_location),
+                    source_revision: optional_content(&mut writes, ids, source_revision),
+                    authored_at_micros,
+                    audience,
+                    registered_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (material_id, DomainEvent::MaterialRegistered(event))
+        }
+        WorkbenchActionWire::RecordClaim {
+            body,
+            form,
+            state,
+            evidence,
+            condition,
+            scope,
+            review_result,
+        } => {
+            required(&body, "Claim body is required")?;
+            let form = parse_form(&form)?;
+            let state = parse_state(&state)?;
+            if state == EpistemicState::ConditionalAssumption
+                && condition
+                    .as_ref()
+                    .is_none_or(|condition| condition.trim().is_empty())
+            {
+                return Err(WorkbenchError::Invalid(
+                    "A confirmation condition is required for a conditional assumption".into(),
+                ));
+            }
+            if state == EpistemicState::VerifiedFact
+                && review_result
+                    .as_ref()
+                    .is_none_or(|result| result.trim().is_empty())
+            {
+                return Err(WorkbenchError::Invalid(
+                    "A review result is required for a verified fact".into(),
+                ));
+            }
+            let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+            let claim_id = ids.next_uuid();
+            expected.insert(claim_id, 0);
+            let event = claim::decide_record(
+                &claim::ClaimState::default(),
+                claim::RecordClaim {
+                    claim_id,
+                    topic_id: request.topic_id,
+                    body: content(&mut writes, ids, body),
+                    form,
+                    state,
+                    evidence,
+                    condition: optional_content(&mut writes, ids, condition),
+                    scope: optional_content(&mut writes, ids, scope),
+                    review_result: optional_content(&mut writes, ids, review_result),
+                    contributor: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (claim_id, DomainEvent::ClaimRecorded(event))
+        }
+        WorkbenchActionWire::ReviewClaim {
+            claim_id,
+            version,
+            condition,
+            state,
+            evidence,
+            result,
+        } => {
+            let claim = fold.claims.get(&claim_id).ok_or(WorkbenchError::NotFound)?;
+            if claim.version != version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&result, "A review result is required")?;
+            let state = parse_state(&state)?;
+            expected.insert(
+                claim_id,
+                fold.versions.get(&claim_id).copied().unwrap_or_default(),
+            );
+            let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+            let event = claim::decide_review(
+                &claim_state(&snapshot, claim_id),
+                claim::ReviewClaim {
+                    claim_id,
+                    topic_id: request.topic_id,
+                    state,
+                    evidence,
+                    condition: optional_content(&mut writes, ids, condition),
+                    result: content(&mut writes, ids, result),
+                    reviewer: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (claim_id, DomainEvent::ClaimReviewed(event))
+        }
+        WorkbenchActionWire::RelateClaim {
+            claim_id,
+            related_claim_id,
+            kind,
+        } => {
+            if !fold.claims.contains_key(&claim_id) || !fold.claims.contains_key(&related_claim_id)
+            {
+                return Err(WorkbenchError::NotFound);
+            }
+            let kind = match kind.as_str() {
+                "Depends on" => RelationKind::DependsOn,
+                "Disputes" => RelationKind::Disputes,
+                _ => return Err(WorkbenchError::Invalid("Choose a relation kind".into())),
+            };
+            for id in [claim_id, related_claim_id] {
+                expected.insert(id, fold.versions.get(&id).copied().unwrap_or_default());
+            }
+            let event = claim::decide_relate(
+                &claim_state(&snapshot, claim_id),
+                &claim_state(&snapshot, related_claim_id),
+                claim::RelateClaim {
+                    claim_id,
+                    topic_id: request.topic_id,
+                    related_claim_id,
+                    kind,
+                    recorded_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (claim_id, DomainEvent::ClaimRelated(event))
+        }
+    };
+    let result = WorkbenchResultWire {
+        target_id: match &event {
+            DomainEvent::TopicInvariantProposed(event) => event.invariant_id,
+            DomainEvent::TopicInvariantRevised(event) => event.invariant_id,
+            _ => target_id,
+        },
+    };
+    let recorded = RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ids.next_event_id(),
+            actor: principal.actor.clone(),
+            recorded_at: clock.now_micros(),
+            stream_id: target_id,
+            payload: crate::canonicalize(&event),
+        },
+        event,
+    };
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: expected
+                .into_iter()
+                .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+                .collect(),
+            events: vec![recorded],
+            content_writes: writes,
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result)
+                    .map_err(|_| WorkbenchError::Unavailable)?,
+            },
+        })
+        .await?;
+    serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)
+}

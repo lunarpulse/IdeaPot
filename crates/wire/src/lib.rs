@@ -22,6 +22,8 @@
 //!   only because `Value: !Eq` (floating-point NaN).
 
 pub use ideapot_kernel;
+pub mod workbench;
+pub use workbench::*;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

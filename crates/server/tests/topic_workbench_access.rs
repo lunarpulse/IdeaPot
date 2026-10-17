@@ -1,0 +1,543 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Exercise the delivery boundary with request-scoped identities and real commits.
+#![cfg(feature = "server")]
+
+use async_trait::async_trait;
+use ideapot_application::{
+    handle_membership, handle_open_topic,
+    ports::{
+        identity::{with_request_principal, RequestIdentity},
+        workbench::WorkbenchReadPort,
+    },
+    services::presence::LocalPresenceBus,
+    testkit::{
+        acquisition_stub::AcquisitionStub,
+        commit_memory::MemoryCommitPort,
+        determinism_fakes::{FakeClock, FakeId},
+        fakes::make_in_memory_ledger,
+        presence_stub::ScriptedPresence,
+        render_stub::StubContentRenderPort,
+    },
+    ContentRef, ContentStorePort, MembershipAction, MembershipRequest, OpenTopicRequest, PortError,
+    Principal,
+};
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind},
+    Uuid,
+};
+use ideapot_web::{
+    app_state::{init_app_state, AppState},
+    workbench::{read_topic_workbench, read_workbench_material, submit_workbench},
+};
+use ideapot_wire::workbench::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tokio::sync::Notify;
+
+struct PausedContent {
+    store: Arc<MemoryCommitPort>,
+    pause: AtomicBool,
+    entered: Notify,
+    release: Notify,
+}
+#[async_trait]
+impl ContentStorePort for PausedContent {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if self.pause.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.store.get(reference).await
+    }
+}
+fn actor(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+async fn submit(
+    who: Uuid,
+    topic_id: Uuid,
+    action: WorkbenchActionWire,
+) -> Result<WorkbenchResultWire, dioxus::prelude::ServerFnError> {
+    with_request_principal(
+        Some(actor(who)),
+        submit_workbench(WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id,
+            action,
+        }),
+    )
+    .await
+}
+fn material(title: &str, audience: &str) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: "memo.md".into(),
+        title: title.into(),
+        body: format!("# {title} body"),
+        audience: audience.into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+    }
+}
+
+#[tokio::test]
+async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() {
+    let owner = Uuid::from_u128(20);
+    let member = Uuid::from_u128(21);
+    let outsider = Uuid::from_u128(22);
+    let store = Arc::new(MemoryCommitPort::default());
+    store.set_handle(owner, "junho");
+    store.set_handle(member, "jimin");
+    let ids = FakeId::new(100, 1000);
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let opened = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        OpenTopicRequest {
+            command_id: Uuid::now_v7(),
+            title: "Workbench topic".into(),
+            purpose: "Original purpose".into(),
+        },
+    )
+    .await
+    .expect("open topic");
+    let topic = opened.topic_id;
+    let other = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        OpenTopicRequest {
+            command_id: Uuid::now_v7(),
+            title: "Other topic".into(),
+            purpose: "Other purpose".into(),
+        },
+    )
+    .await
+    .expect("open other topic")
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: member,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("admit member");
+    let content = Arc::new(PausedContent {
+        store: store.clone(),
+        pause: AtomicBool::new(false),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let (writer, reader) = make_in_memory_ledger();
+    init_app_state(AppState {
+        ledger_writer: Box::new(writer),
+        ledger_reader: Box::new(reader),
+        renderer: Box::new(StubContentRenderPort::new()),
+        acquisition: Box::new(AcquisitionStub::with_error(
+            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
+                "unused".into(),
+            ),
+        )),
+        id_port: Box::new(FakeId::new(500, 5000)),
+        clock_port: clock.clone(),
+        identity: Box::new(RequestIdentity),
+        presence: Arc::new(ScriptedPresence::default()),
+        presence_bus: Arc::new(LocalPresenceBus::new(|_| 0)),
+        topic_commit: Some(store.clone()),
+        topic_content: Some(content.clone()),
+        topic_access: Some(store.clone()),
+        topic_list: None,
+        workbench_read: Some(store.clone()),
+        ai_session_read: None,
+        ai_model: None,
+        ai_model_id: None,
+        ai_question_limit: None,
+        durable_doorbell: Arc::new(|_| {}),
+    });
+    let shared = submit(owner, topic, material("Shared memo", "Topic members"))
+        .await
+        .expect("shared material")
+        .target_id;
+    let private = submit(owner, topic, material("Secret title sentinel", "Only me"))
+        .await
+        .expect("private material")
+        .target_id;
+    let unreferenced = submit(owner, topic, material("Unreferenced secret", "Only me"))
+        .await
+        .expect("unreferenced material")
+        .target_id;
+    let unrelated = submit(owner, other, material("Other material", "Topic members"))
+        .await
+        .expect("other material")
+        .target_id;
+    let claim = submit(
+        owner,
+        topic,
+        WorkbenchActionWire::RecordClaim {
+            body: "A visible conditional judgment".into(),
+            form: "Claim".into(),
+            state: "Conditional assumption".into(),
+            evidence: vec![MaterialCitationWire {
+                material_id: private,
+                version: 1,
+            }],
+            condition: Some("Run a pilot".into()),
+            scope: None,
+            review_result: None,
+        },
+    )
+    .await
+    .expect("cite own private material")
+    .target_id;
+    let visible =
+        with_request_principal(Some(actor(member)), read_topic_workbench(topic.to_string()))
+            .await
+            .expect("member view");
+    assert_eq!(visible.materials.len(), 1);
+    assert_eq!(visible.materials[0].material_id, shared);
+    assert_eq!(visible.claims[0].inaccessible_evidence_count, 1);
+    assert!(visible.claims[0].evidence.is_empty());
+    let serialized = serde_json::to_string(&visible).expect("serialize authorized wire");
+    for secret in [
+        "Secret title sentinel".to_string(),
+        "Unreferenced secret".into(),
+        private.to_string(),
+        unreferenced.to_string(),
+        unrelated.to_string(),
+    ] {
+        assert!(
+            !serialized.contains(&secret),
+            "denied metadata must not cross the wire"
+        );
+    }
+    let shared_detail = with_request_principal(
+        Some(actor(member)),
+        read_workbench_material(topic.to_string(), shared.to_string()),
+    )
+    .await
+    .expect("shared detail");
+    assert_eq!(shared_detail.material.original_location, "Unknown");
+    assert_eq!(shared_detail.material.source_revision, "Unknown");
+    let missing_material = with_request_principal(
+        Some(actor(member)),
+        read_workbench_material(topic.to_string(), Uuid::now_v7().to_string()),
+    )
+    .await
+    .expect_err("missing detail")
+    .to_string();
+    for target in [private, unrelated] {
+        let denied = with_request_principal(
+            Some(actor(member)),
+            read_workbench_material(topic.to_string(), target.to_string()),
+        )
+        .await
+        .expect_err("denied detail");
+        assert_eq!(denied.to_string(), missing_material);
+    }
+    let missing_topic = Uuid::now_v7();
+    let denied_read = with_request_principal(
+        Some(actor(outsider)),
+        read_topic_workbench(topic.to_string()),
+    )
+    .await
+    .expect_err("nonmember read")
+    .to_string();
+    assert_eq!(
+        denied_read,
+        with_request_principal(
+            Some(actor(outsider)),
+            read_topic_workbench(missing_topic.to_string())
+        )
+        .await
+        .expect_err("missing topic")
+        .to_string()
+    );
+    let actions = vec![
+        WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "New purpose".into(),
+            reason: "Clarify".into(),
+        },
+        WorkbenchActionWire::ProposeInvariant {
+            statement: "Keep provenance".into(),
+            source: "Team".into(),
+            applicability: "All".into(),
+        },
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id: Uuid::now_v7(),
+            version: 1,
+            statement: "Keep provenance".into(),
+            source: "Team".into(),
+            applicability: "All".into(),
+            reason: "Clarify".into(),
+        },
+        material("Denied material", "Topic members"),
+        WorkbenchActionWire::RecordClaim {
+            body: "Denied claim".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            scope: None,
+            review_result: None,
+        },
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: claim,
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            result: "Review".into(),
+        },
+        WorkbenchActionWire::RelateClaim {
+            claim_id: claim,
+            related_claim_id: Uuid::now_v7(),
+            kind: "Depends on".into(),
+        },
+    ];
+    for action in actions {
+        let denied = submit(outsider, topic, action.clone())
+            .await
+            .expect_err("nonmember write");
+        let missing = submit(outsider, missing_topic, action)
+            .await
+            .expect_err("missing write");
+        assert_eq!(denied.to_string(), missing.to_string());
+        assert_eq!(denied.to_string(), denied_read);
+    }
+    for denied_evidence in [private, unrelated, Uuid::now_v7()] {
+        let error = submit(
+            member,
+            topic,
+            WorkbenchActionWire::RecordClaim {
+                body: "Cannot cite this".into(),
+                form: "Claim".into(),
+                state: "Uncertainty".into(),
+                evidence: vec![MaterialCitationWire {
+                    material_id: denied_evidence,
+                    version: 1,
+                }],
+                condition: None,
+                scope: None,
+                review_result: None,
+            },
+        )
+        .await
+        .expect_err("denied citation");
+        assert_eq!(error.to_string(), missing_material);
+    }
+    let foreign_claim = submit(
+        owner,
+        other,
+        WorkbenchActionWire::RecordClaim {
+            body: "Foreign claim".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            scope: None,
+            review_result: None,
+        },
+    )
+    .await
+    .expect("foreign claim")
+    .target_id;
+    for related_claim_id in [foreign_claim, Uuid::now_v7()] {
+        let error = submit(
+            owner,
+            topic,
+            WorkbenchActionWire::RelateClaim {
+                claim_id: claim,
+                related_claim_id,
+                kind: "Depends on".into(),
+            },
+        )
+        .await
+        .expect_err("unrelated or missing relation target");
+        assert_eq!(error.to_string(), missing_material);
+    }
+    for action in [
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "bad.txt".into(),
+            title: "Invalid".into(),
+            body: "Body".into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+        },
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "empty.md".into(),
+            title: "Invalid".into(),
+            body: "  ".into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+        },
+        material("Missing audience", ""),
+        WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "Invalid purpose".into(),
+            reason: "".into(),
+        },
+        WorkbenchActionWire::RecordClaim {
+            body: "Not verified".into(),
+            form: "Claim".into(),
+            state: "Verified fact".into(),
+            evidence: vec![],
+            condition: None,
+            scope: None,
+            review_result: None,
+        },
+    ] {
+        let before = store
+            .workbench_snapshot(topic)
+            .await
+            .expect("snapshot")
+            .expect("topic")
+            .events
+            .len();
+        submit(owner, topic, action)
+            .await
+            .expect_err("server validation rejects input");
+        assert_eq!(
+            store
+                .workbench_snapshot(topic)
+                .await
+                .expect("snapshot")
+                .expect("topic")
+                .events
+                .len(),
+            before
+        );
+    }
+    let retry = WorkbenchCommandWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        action: WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "Current purpose".into(),
+            reason: "Clarified scope".into(),
+        },
+    };
+    let first = with_request_principal(Some(actor(owner)), submit_workbench(retry.clone()))
+        .await
+        .expect("commit");
+    let before = store
+        .workbench_snapshot(topic)
+        .await
+        .expect("snapshot")
+        .expect("topic")
+        .events
+        .len();
+    assert_eq!(
+        with_request_principal(Some(actor(owner)), submit_workbench(retry))
+            .await
+            .expect("retry"),
+        first
+    );
+    assert_eq!(
+        store
+            .workbench_snapshot(topic)
+            .await
+            .expect("snapshot")
+            .expect("topic")
+            .events
+            .len(),
+        before
+    );
+
+    // A successful initial authorization cannot authorize a response after removal.
+    content.pause.store(true, Ordering::SeqCst);
+    let task = tokio::spawn(with_request_principal(
+        Some(actor(member)),
+        read_workbench_material(topic.to_string(), shared.to_string()),
+    ));
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        content.entered.notified().await;
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            clock.as_ref(),
+            &actor(owner),
+            MembershipRequest {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                member_id: member,
+                action: MembershipAction::Remove,
+            },
+        )
+        .await
+        .expect("remove during body read");
+        content.release.notify_one();
+        task.await.expect("join read")
+    })
+    .await
+    .expect("read finishes")
+    .expect_err("discard revoked detail");
+    assert_eq!(result.to_string(), missing_material);
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: member,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("readmit for snapshot race");
+    content.pause.store(true, Ordering::SeqCst);
+    let task = tokio::spawn(with_request_principal(
+        Some(actor(member)),
+        read_topic_workbench(topic.to_string()),
+    ));
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        content.entered.notified().await;
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            clock.as_ref(),
+            &actor(owner),
+            MembershipRequest {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                member_id: member,
+                action: MembershipAction::Remove,
+            },
+        )
+        .await
+        .expect("remove during workbench read");
+        content.release.notify_one();
+        task.await.expect("join snapshot read")
+    })
+    .await
+    .expect("snapshot finishes")
+    .expect_err("discard revoked workbench");
+    assert_eq!(result.to_string(), denied_read);
+}

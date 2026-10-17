@@ -1,0 +1,138 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use ideapot_domain::{canonicalize, claim::*, source::*, topic::*, DomainEvent};
+use ideapot_kernel::Uuid;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn r(n: u128, version: u64) -> ContentRef {
+    ContentRef {
+        content_id: id(n),
+        version,
+    }
+}
+
+fn encode_hex(event: &DomainEvent) -> String {
+    canonicalize(event)
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn workbench_events_replay_static_canonical_goldens() {
+    let cases = [
+        (
+            "workbench_topic_purpose_revised",
+            DomainEvent::TopicPurposeRevised(TopicPurposeRevised {
+                schema_version: 1,
+                topic_id: id(1),
+                purpose: r(3, 2),
+                reason: r(4, 1),
+                revised_by: id(2),
+            }),
+            include_str!("golden/workbench_topic_purpose_revised.canonical.hex"),
+        ),
+        (
+            "workbench_topic_invariant_proposed",
+            DomainEvent::TopicInvariantProposed(TopicInvariantProposed {
+                schema_version: 1,
+                topic_id: id(1),
+                invariant_id: id(5),
+                statement: r(6, 1),
+                source: r(7, 1),
+                applicability: r(8, 1),
+                proposed_by: id(2),
+            }),
+            include_str!("golden/workbench_topic_invariant_proposed.canonical.hex"),
+        ),
+        (
+            "workbench_topic_invariant_revised",
+            DomainEvent::TopicInvariantRevised(TopicInvariantRevised {
+                schema_version: 1,
+                topic_id: id(1),
+                invariant_id: id(5),
+                statement: r(6, 1),
+                source: r(7, 1),
+                applicability: r(8, 1),
+                reason: r(4, 1),
+                revised_by: id(2),
+            }),
+            include_str!("golden/workbench_topic_invariant_revised.canonical.hex"),
+        ),
+        (
+            "workbench_material_registered",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(9),
+                title: r(10, 1),
+                body: r(11, 1),
+                original_location: Some(r(12, 1)),
+                source_revision: Some(r(13, 1)),
+                authored_at_micros: Some(-15),
+                audience: MaterialAudience::Registrant,
+                registered_by: id(2),
+            }),
+            include_str!("golden/workbench_material_registered.canonical.hex"),
+        ),
+        (
+            "workbench_claim_recorded",
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                schema_version: 1,
+                topic_id: id(1),
+                claim_id: id(14),
+                body: r(15, 1),
+                form: ContributionForm::Insight,
+                state: EpistemicState::ConditionalAssumption,
+                evidence: vec![MaterialCitation {
+                    material_id: id(9),
+                    version: 1,
+                }],
+                condition: Some(r(16, 1)),
+                scope: None,
+                review_result: None,
+                contributor: id(2),
+            }),
+            include_str!("golden/workbench_claim_recorded.canonical.hex"),
+        ),
+        (
+            "workbench_claim_reviewed",
+            DomainEvent::ClaimReviewed(ClaimReviewed {
+                schema_version: 1,
+                topic_id: id(1),
+                claim_id: id(14),
+                state: EpistemicState::VerifiedFact,
+                evidence: vec![MaterialCitation {
+                    material_id: id(9),
+                    version: 1,
+                }],
+                condition: Some(r(16, 2)),
+                result: r(17, 1),
+                reviewer: id(2),
+            }),
+            include_str!("golden/workbench_claim_reviewed.canonical.hex"),
+        ),
+        (
+            "workbench_claim_related",
+            DomainEvent::ClaimRelated(ClaimRelated {
+                schema_version: 1,
+                topic_id: id(1),
+                claim_id: id(14),
+                related_claim_id: id(18),
+                kind: RelationKind::Disputes,
+                recorded_by: id(2),
+            }),
+            include_str!("golden/workbench_claim_related.canonical.hex"),
+        ),
+    ];
+    for (name, event, expected) in cases {
+        assert_eq!(
+            encode_hex(&event),
+            expected.trim(),
+            "canonical golden mismatch for {name}"
+        );
+    }
+}

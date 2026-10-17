@@ -118,3 +118,14 @@ pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,
 };
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};
+
+pub use ideapot_domain::claim::{
+    ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
+    RelationKind,
+};
+pub use ideapot_domain::source::{MaterialAudience, MaterialRegistered};
+pub use ideapot_domain::topic::{
+    TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
+};
+pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
+pub use services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError};

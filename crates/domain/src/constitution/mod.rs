@@ -253,6 +253,13 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::TopicMemberAdmitted(_)
         | crate::DomainEvent::TopicMemberRemoved(_)
         | crate::DomainEvent::TopicMemberRelated(_)
+        | crate::DomainEvent::TopicPurposeRevised(_)
+        | crate::DomainEvent::TopicInvariantProposed(_)
+        | crate::DomainEvent::TopicInvariantRevised(_)
+        | crate::DomainEvent::MaterialRegistered(_)
+        | crate::DomainEvent::ClaimRecorded(_)
+        | crate::DomainEvent::ClaimReviewed(_)
+        | crate::DomainEvent::ClaimRelated(_)
         | crate::DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: the constitution stream ignores it.
             Ok(())

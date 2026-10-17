@@ -142,6 +142,7 @@ fn main() {
             topic_content: Some(topic_content),
             topic_access: Some(topic_access),
             topic_list: Some(topic_list),
+            workbench_read: Some(topic_store.clone()),
             ai_session_read: Some(ai_session_read),
             ai_model,
             ai_model_id,

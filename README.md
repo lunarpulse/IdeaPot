@@ -226,6 +226,63 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
 The fixture's seed result uses schema version 3 and includes account, topic,
 member, related-member, session-test, and processing-approval identifiers.
 
+### S-02 topic workbench
+
+Open a topic from the workspace to explore its current purpose and versions,
+related members and participation reasons, proposed invariants, Markdown
+materials, claims, review history, and directed dependency/dispute relations.
+The header's read timestamp is UTC. The core summary is deterministic and
+permission-filtered, not AI-generated; it preserves conditional premises,
+unresolved disputes, uncertainty, and inaccessible cited-evidence counts.
+The existing private AI panel remains below the workbench and uses the current
+purpose after a revision.
+
+Members can revise the purpose with a reason, propose/revise invariants,
+register a non-empty UTF-8 `.md` file after inspecting its original preview,
+record/review claims, and connect distinct claims in the same topic. Material
+Audience has no default: explicitly choose **Topic members** or **Only me**.
+Optional original location, original version, and authored-on date display
+**Unknown** when absent. The authored-on date is a UTC calendar date.
+Verified facts require readable evidence and a review result; conditional
+assumptions require a confirmation condition. If-premises are not adopted as
+true and cannot be reviewed directly into verified facts. Contributions other
+than private materials are visible to all topic members.
+
+The default **Exploration view** shows the authorized records. **Official
+view** is explicitly empty until S-08 decision consent and officialization
+exist; switching views does not write or publish anything. Material bodies are
+requested only when opened and are authorized again on the server. Other
+people's private materials disclose neither metadata nor identifiers; only
+visible claims citing those materials contribute an inaccessible-evidence
+count. Failed submissions retain inputs, and retrying an unchanged action
+reuses its command ID. Purpose revisions, invariant revisions, and claim reviews
+send the version displayed to the editor. If another member replaced that value,
+the command fails without writing; inputs remain available while you reload to
+compare versions. Adding a relation does not advance a claim's review version.
+Reviews can supply a new confirmation condition, with earlier conditions retained
+in review history. Switching to the official view only hides exploration content,
+so drafts, selected evidence, file previews, and retry command IDs survive.
+
+`topic-workbench.spec.ts` seeds an isolated pair of topics and uses separate
+owner/member browser contexts to cover the workbench, all four verification
+states, directed relations, review history, response-loss retry, explicit
+audience/file validation, and private metadata exclusion from HTML,
+accessibility snapshots, and the page title. It runs in the same Compose e2e
+profile described above. To select it against a hydrated native test-kit server:
+
+```bash
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
+  IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
+  TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
+  TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/topic-workbench.spec.ts
+```
+
+The server boundary regression is
+`cargo test -p ideapot-server --features server --test topic_workbench_access`.
+The full configured Playwright run also includes `tracer`, `ai-session`, and
+`access-boundary`; keep these regressions in the final verification run.
+
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
 

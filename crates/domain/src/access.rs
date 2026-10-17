@@ -84,6 +84,15 @@ pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEv
             }
             facts.version = version;
         }
+        crate::DomainEvent::TopicPurposeRevised(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
+        crate::DomainEvent::TopicInvariantProposed(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
+        crate::DomainEvent::TopicInvariantRevised(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
         _ => {}
     }
 }
