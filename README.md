@@ -18,6 +18,59 @@ docker-compose up -d
 mkdir -p target/debug/public
 ```
 
+### ☸️ Alternative: PostgreSQL on the host k3d-dev cluster
+
+The Compose + `.env` flow above stays the default and is unchanged. In the MagicPot
+devcontainer you can instead use IdeaPot's own PostgreSQL 18.6 in the host's `k3d-dev`
+cluster (namespace `ideapot`; MySide's PostgreSQL 17 is separate and never reused).
+The devcontainer reaches it as `k3d-dev-server-0:31433`; the network setup lives in
+MagicPot's `.devcontainer/README.md`. Containers started by the nested Docker daemon
+(Compose, Testcontainers) cannot see that network and keep using local services.
+
+Roles: `ideapot_app` owns database `ideapot` and runs migrations (no `CREATEDB`, no
+superuser). `ideapot_test` has `CREATEDB` for `cargo xtask conformance` and the PostgreSQL
+tests (no superuser, no access to `ideapot`). The image's initialization superuser stays in
+the cluster Secret and is not handed to the devcontainer. Network clients use scram-sha-256.
+
+**On the host** (needs `kubectl` for `k3d-dev`; NodePort **31433** is registered for
+`ideapot/ideapot-postgres` in `Projects/_shared/k8s/README.md`):
+
+```bash
+cd /path/to/MagicPot/IdeaPot
+k8s/ideapot-postgres.sh secret                              # once; never overwrites an existing Secret
+IDEAPOT_PG_NODEPORT=31433 k8s/ideapot-postgres.sh deploy
+k8s/ideapot-postgres.sh env                                 # writes .env.k3d (mode 0600, git-ignored)
+```
+
+Re-running `secret` and `deploy` keeps the Secret and the data volume. Deleting the PVC
+`data-ideapot-postgres-0` or the namespace destroys the database. `.env.k3d.example` lists
+the keys; app secrets (`CURSOR_KEY`, `TRACER_*`) stay in `.env`.
+
+**In the devcontainer**:
+
+```bash
+cd ~/dev_ws/IdeaPot
+set -a; . ./.env; . ./.env.k3d; set +a      # .env.k3d overrides only DATABASE_URL and PG*
+CHECK=~/dev_ws/.devcontainer/scripts/check_k3d_services.sh
+bash "$CHECK" postgres --port "${DATABASE_URL##*:}" --expect-version-num 180006 --role app
+cargo run -p ideapot-cli -- migrate
+
+# Conformance and PostgreSQL tests use the test role.
+( set -a; . ./.env; . ./.env.k3d; set +a
+  export PGUSER="$IDEAPOT_TEST_PGUSER" PGPASSWORD="$IDEAPOT_TEST_PGPASSWORD" PGDATABASE=postgres
+  bash "$CHECK" postgres --port "${DATABASE_URL##*:}" --expect-version-num 180006 --role test
+  cargo xtask conformance )
+```
+
+The conformance harness still requires exactly PostgreSQL 18.6; nothing here relaxes it.
+`check_k3d_services.sh` reports DNS, TCP, protocol, authentication, missing database,
+version and privilege failures with distinct exit codes.
+
+When recreating the devcontainer from the host, keep both Compose files
+(`docker-compose.yml` and `docker-compose.k3d.yml`) and rebuild the image; see
+MagicPot's README. Never remove the data PVC or the namespace for this operation.
+
+
 ---
 
 ## 🌐 Web Mode (Client + Server)

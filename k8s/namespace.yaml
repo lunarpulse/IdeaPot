@@ -1,0 +1,8 @@
+# Namespace for IdeaPot's dedicated services on the host k3d-dev cluster.
+# Applied by `k8s/ideapot-postgres.sh secret` before the credentials Secret is created.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ideapot
+  labels:
+    app.kubernetes.io/part-of: ideapot

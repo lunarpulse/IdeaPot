@@ -1,0 +1,165 @@
+# IdeaPot's own PostgreSQL 18.6 on the host k3d-dev cluster (namespace: ideapot).
+#
+# Separate from MySide's PostgreSQL 17 (myside/postgres): that instance is never
+# reused or upgraded for IdeaPot.
+#
+# Not valid until deployed through `k8s/ideapot-postgres.sh deploy`: the script
+# substitutes ${IDEAPOT_PG_NODEPORT} with the NodePort registered for IdeaPot in the
+# host file Projects/_shared/k8s/README.md. No port is chosen here on purpose.
+#
+# Image: postgres:18.6 multi-arch index, resolved from Docker Hub library/postgres on
+# 2026-10-18. The linux/amd64 config reports PG_VERSION=18.6-1.pgdg13+2,
+# PGDATA=/var/lib/postgresql/18/docker and VOLUME /var/lib/postgresql.
+#
+# Data: the claim mounts at /var/lib/postgresql (the image's declared volume), so the
+# default PGDATA lives on the persistent volume. The PostgreSQL 18 directory name keeps
+# any other major version's data directory out of the way. The `data-ideapot-postgres-0`
+# claim survives restarts, re-applies and StatefulSet deletion; deleting the claim (or the
+# namespace) deletes the data on local-path storage. Never do that casually.
+#
+# Credentials come from Secret `ideapot-postgres` (created once by
+# `k8s/ideapot-postgres.sh secret`, never committed). The init script runs only when the
+# data directory is empty, so a re-apply never recreates roles or resets passwords.
+# Authentication stays scram-sha-256 for network clients; nothing here enables trust.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ideapot-postgres-init
+  namespace: ideapot
+  labels:
+    app.kubernetes.io/name: ideapot-postgres
+    app.kubernetes.io/part-of: ideapot
+data:
+  # ideapot_app:  owns database `ideapot`, runs migrations. No CREATEDB, no superuser.
+  # ideapot_test: CREATEDB for the conformance/e2e harness, which creates and drops its own
+  #               throwaway databases. No superuser, no access to `ideapot`.
+  # The initialization superuser (POSTGRES_USER) is not used by either role.
+  10-roles.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+    -- A failing statement would otherwise be logged together with its password.
+    SET log_min_error_statement = panic;
+    \getenv app_password IDEAPOT_APP_PASSWORD
+    \getenv test_password IDEAPOT_TEST_PASSWORD
+    CREATE ROLE ideapot_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'app_password';
+    CREATE ROLE ideapot_test LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'test_password';
+    CREATE DATABASE ideapot OWNER ideapot_app;
+    REVOKE ALL ON DATABASE ideapot FROM PUBLIC;
+    SQL
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ideapot-postgres
+  namespace: ideapot
+  labels:
+    app.kubernetes.io/name: ideapot-postgres
+    app.kubernetes.io/part-of: ideapot
+spec:
+  serviceName: ideapot-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ideapot-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ideapot-postgres
+        app.kubernetes.io/part-of: ideapot
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: postgres:18.6@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: ideapot_admin
+            - name: POSTGRES_DB
+              value: postgres
+            # Same locale as the PostgreSQL 18.6 on which the persistence contract was verified.
+            - name: POSTGRES_INITDB_ARGS
+              value: --encoding=UTF8 --locale=C.UTF-8
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ideapot-postgres
+                  key: POSTGRES_PASSWORD
+            - name: IDEAPOT_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ideapot-postgres
+                  key: IDEAPOT_APP_PASSWORD
+            - name: IDEAPOT_TEST_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ideapot-postgres
+                  key: IDEAPOT_TEST_PASSWORD
+          # TCP probes: initdb's temporary server listens on the socket only, so the pod
+          # is not Ready until the real server accepts network connections.
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "ideapot_admin", "-d", "postgres"]
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "ideapot_admin", "-d", "postgres"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "ideapot_admin", "-d", "postgres"]
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: ideapot-postgres-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: ideapot-postgres
+          app.kubernetes.io/part-of: ideapot
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ideapot-postgres
+  namespace: ideapot
+  labels:
+    app.kubernetes.io/name: ideapot-postgres
+    app.kubernetes.io/part-of: ideapot
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: ideapot-postgres
+  ports:
+    - name: postgres
+      protocol: TCP
+      port: 5432
+      targetPort: postgres
+      # Substituted by `k8s/ideapot-postgres.sh deploy` from IDEAPOT_PG_NODEPORT.
+      nodePort: ${IDEAPOT_PG_NODEPORT}

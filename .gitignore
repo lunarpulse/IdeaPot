@@ -23,6 +23,10 @@ node_modules/
 test-results/
 playwright-report/
 .env
+# k3d mode credentials (generated, mode 0600) and the script's temp files; the example is tracked
+.env.k3d
+.env.k3d.*
+!.env.k3d.example
 
 # AI framekworks not tracked - volatile
 _bmad/
