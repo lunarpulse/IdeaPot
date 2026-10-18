@@ -59,7 +59,7 @@ services:
       PORT: 8080
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
-- # Playwright reaches app-e2e through the internal Compose network.
+    # Playwright reaches app-e2e through the internal Compose network.
     # app-e2e intentionally has no host port mapping.
     depends_on:
       postgres:
