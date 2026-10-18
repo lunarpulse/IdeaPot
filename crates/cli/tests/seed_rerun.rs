@@ -257,11 +257,17 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     admin_pool.close().await;
 }
 
+/// Points `database_url` at `database_name`. The URL may carry a database path
+/// (`postgres://user:pass@host:5432/db`) or be credential-free without one
+/// (`postgres://host:5432`, with PGUSER/PGPASSWORD/PGDATABASE in the environment).
 fn with_database(database_url: &str, database_name: &str) -> String {
     let query_start = database_url.find('?').unwrap_or(database_url.len());
     let (base, query) = database_url.split_at(query_start);
-    let database_start = base.rfind('/').expect("DATABASE_URL database path") + 1;
-    format!("{}{}{}", &base[..database_start], database_name, query)
+    let authority_start = base.find("://").expect("DATABASE_URL scheme") + 3;
+    let authority_end = base[authority_start..]
+        .find('/')
+        .map_or(base.len(), |offset| authority_start + offset);
+    format!("{}/{}{}", &base[..authority_end], database_name, query)
 }
 
 fn run_seed(database_url: &str, fixture: &std::path::Path) -> Vec<u8> {
