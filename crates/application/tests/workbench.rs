@@ -484,7 +484,11 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
     let conditional = f
         .claim("Conditional assumption", "Pilot scales", Vec::new())
         .await;
-    let premise = f.claim("If premise", "Unlimited budget", Vec::new()).await;
+    let mut premise_action = claim_action("If premise", "Unlimited budget", Vec::new());
+    if let WorkbenchActionWire::RecordClaim { condition, .. } = &mut premise_action {
+        *condition = Some("Assume budget for this scenario".into());
+    }
+    let premise = f.execute(f.owner, premise_action).await.unwrap().target_id;
     let uncertainty = f
         .claim("Uncertainty", "Unknown operating cost", Vec::new())
         .await;
@@ -500,6 +504,39 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
         .await
         .unwrap();
     }
+    let mut transitive_action =
+        claim_action("Conditional assumption", "Load stays bounded", Vec::new());
+    if let WorkbenchActionWire::RecordClaim {
+        condition, scope, ..
+    } = &mut transitive_action
+    {
+        *condition = Some("Measure peak pilot traffic".into());
+        *scope = Some("Pilot traffic only".into());
+    }
+    let transitive = f
+        .execute(f.owner, transitive_action)
+        .await
+        .unwrap()
+        .target_id;
+    for (from, to) in [(conditional, transitive), (premise, conditional)] {
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::RelateClaim {
+                claim_id: from,
+                related_claim_id: to,
+                kind: "Depends on".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let independent_fact = f
+        .claim(
+            "Verified fact",
+            "Independent observation",
+            vec![cite(shared)],
+        )
+        .await;
     for from in [uncertainty, conditional] {
         f.execute(
             f.owner,
@@ -560,6 +597,54 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
     assert!(judgment.text.contains("Confirm with a pilot"));
     assert!(judgment.claim_ids.contains(&conditional));
     assert!(judgment.claim_ids.contains(&premise));
+    let key_evidence = &view.summary[2].items[0];
+    assert_eq!(key_evidence, judgment);
+    assert!(key_evidence
+        .text
+        .contains("depends on an unverified conditional assumption"));
+    assert!(key_evidence
+        .text
+        .contains("depends on an if-premise (not adopted as true)"));
+    assert!(key_evidence
+        .text
+        .contains("condition: Confirm with a pilot"));
+    assert!(key_evidence.claim_ids.contains(&conditional));
+    assert!(key_evidence.claim_ids.contains(&premise));
+    assert_eq!(judgment.text.matches("valid scope: This topic").count(), 3);
+    for item in [judgment, key_evidence] {
+        assert!(item.text.contains(
+            "depends on an unverified conditional assumption: Load stays bounded [Conditional assumption]"
+        ));
+        assert!(item.text.contains("condition: Measure peak pilot traffic"));
+        assert!(item.text.contains("valid scope: Pilot traffic only"));
+        assert!(item.claim_ids.contains(&transitive));
+    }
+    let conditional_judgment = view.summary[1]
+        .items
+        .iter()
+        .find(|item| item.claim_ids.first() == Some(&conditional))
+        .unwrap();
+    assert!(conditional_judgment.text.starts_with(
+        "Pilot scales — Conditional assumption; condition: Confirm with a pilot; valid scope: This topic"
+    ));
+    let premise_judgment = view.summary[1]
+        .items
+        .iter()
+        .find(|item| item.claim_ids.first() == Some(&premise))
+        .unwrap();
+    assert!(premise_judgment.text.starts_with(
+        "Unlimited budget — If premise (not adopted as true); condition: Assume budget for this scenario"
+    ));
+    assert!(view.summary[2].items.iter().any(|item| {
+        item.claim_ids == vec![independent_fact] && item.text.contains("valid scope: This topic")
+    }));
+    assert!(view.summary[3]
+        .items
+        .iter()
+        .filter(|item| {
+            item.claim_ids.contains(&conditional) || item.claim_ids.contains(&premise)
+        })
+        .all(|item| item.text.contains("valid scope: This topic")));
     assert!(view.summary[3]
         .items
         .iter()
@@ -576,11 +661,24 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
         .items
         .iter()
         .any(|item| item.text.contains("Unknown operating cost")));
+    assert!(view.summary[4].items.iter().any(|item| {
+        item.text == "Unknown operating cost — Uncertainty; valid scope: This topic"
+    }));
+    assert!(view.summary[4].items.iter().any(|item| {
+        item.text == "Unknown operating cost; valid scope: This topic disputes Observation; valid scope: This topic — unresolved"
+    }));
 }
 
 #[tokio::test]
 async fn purpose_revisions_preserve_content_identity_and_membership_uses_real_stream_head() {
     let f = Fixture::new().await;
+    assert!(f
+        .service()
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .purpose_change
+        .is_none());
     let original = f
         .store
         .events()
@@ -628,6 +726,11 @@ async fn purpose_revisions_preserve_content_identity_and_membership_uses_real_st
         f.store.get(&revised.purpose).await.unwrap().as_deref(),
         Some("Current purpose v2")
     );
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    let change = view.purpose_change.unwrap();
+    assert_eq!(change.reason, "New information");
+    assert_eq!(change.changed_by, "junho");
+    assert_eq!(change.changed_at_micros, Clock.now_micros());
     handle_membership(
         f.store.as_ref(),
         f.store.clone(),
@@ -951,6 +1054,14 @@ async fn invariant_revision_requires_reason_and_retains_proposed_status() {
         .await
         .unwrap()
         .target_id;
+    assert!(f
+        .service()
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .invariants[0]
+        .latest_change
+        .is_none());
     let before = f.store.event_count();
     assert!(matches!(
         f.execute(
@@ -987,6 +1098,10 @@ async fn invariant_revision_requires_reason_and_retains_proposed_status() {
     assert_eq!(view.invariants[0].status, "Proposed");
     assert_eq!(view.invariants[0].statement, "Keep exact provenance");
     assert_eq!(view.invariants[0].applicability, "All stages");
+    let change = view.invariants[0].latest_change.as_ref().unwrap();
+    assert_eq!(change.reason, "Clarify scope");
+    assert_eq!(change.changed_by, "jimin");
+    assert_eq!(change.changed_at_micros, Clock.now_micros());
     let events = f.store.events();
     let event = events
         .iter()
@@ -1121,4 +1236,54 @@ async fn review_conditions_are_versioned_without_counting_relations() {
         current.review_history[3].condition.as_deref(),
         Some("Run extended pilot")
     );
+}
+
+#[tokio::test]
+async fn reviews_preserve_inaccessible_citations_and_only_remove_unchecked_readable_evidence() {
+    let f = Fixture::new().await;
+    let shared = f.material("Topic members", "Shared source").await;
+    let private = f.material("Only me", "PRIVATE_RETAINED_SOURCE").await;
+    let claim_id = f
+        .claim(
+            "Conditional assumption",
+            "Needs review",
+            vec![cite(shared), cite(private)],
+        )
+        .await;
+    let review = |version, evidence| WorkbenchActionWire::ReviewClaim {
+        claim_id,
+        version,
+        condition: None,
+        state: "Conditional assumption".into(),
+        evidence,
+        result: "Condition remains unconfirmed".into(),
+    };
+    f.execute(f.member, review(1, vec![cite(shared)]))
+        .await
+        .unwrap();
+    let owner_view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(
+        owner_view.claims[0].evidence,
+        vec![cite(shared), cite(private)]
+    );
+    f.execute(f.member, review(2, vec![])).await.unwrap();
+    let owner_view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(owner_view.claims[0].evidence, vec![cite(private)]);
+    let member_view = f.service().read(f.member, f.topic).await.unwrap();
+    assert!(member_view.claims[0].evidence.is_empty());
+    assert_eq!(member_view.claims[0].inaccessible_evidence_count, 1);
+    let serialized = serde_json::to_string(&member_view).unwrap();
+    assert!(!serialized.contains("PRIVATE_RETAINED_SOURCE"));
+    assert!(!serialized.contains(&private.to_string()));
+    // A hidden citation cannot satisfy the independent readable-evidence requirement.
+    let before = f.store.event_count();
+    let mut promote = review(3, vec![]);
+    if let WorkbenchActionWire::ReviewClaim { state, .. } = &mut promote {
+        *state = "Verified fact".into();
+    }
+    assert!(matches!(
+        f.execute(f.member, promote).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(f.store.event_count(), before);
 }

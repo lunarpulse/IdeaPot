@@ -141,6 +141,9 @@ pub fn TopicWorkbench(topic_id: String) -> Element {
                     h1 { class: "mt-4 text-display text-ink", "{data.title}" }
                     p { class: "mt-2 whitespace-pre-wrap text-doc-body", "{data.purpose}" }
                     p { "Purpose v{data.purpose_version} · Topic v{data.topic_version}" }
+                    if let Some(change) = &data.purpose_change {
+                        p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
+                    }
                     p { "Read at {utc(data.read_at_micros)}" }
                     h2 { class: "mt-4 text-doc-h3", "Related members" }
                     if data.related_members.is_empty() { p { "None yet" } }
@@ -179,7 +182,10 @@ pub fn TopicWorkbench(topic_id: String) -> Element {
                             article { key: "{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
                                 p { "{invariant.statement}" } p { "{invariant.status}" }
                                 p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                                if let Some(change) = &invariant.latest_change {
+                                    p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
+                                }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
                             }
                         }
                     }
@@ -232,7 +238,7 @@ pub fn TopicWorkbench(topic_id: String) -> Element {
                         }
                     }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
-                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
                     }
                 }
             }
@@ -343,7 +349,9 @@ fn Choice(name: &'static str, options: Vec<(String, String)>, fields: Signal<Fie
 
 fn submission_failure(error: ServerFnError) -> (String, bool) {
     match error {
-        ServerFnError::ServerError { message, .. } => {
+        ServerFnError::ServerError { message, .. }
+            if message != "Topic workbench unavailable" =>
+        {
             let conflict = message == "Context changed since you loaded it; reload to compare";
             let text = if message == "not found" {
                 "Topic unavailable".into()
@@ -353,9 +361,25 @@ fn submission_failure(error: ServerFnError) -> (String, bool) {
             (text, conflict)
         }
         _ => (
-            "Outcome unknown: the response did not arrive. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
+            "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
             false,
         ),
+    }
+}
+
+fn initial_evidence(
+    mode: &str,
+    target: Option<Uuid>,
+    claims: &[ClaimWire],
+) -> Vec<MaterialCitationWire> {
+    if mode == "Review claim" {
+        claims
+            .iter()
+            .find(|claim| Some(claim.claim_id) == target)
+            .map(|claim| claim.evidence.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     }
 }
 
@@ -368,15 +392,27 @@ fn WorkbenchForm(
     oncommitted: EventHandler<()>,
     target: Option<Uuid>,
     viewed_version: u64,
+    #[props(default)] initial_fields: Fields,
 ) -> Element {
-    let mut fields = use_signal(Fields::new);
-    let mut evidence = use_signal(Vec::<MaterialCitationWire>::new);
+    let mut fields = use_signal(|| initial_fields.clone());
+    let mut evidence = use_signal(|| initial_evidence(mode, target, &claims));
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
+    let mut dirty = use_signal(|| false);
+    use_effect(use_reactive!(|viewed_version, initial_fields, claims| {
+        let _ = viewed_version;
+        if !dirty() {
+            fields.write().extend(initial_fields);
+            if mode == "Review claim" {
+                evidence.set(initial_evidence(mode, target, &claims));
+            }
+        }
+    }));
     let mut pending = use_signal(|| false);
     let mut file_pending = use_signal(|| false);
     let mut file_valid = use_signal(|| false);
     let mut file_generation = use_signal(|| 0_u64);
+    let mut file_input_generation = use_signal(|| 0_u64);
     let mut message = use_signal(|| None::<String>);
     let state_options = [
         "Verified fact",
@@ -395,8 +431,8 @@ fn WorkbenchForm(
         details { class: "mt-5 rounded border border-rule p-4",
             summary { "{mode}" }
             form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
-                oninput: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
-                onchange: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
                 onsubmit: move |event| {
                 event.prevent_default();
                 if pending() || file_pending() { return; }
@@ -429,8 +465,12 @@ fn WorkbenchForm(
                         Ok(_) => {
                             retry.set(None);
                             draft_version.set(None);
+                            dirty.set(false);
                             if mode == "Register material" {
                                 fields.write().insert("Audience".into(), String::new());
+                                fields.write().remove("Markdown");
+                                fields.write().remove("Filename");
+                                file_input_generation += 1;
                                 file_valid.set(false);
                             }
                             message.set(Some("Committed.".into()));
@@ -457,7 +497,7 @@ fn WorkbenchForm(
                     if mode == "Register material" {
                         TextField { name: "Material title", fields }
                         label { class: "mt-3 block", "Markdown file"
-                            input { r#type: "file", accept: ".md", onchange: move |event| {
+                            input { key: "markdown-{file_input_generation}", r#type: "file", accept: ".md", onchange: move |event| {
                                 let generation = file_generation() + 1;
                                 file_generation.set(generation); file_valid.set(false); file_pending.set(true); message.set(None);
                                 let selected = event.files().into_iter().next();
@@ -499,6 +539,9 @@ fn WorkbenchForm(
                         Choice { name: "Verification state", fields, options: state_options }
                         TextField { name: "Review result", fields, multiline: true }
                         fieldset { class: "mt-3", legend { "Readable evidence" }
+                            if mode == "Review claim" {
+                                p { "Current readable citations start selected. Unchecking removes those citations; existing citations you cannot access are retained by the server." }
+                            }
                             if materials.is_empty() { p { "None yet" } }
                             for material in &materials {
                                 label { class: "block",
@@ -554,6 +597,43 @@ mod tests {
         assert!(!reset);
         assert!(message.starts_with("Outcome unknown:"));
         assert!(message.contains("same request is reused"));
+        let (message, reset) =
+            submission_failure(ServerFnError::new("Topic workbench unavailable"));
+        assert!(!reset);
+        assert!(message.starts_with("Outcome unknown:"));
+        assert!(message.contains("Your inputs are retained"));
+        assert!(message.contains("same request is reused"));
+    }
+
+    #[test]
+    fn review_evidence_starts_with_the_target_claims_visible_citations() {
+        let claim_id = Uuid::now_v7();
+        let citation = MaterialCitationWire {
+            material_id: Uuid::now_v7(),
+            version: 3,
+        };
+        let claim = ClaimWire {
+            claim_id,
+            version: 2,
+            body: "A scoped claim".into(),
+            form: "Claim".into(),
+            state: "Conditional assumption".into(),
+            contributor: "Reviewer".into(),
+            evidence: vec![citation.clone()],
+            inaccessible_evidence_count: 1,
+            condition: None,
+            scope: None,
+            review_history: Vec::new(),
+        };
+        let claims = [claim];
+        assert_eq!(
+            initial_evidence("Review claim", Some(claim_id), &claims),
+            vec![citation]
+        );
+        assert!(initial_evidence("Record claim", Some(claim_id), &claims).is_empty());
+        assert!(initial_evidence("Review claim", None, &claims).is_empty());
+        let missing_claim_id = Uuid::now_v7();
+        assert!(initial_evidence("Review claim", Some(missing_claim_id), &claims).is_empty());
     }
 
     #[test]

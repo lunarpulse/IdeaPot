@@ -46,11 +46,18 @@ impl From<PortError> for WorkbenchError {
 }
 
 #[derive(Clone)]
+struct ChangeRefs {
+    reason: ContentRef,
+    by: Uuid,
+    at: i64,
+}
+#[derive(Clone)]
 struct InvariantRefs {
     version: u64,
     statement: ContentRef,
     source: ContentRef,
     applicability: ContentRef,
+    latest_change: Option<ChangeRefs>,
 }
 #[derive(Clone)]
 struct ReviewRefs {
@@ -69,6 +76,7 @@ struct ClaimRefs {
 struct Fold {
     title: Option<ContentRef>,
     purpose: Option<ContentRef>,
+    purpose_change: Option<ChangeRefs>,
     invariants: BTreeMap<Uuid, InvariantRefs>,
     materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
     claims: BTreeMap<Uuid, ClaimRefs>,
@@ -81,6 +89,7 @@ impl Fold {
         let mut fold = Self {
             title: None,
             purpose: None,
+            purpose_change: None,
             invariants: BTreeMap::new(),
             materials: BTreeMap::new(),
             claims: BTreeMap::new(),
@@ -95,7 +104,14 @@ impl Fold {
                     fold.title = Some(e.title.clone());
                     fold.purpose = Some(e.purpose.clone());
                 }
-                DomainEvent::TopicPurposeRevised(e) => fold.purpose = Some(e.purpose.clone()),
+                DomainEvent::TopicPurposeRevised(e) => {
+                    fold.purpose = Some(e.purpose.clone());
+                    fold.purpose_change = Some(ChangeRefs {
+                        reason: e.reason.clone(),
+                        by: e.revised_by,
+                        at: recorded.header.recorded_at,
+                    });
+                }
                 DomainEvent::TopicInvariantProposed(e) => {
                     fold.invariants.insert(
                         e.invariant_id,
@@ -104,6 +120,7 @@ impl Fold {
                             statement: e.statement.clone(),
                             source: e.source.clone(),
                             applicability: e.applicability.clone(),
+                            latest_change: None,
                         },
                     );
                 }
@@ -118,6 +135,11 @@ impl Fold {
                             statement: e.statement.clone(),
                             source: e.source.clone(),
                             applicability: e.applicability.clone(),
+                            latest_change: Some(ChangeRefs {
+                                reason: e.reason.clone(),
+                                by: e.revised_by,
+                                at: recorded.header.recorded_at,
+                            }),
                         },
                     );
                 }
@@ -373,6 +395,14 @@ impl TopicWorkbenchService {
                 .await?,
             purpose: self.body(purpose).await?,
             purpose_version: purpose.version,
+            purpose_change: match &fold.purpose_change {
+                Some(change) => Some(ChangeReasonWire {
+                    reason: self.body(&change.reason).await?,
+                    changed_by: handle(&snapshot, change.by),
+                    changed_at_micros: change.at,
+                }),
+                None => None,
+            },
             topic_version: snapshot.access.facts.version,
             read_at_micros: self.clock.now_micros(),
             related_members: Vec::new(),
@@ -396,6 +426,14 @@ impl TopicWorkbenchService {
                 source: self.body(&refs.source).await?,
                 applicability: self.body(&refs.applicability).await?,
                 status: "Proposed".into(),
+                latest_change: match &refs.latest_change {
+                    Some(change) => Some(ChangeReasonWire {
+                        reason: self.body(&change.reason).await?,
+                        changed_by: handle(&snapshot, change.by),
+                        changed_at_micros: change.at,
+                    }),
+                    None => None,
+                },
             });
         }
         for id in &allowed {
@@ -468,6 +506,16 @@ fn summary_item(text: impl Into<String>, claim_ids: Vec<Uuid>) -> SummaryItemWir
         claim_ids,
     }
 }
+fn append_scope(text: &mut String, claim: &ClaimWire) {
+    if let Some(scope) = &claim.scope {
+        text.push_str("; valid scope: ");
+        text.push_str(scope);
+    }
+}
+fn scoped_text(claim: &ClaimWire, mut text: String) -> String {
+    append_scope(&mut text, claim);
+    text
+}
 fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire> {
     let mut sections: Vec<_> = [
         "Current purpose",
@@ -502,6 +550,13 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
             continue;
         };
         let mut text = format!("{} — {}", claim.body, claim.state);
+        if claim.state == "If premise" {
+            text.push_str(" (not adopted as true)");
+        }
+        if let Some(condition) = &claim.condition {
+            text.push_str(&format!("; condition: {condition}"));
+        }
+        append_scope(&mut text, claim);
         let mut links = vec![id];
         let mut visited = BTreeSet::from([id]);
         let mut pending = vec![id];
@@ -529,6 +584,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
                 if let Some(condition) = &premise.condition {
                     text.push_str(&format!("; condition: {condition}"));
                 }
+                append_scope(&mut text, premise);
                 links.push(premise.claim_id);
                 pending.push(premise.claim_id);
             }
@@ -546,7 +602,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
                     .cloned()
                     .unwrap_or_else(|| {
                         summary_item(
-                            format!("{} — Verified fact", claim.body),
+                            scoped_text(claim, format!("{} — Verified fact", claim.body)),
                             vec![claim.claim_id],
                         )
                     });
@@ -560,15 +616,18 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
                 };
                 let condition = claim.condition.as_deref().unwrap_or("none recorded");
                 sections[3].items.push(summary_item(
-                    format!(
-                        "{} — {}{qualifier}; condition: {condition}",
-                        claim.body, claim.state
+                    scoped_text(
+                        claim,
+                        format!(
+                            "{} — {}{qualifier}; condition: {condition}",
+                            claim.body, claim.state
+                        ),
                     ),
                     vec![claim.claim_id],
                 ));
             }
             "Uncertainty" => sections[4].items.push(summary_item(
-                format!("{} — Uncertainty", claim.body),
+                scoped_text(claim, format!("{} — Uncertainty", claim.body)),
                 vec![claim.claim_id],
             )),
             _ => {}
@@ -593,7 +652,11 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
             by_id.get(&relation.related_claim_id),
         ) {
             sections[4].items.push(summary_item(
-                format!("{} disputes {} — unresolved", from.body, to.body),
+                format!(
+                    "{} disputes {} — unresolved",
+                    scoped_text(from, from.body.clone()),
+                    scoped_text(to, to.body.clone())
+                ),
                 vec![from.claim_id, to.claim_id],
             ));
         }
@@ -978,7 +1041,24 @@ pub async fn handle_workbench(
                 claim_id,
                 fold.versions.get(&claim_id).copied().unwrap_or_default(),
             );
-            let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+            let mut evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+            if state == EpistemicState::VerifiedFact && evidence.is_empty() {
+                return Err(WorkbenchError::Invalid(
+                    "A verified fact requires readable evidence".into(),
+                ));
+            }
+            for citation in &claim.current.evidence {
+                if !allowed.contains(&citation.material_id) {
+                    expected.insert(
+                        citation.material_id,
+                        fold.versions
+                            .get(&citation.material_id)
+                            .copied()
+                            .ok_or(WorkbenchError::NotFound)?,
+                    );
+                    evidence.push(citation.clone());
+                }
+            }
             let event = claim::decide_review(
                 &claim_state(&snapshot, claim_id),
                 claim::ReviewClaim {

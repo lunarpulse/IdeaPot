@@ -77,6 +77,7 @@ pub struct TopicWorkbenchWire {
     pub title: String,
     pub purpose: String,
     pub purpose_version: u64,
+    pub purpose_change: Option<ChangeReasonWire>,
     pub topic_version: u64,
     pub read_at_micros: i64,
     pub related_members: Vec<RelatedMemberWire>,
@@ -99,6 +100,13 @@ pub struct InvariantWire {
     pub source: String,
     pub applicability: String,
     pub status: String,
+    pub latest_change: Option<ChangeReasonWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeReasonWire {
+    pub reason: String,
+    pub changed_by: String,
+    pub changed_at_micros: i64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialWire {

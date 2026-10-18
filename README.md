@@ -236,6 +236,8 @@ permission-filtered, not AI-generated; it preserves conditional premises,
 unresolved disputes, uncertainty, and inaccessible cited-evidence counts.
 The existing private AI panel remains below the workbench and uses the current
 purpose after a revision.
+The purpose and each revised invariant show the latest change reason, author,
+and UTC timestamp; newly proposed invariants have no revision reason yet.
 
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview,
@@ -262,6 +264,16 @@ compare versions. Adding a relation does not advance a claim's review version.
 Reviews can supply a new confirmation condition, with earlier conditions retained
 in review history. Switching to the official view only hides exploration content,
 so drafts, selected evidence, file previews, and retry command IDs survive.
+Revision forms prefill current purpose/invariant values. Untouched forms follow
+refreshed values and review citations; once edited, their drafts stay intact.
+Successful material registration clears the selected file and Markdown preview.
+Review forms preselect readable current citations and explain that unchecking
+removes them; existing inaccessible citations are retained without disclosing
+their identity. Summary judgments retain their own conditions and if-premise
+qualifiers, and judgments, premises, key evidence, uncertainties, and both
+endpoints of disputes retain valid scope.
+An unavailable server or lost response reports **Outcome unknown**, retaining
+the same request for retry rather than claiming the write was not committed.
 
 `topic-workbench.spec.ts` seeds an isolated pair of topics and uses separate
 owner/member browser contexts to cover the workbench, all four verification

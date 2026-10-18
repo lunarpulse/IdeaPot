@@ -48,6 +48,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await revisePurpose.getByLabel("Change reason").fill("Clarify the target");
     await commit(owner, revisePurpose, "Revise purpose");
     await expect(owner.getByText("Purpose v2", { exact: false })).toBeVisible();
+    await expect(owner.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
 
     const propose = await form(owner, "Propose invariant");
     await propose.getByLabel("Statement").fill("Keep source provenance");
@@ -55,6 +56,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await propose.getByLabel("Applicability").fill("Every claim");
     await commit(owner, propose, "Propose invariant");
     const invariants = owner.getByRole("region", { name: "Invariants", exact: true });
+    await expect(invariants.getByText(/^Changed by /)).toHaveCount(0);
     const reviseInvariant = invariants.getByRole("form", { name: "Revise invariant", exact: true });
     await invariants.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
     await reviseInvariant.getByLabel("Statement").fill("Keep exact version provenance");
@@ -63,6 +65,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await reviseInvariant.getByLabel("Change reason").fill("Versions matter");
     await commit(owner, reviseInvariant, "Revise invariant");
     await expect(invariants.getByText("Proposed", { exact: true })).toBeVisible();
+    await expect(invariants.getByText(/^Changed by tracer_owner at .* UTC: Versions matter$/)).toBeVisible();
 
     const registration = await form(owner, "Register material");
     await registration.getByLabel("Material title").fill("Shared source");
@@ -115,8 +118,10 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await record.getByLabel("Verification state").selectOption({ label: "Conditional assumption" });
     await record.getByLabel("Confirmation condition").fill("Measure peak load");
     await record.getByLabel(`${secretTitle} v1`, { exact: true }).check();
+    await record.getByLabel("Shared source v1", { exact: true }).check();
     const conditional = (await commit(owner, record, "Record claim")).target_id as string;
     await record.getByLabel(`${secretTitle} v1`, { exact: true }).uncheck();
+    await record.getByLabel("Shared source v1", { exact: true }).uncheck();
     await record.getByLabel("Claim body").fill("If demand doubles");
     await record.getByLabel("Contribution form").selectOption({ label: "Insight" });
     await record.getByLabel("Verification state").selectOption({ label: "If premise" });
@@ -148,7 +153,10 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(summary).toContainText("Conditional assumption");
     await expect(summary).toContainText("Measure peak load");
     await expect(summary).toContainText("if-premise");
-    await expect(summary).toContainText("1 evidence item");
+    await expect(summary.getByText("1 evidence item you cannot access", { exact: true })).toBeVisible();
+    await expect(member.locator(`#claim-${conditional}`).getByText("1 evidence item you cannot access", { exact: true })).toBeVisible();
+    await expect(member.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
+    await expect(member.getByRole("region", { name: "Invariants", exact: true }).getByText(/^Changed by tracer_owner at .* UTC: Versions matter$/)).toBeVisible();
     await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText("Not adopted as true");
     for (const text of ["Verified fact", "Conditional assumption", "If premise", "Uncertainty"]) {
       await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText(text);
@@ -195,10 +203,15 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // Review appends history and retains the previous verification state.
     const review = owner.locator(`#claim-${conditional}`).getByRole("form", { name: "Review claim", exact: true });
     await owner.locator(`#claim-${conditional} > details`).last().locator("summary").click();
+    await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
+    await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await review.getByLabel("Verification state").selectOption({ label: "Verified fact" });
-    await review.getByLabel("Shared source v1", { exact: true }).check();
     await review.getByLabel("Review result").fill("Peak load measured");
     await commit(owner, review, "Review claim");
+    await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: `${secretTitle} v1`, exact: true })).toBeVisible();
+    await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: "Shared source v1", exact: true })).toBeVisible();
+    await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
+    await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await owner.locator(`#claim-${conditional}`).getByText("Review history", { exact: true }).click();
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Conditional assumption → Verified fact");
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Peak load measured");
@@ -235,29 +248,46 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const staleReviewArticle = member.locator(`#claim-${conditional}`);
     await staleReviewArticle.locator(":scope > details").last().locator("summary").click();
     const staleReview = staleReviewArticle.getByRole("form", { name: "Review claim", exact: true });
+    await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await staleReview.getByLabel("Review result").fill("Stale review draft");
     await staleReview.getByRole("button", { name: "Review claim", exact: true }).click();
     await expect(staleReview.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
     await expect(staleReview.getByLabel("Review result")).toHaveValue("Stale review draft");
 
+    // Jimin starts a purpose draft on v2, before Junho commits v3.
+    const stalePurpose = await form(member, "Revise purpose");
+    await stalePurpose.getByLabel("Purpose", { exact: true }).fill("Stale purpose draft");
+    await stalePurpose.getByLabel("Change reason").fill("My intended change");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Owner's newer scope");
     await revisePurpose.getByLabel("Change reason").fill("Refine scope again");
     await commit(owner, revisePurpose, "Revise purpose");
     await expect(owner.locator('[data-component="topic-workbench"] header').getByText("Owner's newer scope", { exact: true })).toBeVisible();
-    const stalePurpose = await form(member, "Revise purpose");
-    await stalePurpose.getByLabel("Purpose", { exact: true }).fill("Stale purpose draft");
-    await stalePurpose.getByLabel("Change reason").fill("My intended change");
+
+    // An unrelated Jimin commit refreshes the workbench but must not rebase that draft.
+    const memberInvariant = await form(member, "Propose invariant");
+    await memberInvariant.getByLabel("Statement").fill("Preserve purpose drafts across refresh");
+    await memberInvariant.getByLabel("Source", { exact: true }).fill("Team workflow");
+    await memberInvariant.getByLabel("Applicability").fill("Concurrent edits");
+    await commit(member, memberInvariant, "Propose invariant");
+    const memberHeader = member.locator('[data-component="topic-workbench"] header');
+    await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    await expect(memberHeader.getByText(/^Purpose v3 · Topic v\d+$/)).toBeVisible();
+    await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
+    await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
     await stalePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
     await expect(stalePurpose.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
     await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
     await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
+    await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
 
     await reviseInvariant.getByLabel("Statement").fill("Keep every exact source version");
     await reviseInvariant.getByLabel("Change reason").fill("Clarify provenance again");
     await commit(owner, reviseInvariant, "Revise invariant");
     await expect(invariants.getByText("Keep every exact source version", { exact: true })).toBeVisible();
-    const staleInvariant = await form(member, "Revise invariant");
+    const memberOriginalInvariant = member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" });
+    await memberOriginalInvariant.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
+    const staleInvariant = memberOriginalInvariant.getByRole("form", { name: "Revise invariant", exact: true });
     await staleInvariant.getByLabel("Statement").fill("Stale invariant draft");
     await staleInvariant.getByLabel("Source", { exact: true }).fill("Member charter");
     await staleInvariant.getByLabel("Applicability").fill("All evidence");
@@ -288,6 +318,33 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await commit(owner, retryForm, "Propose invariant");
     expect((await retriedRequest).postData()).toBe(originalBody);
     await expect(owner.getByRole("region", { name: "Invariants", exact: true }).getByText("Response-loss invariant", { exact: true })).toHaveCount(1);
+    // A committed purpose response can be lost while its original draft version stays pinned.
+    await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Purpose confirmed after response loss");
+    await revisePurpose.getByLabel("Change reason").fill("Retry must not revise twice");
+    let lostPurposeBody: string | null = null;
+    await owner.route("**/*submit_workbench*", async route => {
+      lostPurposeBody = route.request().postData();
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("failed");
+    }, { times: 1 });
+    await revisePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
+    await expect(revisePurpose.getByRole("alert")).toContainText("Outcome unknown:");
+    expect(lostPurposeBody).not.toBeNull();
+
+    // A different form's commit performs a real refresh, unlike a view-only round trip.
+    await retryForm.getByLabel("Statement").fill("Refresh after lost purpose response");
+    await commit(owner, retryForm, "Propose invariant");
+    const ownerHeader = owner.locator('[data-component="topic-workbench"] header');
+    await expect(ownerHeader.getByText(/^Purpose v4 · Topic v\d+$/)).toBeVisible();
+    await expect(ownerHeader.getByText("Purpose confirmed after response loss", { exact: true })).toBeVisible();
+    await expect(ownerHeader.getByText(/^Changed by tracer_owner at .* UTC: Retry must not revise twice$/)).toBeVisible();
+    await expect(revisePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Purpose confirmed after response loss");
+    await expect(revisePurpose.getByLabel("Change reason")).toHaveValue("Retry must not revise twice");
+    const purposeRetry = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_workbench"));
+    await commit(owner, revisePurpose, "Revise purpose");
+    expect((await purposeRetry).postData()).toBe(lostPurposeBody);
+    await expect(ownerHeader.getByText(/^Purpose v4 · Topic v\d+$/)).toBeVisible();
 
     // Existing S-03 remains independent and available below S-02.
     await expect(owner.getByRole("heading", { name: "Private AI facilitation", exact: true })).toBeVisible();
@@ -324,6 +381,8 @@ async function form(page: Page, name: string): Promise<Locator> {
   return disclosure.getByRole("form", { name, exact: true });
 }
 async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
+  // Register both listeners before submitting: the authorized read starts as soon as commit completes.
+  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_workbench")),
     target.getByRole("button", { name, exact: true }).click(),
@@ -331,7 +390,7 @@ async function commit(page: Page, target: Locator, name: string): Promise<{ targ
   expect(response.ok()).toBe(true);
   const result = await response.json();
   await expect(target.getByRole("status")).toHaveText("Committed.");
-  // Wait on the authorized refresh, not a timing delay.
-  await expect(page.locator('[data-component="topic-workbench"]')).toBeVisible();
+  await (await refresh).finished();
+  await ready(page);
   return result;
 }

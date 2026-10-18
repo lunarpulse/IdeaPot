@@ -8,11 +8,11 @@ baseline_revision: '6d0d39b542538b6cdf80152bd0eed4fe3991512d'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: 'quick'
+review: 'thorough'
 review_source: 'pinned'
-lenses_ran: [quick]
+lenses_ran: [blind-hunter, edge-case-hunter, verification-gap, intent-alignment]
 review_loop_iteration: 1
-followup_review_recommended: true
+followup_review_recommended: false
 context:
   - '{project-root}/CONVENTIONS.md'
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md'
@@ -112,10 +112,14 @@ deferred: []
 - Loop 1 (2026-10-17): review가 loop-0 구현을 `bad_plan`으로 돌려보냈다(Plan Change Log iteration 1). 그 구현은 git stash `1.5 loop-0 implementation (bad_plan: stale-edit versions, review condition)`와 `/tmp/ideapot-1.5-loop0-implementation.patch`(baseline 위에 `git apply`로 깨끗이 적용됨, 계획 파일 제외)에 있고 작업 트리에는 없다. 재도출은 KEEP 목록대로 그것을 되살린 뒤 Change Log의 수정만 더하고, Verification 명령을 모두 다시 돌린다.
 - Loop 1 구현: 재도출 subagent가 loop-0 patch를 되살리고 Change Log의 세 수정을 더했다. 덮어쓰는 편집 wire에 본 version(`RevisePurpose.purpose_version`, `ReviseInvariant.version`, `ReviewClaim.version`)과 `InvariantWire.version`·`ClaimWire.version`(관계는 올리지 않음)을 두고, handler가 다르면 쓰기 없이 `Conflict`를 낸다. `ClaimReviewed.condition`과 `ReviewClaim.condition`을 더하고(`decide_review`는 새 조건이나 기존 조건을 요구, fold와 검토 이력에 조건 기록), 검토 폼에 확인 조건 입력을 보였다. 탐색 영역은 공식 뷰에서 `hidden`으로만 숨긴다. subagent는 이번에도 빌드·테스트를 돌리지 않았다. 이후 고친 것: `pg_workbench.rs`의 `WorkbenchError` import 누락, e2e의 모호한 locator 세 곳(현재 조건과 접힌 검토 이력의 같은 문구, 헤더와 요약의 같은 목적 문구)을 주장 직속 `p`·검토 이력 `details`·헤더로 범위를 좁힘. 바뀐 `workbench_claim_reviewed` golden은 subagent가 계산한 값이 구현 바이트와 일치해 테스트를 통과했다.
 - Loop 1 검증(같은 환경): `cargo test --workspace` 419 passed, 0 failed, 22 ignored. clippy `-D warnings`·`fmt --check`·license(`PASS`)·`xtask verify`(`ALL GUARDS PASSED`) 통과. PG `pg_workbench`(낡은 목적·검토 `Conflict` 포함)·`pg_tracer`·`pg_ai_session`·`pg_access_upgrade` 각 1 passed, `seed_rerun` 1 passed, `cargo xtask conformance` 두 backend 통과·transcript 동일. 이벤트 모양이 바뀌었으므로 e2e DB `ideapot_e2e_s02`를 새로 만들어 0012까지 마이그레이션했고, 새 bundle·test-kit 서버로 Playwright 전체 suite를 DB 초기화 없이 두 번 연속 실행해 두 번 모두 7 passed였다. `topic-workbench`만 `--repeat-each=3`으로도 3 passed. 새 단언: 공식 뷰 왕복 뒤 작성 중 주장·근거 선택·파일 미리보기·공개 범위·재시도 입력 유지, 조건 없는 불확실성의 조건부 가정 검토(조건 없으면 오류, 주면 성공과 이력), 지민의 낡은 검토·목적·불변 조건 수정이 입력을 유지한 채 "changed since you loaded it; reload to compare"로 거절.
+- Follow-up loop 1 (2026-10-18): thorough follow-up review가 `bad_plan`을 냈다(Plan Change Log iteration 2). 작업 트리의 코드는 baseline으로 되돌렸다. 직전 구현은 commit `b6e458c430fa04fed876784487126119e839636c`에 그대로 있다. 재도출은 KEEP대로 그 commit에서 되살린 뒤(`git checkout b6e458c430fa04fed876784487126119e839636c -- . ':(exclude)_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-s-02-plan.md'`, 이 계획 파일은 덮어쓰지 않는다) Change Log iteration 2의 수정만 더하고 Verification 명령을 모두 다시 돌린다.
+- Follow-up loop 1 구현: 재도출 subagent가 `b6e458c`를 되살리고 iteration 2 수정을 더했다. 바뀐 파일은 `crates/application/src/services/workbench.rs`(목적·불변 조건의 최근 변경 이유 fold와 wire 값, 요약 판단·전제·핵심 근거의 `valid scope`, 검토 handler가 검토자가 읽을 수 없는 기존 인용을 이어 붙이고 그 자료 stream의 expected version을 담음, 검증된 사실은 읽을 수 있는 근거를 요구), `crates/wire/src/workbench.rs`(`ChangeReasonWire`, `purpose_change`, `InvariantWire.latest_change`), `crates/web/src/workbench.rs`(이유 표시, 검토 폼의 현재 인용 미리 선택과 안내 문구, `Unavailable`을 결과 모름으로 분류, 단위 테스트), `crates/application/tests/workbench.rs`(핵심 근거 전제·조건·링크와 범위, 변경 이유, 숨은 인용 보존 테스트), `e2e/topic-workbench.spec.ts`(commit 뒤 읽기 응답 대기, 새로고침 너머 초안 version 고정, 응답 유실 + 새로고침 뒤 같은 본문 재시도와 version 한 번 증가, 정확한 접근 불가 문구, 이유와 미리 선택된 인용 단언), `README.md`다. subagent는 빌드·테스트를 돌리지 않았고, 이후 고칠 것은 없었다(`cargo fmt`만 실행).
+- Follow-up loop 1 검증: `cargo test --workspace` 422 passed, 0 failed, 22 ignored. clippy `-D warnings`·`fmt --check`·license(`PASS`)·`xtask verify`(`ALL GUARDS PASSED`) 통과. PG `pg_workbench`·`pg_tracer`·`pg_ai_session`·`pg_access_upgrade`·`seed_rerun` 각 1 passed, `cargo xtask conformance` 두 backend 통과·transcript 동일. 새 bundle·test-kit 서버·새 임시 DB로 Playwright 전체 suite를 두 번 연속 실행해 두 번 모두 7 passed였고, `topic-workbench --repeat-each=3`은 3 passed였다.
 
 ## Plan Change Log
 
 - Iteration 1 (loop 0 review → bad_plan). Trigger: (a) `crates/application/src/services/workbench.rs` `handle_workbench`가 새로 읽은 snapshot의 version을 기대값으로 쓰므로, 목적 v1을 본 사람이 다른 사람의 v2 뒤에 제출하면 비교 없이 v3로 덮어쓴다. 불변 조건 수정과 주장 검토도 같다(EXPERIENCE "충돌이 보이면 버전 차이를 비교해 명시적으로 해결하기 전 덮어쓰지 않는다" 위반). (b) `ClaimReviewed`와 검토 폼에 확인 조건이 없어, 조건 없이 기록된 주장(불확실성·if 전제 등)은 조건부 가정으로 검토할 수 없다(`decide_review`가 원래 조건만 검사). 둘 다 wire·이벤트 모양을 바꿔야 하는데 Design Notes가 그 모양을 정해 두었다. Amended: Design Notes의 `ClaimReviewed`에 `condition: Option<_>`을 더하고, 덮어쓰는 편집(목적·불변 조건 수정·주장 검토)이 본 version을 담아 다르면 `Conflict`인 규칙, 검토의 새 확인 조건 규칙, 뷰 전환이 탐색 폼을 언마운트하지 않는 규칙(같은 리뷰의 patch 항목을 재도출에 포함)을 추가했다. Verification의 e2e 명령에 실제 빌드 산출물 위치와 환경 변수를 적었다. Known-bad state avoided: 낡은 화면이 팀원의 목적·불변 조건·검토를 말없이 대체하는 상태, 제시된 상태 선택이 늘 실패하는 검토 폼, 공식 뷰를 한 번 보면 작성 중 입력과 재시도 ID가 사라지는 상태. KEEP: loop-0 구현 전체(`/tmp/ideapot-1.5-loop0-implementation.patch`, 또는 stash)를 먼저 그대로 되살린다. 특히 유지할 것: stream 색인 `topic_workbench_stream_projection` + ledger fold 읽기 모델과 한 트랜잭션 PG snapshot, 접근 snapshot의 사안 version = `events`의 실제 stream head, `ask_question`의 현재 목적 사용(본문은 `ContentStorePort`), `reconstruct_row_event`, checkpoint 초기화 없는 `0012`, `pg_access_upgrade`의 `migrate_through(pool, 12)`, 구현에서 처음 고정한 `crates/domain/tests/golden/workbench_*.canonical.hex`(이벤트 모양이 바뀌는 `workbench_claim_reviewed`만 새로 고정), e2e의 `form()` 도우미와 UTC 날짜 입력, "View claim: <본문>" 요약 링크, 그리고 모든 기존 테스트. 그 위에 이번 수정만 더하고 수정마다 테스트를 더한다.
+- Iteration 2 (follow-up thorough review → bad_plan). Trigger: 목적 갱신과 불변 조건 수정은 변경 이유를 필수로 받지만 화면 어디에서도 읽을 수 없다. CAP-1 success("불변 조건의 … 변경 이유 … 확인할 수 있다")를 채우려면 wire와 화면 모양이 바뀌어야 하는데, Design Notes가 그것을 정하지 않았다. 같은 pass의 patch 항목도 재도출에 넣었다: 검토가 고르지 않은 근거를 조용히 지우는 문제, 요약이 유효 범위를 빠뜨리는 문제, 저장소 `Unavailable`을 확정된 거절로 알리는 문제, 그리고 e2e·application 검증 공백. Amended: Design Notes에 "최근 변경 이유 표시", "검토의 근거 보존", "요약의 유효 범위", "결과를 모르는 실패", "검증 보강" 규칙을 더했다. Known-bad state avoided: 이유를 요구하고 보여 주지 않는 편집, 근거를 건드리지 않은 검토가 주장의 인용(다른 사람이 볼 수 없는 인용 포함)을 지우는 상태, 범위가 정해진 검증된 사실이 요약에서 무제한으로 보이는 상태, commit 응답만 잃은 쓰기를 "Not committed"로 알리는 상태. KEEP: commit `b6e458c430fa04fed876784487126119e839636c`의 구현 전체를 먼저 되살린다(위 명령). 기존 이벤트 모양과 golden, 읽기 모델(stream 색인 + ledger fold), version 고정(`draft_version`)과 오류 분류(`submission_failure`), `hidden` 뷰 전환, 현재 목적을 쓰는 S-03 질문, e2e `form()` 도우미, 모든 기존 테스트를 그대로 둔다. 그 위에 이번 수정만 더하고 수정마다 테스트를 더한다.
 
 ## Review Triage Log
 
@@ -132,6 +136,54 @@ deferred: []
   - `[medium]` `[patch]` `crates/web/src/workbench.rs` `WorkbenchForm` — 덮어쓰는 명령이 제출 시점의 최신 `viewed_version` prop을 읽어, v1에서 쓰기 시작한 초안이 다른 폼의 commit 뒤 새로고침으로 v2를 받아 팀원의 변경을 비교 없이 덮어쓴다. 응답 유실 뒤 새로고침하면 재구성한 action의 version이 바뀌어 `retry` 비교가 빗나가고 새 command ID로 중복 갱신이 생긴다 — 모든 폼의 `oncommitted`가 `resource.restart()`를 부르고 `fields`·`retry`는 폼 상태로 남는 것을 확인. 적용한 수정: 초안 기준 version을 폼 상태(`draft_version`)에 고정한다. 첫 `oninput`/`onchange`나 제출 때 고정하고, 성공·서버 `Conflict` 뒤에만 비우며, 그 밖의 실패에서는 유지해 같은 요청·command ID로 재시도한다.
   - `[low]` `[reject]` `crates/web/src/workbench.rs` `TopicWorkbench` — 새로고침이 실패해 `Some(Err)`가 되면 모든 폼이 언마운트되어 초안이 사라진다 — 일시적 읽기 실패에서만 생기고, 권한 상실로 인한 실패에서는 보호 상태를 지우는 것이 맞다(EXPERIENCE Access denied). 마지막 성공 데이터를 따로 보관하는 상태와 분기가 필요하고 일상 사용에서 만나기 어려워 받아들이지 않는다.
   - `[medium]` `[patch]` `crates/web/src/workbench.rs` 제출 오류 처리 — 응답 유실 같은 전송 실패에서도 "Not committed"를 보여, 실제로 commit된 쓰기를 실패로 알린다(e2e 응답 유실 경로가 이 경우) — 오류 분기가 모든 `ServerFnError`를 같은 문구로 다루는 것을 확인. 적용한 수정: `ServerFnError::ServerError`만 확정된 거절로 다루고("not found"는 "Topic unavailable", 그 밖은 "Not committed: …"), 나머지 variant는 "Outcome unknown: … submit again to confirm (the same request is reused)."로 알린다. 문자열 포함 검사로 하던 conflict 분기는 없앴다. 재검증: workspace test 420 passed, clippy·fmt·license·`xtask verify` 통과, PG 4개·`seed_rerun` 통과, conformance 동일, 새 bundle·test-kit 서버로 Playwright 전체 suite 두 번 연속 7 passed.
+
+### 2026-10-18 — Review pass
+- verdicts: 21 findings — high 0, medium 7, low 11, false 3, maybe-false 0
+- findings:
+  - `[low]` `[reject]` Blind Hunter: `crates/web/src/workbench.rs` 서버 `Conflict` 뒤 `draft_version`을 비우므로, 새로고침된 화면에서 다시 제출하면 새 version으로 덮어쓴다 — 실제로 일어난다. 하지만 사용자는 충돌 경고를 받았고 새로고침된 현재 값이 화면에 보이는 상태에서 다시 제출하는 것이다. 막으려면 별도의 "현재 값에서 다시 시작" 행동과 상태가 필요해 직접 수정이 아니다.
+  - `[low]` `[reject]` Blind Hunter: 새로고침 실패가 폼과 재시도 ID를 언마운트한다 — carried 2026-10-17 pass의 같은 위치·같은 주장 행. 판정과 경로를 유지한다.
+  - `[low]` `[reject]` Blind Hunter: `date_micros`가 `2026-02-31` 같은 없는 날짜를 다른 날짜로 정규화한다 — 함수에 대해서는 맞다. 하지만 유일한 입력은 `<input type="date">`이고, 브라우저는 유효한 ISO 날짜나 빈 값만 준다. 고치려면 월별 일수 가드를 더해야 한다.
+  - `[medium]` `[patch]` Blind Hunter: 검토 폼의 근거 선택이 빈 목록으로 시작하고, handler는 주장의 인용을 그 목록으로 바꾼다. 근거를 건드리지 않은 검토가 인용을 지운다 — `WorkbenchForm`의 `evidence` 초기값, `handle_workbench` ReviewClaim의 `citations(evidence, …)`, fold의 `claim.current.evidence = e.evidence`에서 확인. 검토자가 볼 수 없는 인용(남의 "Only me")도 같이 사라진다. bad_plan cascade로 따로 적용하지 않고 Design Notes "검토의 근거 보존"으로 재도출에 넣었다.
+  - `[low]` `[reject]` Blind Hunter: 검토 이력이 각 검토 시점의 근거를 보여 주지 않는다 — 맞다. 하지만 intent가 요구하는 이력 항목(이전 상태·검토자·시점·결과)은 보이고, 근거는 ledger 이벤트에 남는다. 보이려면 이력마다 인용 판정과 wire 필드를 더해야 한다.
+  - `[medium]` `[bad_plan]` Blind Hunter: 목적·불변 조건 변경 이유를 필수로 받지만 읽을 수 없다 — fold가 최신 값만 두고 wire에 이유 필드가 없음을 확인했다. CAP-1 success의 "변경 이유 확인"을 채우지 못한다. Amendment: Design Notes "최근 변경 이유 표시"(목적과 각 불변 조건의 최근 이유·변경자·시각을 wire와 화면에 보임; 전체 이력은 범위 밖).
+  - `[medium]` `[patch]` Blind Hunter: 핵심 요약이 주장의 유효 범위를 빠뜨려, 범위가 있는 검증된 사실이나 전제가 무제한으로 보인다 — `summarize`가 판단·전제·핵심 근거에 `scope`를 쓰지 않음을 확인. Design Notes "요약의 유효 범위"로 재도출에 넣었다.
+  - `[low]` `[reject]` Blind Hunter: 폼마다 `materials`·`claims` 전체를 복제해 주장 수에 대해 제곱으로 복사한다 — 맞다. 데모 규모(주장 수십 개)에서는 체감되지 않고, 고치려면 폼 props를 다시 짜야 한다.
+  - `[medium]` `[patch]` Blind Hunter: 브라우저 suite가 새로고침을 넘는 초안 version 고정을 검증하지 않는다 — Verification Gap 1번과 같은 원인이다. Design Notes "검증 보강"으로 재도출에 넣었다.
+  - `[low]` `[patch]` Blind Hunter: e2e `commit()`이 "Committed." 뒤 이미 보이던 작업면 컨테이너만 확인하고 실제 새로고침을 기다리지 않는다 — 맞다. 2026-10-17 loop에서 line 230 단언이 이 경쟁으로 흔들렸다. 직접 수정이라 유지했고, "검증 보강"으로 재도출에 넣었다(commit 뒤 `read_topic_workbench` 응답을 기다림).
+  - `[low]` `[reject]` Edge Case Hunter: `Conflict` 뒤 `draft_version`을 비워 다시 제출하면 덮어쓴다 — Blind Hunter 1번과 같은 원인이고 같은 판정이다.
+  - `[low]` `[patch]` Edge Case Hunter: PostgreSQL이 commit했는데 응답 확인을 잃으면 `Unavailable`("Topic workbench unavailable")이 되고, 화면은 "Not committed"라고 알린다 — `tx.commit()` 오류가 `database_error` → `Unavailable` → `ServerError`로 가는 것을 확인. 드물지만 직접 수정이다. Design Notes "결과를 모르는 실패"로 재도출에 넣었다.
+  - `[low]` `[reject]` Edge Case Hunter: 새로고침 실패가 초안을 지운다 — carried 2026-10-17 pass의 같은 위치·같은 주장 행.
+  - `[medium]` `[patch]` Verification Gap: 초안 version 고정을 새로고침 너머로 검증하는 테스트가 없다(pre-verified gap) — "검증 보강"에 넣었다: 팀원 갱신 + 무관한 commit 새로고침 뒤 제출이 `Conflict`와 입력 유지, 응답 유실 + 새로고침 뒤 재시도가 같은 요청 본문과 version 한 번 증가.
+  - `[medium]` `[patch]` Verification Gap: 핵심 근거 항목이 전제 조건을 유지하는지 검증하지 않는다(pre-verified gap) — "검증 보강"에 넣었다: application 요약 테스트가 핵심 근거 항목의 전제 문구·조건·링크를 단언한다.
+  - `[medium]` `[patch]` Intent Alignment A: 초안·version·재시도 보존이 새로고침 너머에서 실행되지 않는다 — Verification Gap 1번과 같은 원인이다.
+  - `[low]` `[reject]` Intent Alignment B: 읽기 실패 시 초안 보존 — carried 2026-10-17 pass의 같은 위치·같은 주장 행.
+  - `[false]` `[reject]` Intent Alignment C: 브라우저 spec이 목적 갱신 뒤 S-03 질문을 하지 않는다 — 결함은 없다. 현재 목적 사용은 `ai_question_after_purpose_revision_uses_current_content_and_actual_topic_version`(메모리)과 `pg_workbench`(실제 handler와 모델 prompt 단언)가 실행해 통과했다.
+  - `[low]` `[patch]` Intent Alignment D: 브라우저 요약 단언이 접근 불가 개수를 부분 문자열("1 evidence item")로만 본다 — 맞다. "11 evidence items"도 통과한다. 직접 수정이라 "검증 보강"에 넣었다(정확한 문구 단언).
+  - `[false]` `[reject]` Intent Alignment E: 요약 구조를 브라우저가 전부 단언하지 않는다 — 결함은 없다. 순서·전제·반론 구조는 application 요약 테스트가 단언하고, 브라우저는 렌더링을 대표 문구로 확인한다.
+  - `[false]` `[reject]` Intent Alignment F: 오류 동일성과 원자성이 브라우저가 아닌 하위 계층에서 검증된다 — 결함은 없다. application·server 테스트가 같은 오류와 무커밋을 단언하고 통과했으며, 브라우저는 접근 불가 화면 동일성을 단언한다.
+
+### 2026-10-18 — Review pass
+- verdicts: 18 findings — high 0, medium 4, low 10, false 4, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` Blind Hunter: 손대지 않은 검토 폼이 새로고침 뒤에도 처음 인용 선택을 유지해, 새 claim version으로 제출하면서 팀원이 더한 인용을 지우거나 지운 인용을 되살린다 — `evidence`가 mount 때 한 번만 초기화되고 `draft_version`은 첫 입력 때 새 version으로 고정됨을 확인. 적용: 별도 `dirty` 플래그를 두고, 입력이 없는 동안에는 검토 근거 선택과 미리 채운 값이 새로고침된 props를 따른다. 입력이 생기면 선택과 version을 유지한다.
+  - `[low]` `[reject]` Blind Hunter: `Conflict` 뒤 version 고정이 풀려 다시 제출하면 새 version으로 덮어쓴다 — carried 2026-10-18 첫 pass의 같은 위치·같은 주장 행. 코드는 그 행이 설명한 그대로다(`dirty`가 입력은 보존한다).
+  - `[low]` `[reject]` Blind Hunter: 새로고침 실패가 초안과 재시도 요청을 언마운트한다 — carried 2026-10-17 pass의 같은 위치·같은 주장 행.
+  - `[low]` `[patch]` Blind Hunter: 현재 판단 항목에 판단 자신의 확인 조건과 if 전제의 "not adopted as true"가 빠진다 — 상태 라벨은 있어 무조건 사실로 보이지는 않지만, 조건은 Conditions 섹션에만 있음을 확인. 직접 수정이다. 적용: 판단 문구에 자신의 조건과 if 전제 문구를 붙였다.
+  - `[low]` `[patch]` Blind Hunter: 불확실성 항목과 반론 문장에 유효 범위가 빠진다 — `summarize`의 해당 `format!`에서 확인. 직접 수정이다. 적용: 불확실성 항목과 반론의 양쪽 주장에 범위 helper를 썼다.
+  - `[low]` `[patch]` Blind Hunter: 수정 폼이 현재 값을 미리 채우지 않아, 일부만 바꾸려 해도 모든 값을 다시 입력해야 한다 — 수정할 때마다 겪는다. 적용: 목적과 불변 조건 문구·출처·적용 범위를 표시된 값으로 미리 채우고, 입력 전까지는 새로고침 값을 따른다. 변경 이유는 비워 둔다.
+  - `[low]` `[patch]` Blind Hunter: 자료 등록 성공 뒤 미리보기와 native 파일 입력이 남아 있는데 폼은 파일을 다시 고르라고 한다. 같은 파일을 다시 고르면 `change`가 일어나지 않는다 — 성공 분기가 `file_valid`만 지움을 확인. 적용: 성공 시 Markdown·Filename 필드를 지우고, generation key로 파일 입력을 다시 mount한다.
+  - `[low]` `[reject]` Blind Hunter: 폼마다 `materials`·`claims` 전체를 복제한다 — carried 2026-10-18 첫 pass의 같은 위치·같은 주장 행.
+  - `[low]` `[reject]` Blind Hunter: 검토 이력이 각 검토의 근거를 보여 주지 않는다 — carried 2026-10-18 첫 pass의 같은 위치·같은 주장 행.
+  - `[low]` `[reject]` Blind Hunter: 계획의 Auto Run Result가 최신 Implementation Notes와 맞지 않는다(낡은 테스트 수와 위험) — 맞다. 고치려면 이 build의 계획을 고쳐야 하므로 triage에서는 거절했다. Auto Run Result는 Finalize 단계에서 이번 pass 내용으로 다시 썼다.
+  - `[medium]` `[patch]` Edge Case Hunter: 다른 구성원이 인용을 바꾼 뒤 손대지 않은 검토 폼이 새로고침되면, 최신 version으로 제출하면서 인용을 되살리거나 지운다 — Blind Hunter 1번과 같은 원인이고 같은 수정으로 처리했다.
+  - `[medium]` `[patch]` Verification Gap: 전이 전제(A → B → C)의 조건이 요약 항목에 남는지 검증하지 않는다(pre-verified gap) — 적용: application 요약 테스트에 두 단계 사슬을 더했다. A의 Current judgments와 Key evidence 항목이 C의 조건부 가정 문구·조건·범위·claim ID를 담는지 단언하고, 판단 자신의 조건과 범위가 붙은 불확실성·반론 문구도 단언한다.
+  - `[medium]` `[patch]` Verification Gap (other): 손대지 않은 검토 폼이 새로고침된 version과 낡은 인용을 함께 보낸다 — Blind Hunter 1번과 같은 원인이고 같은 수정으로 처리했다.
+  - `[false]` `[reject]` Intent Alignment: 요약 의미의 기준이 application read model이고 브라우저는 대표 문구만 본다 — carried 2026-10-18 첫 pass의 Intent Alignment E 행.
+  - `[false]` `[reject]` Intent Alignment: 목적 갱신 뒤 S-03 질문이 브라우저 아래 계층에서만 검증된다 — carried 2026-10-18 첫 pass의 Intent Alignment C 행.
+  - `[false]` `[reject]` Intent Alignment: 무누설 오류 동일성과 원자성이 service·server·저장소 계층에서 검증된다 — carried 2026-10-18 첫 pass의 Intent Alignment F 행.
+  - `[false]` `[reject]` Intent Alignment: 브라우저의 동시성 사례가 판정과 commit 사이 주입이 아니라 낡은 편집 시나리오다 — 결함은 없다. 판정과 commit 사이 변경은 application 테스트 `topic_or_relation_target_changed_after_snapshot_causes_atomic_conflict`가 실행해 통과했다.
+  - `[low]` `[reject]` Intent Alignment: 입력 보존이 작업면 읽기 실패까지 이어지지 않는다 — carried 2026-10-17 pass의 새로고침 실패 행.
+  - 재검증: `cargo test --workspace` 422 passed, 0 failed, 22 ignored. clippy·fmt·license·`xtask verify` 통과. PG 5개 통과, conformance 동일. 새 bundle·test-kit 서버로 Playwright 전체 suite를 두 번 연속 실행해 매번 7 passed. owner 화면에서 목적 수정 폼의 미리 채운 값과 "Changed by …" 이유 표시를 확인했다.
 
 ## Design Notes
 
@@ -160,6 +212,11 @@ ClaimRelated { claim_id /* from */, topic_id, related_claim_id /* to */, kind /*
 - 낡은 화면에서의 덮어쓰기 금지(EXPERIENCE Interaction Primitives: 충돌이 보이면 버전 차이를 비교해 명시적으로 해결하기 전 덮어쓰지 않는다): 기존 값을 대체하는 편집 명령은 사용자가 본 version을 wire 요청에 담고, handler는 snapshot의 현재 값과 다르면 아무것도 쓰지 않고 `Conflict`를 낸다. 목적 갱신은 본 `purpose_version`, 불변 조건 수정은 그 불변 조건의 version(제안 1, 수정마다 +1; `InvariantWire.version`), 주장 검토는 그 주장의 검토 version(기록 1, 검토마다 +1; `ClaimWire.version`; 관계 추가는 올리지 않는다)이다. 화면은 본 version을 보내고, `Conflict`이면 입력을 유지한 채 "changed since you loaded it; reload to compare"를 보인다. 추가만 하는 명령(자료 등록, 불변 조건 제안, 주장 기록, 관계)은 이 version이 없다.
 - 주장 검토는 새 확인 조건을 함께 받을 수 있다. 검토 결과 상태가 조건부 가정이면 이번에 준 조건이나 이미 있는 조건 중 하나가 있어야 한다. 조건을 주면 그 주장의 현재 조건이 된다(이전 조건은 이력에 남는다). 검토 폼은 확인 조건 입력을 보인다.
 - 뷰 전환은 탐색 내용을 지우지 않는다: 공식 뷰를 고르면 탐색 영역을 숨기기만(`hidden`) 하고 폼·입력·선택한 근거·재시도 command ID는 그대로 유지한다.
+- 최근 변경 이유 표시(CAP-1): 목적과 각 불변 조건은 마지막 갱신의 이유·변경자 handle·시각(UTC)을 함께 보인다("Changed by … at …: <reason>"). 제안 직후의 불변 조건은 이유가 없다. 이유 본문은 다른 본문과 같은 판정 뒤에만 읽는다. 전체 변경 이력은 보이지 않는다.
+- 검토의 근거 보존: 검토 폼은 주장의 현재 인용 중 검토자가 읽을 수 있는 것을 선택된 상태로 시작하고, 체크를 풀면 그 인용이 빠진다는 것을 폼에 밝힌다. 검토자가 읽을 수 없는 기존 인용은 handler가 그대로 이어 붙인다(그 자료 stream의 expected version도 batch에 담는다). 그래서 검토가 보이지 않는 근거를 지우거나 그 존재를 드러내지 않는다.
+- 요약의 유효 범위: 요약의 판단·전제·핵심 근거 항목은 주장에 유효 범위가 있으면 "valid scope: …"를 붙인다.
+- 결과를 모르는 실패: 서버의 `Unavailable`("Topic workbench unavailable")은 commit 응답을 잃은 경우일 수 있으므로, 화면은 전송 실패와 같이 "Outcome unknown: …"으로 알리고 같은 요청을 재사용한다.
+- 검증 보강: e2e `commit()`은 commit 응답 뒤 작업면 읽기(`read_topic_workbench`) 응답까지 기다린다. e2e는 (a) 지민의 목적 초안이 준호의 갱신과 지민의 무관한 commit(새로고침) 뒤에도 원래 version으로 제출되어 `Conflict`와 입력 유지로 끝나고, (b) 목적 갱신의 응답을 잃은 뒤 새로고침하고 다시 제출하면 같은 요청 본문으로 보내지고 목적 version이 한 번만 오르는 것을 단언한다. 접근 불가 개수는 정확한 문구로 단언한다. application 요약 테스트는 핵심 근거 항목의 전제 문구·조건·링크를 단언한다.
 
 ## Verification
 
@@ -175,33 +232,35 @@ ClaimRelated { claim_id /* from */, topic_id, related_claim_id /* to */, kind /*
 
 ## Auto Run Result
 
-**Summary:** `/topic/:id` is now the S-02 topic workbench. Members can revise the purpose (with a reason) and propose or revise invariants (source, applicability, change reason; status Proposed). They can register `.md` materials with an explicit **Topic members**/**Only me** audience and optional provenance. They can record claims in the four verification states, review them with history and an optional new confirmation condition, and connect claims with directed depends-on/disputes relations. The page offers an exploration view and an honest empty official view. A deterministic core summary keeps conditional premises, unresolved disputes, uncertainty, and inaccessible-evidence counts. Every read is judged by `AccessService`. Other members' private materials leak neither metadata nor IDs. Replacing edits carry the version the draft was based on and fail with `Conflict` when stale. S-03 asks use the current purpose. The `topic`, new `source`, and new `claim` domain modules emit seven new canonical events through the AD-2 commit path.
+**Summary:** `/topic/:id` is now the S-02 topic workbench. Members can revise the purpose and propose or revise invariants (source, applicability; status Proposed). A reason is required for each change, and the latest reason, author and UTC time are shown for the purpose and each revised invariant. Revision forms are prefilled with the current values. Members can register `.md` materials with an explicit **Topic members**/**Only me** audience and optional provenance. They can record claims in the four verification states, review them with history and an optional new confirmation condition, and connect claims with directed depends-on/disputes relations. Review forms start with the claim's readable citations selected. Citations the reviewer cannot read are carried over by the server, so a review never silently drops evidence. The page offers an exploration view and an honest empty official view. A deterministic core summary keeps conditional premises (including transitive ones), each claim's own condition and valid scope, unresolved disputes, uncertainty, and inaccessible-evidence counts. Every read is judged by `AccessService`, and other members' private materials leak neither metadata nor IDs. Replacing edits carry the version the draft was based on and fail with `Conflict` when stale. Untouched forms follow refreshed values, while edited drafts keep their inputs, selection, version and retry identity. Lost responses and storage `Unavailable` are reported as "Outcome unknown". S-03 asks use the current purpose.
 
-**Files changed:**
-- `crates/domain/src/{topic,source,claim,access,lib}.rs`: purpose and invariant events, material registration, claim record/review/relate decisions and folds, topic-version folding for the new topic events.
-- `crates/domain/src/{artifact/mod,comment,constitution/mod,substrate/mod}.rs`, `crates/application/src/{projections/*,services/anchoring,services/round_opening}.rs`, `crates/domain/tests/round_opened_golden.rs`: explicit arms for the new `DomainEvent` variants.
+**Files changed (cumulative since baseline):**
+- `crates/domain/src/{topic,source,claim,access,lib}.rs` and the exhaustive-match sites (`artifact`, `comment`, `constitution`, `substrate`, application projections, `anchoring`, `round_opening`, `round_opened_golden`): new events, decisions and folds.
 - `crates/domain/tests/{workbench,workbench_golden}.rs`, `crates/domain/tests/golden/workbench_*.canonical.hex`: decision tests and frozen canonical bytes.
-- `crates/application/src/ports/{workbench,mod}.rs`, `src/services/{workbench,mod}.rs`, `src/lib.rs`: `WorkbenchReadPort` snapshot, command handler, authorized read service, deterministic summary.
-- `crates/application/src/services/ai_session.rs`: S-03 questions use the current topic title and purpose refs.
-- `crates/application/src/testkit/commit_memory.rs`: memory `WorkbenchReadPort` and account handles.
-- `crates/application/tests/workbench.rs`: I/O matrix, summary, stale-version, review-condition, and AI-after-revision scenarios.
-- `migrations/0012_topic_workbench.sql`: material/claim stream → topic index.
-- `crates/adapters/src/{event_wire.rs,pg/ledger.rs,pg/topic_store.rs}`, `crates/adapters/Cargo.toml`: event wire and reconstruction, index maintenance in commit and catch-up, one-transaction workbench snapshot, real topic stream head as access version, current-purpose `topic_content`.
-- `crates/adapters/tests/{pg_workbench,pg_access_upgrade}.rs`: PG regression (rebuild, privacy, idempotency, stale conflicts, AI and membership after a purpose revision), upgrade test applies migrations through 0012 before its command.
-- `crates/wire/src/{workbench,lib}.rs`: workbench DTOs carrying only authorized values.
-- `crates/web/src/{workbench,routes,app_state,lib}.rs`, `crates/server/src/main.rs`: S-02 UI and server functions above the unchanged S-03 panel, composition.
-- `crates/server/tests/{topic_workbench_access,topic_detail_access}.rs`: server-function no-leak, validation, retry regression, constructor update.
-- `e2e/topic-workbench.spec.ts`, `e2e/playwright.config.ts`: two-account browser verification registered in `testMatch`.
-- `README.md`: S-02 behavior and e2e instructions.
+- `crates/application/src/{ports/workbench.rs,services/workbench.rs,services/ai_session.rs,testkit/commit_memory.rs,lib.rs}`: read port, command handler (version checks, hidden-citation carry-over), authorized read service with change reasons and the deterministic summary, current-purpose S-03 asks, memory read port.
+- `crates/application/tests/workbench.rs`: I/O matrix, summary (transitive premises, key evidence, scope), stale-version, review condition/evidence, change reasons, AI-after-revision.
+- `migrations/0012_topic_workbench.sql`, `crates/adapters/src/{event_wire.rs,pg/ledger.rs,pg/topic_store.rs}`, `crates/adapters/{Cargo.toml,tests/pg_workbench.rs,tests/pg_access_upgrade.rs}`: PG event wire, stream index, one-transaction snapshot, real topic stream head, regressions.
+- `crates/wire/src/{workbench,lib}.rs`: authorized DTOs, including `ChangeReasonWire`.
+- `crates/web/src/{workbench,routes,app_state,lib}.rs`, `crates/server/src/main.rs`, `crates/server/tests/{topic_workbench_access,topic_detail_access}.rs`: S-02 UI, server functions, composition, no-leak server tests.
+- `e2e/topic-workbench.spec.ts`, `e2e/playwright.config.ts`, `README.md`: two-account browser verification and docs.
 
-**Review findings:** Loop 0 quick review returned 3 medium findings. Two routed to bad_plan (stale replacing edits, review condition), so the plan was amended and the code re-derived. The third (official view unmounting drafts) was carried into that amendment. Loop 1 quick review returned 2 medium findings, both patched: draft-based version pinning, and confirmed-rejection vs unknown-outcome feedback. It returned 1 low finding, rejected: a refresh failure unmounts drafts; this is rare and transient, revocation must clear protected state anyway, and the fix needs new state and branches. Deferred: none. Patched this pass: high 0, medium 2, low 0.
+**Review findings:**
+- Earlier passes (2026-10-17): loop 0 quick review led to a bad_plan amendment (stale replacing edits, review condition, view switch). Loop 1 quick review patched 2 medium findings and rejected 1 low.
+- This follow-up thorough pass, round 1: 21 findings. A bad_plan finding meant the code was re-derived from `b6e458c` with the amendments: change reasons were unreadable, and the patch-routed fixes were folded into the same amendment (review evidence preservation, summary scope, outcome-unknown storage errors, refresh-spanning and key-evidence tests, exact e2e text, commit-helper refresh wait). Rejected low findings: conflict rebase after an explicit warning, refresh-failure draft loss (carried), date guard for an input that only yields valid dates, per-review history evidence, collection cloning. False: S-03, summary-structure and error-equivalence coverage observations (lower layers cover them).
+- Round 2: 18 findings. Patched: medium ×2 root causes (untouched review forms follow refreshed citations, via a `dirty` flag; transitive-premise test) and low ×4 (judgment's own condition and if-premise text, scope on uncertainty and disputes, prefilled revision forms, file input reset after registration). Rejected: low ×6 (carried rows, plus a plan-edit finding). False ×4 (coverage observations).
+- Deferred: none.
+- Patched in the final pass: high 0, medium 2 root causes (4 rows), low 4.
 
-**Follow-up review recommendation:** `true`. This first pass patched two medium entries. Named unverified risk: no automated test covers the client-side `draft_version` pin across a refresh. Two paths are untested: a draft started on v1, then an unrelated commit refreshes the page, and the submit must return Conflict; and a lost response followed by a refresh, where the retry must reuse the same command ID. Server-side stale checks and the unknown-outcome message mapping are covered.
+**Follow-up review recommendation:** `false`. This was a follow-up pass, and it patched no `high` finding.
 
 **Verification (final tree, after `. "$HOME/.cargo/env"`; `CARGO_TARGET_DIR=/mnt/build/cargo`):**
-- `cargo test --workspace`: 420 passed, 0 failed, 22 ignored.
+- `cargo test --workspace`: 422 passed, 0 failed, 22 ignored.
 - `cargo clippy --workspace -- -D warnings && cargo fmt --check && cargo xtask check-license-headers && cargo xtask verify`: passed (`license-header-check: PASS`, `ALL GUARDS PASSED`).
-- `DATABASE_URL=postgres://ideapot:ideapot@127.0.0.1:5432/ideapot`: `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_access_upgrade`, and `seed_rerun` each 1 passed. `cargo xtask conformance` passed on both backends with identical transcripts.
-- Native e2e: `dx bundle`, test-kit server, and fresh temporary DB `ideapot_e2e_s02` migrated through 0012. The full Playwright suite ran twice in a row with 7 passed each time (`topic-workbench`, `access-boundary`, `ai-session`, `tracer` ×4). `topic-workbench` also passed with `--repeat-each=3`. I inspected the member's S-02 visually in Chromium: summary sections, named claim links, claims, relations, forms, and the S-03 panel below.
+- `DATABASE_URL=postgres://ideapot:ideapot@127.0.0.1:5432/ideapot`: `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_access_upgrade` and `seed_rerun` each passed 1/1. `cargo xtask conformance` passed on both backends with identical transcripts.
+- Native e2e: new `dx bundle`, test-kit server, fresh temporary DB migrated through 0012. The full Playwright suite ran twice in a row with 7 passed each time. In round 1, `topic-workbench` also passed `--repeat-each=3`. I checked the owner's S-02 in Chromium: prefilled revision form, and the "Changed by … at … UTC: …" reason.
 
-**Residual risks:** Docker was unavailable, so the compose e2e profile and testcontainers were not run. The draft-version pin noted above is unverified by tests. The workbench read rebuilds from ledger events on every request, which is fine at demo scale and unmeasured beyond it. A transient refresh failure discards unsaved drafts (rejected low finding). The loop-0 implementation remains in `git stash` (`1.5 loop-0 implementation …`) and `/tmp/ideapot-1.5-loop0-implementation.patch` for audit.
+**Residual risks:**
+- Docker was unavailable in this devcontainer, so the compose e2e profile and the testcontainers PostgreSQL path were not run. Docker-in-Docker changes are prepared in the MagicPot `.devcontainer` (outside this repo) and need a host-side rebuild.
+- A transient workbench refresh failure still discards unsaved drafts (rejected low finding).
+- The read model rebuilds from ledger events on every request: fine at demo scale, not measured beyond it.
+- The earlier implementation snapshots remain for audit: commit `b6e458c`, the git stash `1.5 loop-0 implementation …`, and `/tmp/ideapot-1.5-loop0-implementation.patch`.
