@@ -1,15 +1,19 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Real-Postgres integration tests for the ledger adapter.
 //!
-//! Tests require Docker (for testcontainers). In environments without Docker,
-//! each test is marked `#[ignore]` — they remain visible in test output
-//! (indicating a known prerequisite gap) but do not break the CI build.
+//! Tests need PostgreSQL. With `DATABASE_URL` set (credentials may come from
+//! PGUSER, PGPASSWORD and PGDATABASE; the role needs CREATEDB), each test gets
+//! its own throwaway database on that server. Without it they start a
+//! PostgreSQL 18 testcontainer, which needs Docker. Each test is marked
+//! `#[ignore]` so the prerequisite stays visible in test output without
+//! breaking the CI build.
 //!
 //! Run with:
 //!   cargo test -p ideapot-adapters --features pg
 //!
 //! To actually execute the ignored tests:
 //!   cargo test -p ideapot-adapters --features pg -- --ignored
+//!   DATABASE_URL=postgres://host:port cargo test -p ideapot-adapters --features pg --test pg_ledger -- --ignored
 //!
 //! Guard A: this file depends on `ideapot_adapters::pg::ledger` (not domain).
 //! Domain types reach here through `ideapot_application` re-exports.
@@ -18,8 +22,12 @@
 #![allow(clippy::expect_used)]
 
 use std::collections::BTreeSet;
+use std::str::FromStr;
 
-use sqlx::{postgres::PgPoolOptions, Row};
+use sqlx::{
+    postgres::{PgConnectOptions, PgConnection, PgPoolOptions},
+    Connection, Row,
+};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ImageExt};
 
@@ -42,10 +50,56 @@ use ideapot_kernel::{
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
-async fn start_pg_and_migrate() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
-    sqlx::PgPool,
-) {
+/// Keeps one test's database alive. Without `DATABASE_URL` that is a throwaway
+/// PostgreSQL 18 testcontainer (needs Docker). With it, the test gets its own
+/// throwaway database on that server, dropped `WITH (FORCE)` when the guard goes
+/// out of scope; the role needs CREATEDB.
+struct PgGuard {
+    _container: Option<testcontainers_modules::testcontainers::ContainerAsync<Postgres>>,
+    throwaway: Option<(PgConnectOptions, String)>,
+}
+
+impl Drop for PgGuard {
+    fn drop(&mut self) {
+        let Some((options, name)) = self.throwaway.take() else {
+            return;
+        };
+        let report_name = name.clone();
+        // Drop cannot await and may run on a Tokio worker, so the cleanup gets its
+        // own thread and runtime. A failure is reported, never a panic: this can
+        // run while a failed test unwinds.
+        let outcome = std::thread::spawn(move || -> Result<(), String> {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?
+                .block_on(async {
+                    let mut admin = PgConnection::connect_with(&options.database("postgres"))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    sqlx::query(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+                        .execute(&mut admin)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+        })
+        .join();
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                eprintln!("pg_ledger: could not drop throwaway database {report_name}: {error}");
+            }
+            Err(_) => eprintln!("pg_ledger: cleanup of throwaway database {report_name} panicked"),
+        }
+    }
+}
+
+async fn start_pg_and_migrate() -> (PgGuard, sqlx::PgPool) {
+    if let Ok(database_url) = std::env::var("DATABASE_URL") {
+        return start_throwaway_database(&database_url).await;
+    }
+
     let container = Postgres::default()
         .with_tag("18-alpine")
         .start()
@@ -70,7 +124,44 @@ async fn start_pg_and_migrate() -> (
         .await
         .expect("migrations failed");
 
-    (container, pool)
+    (
+        PgGuard {
+            _container: Some(container),
+            throwaway: None,
+        },
+        pool,
+    )
+}
+
+async fn start_throwaway_database(database_url: &str) -> (PgGuard, sqlx::PgPool) {
+    let options = PgConnectOptions::from_str(database_url).expect("valid DATABASE_URL");
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone().database("postgres"))
+        .await
+        .expect("PostgreSQL admin connection");
+    // The identifier is generated exclusively from ASCII hex, never from DATABASE_URL or input.
+    let name = format!("ideapot_ledger_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE \"{name}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("create throwaway database");
+    admin_pool.close().await;
+    // The guard exists before the first connection, so a later failure still drops the database.
+    let guard = PgGuard {
+        _container: None,
+        throwaway: Some((options.clone(), name.clone())),
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(options.database(&name))
+        .await
+        .expect("throwaway database pool");
+    sqlx::migrate!("../../migrations")
+        .run(&pool)
+        .await
+        .expect("migrations failed");
+    (guard, pool)
 }
 
 fn make_test_event(
@@ -107,9 +198,9 @@ fn make_test_event(
 // ── D32 conformance suite via real Pg ─────────────────────────────────────────
 
 /// Run the D32 conformance suite against the real Postgres adapter.
-/// Prerequisite: Docker available.
+/// Prerequisite: DATABASE_URL (role with CREATEDB) or Docker.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_conformance_suite() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, reader) = make_pg_ledger(pool);
@@ -120,7 +211,7 @@ async fn pg_conformance_suite() {
 
 /// Real `(stream_id, command_id)` dedup via UNIQUE constraint on processed_commands.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_real_unique_constraint_dedup() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, _reader) = make_pg_ledger(pool);
@@ -150,7 +241,7 @@ async fn pg_real_unique_constraint_dedup() {
 
 /// Hash-chain columns are populated correctly and verifiable.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_hash_chain_columns_correct() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, _reader) = make_pg_ledger(pool.clone());
@@ -191,7 +282,7 @@ async fn pg_hash_chain_columns_correct() {
 
 /// Second event in a stream: prev_hash = first event's event_hash.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_hash_chain_links_second_event() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, _reader) = make_pg_ledger(pool.clone());
@@ -231,7 +322,7 @@ async fn pg_hash_chain_links_second_event() {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, reader) = make_pg_ledger(pool.clone());
@@ -316,7 +407,7 @@ async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
 /// remain readable without a migration — both via the regular
 /// `LedgerReaderPort` and the realtime `LedgerReaderPort`.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_legacy_row_without_metadata_event_id_reads() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, reader) = make_pg_ledger(pool.clone());
@@ -363,7 +454,7 @@ async fn pg_legacy_row_without_metadata_event_id_reads() {
 /// If `metadata.event_id` is present but not a valid u64, the read must
 /// fail — that is real data corruption, not a legacy row.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_malformed_metadata_event_id_preserves_read_failure() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, reader) = make_pg_ledger(pool.clone());
@@ -407,7 +498,7 @@ async fn pg_malformed_metadata_event_id_preserves_read_failure() {
 /// 2. Once released, the reader produces a commit-safe watermark that does
 ///    not advance past a missing committed predecessor.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_advisory_barrier_serializes_replay_against_writer() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, reader) = make_pg_ledger(pool.clone());
@@ -469,7 +560,7 @@ async fn pg_advisory_barrier_serializes_replay_against_writer() {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn global_reader_rejects_position_outside_bigint_range() {
     let (_container, pool) = start_pg_and_migrate().await;
     let (_, reader) = make_pg_ledger(pool);
