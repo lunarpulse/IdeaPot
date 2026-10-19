@@ -24,8 +24,8 @@ The Compose + `.env` flow above stays the default and is unchanged. In the Magic
 devcontainer you can instead use IdeaPot's own PostgreSQL 18.6 in the host's `k3d-dev`
 cluster (namespace `ideapot`; MySide's PostgreSQL 17 is separate and never reused).
 The devcontainer reaches it as `k3d-dev-server-0:31433`; the network setup lives in
-MagicPot's `.devcontainer/README.md`. Containers started by the nested Docker daemon
-(Compose, Testcontainers) cannot see that network and keep using local services.
+MagicPot's `.devcontainer/README.md`. The devcontainer has no Docker daemon by default, so
+run the Compose stack, its e2e profile and the Testcontainers tests on the host's Docker.
 
 Roles: `ideapot_app` owns database `ideapot` and runs migrations (no `CREATEDB`, no
 superuser). `ideapot_test` has `CREATEDB` for `cargo xtask conformance` and the PostgreSQL
@@ -191,8 +191,8 @@ throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_ledger`,
 and the conformance test. `pg_access_upgrade` creates a schema in the database that
 `PGDATABASE` selects, so point it at a database the role owns. `pg_projection`,
 `pg_constitution_store`, `pg_presence` and `changefeed` always start a testcontainer and need
-Docker. Unset `DATABASE_URL` to make `pg_ledger` and the conformance test use their
-testcontainer instead.
+Docker (on the host when working in the devcontainer). Unset `DATABASE_URL` to make
+`pg_ledger` and the conformance test use their testcontainer instead.
 
 ## Tracer Account Setup
 
