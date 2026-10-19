@@ -3,7 +3,7 @@ title: 'S-02 사안 작업면: 목적·불변 조건, MD 자료, 네 상태 주�
 type: 'feature'
 ticket: '5'
 created: '2026-10-17'
-status: 'built'
+status: 'done'
 baseline_revision: '6d0d39b542538b6cdf80152bd0eed4fe3991512d'
 route: 'full'
 route_source: 'auto'
@@ -274,4 +274,4 @@ ClaimRelated { claim_id /* from */, topic_id, related_claim_id /* to */, kind /*
 - Existing, not from this story: `cargo clippy -p ideapot-adapters --features pg --tests -- -D warnings` fails on `std::fs::write` at `crates/adapters/tests/pg_persistence_conformance.rs:674` (story 1.4). The repo gate does not lint test targets, so it passes; the Refactor sweep (ticket 13) can decide.
 - A transient workbench refresh failure still discards unsaved drafts (rejected low finding).
 - The read model rebuilds from ledger events on every request: fine at demo scale, not measured beyond it.
-- The earlier implementation snapshots remain for audit: commit `b6e458c`, the git stash `1.5 loop-0 implementation …`, and `/tmp/ideapot-1.5-loop0-implementation.patch`.
+- The loop-0 implementation snapshot named in the Implementation Notes (the git stash `1.5 loop-0 implementation …` and `/tmp/ideapot-1.5-loop0-implementation.patch`) was dropped on 2026-10-19. Commit `b6e458c` superseded it, and Plan Change Log iteration 1 records why it was rejected. The notes that point to it are history.
