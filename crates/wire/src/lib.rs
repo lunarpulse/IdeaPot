@@ -546,12 +546,42 @@ pub struct AiAnswerWire {
     pub unknowns: Vec<String>,
     pub inaccessible_evidence_count: u32,
     pub follow_up: Option<AiFollowUpWire>,
+    #[serde(default)]
+    pub partial_perspective: PartialPerspectiveWire,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiFollowUpWire {
     pub question: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PartialPerspectiveWire {
+    pub input_budget: Option<u32>,
+    pub missing: Vec<MissingPerspectiveWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MissingPerspectiveWire {
+    pub kind: PerspectiveKindWire,
+    pub target: PerspectiveTargetWire,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PerspectiveKindWire {
+    UnresolvedDissent,
+    Condition,
+    Uncertainty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PerspectiveTargetWire {
+    Claim { id: String },
+    Invariant { id: String },
+    Disputes { from: String, to: String },
 }
 
 /// Generic safe error code; user-supplied private content never enters an error envelope.

@@ -52,11 +52,11 @@ struct ChangeRefs {
     at: i64,
 }
 #[derive(Clone)]
-struct InvariantRefs {
-    version: u64,
-    statement: ContentRef,
-    source: ContentRef,
-    applicability: ContentRef,
+pub(crate) struct InvariantRefs {
+    pub(crate) version: u64,
+    pub(crate) statement: ContentRef,
+    pub(crate) source: ContentRef,
+    pub(crate) applicability: ContentRef,
     latest_change: Option<ChangeRefs>,
 }
 #[derive(Clone)]
@@ -68,24 +68,24 @@ struct ReviewRefs {
     result: Option<ContentRef>,
     condition: Option<ContentRef>,
 }
-struct ClaimRefs {
-    current: ClaimRecorded,
-    version: u64,
+pub(crate) struct ClaimRefs {
+    pub(crate) current: ClaimRecorded,
+    pub(crate) version: u64,
     reviews: Vec<ReviewRefs>,
 }
-struct Fold {
+pub(crate) struct Fold {
     title: Option<ContentRef>,
     purpose: Option<ContentRef>,
     purpose_change: Option<ChangeRefs>,
-    invariants: BTreeMap<Uuid, InvariantRefs>,
+    pub(crate) invariants: BTreeMap<Uuid, InvariantRefs>,
     materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
-    claims: BTreeMap<Uuid, ClaimRefs>,
-    relations: Vec<ClaimRelated>,
+    pub(crate) claims: BTreeMap<Uuid, ClaimRefs>,
+    pub(crate) relations: Vec<ClaimRelated>,
     related: BTreeMap<Uuid, ContentRef>,
     versions: BTreeMap<Uuid, u64>,
 }
 impl Fold {
-    fn from_snapshot(snapshot: &WorkbenchSnapshot) -> Self {
+    pub(crate) fn from_snapshot(snapshot: &WorkbenchSnapshot) -> Self {
         let mut fold = Self {
             title: None,
             purpose: None,

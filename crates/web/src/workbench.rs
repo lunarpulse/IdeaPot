@@ -179,7 +179,7 @@ pub fn TopicWorkbench(topic_id: String) -> Element {
                         h2 { class: "text-doc-h3", "Invariants" }
                         if data.invariants.is_empty() { p { "None yet" } }
                         for invariant in &data.invariants {
-                            article { key: "{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
+                            article { key: "{invariant.invariant_id}", id: "invariant-{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
                                 p { "{invariant.statement}" } p { "{invariant.status}" }
                                 p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
                                 if let Some(change) = &invariant.latest_change {
@@ -230,6 +230,7 @@ pub fn TopicWorkbench(topic_id: String) -> Element {
                         if data.relations.is_empty() { p { "None yet" } }
                         for relation in &data.relations {
                             p {
+                                id: if relation.kind == "Disputes" { format!("relation-disputes-{}-{}", relation.claim_id, relation.related_claim_id) } else { String::new() },
                                 a { class: "underline", href: "#claim-{relation.claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }
                                 " {relation.kind} "
                                 a { class: "underline", href: "#claim-{relation.related_claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.related_claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }

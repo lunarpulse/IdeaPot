@@ -227,13 +227,23 @@ when serving over HTTPS. Never commit the local `.env` file.
 
 ### AI session configuration and e2e
 
-Set `IDEAPOT_QUESTION_LIMIT` to the total questions allowed per session (default
-`10`). Set `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-6-luna`), and
-`OPENAI_BASE_URL` for the production adapter. The application refuses to open a
-session without a configured question limit; an approved data-processing
-decision is also required before a question can be sent. Approve demo topics
-with `ideapot-cli admin data-processing approve` and raise an exhausted
-session's total limit with `ideapot-cli admin session-limit`.
+Set `IDEAPOT_QUESTION_LIMIT` to the total questions allowed per session (deployment
+default `10`) and `IDEAPOT_CONTEXT_INPUT_BUDGET` to a positive integer (deployment
+default `12000`). The input budget counts Unicode scalar values in perspective
+records and prior conversation, not the topic title, current purpose, or current
+question. Perspective records are considered first; records that do not fit are
+skipped while later records are still considered. Remaining space holds the most
+recent consecutive conversation turns. Missing perspective records are persisted
+with the applied budget and shown above the private answer with links to their
+workbench records; inaccessible evidence remains a separate count.
+
+Neither setting has a code-level default. Missing, zero, or invalid input budgets
+deny session opening and questions without a model call or commit. Set
+`OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-6-luna`), and `OPENAI_BASE_URL` for the
+production adapter. An approved data-processing decision is also required before
+a question can be sent. Approve demo topics with
+`ideapot-cli admin data-processing approve` and raise an exhausted session's
+total limit with `ideapot-cli admin session-limit`.
 
 Each processing-approval command records a new decision, even when its arguments
 match an older decision. Repeating an identical seed fixture remains idempotent;
@@ -261,27 +271,32 @@ The e2e profile builds a separate server with the `test-kit` feature enabled;
 it supplies a deterministic fake model and does not use the production OpenAI
 key. `AI_TEST_SCENARIO` selects the fixture response scenario. The Playwright
 image includes the native CLI, and the e2e server uses only its internal Compose
-port, leaving the production app's host port free. Run all e2e specifications,
-including `ai-session.spec.ts`, with:
+port, leaving the production app's host port free. The e2e profile passes the same
+small budget to app-e2e and Playwright via
+`IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. Run all e2e specifications, including
+`ai-session.spec.ts` and `partial-perspective.spec.ts`, with:
 
 ```bash
 docker compose --profile e2e run --rm --build playwright
 ```
 
 For native browser checks, run a hydrated `test-kit` server with
-`AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`, and
-`IDEAPOT_QUESTION_LIMIT` exported. The server and CLI must share the database,
-`CURSOR_KEY`, and tracer account passwords. The AI spec creates a uniquely named
-topic and its processing approval through the CLI on each run; it does not
-reuse an exhausted session or require a database reset.
+`AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`,
+`IDEAPOT_QUESTION_LIMIT=10`, and `IDEAPOT_CONTEXT_INPUT_BUDGET=1500` exported.
+Export that same input budget for Playwright. The server and CLI must share the
+database, `CURSOR_KEY`, and tracer account passwords. The AI specifications create
+uniquely named topics and processing approvals through the CLI on each run; they
+do not reuse an exhausted session or require a database reset.
 
 ```bash
 cargo build -p ideapot-cli
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
+  IDEAPOT_CONTEXT_INPUT_BUDGET=1500 \
   IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
-  npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/ai-session.spec.ts
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
 
 The fixture's seed result uses schema version 3 and includes account, topic,

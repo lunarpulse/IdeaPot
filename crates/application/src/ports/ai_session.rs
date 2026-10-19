@@ -22,7 +22,37 @@ pub struct ModelAnswer {
     pub unknowns: Vec<String>,
     #[serde(default)]
     pub inaccessible_evidence_count: u32,
+    #[serde(default)]
+    pub partial_perspective: PartialPerspective,
     pub follow_up: Option<FollowUpQuestion>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartialPerspective {
+    pub input_budget: Option<u32>,
+    pub missing: Vec<MissingPerspective>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerspectiveKind {
+    UnresolvedDissent,
+    Condition,
+    Uncertainty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingPerspective {
+    pub kind: PerspectiveKind,
+    pub target: PerspectiveTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PerspectiveTarget {
+    Claim { id: Uuid },
+    Invariant { id: Uuid },
+    Disputes { from: Uuid, to: Uuid },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowUpQuestion {

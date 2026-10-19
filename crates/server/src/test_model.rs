@@ -45,6 +45,7 @@ impl ModelPort for TestModel {
                 hypotheses: vec!["가능한 설명을 검토할 수 있습니다.".to_owned()],
                 unknowns: vec!["추가 확인이 필요한 정보가 있습니다.".to_owned()],
                 inaccessible_evidence_count: 0,
+                partial_perspective: Default::default(),
                 follow_up: Some(FollowUpQuestion {
                     question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
                     reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),

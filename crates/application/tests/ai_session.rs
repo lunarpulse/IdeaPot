@@ -109,6 +109,22 @@ impl ideapot_application::AccessReadPort for ReadFixture {
     }
 }
 
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for ReadFixture {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        Ok(self.topic_access_snapshot(topic_id).await?.map(|access| {
+            ideapot_application::WorkbenchSnapshot {
+                access,
+                events: Vec::new(),
+                handles: Default::default(),
+            }
+        }))
+    }
+}
+
 struct RemovalAwareReader {
     inner: ReadFixture,
     commit: Arc<MemoryCommitPort>,
@@ -157,6 +173,16 @@ impl ideapot_application::AccessReadPort for RemovalAwareReader {
         principal: Uuid,
     ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
         self.inner.topic_access_snapshots(principal).await
+    }
+}
+
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for RemovalAwareReader {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        ideapot_application::WorkbenchReadPort::workbench_snapshot(&self.inner, topic_id).await
     }
 }
 
@@ -247,6 +273,7 @@ impl ModelPort for Model {
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
             inaccessible_evidence_count: 0,
+            partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
         })
     }
@@ -271,6 +298,7 @@ impl ModelPort for BlockingFirstModel {
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
             inaccessible_evidence_count: 0,
+            partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
         })
     }
@@ -339,20 +367,6 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
     let result = ask_question(
         &commit,
         &reader,
-        &Content,
-        &model,
-        &ids,
-        &clock,
-        &principal(owner),
-        Uuid::from_u128(10),
-        Uuid::from_u128(77),
-        "same question".into(),
-        "gpt-6-luna",
-    )
-    .await
-    .expect("first ask");
-    let retry = ask_question(
-        &commit,
         &reader,
         &Content,
         &model,
@@ -363,6 +377,24 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         Uuid::from_u128(77),
         "same question".into(),
         "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .expect("first ask");
+    let retry = ask_question(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &ids,
+        &clock,
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        "same question".into(),
+        "gpt-6-luna",
+        Some(12000),
     )
     .await
     .expect("retry");
@@ -399,6 +431,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         ask_question(
             &commit,
             &reader,
+            &reader,
             &Content,
             &model,
             &ids,
@@ -407,7 +440,8 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
             Uuid::from_u128(10),
             Uuid::from_u128(77),
             "different question".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         )
         .await,
         Err(AiSessionCommandError::Conflict)
@@ -444,6 +478,7 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
         ask_question(
             &commit,
             &read,
+            &read,
             &Content,
             &model,
             &ids,
@@ -452,7 +487,8 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
             Uuid::from_u128(10),
             Uuid::from_u128(78),
             "secret".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         )
         .await,
         Err(AiSessionCommandError::NotFound)
@@ -485,6 +521,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
         ask_question(
             &commit,
             &out_of_scope,
+            &out_of_scope,
             &Content,
             &model,
             &ids,
@@ -493,7 +530,8 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             Uuid::from_u128(10),
             Uuid::from_u128(79),
             "question".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         )
         .await,
         Err(AiSessionCommandError::Denied)
@@ -511,6 +549,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
         ask_question(
             &commit,
             &allowed,
+            &allowed,
             &Content,
             &failing,
             &ids,
@@ -519,7 +558,8 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             Uuid::from_u128(10),
             Uuid::from_u128(80),
             "question".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         )
         .await,
         Err(AiSessionCommandError::ModelUnavailable)
@@ -582,6 +622,7 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
         let result = ask_question(
             &commit,
             &reader,
+            &reader,
             &Content,
             &model,
             &FakeId::new(100, 200),
@@ -591,6 +632,7 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
             Uuid::from_u128(100 + index as u128),
             "question".into(),
             "gpt-6-luna",
+            Some(12000),
         )
         .await;
         assert_eq!(result, Err(AiSessionCommandError::Denied), "{dimension}");
@@ -629,6 +671,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
         ask_question(
             &commit,
             &reader,
+            &reader,
             &Content,
             &failing,
             &ids,
@@ -637,7 +680,8 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
             Uuid::from_u128(10),
             Uuid::from_u128(88),
             "retryable question".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         )
         .await,
         Err(AiSessionCommandError::ModelUnavailable)
@@ -652,6 +696,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
     assert!(ask_question(
         &commit,
         &reader,
+        &reader,
         &Content,
         &succeeding,
         &ids,
@@ -660,7 +705,8 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
         Uuid::from_u128(10),
         Uuid::from_u128(88),
         "retryable question".into(),
-        "gpt-6-luna"
+        "gpt-6-luna",
+        Some(12000)
     )
     .await
     .is_ok());
@@ -741,6 +787,7 @@ async fn spent_budget_prevents_provider_call() {
     let result = ask_question(
         &MemoryCommitPort::default(),
         &read,
+        &read,
         &Content,
         &model,
         &FakeId::new(100, 200),
@@ -750,6 +797,7 @@ async fn spent_budget_prevents_provider_call() {
         Uuid::from_u128(81),
         "question".into(),
         "gpt-6-luna",
+        Some(12000),
     )
     .await;
     assert_eq!(result, Err(AiSessionCommandError::BudgetExhausted));
@@ -786,18 +834,6 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
             ask_question(
                 task_commit.as_ref(),
                 reader.as_ref(),
-                &content,
-                task_model.as_ref(),
-                ids.as_ref(),
-                clock.as_ref(),
-                owner_principal.as_ref(),
-                Uuid::from_u128(10),
-                Uuid::from_u128(89),
-                "same question".into(),
-                "gpt-6-luna"
-            ),
-            ask_question(
-                task_commit.as_ref(),
                 reader.as_ref(),
                 &content,
                 task_model.as_ref(),
@@ -807,7 +843,23 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
                 Uuid::from_u128(10),
                 Uuid::from_u128(89),
                 "same question".into(),
-                "gpt-6-luna"
+                "gpt-6-luna",
+                Some(12000)
+            ),
+            ask_question(
+                task_commit.as_ref(),
+                reader.as_ref(),
+                reader.as_ref(),
+                &content,
+                task_model.as_ref(),
+                ids.as_ref(),
+                clock.as_ref(),
+                owner_principal.as_ref(),
+                Uuid::from_u128(10),
+                Uuid::from_u128(89),
+                "same question".into(),
+                "gpt-6-luna",
+                Some(12000)
             )
         )
     });
@@ -847,6 +899,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
     let result = ask_question(
         commit.as_ref(),
         &reader,
+        &reader,
         &content,
         &model,
         &FakeId::new(100, 200),
@@ -856,6 +909,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
         Uuid::from_u128(90),
         "question after removal".into(),
         "gpt-6-luna",
+        Some(12000),
     )
     .await;
     assert_eq!(result, Err(AiSessionCommandError::Conflict));
@@ -898,6 +952,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
         ask_question(
             task_commit.as_ref(),
             task_reader.as_ref(),
+            task_reader.as_ref(),
             &Content,
             task_model.as_ref(),
             task_ids.as_ref(),
@@ -907,6 +962,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
             Uuid::from_u128(90),
             "question while removal occurs".into(),
             "gpt-6-luna",
+            Some(12000),
         )
         .await
     });
@@ -1052,6 +1108,7 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
         ask_question(
             &commit,
             &reader,
+            &reader,
             &Content,
             &model,
             &ids,
@@ -1060,10 +1117,12 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
             Uuid::from_u128(10),
             Uuid::from_u128(82),
             "first".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         ),
         ask_question(
             &commit,
+            &reader,
             &reader,
             &Content,
             &model,
@@ -1073,7 +1132,8 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
             Uuid::from_u128(10),
             Uuid::from_u128(83),
             "second".into(),
-            "gpt-6-luna"
+            "gpt-6-luna",
+            Some(12000)
         ),
     );
     assert_eq!(

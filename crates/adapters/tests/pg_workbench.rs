@@ -5,6 +5,7 @@ use ideapot_adapters::pg::{accounts::PgAccounts, topic_store::PgTopicStore};
 use ideapot_application::{
     approve_data_processing, ask_question, handle_membership, handle_open_topic, open_ai_session,
     ports::{
+        ai_session::{MissingPerspective, PartialPerspective, PerspectiveKind, PerspectiveTarget},
         AccessReadPort, AiSessionReadPort, ClockPort, ModelError, ModelPort, ModelRequest,
         WorkbenchReadPort,
     },
@@ -39,18 +40,44 @@ impl ClockPort for Clock {
         false
     }
 }
-struct Model;
+struct Model {
+    partial: bool,
+}
 #[async_trait::async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         assert!(request.prompt.contains("Revised purpose"));
+        if self.partial {
+            for count in ["미해결 이견 1개", "조건 2개", "불확실성 1개"] {
+                assert!(request.prompt.contains(count));
+            }
+            for omitted in [
+                "Keep exact provenance",
+                "Visible assumption",
+                "Unresolved pilot uncertainty",
+            ] {
+                assert!(!request.prompt.contains(omitted));
+            }
+        } else {
+            assert!(request.prompt.contains("Keep exact provenance"));
+            assert!(request.prompt.contains("Visible assumption"));
+            assert!(!request.prompt.contains("일부 관점이 빠짐"));
+        }
         Ok(ModelAnswer {
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
             inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective::default(),
             follow_up: None,
         })
+    }
+}
+struct ReceiptOnlyModel;
+#[async_trait::async_trait]
+impl ModelPort for ReceiptOnlyModel {
+    async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        panic!("persisted question receipt must not call the provider");
     }
 }
 
@@ -479,11 +506,12 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     )
     .await
     .unwrap();
-    ask_question(
+    let complete = ask_question(
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
-        &Model,
+        store.as_ref(),
+        &Model { partial: false },
         &ids,
         clock.as_ref(),
         &principal,
@@ -491,9 +519,115 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         Uuid::new_v4(),
         "What is the purpose?".into(),
         "gpt-6-luna",
+        Some(12_000),
     )
     .await
     .unwrap();
+    assert_eq!(
+        complete.answer.as_ref().unwrap().partial_perspective,
+        PartialPerspective {
+            input_budget: Some(12_000),
+            missing: vec![],
+        }
+    );
+    let uncertainty = handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &principal,
+        command(WorkbenchActionWire::RecordClaim {
+            body: "Unresolved pilot uncertainty".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            scope: None,
+            review_result: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let question_id = Uuid::new_v4();
+    let partial = ask_question(
+        store.as_ref(),
+        store.as_ref(),
+        store.as_ref(),
+        store.as_ref(),
+        &Model { partial: true },
+        &ids,
+        clock.as_ref(),
+        &principal,
+        session.session_id,
+        question_id,
+        "Which perspectives are missing?".into(),
+        "gpt-6-luna",
+        Some(1),
+    )
+    .await
+    .unwrap();
+    let expected = PartialPerspective {
+        input_budget: Some(1),
+        missing: vec![
+            MissingPerspective {
+                kind: PerspectiveKind::Condition,
+                target: PerspectiveTarget::Invariant {
+                    id: invariant.target_id,
+                },
+            },
+            MissingPerspective {
+                kind: PerspectiveKind::Condition,
+                target: PerspectiveTarget::Claim {
+                    id: assumption.target_id,
+                },
+            },
+            MissingPerspective {
+                kind: PerspectiveKind::UnresolvedDissent,
+                target: PerspectiveTarget::Disputes {
+                    from: judgment.target_id,
+                    to: assumption.target_id,
+                },
+            },
+            MissingPerspective {
+                kind: PerspectiveKind::Uncertainty,
+                target: PerspectiveTarget::Claim {
+                    id: uncertainty.target_id,
+                },
+            },
+        ],
+    };
+    let answer = partial.answer.as_ref().unwrap();
+    assert_eq!(answer.partial_perspective, expected);
+    assert_eq!(answer.inaccessible_evidence_count, 0);
+    // Reconstruct the adapter to prove metadata comes from persisted answer JSON.
+    let reconnected = PgTopicStore::new(pool.clone(), [7; 32]);
+    let persisted = reconnected
+        .session_content(session.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.turns.len(), 2);
+    let stored: ModelAnswer = serde_json::from_str(&persisted.turns[1].answer).unwrap();
+    assert_eq!(stored, *answer);
+    let retried = ask_question(
+        &reconnected,
+        &reconnected,
+        &reconnected,
+        &reconnected,
+        &ReceiptOnlyModel,
+        &ids,
+        clock.as_ref(),
+        &principal,
+        session.session_id,
+        question_id,
+        "Which perspectives are missing?".into(),
+        "gpt-6-luna",
+        Some(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried, partial);
     handle_membership(
         store.as_ref(),
         store.clone(),

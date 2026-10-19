@@ -135,6 +135,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         unknowns: vec![],
         inaccessible_evidence_count: 0,
         follow_up: None,
+        partial_perspective: Default::default(),
     };
     let reader = Arc::new(PausedDetailReader {
         access: access.clone(),
@@ -195,6 +196,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         ai_model: None,
         ai_model_id: None,
         ai_question_limit: None,
+        ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
     });
     let visible = load_topic_ai(opened.topic_id.to_string())

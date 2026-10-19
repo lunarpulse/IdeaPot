@@ -175,6 +175,54 @@ async fn owned_ai_session(
     Ok((state, view))
 }
 
+#[component]
+fn PartialPerspectiveNotice(perspective: ideapot_wire::PartialPerspectiveWire) -> Element {
+    use ideapot_wire::{PerspectiveKindWire, PerspectiveTargetWire};
+    if perspective.missing.is_empty() {
+        return rsx! {};
+    }
+    let mut counts = [0usize; 3];
+    let mut links = Vec::with_capacity(perspective.missing.len());
+    for missing in &perspective.missing {
+        let (index, singular) = match missing.kind {
+            PerspectiveKindWire::UnresolvedDissent => (0, "unresolved dissent"),
+            PerspectiveKindWire::Condition => (1, "condition"),
+            PerspectiveKindWire::Uncertainty => (2, "uncertainty"),
+        };
+        counts[index] += 1;
+        let href = match &missing.target {
+            PerspectiveTargetWire::Claim { id } => format!("#claim-{id}"),
+            PerspectiveTargetWire::Invariant { id } => format!("#invariant-{id}"),
+            PerspectiveTargetWire::Disputes { from, to } => {
+                format!("#relation-disputes-{from}-{to}")
+            }
+        };
+        links.push((href, format!("View {singular} {}", counts[index])));
+    }
+    let summary = counts
+        .into_iter()
+        .zip([
+            ("unresolved dissent", "unresolved dissents"),
+            ("condition", "conditions"),
+            ("uncertainty", "uncertainties"),
+        ])
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, (singular, plural))| {
+            format!("{count} {}", if count == 1 { singular } else { plural })
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    rsx! {
+        div { "data-component": "partial-perspective", class: "mt-2 rounded border border-rule p-3",
+            p { span { "aria-hidden": "true", "◐" } " Some perspectives are missing." }
+            p { "Records not reflected in this answer: {summary}." }
+            for (index, (href, label)) in links.iter().enumerate() {
+                a { key: "{index}", class: "mr-3 inline-block underline", href: "{href}", "{label}" }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "server")]
 fn session_payload(
     view: ideapot_application::AiSessionView,
@@ -192,6 +240,50 @@ fn session_payload(
                     hypotheses: answer.hypotheses,
                     unknowns: answer.unknowns,
                     inaccessible_evidence_count: answer.inaccessible_evidence_count,
+                    partial_perspective: ideapot_wire::PartialPerspectiveWire {
+                        input_budget: answer.partial_perspective.input_budget,
+                        missing: answer
+                            .partial_perspective
+                            .missing
+                            .into_iter()
+                            .map(|missing| {
+                                use ideapot_application::ports::{
+                                    PerspectiveKind, PerspectiveTarget,
+                                };
+                                ideapot_wire::MissingPerspectiveWire {
+                                    kind: match missing.kind {
+                                        PerspectiveKind::UnresolvedDissent => {
+                                            ideapot_wire::PerspectiveKindWire::UnresolvedDissent
+                                        }
+                                        PerspectiveKind::Condition => {
+                                            ideapot_wire::PerspectiveKindWire::Condition
+                                        }
+                                        PerspectiveKind::Uncertainty => {
+                                            ideapot_wire::PerspectiveKindWire::Uncertainty
+                                        }
+                                    },
+                                    target: match missing.target {
+                                        PerspectiveTarget::Claim { id } => {
+                                            ideapot_wire::PerspectiveTargetWire::Claim {
+                                                id: id.to_string(),
+                                            }
+                                        }
+                                        PerspectiveTarget::Invariant { id } => {
+                                            ideapot_wire::PerspectiveTargetWire::Invariant {
+                                                id: id.to_string(),
+                                            }
+                                        }
+                                        PerspectiveTarget::Disputes { from, to } => {
+                                            ideapot_wire::PerspectiveTargetWire::Disputes {
+                                                from: from.to_string(),
+                                                to: to.to_string(),
+                                            }
+                                        }
+                                    },
+                                }
+                            })
+                            .collect(),
+                    },
                     follow_up: answer.follow_up.map(|follow_up| AiFollowUpWire {
                         question: follow_up.question,
                         reason: follow_up.reason,
@@ -299,6 +391,9 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
             .as_deref()
             .is_none_or(|model| model.trim().is_empty())
         || state.ai_question_limit.is_none()
+        || state
+            .ai_context_input_budget
+            .is_none_or(|budget| budget == 0)
     {
         return Err(ServerFnError::new("request denied"));
     }
@@ -339,7 +434,11 @@ pub async fn ask_topic_ai(
         .as_deref()
         .filter(|model| !model.trim().is_empty())
         .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
-    if state.ai_question_limit.is_none() {
+    if state.ai_question_limit.is_none()
+        || state
+            .ai_context_input_budget
+            .is_none_or(|budget| budget == 0)
+    {
         return Err(ServerFnError::new("request denied"));
     }
     let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
@@ -352,6 +451,10 @@ pub async fn ask_topic_ai(
             .ok_or_else(|| ServerFnError::new("session unavailable"))?,
         state
             .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .workbench_read
             .as_deref()
             .ok_or_else(|| ServerFnError::new("session unavailable"))?,
         state
@@ -369,6 +472,7 @@ pub async fn ask_topic_ai(
         command_id,
         question,
         model_id,
+        state.ai_context_input_budget,
     )
     .await
     .map_err(ai_session_failure)?;
@@ -1181,6 +1285,7 @@ fn Topic(id: String) -> Element {
                                         h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
                                         p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
+                                        PartialPerspectiveNotice { perspective: turn.answer.partial_perspective.clone() }
                                         if turn.answer.inaccessible_evidence_count > 0 {
                                             p { class: "mt-1 text-ui text-ink-soft",
                                                 "{turn.answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible."

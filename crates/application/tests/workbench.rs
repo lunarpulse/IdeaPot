@@ -885,6 +885,30 @@ impl AiSessionReadPort for AiReader {
         Ok(state.map(|state| (state, version)))
     }
     async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        let mut turns = Vec::new();
+        for recorded in self.store.events() {
+            if let DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
+                session_id,
+                question,
+                answer,
+                ..
+            }) = recorded.event
+            {
+                if session_id == session {
+                    turns.push(SessionTurn {
+                        question: self
+                            .store
+                            .get(&question)
+                            .await?
+                            .ok_or(PortError::NotFound)?,
+                        answer: self.store.get(&answer).await?.ok_or(PortError::NotFound)?,
+                        question_ref: question,
+                        answer_ref: answer,
+                        event_id: recorded.header.event_id,
+                    });
+                }
+            }
+        }
         Ok(self
             .session_facts(session)
             .await?
@@ -892,7 +916,7 @@ impl AiSessionReadPort for AiReader {
                 state,
                 version,
                 authorization_position: LedgerPosition(self.store.event_count() as u64),
-                turns: Vec::new(),
+                turns,
             }))
     }
     async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
@@ -968,6 +992,15 @@ impl ModelPort for CaptureModel {
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["Still unknown".into()],
             inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective {
+                input_budget: Some(999999),
+                missing: vec![MissingPerspective {
+                    kind: PerspectiveKind::Uncertainty,
+                    target: PerspectiveTarget::Claim {
+                        id: Uuid::from_u128(999999),
+                    },
+                }],
+            },
             follow_up: None,
         })
     }
@@ -1022,6 +1055,7 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
         f.store.as_ref(),
         &reader,
         f.store.as_ref(),
+        f.store.as_ref(),
         &model,
         f.ids.as_ref(),
         &Clock,
@@ -1030,6 +1064,7 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
         f.ids.next_uuid(),
         "What is our purpose?".into(),
         "gpt-6-luna",
+        Some(12000),
     )
     .await
     .unwrap();
@@ -1286,4 +1321,607 @@ async fn reviews_preserve_inaccessible_citations_and_only_remove_unchecked_reada
         Err(WorkbenchError::Invalid(_))
     ));
     assert_eq!(f.store.event_count(), before);
+}
+
+async fn perspective_session(f: &Fixture, reader: &AiReader) -> Uuid {
+    approve_data_processing(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        ApproveDataProcessing {
+            provider: "openai".into(),
+            model_id: "gpt-6-luna".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: Vec::new(),
+            approver_id: f.owner,
+            approved_topic_ids: vec![f.topic],
+        },
+        f.ids.next_uuid(),
+    )
+    .await
+    .unwrap();
+    open_ai_session(
+        f.store.as_ref(),
+        reader,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        f.topic,
+        Some(10),
+    )
+    .await
+    .unwrap()
+    .session_id
+}
+
+fn last_perspective_answer(f: &Fixture) -> (ModelAnswer, Vec<ContentRef>, Vec<u64>, String) {
+    f.store
+        .events()
+        .iter()
+        .rev()
+        .find_map(|recorded| match &recorded.event {
+            DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+                output_id,
+                used_content,
+                used_event_ids,
+                assembly_version,
+                ..
+            }) => Some((
+                serde_json::from_str(&f.store.content(output_id).unwrap()).unwrap(),
+                used_content.clone(),
+                used_event_ids.clone(),
+                assembly_version.clone(),
+            )),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_receipt() {
+    let f = Fixture::new().await;
+    let long_body = "OVERSIZED_UNCERTAINTY".repeat(100);
+    let uncertainty = f.claim("Uncertainty", &long_body, vec![]).await;
+    let condition = f.claim("If premise", "SHORT_IF_PREMISE", vec![]).await;
+    let assumption = f
+        .claim(
+            "Conditional assumption",
+            &"LONG_ASSUMPTION".repeat(100),
+            vec![],
+        )
+        .await;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: assumption,
+            related_claim_id: condition,
+            kind: "Disputes".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    let command = f.ids.next_uuid();
+    let first = ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        command,
+        "CURRENT_QUESTION".into(),
+        "gpt-6-luna",
+        Some(300),
+    )
+    .await
+    .unwrap();
+    let before_retry = f.store.event_count();
+    let retry = ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        command,
+        "CURRENT_QUESTION".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, retry);
+    assert_eq!(f.store.event_count(), before_retry);
+    assert_eq!(model.0.lock().len(), 1);
+    let (answer, used, events, version) = last_perspective_answer(&f);
+    assert_eq!(version, "private-question-v2");
+    assert_eq!(answer.partial_perspective.input_budget, Some(300));
+    assert_eq!(
+        answer.partial_perspective.missing,
+        vec![
+            MissingPerspective {
+                kind: PerspectiveKind::Uncertainty,
+                target: PerspectiveTarget::Claim { id: uncertainty },
+            },
+            MissingPerspective {
+                kind: PerspectiveKind::Condition,
+                target: PerspectiveTarget::Claim { id: assumption },
+            },
+            MissingPerspective {
+                kind: PerspectiveKind::UnresolvedDissent,
+                target: PerspectiveTarget::Disputes {
+                    from: assumption,
+                    to: condition
+                },
+            },
+        ]
+    );
+    assert_eq!(answer.inaccessible_evidence_count, 0);
+    let prompt = &model.0.lock()[0].prompt;
+    assert!(prompt.contains("SHORT_IF_PREMISE"));
+    assert!(prompt.contains("CURRENT_QUESTION"));
+    assert!(!prompt.contains(&long_body));
+    assert!(!prompt.contains("LONG_ASSUMPTION"));
+    assert!(prompt.contains("일부 관점이 빠짐"));
+    for recorded in f.store.events() {
+        if let DomainEvent::ClaimRecorded(claim) = recorded.event {
+            if claim.claim_id == condition {
+                assert!(used.contains(&claim.body));
+                assert!(events.contains(&recorded.header.event_id));
+            } else {
+                assert!(!used.contains(&claim.body));
+                assert!(!events.contains(&recorded.header.event_id));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ample_budget_includes_perspectives_and_current_invariant_without_material_bodies() {
+    let f = Fixture::new().await;
+    let material = f
+        .material("Topic members", "MATERIAL_NOT_MODEL_INPUT")
+        .await;
+    f.claim("Uncertainty", "VISIBLE_UNCERTAINTY", vec![cite(material)])
+        .await;
+    f.claim("Conditional assumption", "VISIBLE_ASSUMPTION", vec![])
+        .await;
+    let invariant = f
+        .execute(
+            f.owner,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: "OBSOLETE_INVARIANT".into(),
+                source: "Policy".into(),
+                applicability: "Pilot".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .target_id;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id: invariant,
+            version: 1,
+            statement: "CURRENT_INVARIANT".into(),
+            source: "CURRENT_SOURCE".into(),
+            applicability: "CURRENT_SCOPE".into(),
+            reason: "Clarification".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        f.ids.next_uuid(),
+        "Question".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .unwrap();
+    let (answer, _, _, version) = last_perspective_answer(&f);
+    assert_eq!(answer.partial_perspective.input_budget, Some(12000));
+    assert!(answer.partial_perspective.missing.is_empty());
+    assert_eq!(version, "private-question-v2");
+    let prompt = &model.0.lock()[0].prompt;
+    for text in [
+        "VISIBLE_UNCERTAINTY",
+        "VISIBLE_ASSUMPTION",
+        "CURRENT_INVARIANT",
+        "CURRENT_SOURCE",
+        "CURRENT_SCOPE",
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    for text in [
+        "OBSOLETE_INVARIANT",
+        "MATERIAL_NOT_MODEL_INPUT",
+        "일부 관점이 빠짐",
+    ] {
+        assert!(!prompt.contains(text), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_charge() {
+    let f = Fixture::new().await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    let before = f.store.event_count();
+    for budget in [None, Some(0)] {
+        assert_eq!(
+            ask_question(
+                f.store.as_ref(),
+                &reader,
+                f.store.as_ref(),
+                f.store.as_ref(),
+                &model,
+                f.ids.as_ref(),
+                &Clock,
+                &principal(f.owner),
+                session,
+                f.ids.next_uuid(),
+                "Preserve this question".into(),
+                "gpt-6-luna",
+                budget,
+            )
+            .await,
+            Err(AiSessionCommandError::Denied)
+        );
+        assert_eq!(f.store.event_count(), before);
+        assert_eq!(
+            reader
+                .session_facts(session)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .questions_used,
+            0
+        );
+    }
+    assert!(model.0.lock().is_empty());
+}
+
+#[test]
+fn legacy_model_answer_defaults_to_no_partial_perspective() {
+    let answer: ModelAnswer =
+        serde_json::from_str(r#"{"evidence":[],"hypotheses":[],"unknowns":[],"follow_up":null}"#)
+            .unwrap();
+    assert_eq!(answer.partial_perspective, PartialPerspective::default());
+}
+
+#[tokio::test]
+async fn history_uses_remaining_budget_and_never_counts_omitted_turns_as_perspectives() {
+    let f = Fixture::new().await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    for (question, budget) in [
+        ("OLD_TURN".repeat(200), 12000),
+        ("RECENT_TURN".into(), 12000),
+        ("CURRENT_TURN".into(), 300),
+    ] {
+        ask_question(
+            f.store.as_ref(),
+            &reader,
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            f.ids.next_uuid(),
+            question,
+            "gpt-6-luna",
+            Some(budget),
+        )
+        .await
+        .unwrap();
+    }
+    let prompt = model.0.lock()[2].prompt.clone();
+    assert!(prompt.contains("RECENT_TURN"));
+    assert!(prompt.contains("CURRENT_TURN"));
+    assert!(!prompt.contains("OLD_TURN"));
+    assert!(!prompt.contains("partial_perspective"));
+    let (answer, used, _, _) = last_perspective_answer(&f);
+    assert!(answer.partial_perspective.missing.is_empty());
+    let turns = reader
+        .session_content(session)
+        .await
+        .unwrap()
+        .unwrap()
+        .turns;
+    assert!(!used.contains(&turns[0].question_ref));
+    assert!(!used.contains(&turns[0].answer_ref));
+    assert!(used.contains(&turns[1].question_ref));
+    assert!(used.contains(&turns[1].answer_ref));
+}
+
+struct StaleWorkbench {
+    store: Arc<MemoryCommitPort>,
+}
+#[async_trait]
+impl WorkbenchReadPort for StaleWorkbench {
+    async fn workbench_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        let mut snapshot = self.store.workbench_snapshot(topic).await?;
+        if let Some(snapshot) = &mut snapshot {
+            snapshot.access.facts.version += 1;
+        }
+        Ok(snapshot)
+    }
+}
+
+#[tokio::test]
+async fn mismatched_workbench_snapshot_version_conflicts_before_provider_or_commit() {
+    let f = Fixture::new().await;
+    f.claim(
+        "Uncertainty",
+        "Not safe to send from stale snapshot",
+        vec![],
+    )
+    .await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let workbench = StaleWorkbench {
+        store: f.store.clone(),
+    };
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    let before = f.store.event_count();
+    assert_eq!(
+        ask_question(
+            f.store.as_ref(),
+            &reader,
+            &workbench,
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            f.ids.next_uuid(),
+            "Preserved question".into(),
+            "gpt-6-luna",
+            Some(300),
+        )
+        .await,
+        Err(AiSessionCommandError::Conflict)
+    );
+    assert!(model.0.lock().is_empty());
+    assert_eq!(f.store.event_count(), before);
+    assert_eq!(
+        reader
+            .session_facts(session)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .questions_used,
+        0
+    );
+}
+
+#[tokio::test]
+async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_metadata() {
+    let f = Fixture::new().await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let private_material = f
+        .execute(
+            f.member,
+            material_action("Only me", "OTHER_OWNER_PRIVATE_MATERIAL"),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let other = handle_open_topic(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.member),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "FOREIGN_TOPIC".into(),
+            purpose: "FOREIGN_PURPOSE".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    let mut request = f.request(claim_action("Uncertainty", "FOREIGN_UNCERTAINTY", vec![]));
+    request.topic_id = other;
+    f.retry(f.member, request).await.unwrap();
+    let member_session = open_ai_session(
+        f.store.as_ref(),
+        &reader,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.member),
+        f.topic,
+        Some(10),
+    )
+    .await
+    .unwrap();
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.member),
+        member_session.session_id,
+        f.ids.next_uuid(),
+        "OTHER_OWNER_PRIVATE_QUESTION".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .unwrap();
+    ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        f.ids.next_uuid(),
+        "Owner question".into(),
+        "gpt-6-luna",
+        Some(1),
+    )
+    .await
+    .unwrap();
+    let requests = model.0.lock();
+    let prompt = &requests[1].prompt;
+    assert!(!prompt.contains("OTHER_OWNER_PRIVATE_MATERIAL"));
+    for secret in [
+        "FOREIGN_TOPIC",
+        "FOREIGN_PURPOSE",
+        "FOREIGN_UNCERTAINTY",
+        "OTHER_OWNER_PRIVATE_QUESTION",
+    ] {
+        assert!(!prompt.contains(secret));
+    }
+    let (answer, _, _, _) = last_perspective_answer(&f);
+    assert!(answer.partial_perspective.missing.is_empty());
+    assert!(!serde_json::to_string(&answer)
+        .unwrap()
+        .contains(&private_material.to_string()));
+}
+
+/// Injects another topic's claims into the asked topic's snapshot so the
+/// assembler receives candidates that AD-8 must deny.
+struct ForeignRecordWorkbench {
+    store: Arc<MemoryCommitPort>,
+    foreign: Uuid,
+}
+#[async_trait]
+impl WorkbenchReadPort for ForeignRecordWorkbench {
+    async fn workbench_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        let mut snapshot = self.store.workbench_snapshot(topic).await?;
+        if let (Some(snapshot), Some(foreign)) = (
+            &mut snapshot,
+            self.store.workbench_snapshot(self.foreign).await?,
+        ) {
+            snapshot.events.extend(
+                foreign
+                    .events
+                    .into_iter()
+                    .filter(|recorded| matches!(recorded.event, DomainEvent::ClaimRecorded(_))),
+            );
+        }
+        Ok(snapshot)
+    }
+}
+
+#[tokio::test]
+async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inaccessible_evidence() {
+    let f = Fixture::new().await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let foreign = handle_open_topic(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.member),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "DENIED_TOPIC".into(),
+            purpose: "DENIED_PURPOSE".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    let mut request = f.request(claim_action("Uncertainty", "DENIED_UNCERTAINTY", vec![]));
+    request.topic_id = foreign;
+    f.retry(f.member, request).await.unwrap();
+    let workbench = ForeignRecordWorkbench {
+        store: f.store.clone(),
+        foreign,
+    };
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    // A one-scalar budget would report every allowed record as missing.
+    let result = ask_question(
+        f.store.as_ref(),
+        &reader,
+        &workbench,
+        f.store.as_ref(),
+        &model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        f.ids.next_uuid(),
+        "Owner question".into(),
+        "gpt-6-luna",
+        Some(1),
+    )
+    .await
+    .unwrap();
+    let prompt = &model.0.lock()[0].prompt;
+    assert!(!prompt.contains("DENIED_UNCERTAINTY"));
+    assert!(!prompt.contains("This topic"));
+    let answer = result.answer.unwrap();
+    assert!(answer.partial_perspective.missing.is_empty());
+    // The denied claim's body and scope references are the two inaccessible candidates.
+    assert_eq!(answer.inaccessible_evidence_count, 2);
+    let (stored, used, _, _) = last_perspective_answer(&f);
+    assert_eq!(stored, answer);
+    for recorded in f.store.events() {
+        if let DomainEvent::ClaimRecorded(claim) = recorded.event {
+            assert!(!used.contains(&claim.body));
+        }
+    }
 }

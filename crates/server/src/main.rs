@@ -98,6 +98,10 @@ fn main() {
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|limit| *limit > 0);
+        let ai_context_input_budget = std::env::var("IDEAPOT_CONTEXT_INPUT_BUDGET")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|budget| *budget > 0);
 
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
         let authorization_filter = Arc::new(ideapot_application::AccessAuthorizationFilter::new(
@@ -147,6 +151,7 @@ fn main() {
             ai_model,
             ai_model_id,
             ai_question_limit,
+            ai_context_input_budget,
             durable_doorbell,
         });
 

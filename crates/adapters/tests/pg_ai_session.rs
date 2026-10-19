@@ -7,7 +7,10 @@ use async_trait::async_trait;
 use ideapot_adapters::pg::{accounts::PgAccounts, topic_store::PgTopicStore};
 use ideapot_application::{
     approve_data_processing, ask_question, handle_open_topic, open_ai_session,
-    ports::{AiSessionReadPort, ClockPort, ModelError, ModelPort, ModelRequest},
+    ports::{
+        ai_session::PartialPerspective, AiSessionReadPort, ClockPort, ModelError, ModelPort,
+        ModelRequest,
+    },
     raise_question_limit, resume_ai_session, ApproveDataProcessing, ModelAnswer, OpenTopicRequest,
     Principal, Uuid,
 };
@@ -54,6 +57,7 @@ impl ModelPort for AnswerModel {
             hypotheses: vec![],
             unknowns: vec![],
             inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective::default(),
             follow_up: None,
         })
     }
@@ -81,6 +85,7 @@ impl ModelPort for BlockingFirstModel {
             hypotheses: vec![],
             unknowns: vec![],
             inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective::default(),
             follow_up: None,
         })
     }
@@ -231,6 +236,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 first_store.as_ref(),
                 first_store.as_ref(),
                 first_store.as_ref(),
+                first_store.as_ref(),
                 model_for_questions.as_ref(),
                 ids_for_questions.as_ref(),
                 clock_for_questions.as_ref(),
@@ -238,12 +244,14 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 session_id,
                 Uuid::from_u128(52),
                 "private question".into(),
-                "gpt-6-luna"
+                "gpt-6-luna",
+                Some(12_000)
             ),
             ask_question(
                 concurrent_store.as_ref(),
                 concurrent_store.as_ref(),
                 concurrent_store.as_ref(),
+                concurrent_store.as_ref(),
                 model_for_questions.as_ref(),
                 ids_for_questions.as_ref(),
                 clock_for_questions.as_ref(),
@@ -251,7 +259,8 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 session_id,
                 Uuid::from_u128(52),
                 "private question".into(),
-                "gpt-6-luna"
+                "gpt-6-luna",
+                Some(12_000)
             )
         )
     });
@@ -332,6 +341,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
+        store.as_ref(),
         &AnswerModel,
         ids.as_ref(),
         clock.as_ref(),
@@ -340,6 +350,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         Uuid::from_u128(55),
         "second private question".into(),
         "gpt-6-luna",
+        Some(12_000),
     )
     .await
     .expect("ask after raised limit and resume");

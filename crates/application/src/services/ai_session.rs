@@ -233,6 +233,7 @@ pub async fn open_ai_session(
 pub async fn ask_question(
     commit: &dyn CommitPort,
     reader: &dyn AiSessionReadPort,
+    workbench: &dyn crate::WorkbenchReadPort,
     content: &dyn ContentStorePort,
     model: &dyn ModelPort,
     ids: &dyn IdPort,
@@ -242,6 +243,7 @@ pub async fn ask_question(
     command_id: Uuid,
     question: String,
     model_id: &str,
+    input_budget: Option<u32>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     let owner = principal_id(principal)?;
     let key = IdempotencyKey {
@@ -267,6 +269,9 @@ pub async fn ask_question(
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         );
     }
+    let input_budget = input_budget
+        .filter(|budget| *budget > 0)
+        .ok_or(AiSessionCommandError::Denied)?;
     let (session_state, _) = reader
         .session_facts(session_id)
         .await
@@ -321,6 +326,16 @@ pub async fn ask_question(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
+    let workbench_snapshot = workbench
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if workbench_snapshot.access.facts.version != topic_snapshot.facts.version {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    let perspective_records =
+        super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot);
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
     evidence_candidates.push(crate::EvidenceCandidate {
         reference: topic.title.clone(),
@@ -354,6 +369,9 @@ pub async fn ask_question(
             event_id: Some(turn.event_id),
         });
     }
+    for record in &perspective_records {
+        evidence_candidates.extend(record.candidates.iter().cloned());
+    }
     let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
         owner,
         evidence_candidates,
@@ -385,9 +403,46 @@ pub async fn ask_question(
     } else {
         String::new()
     };
+    let mut perspectives = Vec::new();
+    for record in perspective_records {
+        if !record
+            .candidates
+            .iter()
+            .all(|candidate| evidence.allowed.contains(candidate))
+        {
+            continue;
+        }
+        let mut bodies = Vec::with_capacity(record.candidates.len());
+        for candidate in &record.candidates {
+            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+                return Err(AiSessionCommandError::Denied);
+            }
+            bodies.push(
+                content
+                    .get(&candidate.reference)
+                    .await
+                    .map_err(map_commit)?
+                    .ok_or(AiSessionCommandError::Storage)?,
+            );
+        }
+        perspectives.push((record, bodies));
+    }
     let context = super::context_assembler::ContextAssembler::private_question(
-        &view, &title, &purpose, &question, evidence,
-    );
+        &view,
+        &title,
+        &purpose,
+        &question,
+        evidence,
+        &[
+            topic.title.clone(),
+            topic.purpose.clone(),
+            question_ref.clone(),
+        ],
+        perspectives,
+        input_budget,
+        &approval,
+        model_id,
+    )?;
     let refreshed_snapshot = reader
         .topic_access_snapshot(view.state.topic_id)
         .await
@@ -419,6 +474,7 @@ pub async fn ask_question(
         return Err(AiSessionCommandError::InvalidModelResponse);
     }
     answer.inaccessible_evidence_count = context.excluded_count;
+    answer.partial_perspective = context.partial_perspective;
     let output =
         serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
     let command = AskQuestion {
@@ -429,7 +485,7 @@ pub async fn ask_question(
         used_content: context.used_content,
         used_event_ids: context.used_event_ids,
         model_id: model_id.to_owned(),
-        assembly_version: "ai-thin-v1".to_owned(),
+        assembly_version: super::context_assembler::PRIVATE_QUESTION_ASSEMBLY_VERSION.to_owned(),
         authorization_position: i64::try_from(
             topic_access.authorization_position.max(approval_position),
         )

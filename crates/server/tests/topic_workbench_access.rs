@@ -170,6 +170,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         ai_model: None,
         ai_model_id: None,
         ai_question_limit: None,
+        ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
     });
     let shared = submit(owner, topic, material("Shared memo", "Topic members"))

@@ -36,6 +36,7 @@ pub struct AppState {
     pub ai_model: Option<Arc<dyn ModelPort>>,
     pub ai_model_id: Option<String>,
     pub ai_question_limit: Option<u32>,
+    pub ai_context_input_budget: Option<u32>,
     /// Server-owned callback fired after a command commits one durable event.
     pub durable_doorbell: Arc<dyn Fn(u64) + Send + Sync>,
 }

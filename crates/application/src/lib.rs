@@ -79,8 +79,9 @@ pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    AiSessionReadPort, AiSessionView, FollowUpQuestion, ModelAnswer, ModelError, ModelPort,
-    ModelRequest, SessionTurn, TopicAiContext,
+    AiSessionReadPort, AiSessionView, FollowUpQuestion, MissingPerspective, ModelAnswer,
+    ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
+    SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
