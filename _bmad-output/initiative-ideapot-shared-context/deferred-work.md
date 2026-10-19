@@ -37,3 +37,11 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
   summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new ticket before entry 11.
   evidence: UUIDv7 identity changes event hash inputs and goldens, so it must be a deliberate migration separate from the persistence conformance clean cutover.
+
+## Deferred from: code review of story-untitled-6-plan (2026-10-19)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-6-plan.md`
+  summary: Separate application instructions from contributed data in model prompts (prompt-injection hardening).
+  verdict: medium.
+  evidence: `PerspectiveRecord::render` (`crates/application/src/services/context_assembler.rs:20-39`) inserts any member's claim, condition, scope and invariant text verbatim into the prompt, and `OpenAiModel::answer` (`crates/adapters/src/llm.rs:80`) sends it as one user message with no system/developer message. Record text can therefore steer another member's private answer. The app-owned notice, counts and lineage stay intact because the application overwrites them. Topic title, purpose and history follow the same pattern since `ai-thin-v1`.
+  reason: Cross-cutting: needs ModelPort instruction/data split covering title, purpose, history.

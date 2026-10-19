@@ -95,7 +95,7 @@ deferred: []
 
 ## Implementation Notes
 
-- 구현 형태: `ContextAssembler::perspectives`(`services/context_assembler.rs`)는 `pub(crate)`로 연 `workbench::Fold`에서 현재 상태를 읽고, 기록을 만든 이벤트의 snapshot 순서로 `PerspectiveRecord`(빠짐 정보 + AD-8 후보 ref)를 만든다. `ask_question`은 이 후보를 기존 `filter_evidence_snapshot` 호출에 같이 넣는다. ref가 하나라도 거부된 기록은 건너뛰고, 허용된 기록만 데이터 처리 범위를 확인한 뒤 본문을 읽는다. 작업면 snapshot의 사안 version이 접근 snapshot과 다르면 `Conflict`다. `private_question`은 허용된 모든 후보의 범위를 다시 확인하고, 관점 → 최신 대화 순서로 first-fit을 한다. 이력 답은 JSON이 아니라 답 필드로 렌더링한다. 빠짐 정보는 `ModelAnswer.partial_perspective{input_budget, missing[{kind, target}]}`에 application이 덮어쓴다. 규칙 버전은 상수 `PRIVATE_QUESTION_ASSEMBLY_VERSION = "private-question-v2"`다. `ask_question`의 새 인자는 `workbench: &dyn WorkbenchReadPort`(reader 다음)와 `input_budget: Option<u32>`(마지막)다.
+- 구현 형태: `ContextAssembler::perspectives`(`services/context_assembler.rs`)는 `pub(crate)`로 연 `workbench::Fold`에서 현재 상태를 읽고, 기록을 만든 이벤트의 snapshot 순서로 `PerspectiveRecord`(빠짐 정보 + AD-8 후보 ref)를 만든다. `ask_question`은 이 후보를 기존 `filter_evidence_snapshot` 호출에 같이 넣는다. ref가 하나라도 거부된 기록은 건너뛰고, 허용된 기록만 데이터 처리 범위를 확인한 뒤 본문을 읽는다. 작업면 snapshot의 사안 version이 접근 snapshot과 다르면 `Conflict`다. `private_question`은 허용된 모든 후보의 범위를 다시 확인하고, 관점 → 최신 대화 순서로 first-fit을 한다. 이력 답은 JSON이 아니라 답 필드로 렌더링하고, 항목마다 근거·가설·미확인·후속 질문 라벨을 붙인다. 빠짐 정보는 `ModelAnswer.partial_perspective{input_budget, missing[{kind, target}]}`에 application이 덮어쓴다. 규칙 버전은 상수 `PRIVATE_QUESTION_ASSEMBLY_VERSION = "private-question-v2"`다. `ask_question`의 새 인자는 `workbench: &dyn WorkbenchReadPort`(reader 다음)와 `input_budget: Option<u32>`(마지막)다.
 - UI: `routes.rs`의 `PartialPerspectiveNotice`가 "Private AI response" 바로 뒤, 접근 불가 문장 앞에 표시한다. 링크 순서는 빠진 목록 순서(ledger 순)이고, 개수 문장은 이견 → 조건 → 불확실성 순서다. `workbench.rs`는 불변 조건 article에 `invariant-{id}`, Disputes 관계 줄에 `relation-disputes-{from}-{to}` id를 단다.
 - 구현 subagent 뒤 메인 세션이 더한 것: (1) `application/tests/workbench.rs`의 `access_denied_perspective_records_are_skipped_and_only_counted_as_inaccessible_evidence`. 다른 사안 주장을 snapshot에 끼워 넣은 `ForeignRecordWorkbench`로, 거부된 관점 후보가 prompt·빠짐 목록·`used_content`에 들어가지 않고 접근 불가 개수(2)에만 반영됨을 단언한다. 매트릭스 "볼 수 없는 기록"의 판정 거부 경로를 덮는다. (2) `crates/server/tests/ai_input_budget_config.rs`. 예산이 없는 서버의 `open_topic_ai_session`이 commit·모델 호출 없이 `request denied`를 냄을 단언한다(매트릭스 "예산 미설정"의 세션 열기 부분). (3) `history_uses_remaining_budget…` 테스트가 await를 넘겨 `MutexGuard`를 쥐던 것을 고쳤다.
 - 검증(메인 세션, `. "$HOME/.cargo/env"`, `CARGO_TARGET_DIR=/mnt/build/cargo`): `cargo test --workspace` 434 passed, 0 failed, 22 ignored. `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`, `check-license-headers`(PASS), `xtask verify`(ALL GUARDS PASSED) 통과. `--all-targets` clippy는 이 스토리가 손대지 않은 파일(`application/tests/persistence_conformance.rs`, `application/src/services/access.rs`, `server/tests/runtime_features.rs`, domain lib test)에서 기존 오류가 난다. PG `pg_ai_session`·`pg_workbench`·`pg_tracer`·`pg_access_upgrade`·`seed_rerun` 각 1 passed. `cargo xtask conformance`: 두 backend 통과, transcript 동일. `dx bundle`, test-kit 서버(bundle의 `server`를 test-kit 빌드로 교체), 새 임시 DB `ideapot_e2e_16`, `IDEAPOT_CONTEXT_INPUT_BUDGET=1500`로 native Playwright 전체 suite 8 passed. `partial-perspective --repeat-each=2`도 2 passed. 실제 S-03 화면을 스크린샷으로 확인했다(답 첫머리의 ◐ 표시, 개수 문장, 세 링크). 서버를 멈추고 임시 DB와 산출물을 지웠다.
@@ -115,15 +115,21 @@ deferred: []
 조립 순서(결정적): 고정부(제목·현재 목적·질문) → 관점 기록 → 이전 대화. 관점 기록은 그 기록을 만든 이벤트(`ClaimRecorded`·`TopicInvariantProposed`·`ClaimRelated`)의 snapshot 순서로 정렬한다. 블록마다 렌더링한 문자 수를 남은 예산과 비교해 들어가면 넣고, 아니면 빠짐으로 기록한 뒤 다음 블록으로 간다. 관점을 대화보다 앞에 두므로 개수가 대화 길이에 흔들리지 않는다. 이력은 남은 예산에 최신 turn부터 연속으로 넣는다.
 
 ```text
-[미해결 이견] "<A 본문>" 이(가) "<B 본문>" 에 반론한다 (미해결)
+[미해결 이견] "<A 본문>" (<A 상태>[ / 확인 조건: <조건>][ / 유효 범위: <범위>]) 이(가) "<B 본문>" (<B 상태>[ / 확인 조건: <조건>][ / 유효 범위: <범위>]) 에 반론한다 (미해결)
 [조건 · 조건부 가정] <본문> / 확인 조건: <조건> / 유효 범위: <범위>
 [조건 · if 전제, 참으로 채택하지 않음] <본문>
 [조건 · 제안된 불변 조건] <문구> / 출처: <출처> / 적용 범위: <범위>
 [불확실성] <본문>
 일부 관점이 빠짐: 입력 예산 때문에 미해결 이견 1개, 조건 1개, 불확실성 1개를 넣지 못했다. 전체 분석처럼 답하지 말 것.
+질문: <이전 질문>
+답변:
+[근거] <항목>
+[가설] <항목>
+[미확인] <항목>
+[후속 질문] <질문> (<이유>)
 ```
 
-후보 ref는 주장 본문·현재 조건·범위, 불변 조건 문구·출처·적용 범위다. 후보의 `event_id`는 현재 상태를 만든 이벤트다. 이견 블록은 두 주장의 본문 ref를 쓰고 `ClaimRelated` 이벤트 ID를 쓴다. 블록 안 ref 하나라도 거부되면 블록 전체를 버린다(세지 않음). 빠진 기록의 링크 대상은 다음과 같다. 주장은 `claim-{id}`, 불변 조건은 `invariant-{id}`, 이견은 `relation-disputes-{from}-{to}`다. 링크 이름은 "View unresolved dissent 1", "View condition 1", "View uncertainty 1"처럼 종류별 번호를 쓴다.
+후보 ref는 주장 본문·현재 조건·범위, 불변 조건 문구·출처·적용 범위다. 후보의 `event_id`는 현재 상태를 만든 이벤트다. 이견 블록은 두 주장의 본문·현재 조건·범위 ref를 쓰고 `ClaimRelated` 이벤트 ID를 쓴다. 두 주장의 현재 상태(검증된 사실·조건부 가정·if 전제·불확실성)를 함께 쓰므로, 그 상태를 만든 이벤트 ID도 블록이 들어가면 lineage에 넣는다. 블록 안 ref 하나라도 거부되면 블록 전체를 버린다(세지 않음). 빠진 기록의 링크 대상은 다음과 같다. 주장은 `claim-{id}`, 불변 조건은 `invariant-{id}`, 이견은 `relation-disputes-{from}-{to}`다. 링크 이름은 "View unresolved dissent 1", "View condition 1", "View uncertainty 1"처럼 종류별 번호를 쓴다.
 
 S-03 표시(답 article 맨 앞, `data-component="partial-perspective"`, 테두리 있는 블록):
 
@@ -179,3 +185,31 @@ Records not reflected in this answer: 1 unresolved dissent, 2 conditions, 1 unce
 - Records added during a model call are not reflected or flagged (see the rejected finding).
 - `--all-targets` clippy still fails on files this story did not touch.
 - The demo budget values (12000 production, 1500 e2e) are deployment settings, pending the OQ-5 decision on real values.
+
+## Code Review
+
+### 2026-10-19
+
+**Code review complete.** 2 `decision-needed` (resolved: 1 → patch, 1 → defer), 6 `patch`, 1 `defer`, 10 rejected. Lenses: blind-hunter, edge-case-hunter, verification-gap, intent-alignment. Failed layer: Edge Case Hunter (returned an empty list).
+
+- [x] [Review][Patch] Render endpoint qualifiers in dissent records (resolved from decision: user chose to render them) — each `Disputes` block carries both endpoints' current state label, confirmation condition and validity scope; their refs pass AD-8 with the record and count toward its budget; the Design Notes template needs to change with the code. Today a conditional endpoint can reach the model unqualified while its own condition record is listed as missing (blind-hunter + intent-alignment) [crates/application/src/services/context_assembler.rs:154]
+- [x] [Review][Defer] Contributed record text is interpolated unescaped into the instruction-bearing prompt (one user message, no system/developer message, `crates/adapters/src/llm.rs:80`); any member's record text can steer another member's private answer; title and purpose already did this in `ai-thin-v1` (blind-hunter) [crates/application/src/services/context_assembler.rs:20] — deferred: Cross-cutting: needs ModelPort instruction/data split covering title, purpose, history
+- [x] [Review][Patch] Label epistemic categories in rendered history answers — v2 joins `evidence`, `hypotheses`, `unknowns` and `follow_up` into one unlabeled list, so prior hypotheses and unknowns read as evidence; the `ai-thin-v1` raw JSON kept the keys [crates/application/src/services/context_assembler.rs:263]
+- [x] [Review][Patch] Test that a reviewed claim's current state and condition reach the model input — re-review a claim (condition changed; state changed, including to VerifiedFact), ask, and assert the prompt carries only the latest condition, the obsolete classification disappears, missing counts follow, and `EvidenceUsed` records the review event [crates/application/tests/workbench.rs:1493]
+- [x] [Review][Patch] Test `PartialPerspectiveNotice` variants via `dioxus_ssr` — plural wording, zero-count kinds omitted, `#invariant-` href, same-kind numbering ("View condition 2") [crates/web/src/routes.rs:179]
+- [x] [Review][Patch] Test included dissent direction — a fitting A→B `Disputes` relation renders A as the disputing claim in the captured prompt [crates/application/src/services/context_assembler.rs:22]
+- [x] [Review][Patch] Test perspective-first allocation under contention — one perspective and one prior turn each fit alone but not together: the perspective is included and not reported missing, and the turn is dropped [crates/application/src/services/context_assembler.rs:236]
+
+Patches applied 2026-10-19. Dissent blocks now carry each endpoint's current state, condition and scope, and the endpoints' current-state event IDs are added to lineage. History answers are labelled 근거/가설/미확인/후속 질문. The Design Notes template was updated to match. New tests: `perspectives_take_the_budget_before_history_turns` and `history_answers_keep_their_epistemic_categories` (assembler unit tests); `reviewed_claims_reach_the_model_with_their_current_state_and_condition` and `included_dissent_keeps_its_direction_and_endpoint_qualifiers` (`application/tests/workbench.rs`); three `partial_perspective_tests` SSR tests (`web/src/routes.rs`). Verification: `cargo test --workspace` 441 passed, 0 failed, 22 ignored. `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `check-license-headers` and `xtask verify` all passed. PostgreSQL `pg_ai_session`, `pg_workbench`, `pg_tracer`, `pg_access_upgrade` and `seed_rerun` passed. The native Playwright suite (bundled web, test-kit server, fresh throwaway DB, budget 1500) passed all 8 tests.
+
+**Rejected:**
+- `low` Claim-stream changes between the workbench snapshot and the model call are not guarded (blind-hunter) — the prompt is consistent with the question-time snapshot and lineage is exact; same as the earlier rejected finding; a fix needs new guard semantics.
+- `low` O(records × events) reverse scans for current event IDs (blind-hunter) — demo-scale topics; `Fold` carries no event IDs, so the fix adds fold fields.
+- `low` Repeated `ContentStorePort::get` per candidate occurrence, unbounded by the budget (blind-hunter) — no user-visible effect at demo scale; the fix adds a per-assembly cache.
+- `low` `open_ai_session` does not enforce the context budget (blind-hunter) — the only production caller (`open_topic_ai_session`, `crates/web/src/routes.rs:394`) denies, and `ask_question` denies None/0 at the application layer, so a session opened elsewhere cannot be asked; the fix adds a parameter across callers.
+- `low` Session-opening denial lives at the web entry point only (intent-alignment B) — same evidence as the previous line.
+- `low` Malformed, negative or overflowing budget values are untested (blind-hunter) — `parse::<u32>().ok().filter(>0)` (`crates/server/src/main.rs:101-104`) maps all of them to None, which both routes and `ask_question` deny; testing needs env parsing lifted out of `main`.
+- `low` Section headings and the omission instruction sit outside the budget (intent-alignment A) — bounded constant overhead; the plan defines per-block accounting.
+- `low` "Denied body is never read" is not asserted directly (intent-alignment D) — records with any denied candidate are skipped before `content.get` (`crates/application/src/services/ai_session.rs:407-414`); prompt assertions already cover non-inclusion; the fix needs an instrumented content store.
+- `false` Verified-fact dissent endpoints violate "never newly include verified facts" (intent-alignment C) — the intent defines a dissent as every visible `Disputes` relation; standalone VerifiedFact records are excluded (`context_assembler.rs:75`).
+- `false` Matrix rows are covered only below the browser (intent-alignment E) — policy mismatch, conflict, retry and legacy defaults have application/PG tests; question input preservation on error is pre-existing UI behavior (`crates/web/src/routes.rs:1383`) that this diff does not change.
