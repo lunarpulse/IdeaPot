@@ -1567,6 +1567,111 @@ fn setup_app_keyboard(mut chrome: ChromeModal) -> AppKeyboardCleanup {
     Rc::new(RefCell::new(Some(cleanup)))
 }
 
+#[cfg(test)]
+mod partial_perspective_tests {
+    use dioxus::prelude::VirtualDom;
+    use ideapot_wire::{
+        MissingPerspectiveWire, PartialPerspectiveWire, PerspectiveKindWire, PerspectiveTargetWire,
+    };
+    use uuid::Uuid;
+
+    use super::{PartialPerspectiveNotice, PartialPerspectiveNoticeProps};
+
+    fn render_notice(missing: Vec<MissingPerspectiveWire>) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            PartialPerspectiveNotice,
+            PartialPerspectiveNoticeProps {
+                perspective: PartialPerspectiveWire {
+                    input_budget: Some(1_000),
+                    missing,
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn partial_perspective_notice_pluralizes_omits_zero_kinds_and_numbers_links_per_kind() {
+        let c1 = Uuid::from_u128(1);
+        let u1 = Uuid::from_u128(2);
+        let i1 = Uuid::from_u128(3);
+        let html = render_notice(vec![
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::Condition,
+                target: PerspectiveTargetWire::Claim { id: c1.to_string() },
+            },
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::Uncertainty,
+                target: PerspectiveTargetWire::Claim { id: u1.to_string() },
+            },
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::Condition,
+                target: PerspectiveTargetWire::Invariant { id: i1.to_string() },
+            },
+        ]);
+
+        assert!(html.contains("Some perspectives are missing."));
+        assert!(html.contains("<span aria-hidden=\"true\">◐</span>"));
+        assert!(html.contains("Records not reflected in this answer: 2 conditions, 1 uncertainty."));
+        assert!(!html.contains("dissent"));
+
+        let condition_1 = html
+            .find(&format!("href=\"#claim-{c1}\">View condition 1</a>"))
+            .expect("first condition must link to its claim");
+        let uncertainty_1 = html
+            .find(&format!("href=\"#claim-{u1}\">View uncertainty 1</a>"))
+            .expect("uncertainty numbering must start at one");
+        let condition_2 = html
+            .find(&format!("href=\"#invariant-{i1}\">View condition 2</a>"))
+            .expect("second condition must link to its invariant");
+        assert!(condition_1 < uncertainty_1 && uncertainty_1 < condition_2);
+    }
+
+    #[test]
+    fn partial_perspective_notice_omits_empty_ledger() {
+        let html = render_notice(Vec::new());
+
+        assert!(!html.contains("partial-perspective"));
+        assert!(!html.contains("Some perspectives are missing."));
+    }
+
+    #[test]
+    fn partial_perspective_notice_pluralizes_dissents_and_links_disputes() {
+        let from = Uuid::from_u128(4);
+        let to = Uuid::from_u128(5);
+        let html = render_notice(vec![
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::UnresolvedDissent,
+                target: PerspectiveTargetWire::Disputes {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                },
+            },
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::UnresolvedDissent,
+                target: PerspectiveTargetWire::Disputes {
+                    from: to.to_string(),
+                    to: from.to_string(),
+                },
+            },
+        ]);
+
+        assert!(html.contains("Records not reflected in this answer: 2 unresolved dissents."));
+        let dissent_1 = html
+            .find(&format!(
+                "href=\"#relation-disputes-{from}-{to}\">View unresolved dissent 1</a>"
+            ))
+            .expect("first dissent must link to its dispute relation");
+        let dissent_2 = html
+            .find(&format!(
+                "href=\"#relation-disputes-{to}-{from}\">View unresolved dissent 2</a>"
+            ))
+            .expect("second dissent must retain same-kind numbering");
+        assert!(dissent_1 < dissent_2);
+    }
+}
+
 #[cfg(all(test, feature = "server"))]
 mod doorbell_tests {
     use std::cell::RefCell;

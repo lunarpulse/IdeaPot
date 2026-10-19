@@ -2,41 +2,129 @@
 //! Product-owned private-question assembly, authorization and input budgeting.
 
 use crate::{
-    AiSessionView, ContentRef, DataProcessingApproved, DomainEvent, EpistemicState, EventId,
-    EvidenceCandidate, EvidenceFilterResult, MissingPerspective, ModelAnswer, PartialPerspective,
-    PerspectiveKind, PerspectiveTarget, RelationKind, WorkbenchSnapshot,
+    AiSessionView, ClaimRecorded, ContentRef, DataProcessingApproved, DomainEvent, EpistemicState,
+    EventId, EvidenceCandidate, EvidenceFilterResult, MissingPerspective, ModelAnswer,
+    PartialPerspective, PerspectiveKind, PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
 pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v2";
 
+/// How one claim's bodies render: its body, then its current condition and scope if present.
+#[derive(Clone, Copy)]
+struct ClaimLayout {
+    label: &'static str,
+    condition: bool,
+    scope: bool,
+}
+
+impl ClaimLayout {
+    fn of(claim: &ClaimRecorded, label: &'static str) -> Self {
+        Self {
+            label,
+            condition: claim.condition.is_some(),
+            scope: claim.scope.is_some(),
+        }
+    }
+
+    fn len(self) -> usize {
+        1 + usize::from(self.condition) + usize::from(self.scope)
+    }
+
+    fn qualifiers(self, bodies: &[String]) -> String {
+        let labels = [
+            (self.condition, " / 확인 조건: "),
+            (self.scope, " / 유효 범위: "),
+        ]
+        .into_iter()
+        .filter_map(|(present, label)| present.then_some(label));
+        let mut text = String::new();
+        for (label, body) in labels.zip(bodies.iter().skip(1)) {
+            text.push_str(label);
+            text.push_str(body);
+        }
+        text
+    }
+}
+
+enum Shape {
+    Claim(ClaimLayout),
+    Invariant,
+    Disputes(ClaimLayout, ClaimLayout),
+}
+
 pub(crate) struct PerspectiveRecord {
     pub missing: MissingPerspective,
     pub candidates: Vec<EvidenceCandidate>,
-    label: &'static str,
-    details: [Option<&'static str>; 2],
+    shape: Shape,
+    /// Events behind rendered state that no candidate carries: a dissent's endpoint states.
+    state_events: Vec<EventId>,
 }
 
 impl PerspectiveRecord {
     fn render(&self, bodies: &[String]) -> String {
-        match self.missing.target {
-            PerspectiveTarget::Disputes { .. } => format!(
-                "[미해결 이견] \"{}\" 이(가) \"{}\" 에 반론한다 (미해결)\n",
-                bodies[0], bodies[1]
+        match self.shape {
+            Shape::Claim(claim) => format!(
+                "[{}] {}{}\n",
+                claim.label,
+                bodies[0],
+                claim.qualifiers(bodies)
             ),
-            PerspectiveTarget::Invariant { .. } => format!(
+            Shape::Invariant => format!(
                 "[조건 · 제안된 불변 조건] {} / 출처: {} / 적용 범위: {}\n",
                 bodies[0], bodies[1], bodies[2]
             ),
-            PerspectiveTarget::Claim { .. } => {
-                let mut block = format!("[{}] {}", self.label, bodies[0]);
-                for (label, body) in self.details.iter().flatten().zip(bodies.iter().skip(1)) {
-                    block.push_str(label);
-                    block.push_str(body);
-                }
-                block.push('\n');
-                block
+            Shape::Disputes(from, to) => {
+                let (from_bodies, to_bodies) = bodies.split_at(from.len());
+                format!(
+                    "[미해결 이견] \"{}\" ({}{}) 이(가) \"{}\" ({}{}) 에 반론한다 (미해결)\n",
+                    from_bodies[0],
+                    from.label,
+                    from.qualifiers(from_bodies),
+                    to_bodies[0],
+                    to.label,
+                    to.qualifiers(to_bodies)
+                )
             }
         }
+    }
+}
+
+/// The event behind a claim's current state: its latest review, else its recording.
+fn current_claim_event(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> Option<EventId> {
+    snapshot
+        .events
+        .iter()
+        .rev()
+        .find(|event| match &event.event {
+            DomainEvent::ClaimReviewed(review) => review.claim_id == claim_id,
+            DomainEvent::ClaimRecorded(original) => original.claim_id == claim_id,
+            _ => false,
+        })
+        .map(|event| event.header.event_id)
+}
+
+/// A claim's body, current condition and scope, in `ClaimLayout` render order.
+fn claim_candidates(
+    claim: &ClaimRecorded,
+    event_id: Option<EventId>,
+) -> impl Iterator<Item = EvidenceCandidate> + '_ {
+    std::iter::once(&claim.body)
+        .chain(&claim.condition)
+        .chain(&claim.scope)
+        .map(move |reference| EvidenceCandidate {
+            reference: reference.clone(),
+            topic_id: claim.topic_id,
+            private_owner: None,
+            event_id,
+        })
+}
+
+fn endpoint_label(state: EpistemicState) -> &'static str {
+    match state {
+        EpistemicState::VerifiedFact => "검증된 사실",
+        EpistemicState::ConditionalAssumption => "조건부 가정",
+        EpistemicState::IfPremise => "if 전제, 참으로 채택하지 않음",
+        EpistemicState::Uncertainty => "불확실성",
     }
 }
 
@@ -74,39 +162,18 @@ impl ContextAssembler {
                         EpistemicState::Uncertainty => (PerspectiveKind::Uncertainty, "불확실성"),
                         EpistemicState::VerifiedFact => continue,
                     };
-                    let event_id = snapshot
-                        .events
-                        .iter()
-                        .rev()
-                        .find(|event| match &event.event {
-                            DomainEvent::ClaimReviewed(review) => review.claim_id == claim.claim_id,
-                            DomainEvent::ClaimRecorded(original) => {
-                                original.claim_id == claim.claim_id
-                            }
-                            _ => false,
-                        })
-                        .map(|event| event.header.event_id);
-                    let refs = std::iter::once(claim.body.clone())
-                        .chain(claim.condition.clone())
-                        .chain(claim.scope.clone());
                     PerspectiveRecord {
                         missing: MissingPerspective {
                             kind,
                             target: PerspectiveTarget::Claim { id: claim.claim_id },
                         },
-                        candidates: refs
-                            .map(|reference| EvidenceCandidate {
-                                reference,
-                                topic_id: claim.topic_id,
-                                private_owner: None,
-                                event_id,
-                            })
-                            .collect(),
-                        label,
-                        details: [
-                            claim.condition.as_ref().map(|_| " / 확인 조건: "),
-                            claim.scope.as_ref().map(|_| " / 유효 범위: "),
-                        ],
+                        candidates: claim_candidates(
+                            claim,
+                            current_claim_event(snapshot, claim.claim_id),
+                        )
+                        .collect(),
+                        shape: Shape::Claim(ClaimLayout::of(claim, label)),
+                        state_events: Vec::new(),
                     }
                 }
                 DomainEvent::TopicInvariantProposed(created) => {
@@ -147,8 +214,8 @@ impl ContextAssembler {
                             event_id,
                         })
                         .collect(),
-                        label: "조건 · 제안된 불변 조건",
-                        details: [None; 2],
+                        shape: Shape::Invariant,
+                        state_events: Vec::new(),
                     }
                 }
                 DomainEvent::ClaimRelated(relation) if relation.kind == RelationKind::Disputes => {
@@ -158,6 +225,7 @@ impl ContextAssembler {
                     ) else {
                         continue;
                     };
+                    let (from, to) = (&from.current, &to.current);
                     PerspectiveRecord {
                         missing: MissingPerspective {
                             kind: PerspectiveKind::UnresolvedDissent,
@@ -166,17 +234,17 @@ impl ContextAssembler {
                                 to: relation.related_claim_id,
                             },
                         },
-                        candidates: [&from.current, &to.current]
-                            .into_iter()
-                            .map(|claim| EvidenceCandidate {
-                                reference: claim.body.clone(),
-                                topic_id: claim.topic_id,
-                                private_owner: None,
-                                event_id: Some(recorded.header.event_id),
-                            })
+                        candidates: claim_candidates(from, Some(recorded.header.event_id))
+                            .chain(claim_candidates(to, Some(recorded.header.event_id)))
                             .collect(),
-                        label: "미해결 이견",
-                        details: [None; 2],
+                        shape: Shape::Disputes(
+                            ClaimLayout::of(from, endpoint_label(from.state)),
+                            ClaimLayout::of(to, endpoint_label(to.state)),
+                        ),
+                        state_events: [from.claim_id, to.claim_id]
+                            .into_iter()
+                            .filter_map(|id| current_claim_event(snapshot, id))
+                            .collect(),
                     }
                 }
                 _ => continue,
@@ -213,15 +281,18 @@ impl ContextAssembler {
             excluded_count: evidence.excluded_count, excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
         };
+        let include_event = |event: EventId, result: &mut AssembledContext| {
+            if !result.used_event_ids.contains(&event) {
+                result.used_event_ids.push(event);
+            }
+        };
         let include =
             |reference: &ContentRef, event_id: Option<EventId>, result: &mut AssembledContext| {
                 if !result.used_content.contains(reference) {
                     result.used_content.push(reference.clone());
                 }
                 if let Some(event) = event_id {
-                    if !result.used_event_ids.contains(&event) {
-                        result.used_event_ids.push(event);
-                    }
+                    include_event(event, result);
                 }
             };
         for reference in fixed {
@@ -246,6 +317,9 @@ impl ContextAssembler {
             for candidate in &record.candidates {
                 include(&candidate.reference, candidate.event_id, &mut result);
             }
+            for event in &record.state_events {
+                include_event(*event, &mut result);
+            }
         }
         let mut turns = Vec::new();
         for turn in session.turns.iter().rev() {
@@ -262,19 +336,26 @@ impl ContextAssembler {
             }
             let answer: ModelAnswer = serde_json::from_str(&turn.answer)
                 .map_err(|_| super::ai_session::AiSessionCommandError::Storage)?;
-            let answer = answer
-                .evidence
-                .into_iter()
-                .chain(answer.hypotheses)
-                .chain(answer.unknowns)
-                .chain(
-                    answer
-                        .follow_up
-                        .map(|follow_up| format!("{} ({})", follow_up.question, follow_up.reason)),
-                )
-                .collect::<Vec<_>>()
-                .join("\n");
-            let block = format!("질문: {}\n답변: {}\n", turn.question, answer);
+            let mut block = format!("질문: {}\n답변:\n", turn.question);
+            for (label, items) in [
+                ("근거", &answer.evidence),
+                ("가설", &answer.hypotheses),
+                ("미확인", &answer.unknowns),
+            ] {
+                for item in items {
+                    block.push('[');
+                    block.push_str(label);
+                    block.push_str("] ");
+                    block.push_str(item);
+                    block.push('\n');
+                }
+            }
+            if let Some(follow_up) = &answer.follow_up {
+                block.push_str(&format!(
+                    "[후속 질문] {} ({})\n",
+                    follow_up.question, follow_up.reason
+                ));
+            }
             let cost = block.chars().count();
             if cost > remaining {
                 break;
@@ -366,8 +447,12 @@ mod tests {
                     },
                 },
                 candidates: vec![candidate(id)],
-                label: "불확실성",
-                details: [None; 2],
+                shape: Shape::Claim(ClaimLayout {
+                    label: "불확실성",
+                    condition: false,
+                    scope: false,
+                }),
+                state_events: Vec::new(),
             },
             vec![body.into()],
         )
@@ -486,6 +571,41 @@ mod tests {
         assert!(!context.prompt.contains("\"evidence\""));
         assert!(context.partial_perspective.missing.is_empty());
         assert!(!context.used_content.contains(&reference(10)));
+    }
+    #[test]
+    fn history_answers_keep_their_epistemic_categories() {
+        let mut session = session();
+        let mut asked = turn(10, "asked");
+        asked.answer = serde_json::json!({
+            "evidence": ["E1"], "hypotheses": ["H1"], "unknowns": ["U1"],
+            "follow_up": {"question": "Q1", "reason": "R1"}
+        })
+        .to_string();
+        session.turns = vec![asked];
+        let context = assemble(&session, Vec::new(), 1000);
+        assert!(context.prompt.contains(
+            "질문: asked\n답변:\n[근거] E1\n[가설] H1\n[미확인] U1\n[후속 질문] Q1 (R1)\n"
+        ));
+    }
+    #[test]
+    fn perspectives_take_the_budget_before_history_turns() {
+        let perspective = || record(4, PerspectiveKind::Uncertainty, "PERSPECTIVE_RECORD");
+        let budget = 30;
+        let mut history = session();
+        history.turns = vec![turn(10, "TURN")];
+        // Each input fits alone; together they exceed the budget.
+        let alone = assemble(&history, Vec::new(), budget);
+        assert!(alone.prompt.contains("TURN"));
+        let alone = assemble(&session(), vec![perspective()], budget);
+        assert!(alone.prompt.contains("PERSPECTIVE_RECORD"));
+
+        let context = assemble(&history, vec![perspective()], budget);
+        assert!(context.prompt.contains("PERSPECTIVE_RECORD"));
+        assert!(context.partial_perspective.missing.is_empty());
+        assert!(context.used_content.contains(&reference(4)));
+        assert!(!context.prompt.contains("TURN"));
+        assert!(!context.used_content.contains(&reference(10)));
+        assert!(!context.used_event_ids.contains(&10));
     }
     #[test]
     fn unknown_processing_scope_fails_closed() {

@@ -1569,6 +1569,179 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     }
 }
 
+async fn ask_perspectives(f: &Fixture, session: Uuid, model: &CaptureModel, budget: u32) {
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    ask_question(
+        f.store.as_ref(),
+        &reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        f.ids.next_uuid(),
+        "Question".into(),
+        "gpt-6-luna",
+        Some(budget),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reviewed_claims_reach_the_model_with_their_current_state_and_condition() {
+    let f = Fixture::new().await;
+    let evidence = f.material("Topic members", "Readable evidence").await;
+    let assumption = f
+        .claim("Conditional assumption", "REVIEWED_ASSUMPTION", vec![])
+        .await;
+    let promoted = f.claim("Uncertainty", "PROMOTED_TO_FACT", vec![]).await;
+    let qualified = f.claim("Uncertainty", "NOW_CONDITIONAL", vec![]).await;
+    for (claim_id, state, condition, evidence) in [
+        (
+            assumption,
+            "Conditional assumption",
+            Some("LATEST_CONDITION"),
+            vec![],
+        ),
+        (promoted, "Verified fact", None, vec![cite(evidence)]),
+        (
+            qualified,
+            "Conditional assumption",
+            Some("NEW_CONDITION"),
+            vec![],
+        ),
+    ] {
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id,
+                version: 1,
+                state: state.into(),
+                condition: condition.map(Into::into),
+                evidence,
+                result: "Reviewed".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    ask_perspectives(&f, session, &model, 12000).await;
+    let prompt = model.0.lock()[0].prompt.clone();
+    for text in [
+        "[조건 · 조건부 가정] REVIEWED_ASSUMPTION / 확인 조건: LATEST_CONDITION / 유효 범위: This topic\n",
+        "[조건 · 조건부 가정] NOW_CONDITIONAL / 확인 조건: NEW_CONDITION / 유효 범위: This topic\n",
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    for text in [
+        "Confirm with a pilot",
+        "[불확실성] NOW_CONDITIONAL",
+        "PROMOTED_TO_FACT",
+    ] {
+        assert!(!prompt.contains(text), "{text}");
+    }
+    let (_, used, events, _) = last_perspective_answer(&f);
+    for recorded in f.store.events() {
+        match recorded.event {
+            DomainEvent::ClaimRecorded(claim) => {
+                assert!(!events.contains(&recorded.header.event_id));
+                if claim.claim_id == assumption {
+                    assert!(!used.contains(claim.condition.as_ref().unwrap()));
+                }
+            }
+            DomainEvent::ClaimReviewed(review) if review.claim_id == promoted => {
+                assert!(!events.contains(&recorded.header.event_id));
+            }
+            DomainEvent::ClaimReviewed(review) => {
+                assert!(events.contains(&recorded.header.event_id));
+                assert!(used.contains(review.condition.as_ref().unwrap()));
+            }
+            _ => {}
+        }
+    }
+
+    ask_perspectives(&f, session, &model, 1).await;
+    let (answer, _, _, _) = last_perspective_answer(&f);
+    assert_eq!(
+        answer.partial_perspective.missing,
+        [assumption, qualified]
+            .map(|id| MissingPerspective {
+                kind: PerspectiveKind::Condition,
+                target: PerspectiveTarget::Claim { id },
+            })
+            .to_vec()
+    );
+}
+
+#[tokio::test]
+async fn included_dissent_keeps_its_direction_and_endpoint_qualifiers() {
+    let f = Fixture::new().await;
+    let disputing = f
+        .claim("Conditional assumption", "DISPUTING_CLAIM", vec![])
+        .await;
+    let evidence = f.material("Topic members", "Readable evidence").await;
+    let disputed = f.claim("Uncertainty", "DISPUTED_CLAIM", vec![]).await;
+    // A verified endpoint has no record of its own; only the dissent conveys its state.
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: disputed,
+            version: 1,
+            state: "Verified fact".into(),
+            condition: None,
+            evidence: vec![cite(evidence)],
+            result: "Reviewed".into(),
+        },
+    )
+    .await
+    .unwrap();
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: disputing,
+            related_claim_id: disputed,
+            kind: "Disputes".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    ask_perspectives(&f, session, &model, 12000).await;
+    let prompt = model.0.lock()[0].prompt.clone();
+    assert!(prompt.contains(
+        "[미해결 이견] \"DISPUTING_CLAIM\" (조건부 가정 / 확인 조건: Confirm with a pilot / 유효 범위: This topic) 이(가) \"DISPUTED_CLAIM\" (검증된 사실 / 유효 범위: This topic) 에 반론한다 (미해결)\n"
+    ));
+    let (answer, _, events, _) = last_perspective_answer(&f);
+    assert!(answer.partial_perspective.missing.is_empty());
+    for recorded in f.store.events() {
+        let current_state = match &recorded.event {
+            DomainEvent::ClaimRelated(_) | DomainEvent::ClaimReviewed(_) => true,
+            DomainEvent::ClaimRecorded(claim) => claim.claim_id == disputing,
+            _ => continue,
+        };
+        assert_eq!(
+            events.contains(&recorded.header.event_id),
+            current_state,
+            "{:?}",
+            recorded.event
+        );
+    }
+}
+
 #[tokio::test]
 async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_charge() {
     let f = Fixture::new().await;
