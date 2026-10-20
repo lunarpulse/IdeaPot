@@ -252,9 +252,14 @@ impl AiSessionReadPort for Reader {
 struct Model;
 #[async_trait]
 impl ModelPort for Model {
-    async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        let evidence = if request.prompt.contains("Selected second question sentinel") {
+            "Selected second answer sentinel"
+        } else {
+            "Private answer sentinel"
+        };
         Ok(ModelAnswer {
-            evidence: vec!["Private answer sentinel".into()],
+            evidence: vec![evidence.into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),
             inaccessible_evidence_count: 0,
@@ -419,15 +424,35 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
                 title: "Hidden memo title".into(),
                 body: "Hidden memo body".into(),
                 audience: "Only me".into(),
-                original_location: None,
-                source_revision: None,
-                authored_at_micros: None,
+                original_location: Some("https://hidden.example/memo".into()),
+                source_revision: Some("Hidden source revision".into()),
+                authored_at_micros: Some(1_650_000_000_000_000),
             },
         }),
     )
     .await
     .expect("material")
     .target_id;
+    let material_preview = with_request_principal(
+        Some(actor(consultant)),
+        preview_sharing(SharingPreviewRequestWire {
+            topic_id: topic,
+            items: vec![ShareSelectionWire::Material {
+                material_id: material,
+            }],
+            recipients: vec![owner],
+        }),
+    )
+    .await
+    .expect("material metadata preview");
+    assert_eq!(
+        material_preview.content[0].material_metadata,
+        Some(SharingMaterialMetadataWire {
+            original_location: "https://hidden.example/memo".into(),
+            source_revision: "Hidden source revision".into(),
+            authored_at_micros: Some(1_650_000_000_000_000),
+        })
+    );
     let source_share = share(
         consultant,
         topic,
@@ -437,6 +462,11 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         vec![owner],
     )
     .await[0];
+    let material_delivery = with_request_principal(Some(actor(owner)), read_received_shares(topic))
+        .await
+        .expect("material delivery");
+    assert_eq!(material_delivery.len(), 1);
+    assert_eq!(material_delivery[0].content, material_preview.content[0]);
     let session =
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
             .await
@@ -452,7 +482,18 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     )
     .await
     .expect("question");
-    let mut session = turn;
+    let mut session = with_request_principal(
+        Some(actor(owner)),
+        ask_topic_ai(
+            turn.session_id.clone(),
+            Uuid::now_v7().to_string(),
+            "Selected second question sentinel".into(),
+        ),
+    )
+    .await
+    .expect("second question");
+    assert_eq!(session.turns.len(), 2);
+    assert_ne!(session.turns[0].answer, session.turns[1].answer);
     for body in ["Selected insight", "Unselected insight sentinel"] {
         session = with_request_principal(
             Some(actor(owner)),
@@ -490,6 +531,61 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     )
     .await
     .expect("insight preview");
+    let before_mutations = store.event_count();
+    for (items, recipients) in [
+        (
+            vec![ShareSelectionWire::Insight {
+                session_id,
+                insight_id: session.insights[1]
+                    .insight_id
+                    .parse()
+                    .expect("other insight id"),
+            }],
+            vec![observer],
+        ),
+        (vec![selected.clone()], vec![consultant]),
+    ] {
+        let error = with_request_principal(
+            Some(actor(owner)),
+            share_selected_items(ShareItemsWire {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                items,
+                recipients,
+                expected_versions: preview.expected_versions.clone(),
+            }),
+        )
+        .await
+        .expect_err("preview must bind the exact selection and recipients");
+        assert!(error
+            .to_string()
+            .contains("Sharing changed since the preview"));
+    }
+    for token_index in 0..2 {
+        let mut tokens = preview.expected_versions.clone();
+        let replacement = if tokens[token_index].token.starts_with('0') {
+            "1"
+        } else {
+            "0"
+        };
+        tokens[token_index].token.replace_range(..1, replacement);
+        let error = with_request_principal(
+            Some(actor(owner)),
+            share_selected_items(ShareItemsWire {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                items: vec![selected.clone()],
+                recipients: vec![observer],
+                expected_versions: tokens,
+            }),
+        )
+        .await
+        .expect_err("mutated commitment");
+        assert!(error
+            .to_string()
+            .contains("Sharing changed since the preview"));
+    }
+    assert_eq!(store.event_count(), before_mutations);
     let request = ShareItemsWire {
         command_id: Uuid::now_v7(),
         topic_id: topic,
@@ -520,6 +616,10 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         "Private answer sentinel",
         "Hidden memo title",
         "Hidden memo body",
+        "https://hidden.example/memo",
+        "Hidden source revision",
+        "Selected second question sentinel",
+        "Selected second answer sentinel",
         &session.session_id,
         &material.to_string(),
         &session.summaries[0].summary_id,
@@ -529,6 +629,85 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             "denied metadata must not cross delivery boundary"
         );
     }
+    // Direct original Q&A sharing must resolve the selected non-first turn,
+    // not the first turn or a whole private session.
+    let original = ShareSelectionWire::Turn {
+        session_id,
+        turn_id: session.turns[1].turn_id.parse().expect("second turn id"),
+    };
+    let original_preview = with_request_principal(
+        Some(actor(owner)),
+        preview_sharing(SharingPreviewRequestWire {
+            topic_id: topic,
+            items: vec![original.clone()],
+            recipients: vec![observer],
+        }),
+    )
+    .await
+    .expect("original preview");
+    assert_eq!(original_preview.content.len(), 1);
+    assert_eq!(original_preview.content[0].title, "Q&A 2");
+    assert_eq!(
+        original_preview.content[0].question.as_deref(),
+        Some(session.turns[1].question.as_str())
+    );
+    assert_eq!(
+        original_preview.content[0].answer.as_ref(),
+        Some(&session.turns[1].answer)
+    );
+    let original_share = with_request_principal(
+        Some(actor(owner)),
+        share_selected_items(ShareItemsWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            items: vec![original],
+            recipients: vec![observer],
+            expected_versions: original_preview.expected_versions,
+        }),
+    )
+    .await
+    .expect("share original")[0];
+    let received = with_request_principal(Some(actor(observer)), read_received_shares(topic))
+        .await
+        .expect("received original");
+    assert_eq!(received.len(), 2);
+    let original = received
+        .iter()
+        .find(|item| item.share_id == original_share)
+        .unwrap();
+    assert_eq!(
+        original.content.question.as_deref(),
+        Some(session.turns[1].question.as_str())
+    );
+    assert_eq!(
+        original.content.answer.as_ref(),
+        Some(&session.turns[1].answer)
+    );
+    let json = serde_json::to_string(&received).expect("serialize original delivery");
+    for secret in [
+        "Private question sentinel",
+        "Private answer sentinel",
+        "Unselected insight sentinel",
+        &session.session_id,
+        &session.turns[0].turn_id,
+        &session.turns[1].turn_id,
+        &material.to_string(),
+    ] {
+        assert!(
+            !json.contains(secret),
+            "original sharing must remain selected-only"
+        );
+    }
+    with_request_principal(
+        Some(actor(owner)),
+        stop_selected_share(StopSharingWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            share_id: original_share,
+        }),
+    )
+    .await
+    .expect("stop original share");
     let summary = ShareSelectionWire::Summary {
         session_id,
         summary_id: session.summaries[0].summary_id.parse().expect("summary id"),

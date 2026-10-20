@@ -2128,3 +2128,135 @@ async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inacc
         }
     }
 }
+
+struct StopMaterialShareOnRead {
+    store: Arc<MemoryCommitPort>,
+    ids: Arc<Ids>,
+    owner: Uuid,
+    topic: Uuid,
+    share: Uuid,
+    title: ContentRef,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl ContentStorePort for StopMaterialShareOnRead {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if reference == &self.title && !self.stopped.swap(true, Ordering::SeqCst) {
+            handle_stop_sharing(
+                self.store.as_ref(),
+                self.store.clone(),
+                self.ids.as_ref(),
+                &Clock,
+                &principal(self.owner),
+                ideapot_wire::StopSharingWire {
+                    command_id: self.ids.next_uuid(),
+                    topic_id: self.topic,
+                    share_id: self.share,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        self.store.get(reference).await
+    }
+}
+
+#[tokio::test]
+async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
+    use ideapot_wire::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire};
+
+    let f = Fixture::new().await;
+    let material = f.material("Only me", "REVOKED_SOURCE").await;
+    f.claim("Uncertainty", "First judgment", vec![cite(material)])
+        .await;
+    f.claim("Uncertainty", "Second judgment", vec![cite(material)])
+        .await;
+    let sessions = Arc::new(AiReader {
+        store: f.store.clone(),
+    });
+    let sharing = SharingService::new(f.store.clone(), sessions.clone(), f.store.clone());
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = sharing
+        .preview(
+            f.owner,
+            SharingPreviewRequestWire {
+                topic_id: f.topic,
+                items: items.clone(),
+                recipients: vec![f.member],
+            },
+        )
+        .await
+        .unwrap();
+    let shares = handle_share_items(
+        f.store.as_ref(),
+        f.store.clone(),
+        sessions,
+        f.store.clone(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        ShareItemsWire {
+            command_id: f.ids.next_uuid(),
+            topic_id: f.topic,
+            items,
+            recipients: vec![f.member],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap();
+    let initial = f.service().read(f.member, f.topic).await.unwrap();
+    assert!(initial
+        .claims
+        .iter()
+        .all(|claim| claim.evidence == vec![cite(material)]));
+    let title = f
+        .store
+        .events()
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::MaterialRegistered(item) if item.material_id == material => {
+                Some(item.title.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let content = Arc::new(StopMaterialShareOnRead {
+        store: f.store.clone(),
+        ids: f.ids.clone(),
+        owner: f.owner,
+        topic: f.topic,
+        share: shares[0],
+        title,
+        stopped: std::sync::atomic::AtomicBool::new(false),
+    });
+    let service = TopicWorkbenchService::new(
+        f.store.clone(),
+        f.store.clone(),
+        content.clone(),
+        Arc::new(Clock),
+    );
+    let view = service.read(f.member, f.topic).await.unwrap();
+    assert!(content.stopped.load(Ordering::SeqCst));
+    assert!(view.materials.is_empty());
+    assert_eq!(view.claims.len(), 2);
+    for claim in &view.claims {
+        assert!(claim.evidence.is_empty());
+        assert_eq!(claim.inaccessible_evidence_count, 1);
+    }
+    let limits = view
+        .summary
+        .iter()
+        .find(|section| section.heading == "Disagreements and limits")
+        .unwrap();
+    assert!(limits
+        .items
+        .iter()
+        .any(|item| item.text == "1 evidence item you cannot access"));
+    assert!(!serde_json::to_string(&view)
+        .unwrap()
+        .contains("REVOKED_SOURCE"));
+}

@@ -180,9 +180,9 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             topic_id: topic,
             title: reference(31),
             body: reference(32),
-            original_location: None,
-            source_revision: None,
-            authored_at_micros: None,
+            original_location: Some(reference(33)),
+            source_revision: Some(reference(34)),
+            authored_at_micros: Some(1_700_000_000_000_000),
             audience: MaterialAudience::Registrant,
             registered_by: owner,
         }),
@@ -196,6 +196,14 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             ContentWrite {
                 reference: reference(32),
                 body: "Selected body".into(),
+            },
+            ContentWrite {
+                reference: reference(33),
+                body: "https://private.example/source".into(),
+            },
+            ContentWrite {
+                reference: reference(34),
+                body: "Private revision 7".into(),
             },
         ],
     )
@@ -219,6 +227,15 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
         .unwrap();
     assert_eq!(preview.content.len(), 1);
     assert_eq!(preview.content[0].body, "Selected body");
+    let previewed_content = preview.content[0].clone();
+    assert_eq!(
+        previewed_content.material_metadata,
+        Some(SharingMaterialMetadataWire {
+            original_location: "https://private.example/source".into(),
+            source_revision: "Private revision 7".into(),
+            authored_at_micros: Some(1_700_000_000_000_000),
+        })
+    );
     assert!(preview.blocks.is_empty());
     let request = ShareItemsWire {
         command_id: ids.next_uuid(),
@@ -256,7 +273,12 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
         shares
     );
     assert_eq!(store.event_count(), before + 1);
-    assert_eq!(service.received(recipient, topic).await.unwrap().len(), 1);
+    let received = service.received(recipient, topic).await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].content, previewed_content);
+    assert!(!serde_json::to_string(&received)
+        .unwrap()
+        .contains(&material.to_string()));
     let stale_preview = service
         .preview(
             owner,
@@ -627,7 +649,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         .await
         .unwrap();
     assert!(preview.blocks.is_empty());
-    handle_share_items(
+    let derivative_share = handle_share_items(
         store.as_ref(),
         store.clone(),
         sessions.clone(),
@@ -644,13 +666,81 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         },
     )
     .await
-    .unwrap();
+    .unwrap()[0];
     assert!(service
         .received(recipient, topic)
         .await
         .unwrap()
         .iter()
         .any(|item| item.content.kind == "AI summary"));
+    // The source owner may share their own derivative without separately
+    // granting the input, but input titles still require current access.
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+            session_id: Uuid::from_u128(52),
+            topic_id: topic,
+            owner_id: registrant,
+            title: reference(31),
+            purpose: reference(32),
+            question_limit: 10,
+        }),
+        Uuid::from_u128(52),
+        0,
+        vec![],
+    )
+    .await;
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+            session_id: Uuid::from_u128(52),
+            owner_id: registrant,
+            summary_id: Uuid::from_u128(53),
+            turns: vec![],
+            materials: vec![MaterialCitation {
+                material_id: material,
+                version: 1,
+            }],
+            output: reference(51),
+        }),
+        Uuid::from_u128(52),
+        1,
+        vec![],
+    )
+    .await;
+    let owner_exception_share = Uuid::from_u128(42);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::ItemShared(ItemShared {
+            schema_version: 1,
+            share_id: owner_exception_share,
+            topic_id: topic,
+            sharer: registrant,
+            recipients: vec![recipient],
+            item: SharedItem::Summary {
+                session_id: Uuid::from_u128(52),
+                summary_id: Uuid::from_u128(53),
+                output: reference(51),
+                inputs: vec![DerivativeInput::Material {
+                    material_id: material,
+                    version: 1,
+                }],
+            },
+        }),
+        owner_exception_share,
+        0,
+        vec![],
+    )
+    .await;
+    let before_revocation = service.received(recipient, topic).await.unwrap();
+    let own_derivative = before_revocation
+        .iter()
+        .find(|item| item.share_id == owner_exception_share)
+        .unwrap();
+    assert_eq!(own_derivative.content.inputs[0].title, "Consultant memo");
     let racing = SharingService::new(
         store.clone(),
         sessions.clone(),
@@ -662,18 +752,37 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
             stopped: std::sync::atomic::AtomicBool::new(false),
         }),
     );
-    assert!(!racing
-        .received(recipient, topic)
-        .await
-        .unwrap()
+    let raced = racing.received(recipient, topic).await.unwrap();
+    assert!(!raced.iter().any(|item| item.share_id == derivative_share));
+    let retained = raced
         .iter()
-        .any(|item| item.content.kind == "AI summary"));
-    assert!(!service
-        .received(recipient, topic)
-        .await
-        .unwrap()
+        .find(|item| item.share_id == owner_exception_share)
+        .unwrap();
+    assert_eq!(
+        retained.content.answer.as_ref().unwrap().evidence,
+        vec!["Derived protected output"]
+    );
+    assert!(retained.content.inputs.is_empty());
+    let json = serde_json::to_string(&raced).unwrap();
+    for secret in [
+        "Consultant memo",
+        &material.to_string(),
+        &Uuid::from_u128(52).to_string(),
+    ] {
+        assert!(
+            !json.contains(secret),
+            "revoked input metadata must not survive the final check"
+        );
+    }
+    let fresh = service.received(recipient, topic).await.unwrap();
+    assert!(!fresh.iter().any(|item| item.share_id == derivative_share));
+    assert!(fresh
         .iter()
-        .any(|item| item.content.kind == "AI summary"));
+        .find(|item| item.share_id == owner_exception_share)
+        .unwrap()
+        .content
+        .inputs
+        .is_empty());
     handle_stop_sharing(
         store.as_ref(),
         store.clone(),

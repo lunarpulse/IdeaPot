@@ -27,6 +27,8 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
   const key = `sharing-${unique}`;
   const memoTitle = `Restricted memo ${unique}`;
   const memoBody = `Consultant-only material body ${unique}`;
+  const memoLocation = `https://example.test/memos/${unique}`;
+  const memoRevision = `revision-${unique}`;
   const chosenInsight = `Selected insight ${unique}`;
   const omittedInsight = `Unselected insight ${unique}`;
   const questions = [`First private question ${unique}`, `Second private question ${unique}`];
@@ -51,13 +53,22 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await registration.getByLabel("Material title").fill(memoTitle);
     await registration.getByLabel("Markdown file").setInputFiles({ name: "restricted.md", mimeType: "text/markdown", buffer: Buffer.from(memoBody) });
     await expect(registration.getByText(memoBody, { exact: true })).toBeVisible();
+    await registration.getByLabel("Original location", { exact: true }).fill(memoLocation);
+    await registration.getByLabel("Original version", { exact: true }).fill(memoRevision);
+    await registration.getByLabel("Authored on (UTC date)", { exact: true }).fill("2026-10-01");
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
     const material = await commit(consultant, registration, "Register material");
     await consultant.getByRole("region", { name: "Materials", exact: true }).getByRole("button", { name: "Share", exact: true }).click();
     await chooseRecipients(consultant, ["tracer_owner"]);
+    const consultantPreview = consultant.locator('[data-component="sharing-preview"]');
+    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText(memoRevision);
+    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText("2026-10-01");
     await confirmShare(consultant);
+    await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
 
-    await owner.reload(); await ready(owner);
+    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await expect(owner.getByRole("region", { name: "Shared with you", exact: true }).locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
     await expect(owner.getByRole("region", { name: "Materials", exact: true })).toContainText("Shared with you by tracer_consultant");
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
     await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
@@ -96,8 +107,19 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     }
     for (const body of [chosenInsight, omittedInsight]) {
       await owner.getByRole("textbox", { name: "Insight", exact: true }).fill(body);
-      await owner.getByRole("button", { name: "Save insight", exact: true }).click();
+      let releaseSave!: () => void;
+      const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+      const saving = owner.waitForRequest(request => request.url().includes("save_private_insight"));
+      await owner.route("**/*save_private_insight*", async route => { await saveGate; await route.continue(); });
+      try {
+        await owner.getByRole("button", { name: "Save insight", exact: true }).click();
+        await saving;
+        await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toBeDisabled();
+        await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue(body);
+      } finally { releaseSave(); }
+      await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toBeEnabled();
       await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
+      await owner.unroute("**/*save_private_insight*");
     }
     const uncertainty = await form(owner, "Record claim");
     await uncertainty.getByLabel("Claim body").fill(`Omitted perspective ${unique} ${"x".repeat(inputBudget + 1)}`);
@@ -129,8 +151,34 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeChecked();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
     await chooseRecipients(owner, ["tracer_observer"]);
+    // An earlier allowed preview must not authorize changed recipients or selections.
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).toBeEnabled();
+    let releasePreview!: () => void;
+    const previewGate = new Promise<void>(resolve => { releasePreview = resolve; });
+    const delayedPreview = owner.waitForRequest(request => request.url().includes("preview_sharing"));
+    let staleCommits = 0;
+    const countStaleCommit = (request: { url(): string }) => { if (request.url().includes("share_selected_items")) staleCommits += 1; };
+    owner.on("request", countStaleCommit);
+    await owner.route("**/*preview_sharing*", async route => { await previewGate; await route.continue(); });
+    try {
+      await preview.getByRole("checkbox", { name: "tracer_consultant", exact: true }).check();
+      await delayedPreview;
+      const staleShare = preview.getByRole("button", { name: "Share", exact: true });
+      await expect(staleShare).toBeDisabled();
+      await staleShare.dispatchEvent("click");
+      await owner.getByRole("checkbox", { name: "Select insight 2 for sharing", exact: true }).check();
+      await expect(staleShare).toBeDisabled();
+      await staleShare.dispatchEvent("click");
+      expect(staleCommits).toBe(0);
+    } finally { releasePreview(); }
+    await expect(preview).toContainText(omittedInsight);
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).toBeEnabled();
+    await owner.unroute("**/*preview_sharing*");
+    owner.off("request", countStaleCommit);
+    await owner.getByRole("checkbox", { name: "Select insight 2 for sharing", exact: true }).uncheck();
+    await chooseRecipients(owner, ["tracer_observer"]);
     await confirmShare(owner);
-    await observer.reload(); await ready(observer);
+    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     const received = observer.getByRole("region", { name: "Shared with you", exact: true });
     await expect(received).toContainText(chosenInsight);
     await expect(received.getByRole("article")).toHaveCount(1);
@@ -165,13 +213,13 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await observer.reload(); await ready(observer); await noLeaks(observer, privateValues);
 
     await stopShare(owner, chosenInsight, "tracer_observer");
-    await observer.reload(); await ready(observer);
+    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(received).toContainText("Nothing has been shared with you in this topic.");
     await noLeaks(observer, [chosenInsight, ...privateValues]);
 
     // The memo's owner grants the observer a separate share, leaving the owner share active.
     await consultant.reload(); await ready(consultant);
-    await consultant.getByRole("region", { name: "Materials", exact: true }).getByRole("button", { name: "Share", exact: true }).click();
+    await consultant.locator(`#share-material-${material.target_id}`).click();
     await chooseRecipients(consultant, ["tracer_observer"]); await confirmShare(consultant);
     await owner.reload(); await ready(owner);
     await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
@@ -179,11 +227,16 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await chooseRecipients(owner, ["tracer_observer"]);
     await expect(preview).toContainText("All recipients can access every input");
     await confirmShare(owner);
-    await observer.reload(); await ready(observer);
+    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();
     await expect(received.locator('[data-component="partial-perspective"]')).toContainText("Some perspectives are missing.");
+    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoRevision);
+    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText("2026-10-01");
     await stopShare(consultant, memoBody, "tracer_observer");
-    await observer.reload(); await ready(observer);
+    await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
+    await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");
+    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toHaveCount(0);
     await noLeaks(observer, [memoTitle, memoBody, material.target_id, ...questions, sessionId, omittedInsight]);
   } finally {

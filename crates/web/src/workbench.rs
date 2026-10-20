@@ -90,7 +90,7 @@ pub async fn submit_workbench(
 }
 
 // Gregorian conversion, including pre-epoch timestamps; no browser-local timezone.
-fn utc(micros: i64) -> String {
+pub(crate) fn utc(micros: i64) -> String {
     let seconds = micros.div_euclid(1_000_000);
     let days = seconds.div_euclid(86_400);
     let day_seconds = seconds.rem_euclid(86_400);
@@ -135,12 +135,11 @@ pub fn TopicWorkbench(
 ) -> Element {
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let requested_target = detail_request();
+        let _revision = workbench_revision();
         async move {
-            read_topic_workbench(topic_id).await.map(|data| {
-                let next_revision = workbench_revision.peek().wrapping_add(1);
-                workbench_revision.set(next_revision);
-                (requested_target, data)
-            })
+            read_topic_workbench(topic_id)
+                .await
+                .map(|data| (requested_target, data))
         }
     }));
     let mut official = use_signal(|| false);
@@ -186,7 +185,7 @@ pub fn TopicWorkbench(
                 div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{official}", onclick: move |_| official.set(true), "Official view" }
-                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| resource.restart(), "Reload workbench" }
+                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| workbench_revision += 1, "Reload workbench" }
                 }
                 if official() {
                     section { class: "mt-5 rounded border border-rule p-5",
@@ -219,7 +218,7 @@ pub fn TopicWorkbench(
                                 if let Some(change) = &invariant.latest_change {
                                     p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
                                 }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
                     }
@@ -238,6 +237,7 @@ pub fn TopicWorkbench(
                     }
                     crate::sharing::ReceivedShares {
                         topic_id: data.topic_id,
+                        workbench_revision,
                         onfollow: move |target| detail_request.set(Some(target)),
                     }
                     section { "aria-label": "Claims", class: "mt-5",
@@ -265,7 +265,7 @@ pub fn TopicWorkbench(
                                         p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
                                     }
                                 }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
                     }
@@ -283,7 +283,7 @@ pub fn TopicWorkbench(
                         }
                     }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
-                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| resource.restart() }
+                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                     }
                 }
             }

@@ -505,9 +505,14 @@ impl TopicWorkbenchService {
             .retain(|material| still_allowed.contains(&material.material_id));
         for claim in &mut view.claims {
             let previous = claim.evidence.len();
-            claim
-                .evidence
-                .retain(|citation| still_allowed.contains(&citation.material_id));
+            claim.evidence.retain(|citation| {
+                if still_allowed.contains(&citation.material_id) {
+                    true
+                } else {
+                    denied.insert(citation.material_id);
+                    false
+                }
+            });
             claim.inaccessible_evidence_count = claim
                 .inaccessible_evidence_count
                 .saturating_add(u32::try_from(previous - claim.evidence.len()).unwrap_or(u32::MAX));

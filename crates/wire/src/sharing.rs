@@ -48,6 +48,12 @@ pub struct SharingInputWire {
     pub allowed: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingMaterialMetadataWire {
+    pub original_location: String,
+    pub source_revision: String,
+    pub authored_at_micros: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingContentWire {
     pub kind: String,
     pub title: String,
@@ -56,6 +62,7 @@ pub struct SharingContentWire {
     pub question: Option<String>,
     pub answer: Option<AiAnswerWire>,
     pub inputs: Vec<SharingInputWire>,
+    pub material_metadata: Option<SharingMaterialMetadataWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingBlockWire {

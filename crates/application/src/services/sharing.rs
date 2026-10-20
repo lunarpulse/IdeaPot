@@ -76,8 +76,40 @@ fn versions(snapshot: &WorkbenchSnapshot) -> BTreeMap<Uuid, u64> {
     );
     result
 }
-fn version_commitment(values: &BTreeMap<Uuid, u64>) -> SharingVersionWire {
+fn version_commitment(
+    values: &BTreeMap<Uuid, u64>,
+    topic_id: Uuid,
+    selections: &[ShareSelectionWire],
+    recipients: &[Uuid],
+) -> SharingVersionWire {
     let mut digest = Sha256::new();
+    digest.update(b"sharing-preview-v2");
+    digest.update(topic_id.as_bytes());
+    digest.update((selections.len() as u64).to_be_bytes());
+    for selection in selections {
+        let (kind, session_id, item_id) = match selection {
+            ShareSelectionWire::Material { material_id } => (0, Uuid::nil(), *material_id),
+            ShareSelectionWire::Insight {
+                session_id,
+                insight_id,
+            } => (1, *session_id, *insight_id),
+            ShareSelectionWire::Turn {
+                session_id,
+                turn_id,
+            } => (2, *session_id, *turn_id),
+            ShareSelectionWire::Summary {
+                session_id,
+                summary_id,
+            } => (3, *session_id, *summary_id),
+        };
+        digest.update([kind]);
+        digest.update(session_id.as_bytes());
+        digest.update(item_id.as_bytes());
+    }
+    digest.update((recipients.len() as u64).to_be_bytes());
+    for recipient in recipients {
+        digest.update(recipient.as_bytes());
+    }
     for (stream_id, version) in values {
         digest.update(stream_id.as_bytes());
         digest.update(version.to_be_bytes());
@@ -93,11 +125,23 @@ fn version_commitment(values: &BTreeMap<Uuid, u64>) -> SharingVersionWire {
 fn version_wire(
     snapshot: &WorkbenchSnapshot,
     values: &BTreeMap<Uuid, u64>,
+    selections: &[ShareSelectionWire],
+    recipients: &[Uuid],
 ) -> Vec<SharingVersionWire> {
     // Fixed-size commitments, never private stream identifiers or stream counts.
     vec![
-        version_commitment(&versions(snapshot)),
-        version_commitment(values),
+        version_commitment(
+            &versions(snapshot),
+            snapshot.access.facts.topic_id,
+            selections,
+            recipients,
+        ),
+        version_commitment(
+            values,
+            snapshot.access.facts.topic_id,
+            selections,
+            recipients,
+        ),
     ]
 }
 struct Selection {
@@ -105,6 +149,11 @@ struct Selection {
     labels: Vec<String>,
     expected: BTreeMap<Uuid, u64>,
     excluded: SharingExcludedWire,
+}
+struct RenderedContent {
+    wire: SharingContentWire,
+    // Internal lineage follows rendered input order; never crosses the wire.
+    input_materials: Vec<Option<Uuid>>,
 }
 
 pub struct SharingService {
@@ -305,7 +354,8 @@ impl SharingService {
         snapshot: &WorkbenchSnapshot,
         sharer: Uuid,
         item: &SharedItem,
-    ) -> Result<SharingContentWire, SharingError> {
+    ) -> Result<RenderedContent, SharingError> {
+        let mut input_materials = Vec::new();
         let mut result = SharingContentWire {
             kind: String::new(),
             title: String::new(),
@@ -314,13 +364,25 @@ impl SharingService {
             question: None,
             answer: None,
             inputs: Vec::new(),
+            material_metadata: None,
         };
         match item {
             SharedItem::Material { material_id } => {
                 let item = material(snapshot, *material_id).ok_or(SharingError::NotFound)?;
                 result.kind = "Material".into();
                 result.title = self.text(&item.title).await?;
-                result.body = self.text(&item.body).await?
+                result.body = self.text(&item.body).await?;
+                result.material_metadata = Some(SharingMaterialMetadataWire {
+                    original_location: match &item.original_location {
+                        Some(reference) => self.text(reference).await?,
+                        None => "Unknown".into(),
+                    },
+                    source_revision: match &item.source_revision {
+                        Some(reference) => self.text(reference).await?,
+                        None => "Unknown".into(),
+                    },
+                    authored_at_micros: item.authored_at_micros,
+                });
             }
             SharedItem::Insight { body, .. } => {
                 result.kind = "Insight".into();
@@ -346,7 +408,8 @@ impl SharingService {
                                 result.inputs.push(SharingInputWire {
                                     title: "Selected Q&A".into(),
                                     allowed: true,
-                                })
+                                });
+                                input_materials.push(None);
                             }
                         }
                         DerivativeInput::Material { material_id, .. } => {
@@ -357,7 +420,8 @@ impl SharingService {
                                     result.inputs.push(SharingInputWire {
                                         title: self.text(&item.title).await?,
                                         allowed: true,
-                                    })
+                                    });
+                                    input_materials.push(Some(*material_id));
                                 }
                             }
                         }
@@ -365,7 +429,10 @@ impl SharingService {
                 }
             }
         }
-        Ok(result)
+        Ok(RenderedContent {
+            wire: result,
+            input_materials,
+        })
     }
     async fn answer(
         &self,
@@ -510,7 +577,10 @@ impl SharingService {
         let recipients = Self::recipients(principal, &snapshot, &request.recipients)?;
         let mut content = Vec::new();
         for (index, item) in selection.items.iter().enumerate() {
-            let mut entry = self.content(principal, &snapshot, principal, item).await?;
+            let mut entry = self
+                .content(principal, &snapshot, principal, item)
+                .await?
+                .wire;
             if !selection.labels[index].is_empty() {
                 entry.title = selection.labels[index].clone();
             }
@@ -553,7 +623,12 @@ impl SharingService {
             recipients,
             excluded: selection.excluded,
             blocks,
-            expected_versions: version_wire(&snapshot, &selection.expected),
+            expected_versions: version_wire(
+                &snapshot,
+                &selection.expected,
+                &request.items,
+                &request.recipients,
+            ),
         })
     }
     pub async fn received(
@@ -570,19 +645,35 @@ impl SharingService {
                         principal, &snapshot, &state,
                     )
                 {
-                    result.push(SharedItemWire {
-                        share_id: share.share_id,
-                        sharer: handle(&snapshot, share.sharer),
-                        content: self
-                            .content(principal, &snapshot, share.sharer, &share.item)
-                            .await?,
-                    })
+                    let content = self
+                        .content(principal, &snapshot, share.sharer, &share.item)
+                        .await?;
+                    result.push((
+                        SharedItemWire {
+                            share_id: share.share_id,
+                            sharer: handle(&snapshot, share.sharer),
+                            content: content.wire,
+                        },
+                        content.input_materials,
+                    ))
                 }
             }
         }
         let current = self.snapshot(principal, topic_id).await?;
         let states = AccessService::<dyn AccessReadPort>::sharing_states(&current);
-        result.retain(|item| {
+        result.retain_mut(|(item, input_materials)| {
+            let mut materials = input_materials.iter();
+            item.content.inputs.retain(|_| {
+                materials.next().is_some_and(|material_id| {
+                    material_id.is_none_or(|id| {
+                        material(&current, id).is_some_and(|source| {
+                            AccessService::<dyn AccessReadPort>::material_visible(
+                                principal, &current, source,
+                            )
+                        })
+                    })
+                })
+            });
             states.iter().any(|state| {
                 state
                     .share
@@ -593,7 +684,7 @@ impl SharingService {
                     )
             })
         });
-        Ok(result)
+        Ok(result.into_iter().map(|(item, _)| item).collect())
     }
     pub async fn own_shares(
         &self,
@@ -611,8 +702,9 @@ impl SharingService {
                     ) {
                         self.content(principal, &snapshot, principal, &share.item)
                             .await?
+                            .wire
                     } else {
-                        SharingContentWire{kind:"AI summary".into(),title:"Unavailable summary".into(),author:handle(&snapshot,principal),body:"This summary is unavailable because you can no longer access one of its inputs.".into(),question:None,answer:None,inputs:Vec::new()}
+                        SharingContentWire{kind:"AI summary".into(),title:"Unavailable summary".into(),author:handle(&snapshot,principal),body:"This summary is unavailable because you can no longer access one of its inputs.".into(),question:None,answer:None,inputs:Vec::new(),material_metadata:None}
                     };
                     result.push(OwnShareWire {
                         share_id: share.share_id,
@@ -689,7 +781,14 @@ pub async fn handle_share_items(
     let snapshot = service.snapshot(owner, request.topic_id).await?;
     // Preview tokens bind the authorization dependencies before evaluating
     // the current request, so a revoked grant is a stale preview, not a new denial.
-    if request.expected_versions.first() != Some(&version_commitment(&versions(&snapshot))) {
+    if request.expected_versions.first()
+        != Some(&version_commitment(
+            &versions(&snapshot),
+            request.topic_id,
+            &request.items,
+            &request.recipients,
+        ))
+    {
         return Err(SharingError::Conflict);
     }
     SharingService::recipients(owner, &snapshot, &request.recipients)?;
@@ -710,7 +809,14 @@ pub async fn handle_share_items(
     {
         return Err(SharingError::Denied);
     }
-    if request.expected_versions != version_wire(&snapshot, &selection.expected) {
+    if request.expected_versions
+        != version_wire(
+            &snapshot,
+            &selection.expected,
+            &request.items,
+            &request.recipients,
+        )
+    {
         return Err(SharingError::Conflict);
     }
     let mut expected = selection.expected;

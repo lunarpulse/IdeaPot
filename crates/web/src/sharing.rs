@@ -423,6 +423,14 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
                 else { "{content.kind}" }
                 " · by {content.author}"
             }
+            if let Some(metadata) = &content.material_metadata {
+                dl { "data-component": "shared-material-metadata",
+                    dt { "Original location" } dd { "{metadata.original_location}" }
+                    dt { "Source revision" } dd { "{metadata.source_revision}" }
+                    dt { "Authored at" }
+                    dd { "{metadata.authored_at_micros.map(crate::workbench::utc).unwrap_or_else(|| \"Unknown\".into())}" }
+                }
+            }
             if !content.body.is_empty() { p { class: "whitespace-pre-wrap", "{content.body}" } }
             if let Some(question) = &content.question { h4 { "Question" } p { "{question}" } }
             if let Some(answer) = &content.answer { SharingAnswer { answer: answer.clone(), onfollow } }
@@ -457,7 +465,7 @@ pub fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> El
 #[component]
 pub fn SharingWorkspace(
     topic_id: String,
-    workbench_revision: Signal<u64>,
+    mut workbench_revision: Signal<u64>,
     mut session: Signal<Option<AiSessionWire>>,
     selection: Signal<Vec<ShareSelectionWire>>,
     mut preview_open: Signal<bool>,
@@ -477,13 +485,17 @@ pub fn SharingWorkspace(
         };
         async move {
             if open {
-                Some(preview_sharing(request).await)
+                let result = preview_sharing(request.clone()).await;
+                Some((request, result))
             } else {
                 None
             }
         }
     });
-    let mut own = use_resource(move || async move { read_own_shares(topic).await });
+    let own = use_resource(move || {
+        let _revision = workbench_revision();
+        async move { read_own_shares(topic).await }
+    });
     let materials = use_resource(move || {
         let _revision = workbench_revision();
         async move { crate::workbench::read_topic_workbench(topic.to_string()).await }
@@ -518,7 +530,7 @@ pub fn SharingWorkspace(
                     });
                 },
                     label { r#for: "private-insight", "Insight" }
-                    textarea { id: "private-insight", value: "{insight}", oninput: move |event| insight.set(event.value()), class: "block w-full rounded border border-rule p-3" }
+                    textarea { id: "private-insight", value: "{insight}", disabled: pending(), oninput: move |event| { if !pending() { insight.set(event.value()); } }, class: "block w-full rounded border border-rule p-3" }
                     button { r#type: "submit", disabled: pending(), "Save insight" }
                 }
                 for (index, item) in current.insights.iter().enumerate() {
@@ -541,11 +553,11 @@ pub fn SharingWorkspace(
                         } } "Attach material: {material.title}" }
                     }
                 }
-                button { r#type: "button", disabled: pending() || summary_turns.read().is_empty() || current.remaining == 0,
+                button { r#type: "button", disabled: pending() || summary_turns.read().is_empty() || current.remaining == 0 || (current.exhausted && !current.resumed),
                     onclick: move |_| {
                         let Some(current) = session() else { return; };
                         let turns = summary_turns(); let attached = summary_materials();
-                        if pending() || turns.is_empty() { return; }
+                        if pending() || turns.is_empty() || current.remaining == 0 || (current.exhausted && !current.resumed) { return; }
                         let command = summary_retry().filter(|(old_turns, old_materials, _)| old_turns == &turns && old_materials == &attached).map(|(_, _, id)| id).unwrap_or_else(|| Uuid::now_v7().to_string());
                         summary_retry.set(Some((turns.clone(), attached.clone(), command.clone()))); pending.set(true);
                         spawn(async move {
@@ -582,7 +594,7 @@ pub fn SharingWorkspace(
                 onkeydown: move |event| { if event.key() == Key::Escape { close_preview(preview_open, focus_return()); } },
                 h2 { id: "sharing-heading", "Review before sharing" }
                 match &*preview.read() {
-                    Some(Some(Ok(value))) => rsx! {
+                    Some(Some((request, Ok(value)))) => rsx! {
                         h3 { "Selected content" }
                         for (index, content) in value.content.iter().enumerate() { SharedContent { key: "{index}", content: content.clone(), onfollow } }
                         p { "{excluded_notice(&value.excluded)}" }
@@ -608,16 +620,19 @@ pub fn SharingWorkspace(
                             else { p { "All recipients can access every input of the selected content." } }
                         }
                         p { "If you stop sharing later, new reads use the current permissions. Content already read is not recalled." }
-                        button { r#type: "button", "aria-disabled": "{pending() || !value.blocks.is_empty() || recipients.read().is_empty()}", "aria-describedby": "sharing-reason",
+                        button { r#type: "button", disabled: pending() || *preview.state().read() != UseResourceState::Ready || request.items != *selection.read() || request.recipients != *recipients.read() || !value.blocks.is_empty() || recipients.read().is_empty(),
+                            "aria-disabled": "{pending() || *preview.state().read() != UseResourceState::Ready || request.items != *selection.read() || request.recipients != *recipients.read() || !value.blocks.is_empty() || recipients.read().is_empty()}", "aria-describedby": "sharing-reason",
                             onclick: {
-                                let value = value.clone(); move |_| {
-                                    if pending() || !value.blocks.is_empty() || recipients.read().is_empty() { return; }
-                                    let proposed = ShareItemsWire { command_id: Uuid::now_v7(), topic_id: topic, items: selection(), recipients: recipients(), expected_versions: value.expected_versions.clone() };
+                                let value = value.clone();
+                                let reviewed = request.clone();
+                                move |_| {
+                                    if pending() || *preview.state().peek() != UseResourceState::Ready || reviewed.items != *selection.peek() || reviewed.recipients != *recipients.peek() || !value.blocks.is_empty() || reviewed.recipients.is_empty() { return; }
+                                    let proposed = ShareItemsWire { command_id: Uuid::now_v7(), topic_id: topic, items: reviewed.items.clone(), recipients: reviewed.recipients.clone(), expected_versions: value.expected_versions.clone() };
                                     let request = retry().filter(|old| old.items == proposed.items && old.recipients == proposed.recipients && old.expected_versions == proposed.expected_versions).unwrap_or(proposed);
                                     retry.set(Some(request.clone())); pending.set(true);
                                     spawn(async move {
                                         match share_selected_items(request).await {
-                                            Ok(_) => { retry.set(None); recipients.set(Vec::new()); feedback.set(Some("Shared.".into())); close_preview(preview_open, focus_return()); own.restart(); },
+                                            Ok(_) => { retry.set(None); recipients.set(Vec::new()); feedback.set(Some("Shared.".into())); close_preview(preview_open, focus_return()); workbench_revision += 1; },
                                             Err(error) => {
                                                 let text = failure(error);
                                                 if text.starts_with("Sharing changed") || text.starts_with("Not shared:") { retry.set(None); preview.restart(); }
@@ -630,7 +645,7 @@ pub fn SharingWorkspace(
                             }, "Share"
                         }
                     },
-                    Some(Some(Err(_))) => rsx! { p { role: "alert", "The sharing preview is unavailable. Your selections are retained." } },
+                    Some(Some((_, Err(_)))) => rsx! { p { role: "alert", "The sharing preview is unavailable. Your selections are retained." } },
                     _ => rsx! { p { role: "status", "Preparing sharing preview…" } },
                 }
                 button { r#type: "button", onclick: move |_| close_preview(preview_open, focus_return()), "Back to edit" }
@@ -654,11 +669,12 @@ pub fn SharingWorkspace(
             if let Some(share) = stopping() {
                 p { "Stop sharing with {share.recipients.iter().map(|recipient| recipient.handle.as_str()).collect::<Vec<_>>().join(\", \")}? New reads use the current permissions. Content already read is not recalled." }
                 button { r#type: "button", disabled: pending(), onclick: move |_| {
+                    if pending() { return; }
                     let request = stop_retry().filter(|old| old.share_id == share.share_id).unwrap_or_else(|| StopSharingWire { command_id: Uuid::now_v7(), topic_id: topic, share_id: share.share_id });
                     stop_retry.set(Some(request.clone())); pending.set(true);
                     spawn(async move {
                         match stop_selected_share(request).await {
-                            Ok(_) => { stop_retry.set(None); stopping.set(None); own.restart(); feedback.set(Some("Sharing stopped.".into())); },
+                            Ok(_) => { stop_retry.set(None); stopping.set(None); workbench_revision += 1; feedback.set(Some("Sharing stopped.".into())); },
                             Err(error) => feedback.set(Some(failure(error))),
                         }
                         pending.set(false);
@@ -679,8 +695,15 @@ pub(crate) fn Selection(
 }
 
 #[component]
-pub(crate) fn ReceivedShares(topic_id: Uuid, onfollow: EventHandler<String>) -> Element {
-    let received = use_resource(move || async move { read_received_shares(topic_id).await });
+pub(crate) fn ReceivedShares(
+    topic_id: Uuid,
+    workbench_revision: Signal<u64>,
+    onfollow: EventHandler<String>,
+) -> Element {
+    let received = use_resource(move || {
+        let _revision = workbench_revision();
+        async move { read_received_shares(topic_id).await }
+    });
     rsx! {
         section { "aria-label": "Shared with you", class: "mt-5 rounded border border-rule p-5", h2 { "Shared with you" }
             match &*received.read() {

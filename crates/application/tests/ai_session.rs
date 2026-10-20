@@ -13,14 +13,16 @@ use ideapot_application::{
     ask_question, handle_membership, open_ai_session, raise_question_limit, resume_ai_session,
     AccessReadPort, AiSessionCommandError, AiSessionEvent, AiSessionReadPort, AiSessionState,
     AiSessionView, CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved,
-    DomainEvent, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, MembershipAction,
-    MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext, TopicMemberRemoved,
+    DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
+    MembershipAction, MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext,
+    TopicMemberRemoved,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
     Uuid,
 };
+use parking_lot::Mutex;
 struct ReadFixture {
     owner: Uuid,
     topic: Uuid,
@@ -353,6 +355,209 @@ fn principal(owner: Uuid) -> Principal {
     }
 }
 
+struct SummaryContent {
+    store: Arc<MemoryCommitPort>,
+    reads: Mutex<Vec<ContentRef>>,
+    pause_at: Option<ContentRef>,
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+    release: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+#[async_trait]
+impl ContentStorePort for SummaryContent {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        self.reads.lock().push(reference.clone());
+        if self.pause_at.as_ref() == Some(reference) {
+            let release = self.release.lock().await.take();
+            if let Some(release) = release {
+                self.entered
+                    .send(())
+                    .expect("test waits for protected read");
+                release.await.expect("test releases protected read");
+            }
+        }
+        self.store.get(reference).await
+    }
+}
+fn summary_content(
+    store: Arc<MemoryCommitPort>,
+    pause_at: Option<ContentRef>,
+) -> (
+    SummaryContent,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (entered, entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    (
+        SummaryContent {
+            store,
+            reads: Mutex::new(Vec::new()),
+            pause_at,
+            entered,
+            release: tokio::sync::Mutex::new(Some(release_rx)),
+        },
+        entered_rx,
+        release,
+    )
+}
+struct SummaryModel {
+    inner: Model,
+    prompts: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl ModelPort for SummaryModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.prompts.lock().push(request.prompt.clone());
+        self.inner.answer(request).await
+    }
+}
+async fn append_summary_fixture(
+    store: &MemoryCommitPort,
+    ids: &FakeId,
+    event: DomainEvent,
+    stream: Uuid,
+    writes: Vec<ideapot_application::ContentWrite>,
+) {
+    store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: ids.next_event_id(),
+                    actor: principal(Uuid::from_u128(31)).actor,
+                    recorded_at: 1,
+                    stream_id: stream,
+                    payload: ideapot_application::canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: writes,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: Uuid::from_u128(31),
+                    command_type: "SummaryFixture".into(),
+                    scope_marker: stream.to_string(),
+                    key: ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .expect("persist authoritative summary input");
+}
+async fn summary_material_fixture(
+    audience: ideapot_application::MaterialAudience,
+) -> (Arc<MemoryCommitPort>, ReadFixture, FakeId) {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(1000, 2000);
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    append_summary_fixture(
+        store.as_ref(),
+        &ids,
+        DomainEvent::TopicOpened(ideapot_application::TopicOpened {
+            schema_version: 1,
+            topic_id: topic,
+            owner_id: owner,
+            title: content_ref(4),
+            purpose: content_ref(5),
+        }),
+        topic,
+        vec![
+            ideapot_application::ContentWrite {
+                reference: content_ref(4),
+                body: "Topic title".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(5),
+                body: "Topic purpose".into(),
+            },
+        ],
+    )
+    .await;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: Uuid::from_u128(31),
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("admit material registrant");
+    for (id, title, body, audience) in [
+        (
+            90,
+            "Selected source title",
+            "Selected source body",
+            audience,
+        ),
+        (
+            100,
+            "Unselected source title",
+            "Unselected source body",
+            ideapot_application::MaterialAudience::TopicMembers,
+        ),
+    ] {
+        append_summary_fixture(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+                schema_version: 1,
+                material_id: Uuid::from_u128(id),
+                topic_id: topic,
+                title: content_ref(id + 1),
+                body: content_ref(id + 2),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience,
+                registered_by: Uuid::from_u128(31),
+            }),
+            Uuid::from_u128(id),
+            vec![
+                ideapot_application::ContentWrite {
+                    reference: content_ref(id + 1),
+                    body: title.into(),
+                },
+                ideapot_application::ContentWrite {
+                    reference: content_ref(id + 2),
+                    body: body.into(),
+                },
+            ],
+        )
+        .await;
+    }
+    let mut session = state(owner, topic, 0, 2, false);
+    session.turns.push(SessionTurn {
+        question: "Selected question".into(),
+        answer: "Selected answer".into(),
+        question_ref: content_ref(60),
+        answer_ref: content_ref(61),
+        event_id: 60,
+    });
+    (
+        store,
+        ReadFixture {
+            owner,
+            topic,
+            session: Some(session),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        },
+        ids,
+    )
+}
+
 #[tokio::test]
 async fn private_insight_retry_keeps_one_record_without_spending_question_budget() {
     let owner = Uuid::from_u128(30);
@@ -503,6 +708,229 @@ async fn summary_rejects_unknown_material_before_model_or_commit() {
     assert_eq!(result, Err(AiSessionCommandError::NotFound));
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_unselected_material()
+{
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    let (content, _entered, _release) = summary_content(store.clone(), None);
+    let model = SummaryModel {
+        inner: Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        },
+        prompts: Mutex::new(Vec::new()),
+    };
+    let baseline = store.event_count();
+    let result = ideapot_application::compose_summary(
+        store.as_ref(),
+        &reader,
+        store.as_ref(),
+        &content,
+        &model,
+        &ids,
+        &FakeClock::new(1),
+        &principal(reader.owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![Uuid::from_u128(90)],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .expect("compose summary from authorized selected material");
+    assert_eq!(result.remaining, 1);
+    assert_eq!(model.inner.calls.load(Ordering::SeqCst), 1);
+    let prompts = model.prompts.lock();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Material: Selected source title\nSelected source body"));
+    assert!(!prompts[0].contains("Unselected source title"));
+    assert!(!prompts[0].contains("Unselected source body"));
+    let reads = content.reads.lock();
+    assert!(reads.contains(&content_ref(91)));
+    assert!(reads.contains(&content_ref(92)));
+    assert!(!reads.contains(&content_ref(101)));
+    assert!(!reads.contains(&content_ref(102)));
+    let events = store.events();
+    let committed = &events[baseline..];
+    let (materials, output) = committed
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                materials, output, ..
+            }) => Some((materials, output)),
+            _ => None,
+        })
+        .expect("summary persisted");
+    assert_eq!(
+        materials,
+        &vec![ideapot_application::MaterialCitation {
+            material_id: Uuid::from_u128(90),
+            version: 1,
+        }]
+    );
+    assert!(store.content(output).is_some());
+    let used = committed
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::AiSession(AiSessionEvent::EvidenceUsed { used_content, .. }) => {
+                Some(used_content)
+            }
+            _ => None,
+        })
+        .expect("material lineage persisted");
+    assert!(used.contains(&content_ref(91)));
+    assert!(used.contains(&content_ref(92)));
+    assert!(!used.contains(&content_ref(101)));
+    assert!(!used.contains(&content_ref(102)));
+    assert_eq!(
+        committed
+            .iter()
+            .filter(|record| matches!(
+                record.event,
+                DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 1, .. })
+            ))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn summary_rejects_existing_private_material_before_protected_reads_model_or_commit() {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::Registrant).await;
+    assert_eq!(
+        store.content(&content_ref(92)).as_deref(),
+        Some("Selected source body")
+    );
+    let baseline = store.events();
+    assert!(baseline.iter().any(|record| matches!(
+        &record.event,
+        DomainEvent::MaterialRegistered(material)
+            if material.material_id == Uuid::from_u128(90)
+                && material.registered_by != reader.owner
+                && material.audience == ideapot_application::MaterialAudience::Registrant
+    )));
+    let (content, _entered, _release) = summary_content(store.clone(), None);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        store.as_ref(),
+        &reader,
+        store.as_ref(),
+        &content,
+        &model,
+        &ids,
+        &FakeClock::new(1),
+        &principal(reader.owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![Uuid::from_u128(90)],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::NotFound));
+    assert!(content.reads.lock().is_empty());
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(store.events(), baseline, "no summary or budget commit");
+}
+
+#[tokio::test]
+async fn summary_share_revocation_during_material_read_prevents_inference_and_commit() {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::Registrant).await;
+    let share = Uuid::from_u128(110);
+    append_summary_fixture(
+        store.as_ref(),
+        &ids,
+        DomainEvent::ItemShared(ideapot_application::ItemShared {
+            schema_version: 1,
+            share_id: share,
+            topic_id: reader.topic,
+            sharer: Uuid::from_u128(31),
+            recipients: vec![reader.owner],
+            item: ideapot_application::SharedItem::Material {
+                material_id: Uuid::from_u128(90),
+            },
+        }),
+        share,
+        vec![],
+    )
+    .await;
+    let baseline = store.event_count();
+    let (content, mut entered, release) = summary_content(store.clone(), Some(content_ref(92)));
+    let content = Arc::new(content);
+    let model = Arc::new(Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    });
+    let task_store = store.clone();
+    let task_content = content.clone();
+    let task_model = model.clone();
+    let topic = reader.topic;
+    let mut summary = tokio::spawn(async move {
+        ideapot_application::compose_summary(
+            task_store.as_ref(),
+            &reader,
+            task_store.as_ref(),
+            task_content.as_ref(),
+            task_model.as_ref(),
+            &ids,
+            &FakeClock::new(1),
+            &principal(reader.owner),
+            Uuid::from_u128(10),
+            Uuid::from_u128(77),
+            vec![Uuid::from_u128(61)],
+            vec![Uuid::from_u128(90)],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+    });
+    tokio::select! {
+        entered = entered.recv() => entered.expect("authorized material body read paused"),
+        result = &mut summary => panic!("summary finished before protected read: {result:?}"),
+    }
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    ideapot_application::handle_stop_sharing(
+        store.as_ref(),
+        store.clone(),
+        &FakeId::new(9000, 9000),
+        &FakeClock::new(1),
+        &principal(Uuid::from_u128(31)),
+        ideapot_wire::sharing::StopSharingWire {
+            command_id: Uuid::from_u128(9000),
+            topic_id: topic,
+            share_id: share,
+        },
+    )
+    .await
+    .expect("revoke the real input grant while body read is paused");
+    let after_revocation = store.events();
+    assert_eq!(after_revocation.len(), baseline + 1);
+    assert!(matches!(
+        &after_revocation[baseline].event,
+        DomainEvent::ShareStopped(stopped) if stopped.share_id == share
+    ));
+    release.send(()).expect("resume protected material read");
+    assert_eq!(
+        summary.await.expect("summary task"),
+        Err(AiSessionCommandError::Conflict)
+    );
+    assert!(content.reads.lock().contains(&content_ref(92)));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        store.events(),
+        after_revocation,
+        "no summary or budget commit"
+    );
 }
 
 #[tokio::test]

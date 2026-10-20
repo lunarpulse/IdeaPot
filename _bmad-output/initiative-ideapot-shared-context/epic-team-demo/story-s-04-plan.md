@@ -393,3 +393,74 @@ S-02  자기 "Only me" 자료에 "Share"(그 자료로 S-04를 연다)
 - `DerivativeInput::Material.version` takes `MaterialCitation.version`, which is the material stream version. `derivative_inputs_visible` compares it with `material.body.version`. Both are 1 today because materials are single-event, immutable streams with v1 bodies. A future material revision event would make them diverge and hide summaries.
 - The rejected low finding above.
 - Commits were made on the existing `feat/1.6` branch, which the step-1 check accepted for epic 1. No push.
+
+## Code Review
+
+### 2026-10-20 — Independent four-lens review
+
+**Code review complete.** 0 `decision-needed`, 12 `patch`, 0 `defer`, 0 rejected.
+
+Scope: baseline `cd8c40e945a086fd031a9d776e322a4499e2014f` through the working tree; 54 files, 6,174 additions and 87 deletions. Full plan-context review. All four lenses returned substantive results; the blind hunter returned eight supported findings rather than inventing findings to meet its requested floor of ten. No build, test, or browser execution was performed in this review; findings below are source-verified defects or explicitly identified regression gaps, not newly reproduced runtime failures.
+
+#### Resolved decision
+
+- User decision (2026-10-20, option 1): expand the material-sharing preview to include original location, source revision and authored timestamp. Preserve existing recipient material-access semantics. Reclassified finding 2 as a patch below. The user subsequently approved applying all 12 patches; implementation and verification are complete.
+
+#### Patch findings
+
+- [x] [Review][Patch] Include all disclosed material metadata in the sharing preview [crates/application/src/services/sharing.rs:319-324]
+  - **medium; blind-hunter, finding 2.** `SharingService::content` previews material title/body only, but the grant also unlocks original location, source revision and authored timestamp through `TopicWorkbenchService::material_metadata` (`crates/application/src/services/workbench.rs:342-350`). A confidential source URL can become readable without appearing in the exact-content preview. Per the user's option 1 decision, extend the preview DTO and rendering to show those fields; preserve existing recipient access semantics.
+
+- [x] [Review][Patch] Bind the completed preview to its exact selection and recipients [crates/web/src/sharing.rs:611-615]
+  - **medium; blind-hunter finding 1 + edge-case-hunter finding 9.** Each finding independently verifies the same stale-preview disclosure defect. The handler combines old rendered preview tokens with live selections/recipients; Dioxus 0.7.9 `use_resource` retains its previous value while pending. The server hashes only stream/version maps (`crates/application/src/services/sharing.rs:79-101,692-714`), so adding another insight from the same unchanged session does not invalidate the tokens. Content not displayed in the completed preview can be published. Bind tokens to the disclosure request and prevent submission while the current request differs from the completed preview.
+- [x] [Review][Patch] Reauthorize summary input titles at the final received-share check [crates/application/src/services/sharing.rs:583-595]
+  - **medium; blind-hunter, finding 3.** Input titles are copied under the first snapshot at lines 352-360. The final pass checks only the enclosing share. The domain owner exception (`crates/domain/src/access.rs:158-160`) leaves an owner-authored summary accessible after its recipient's separate input-material grant is stopped, so a concurrent stop can leave the now-denied title in the response. This is the previously rejected race, now retained because AD-8 explicitly covers return-time metadata authorization; initial authorization does not satisfy that contract.
+- [x] [Review][Patch] Refresh material audience labels after sharing and stopping [crates/web/src/sharing.rs:619-620]
+  - **medium; blind-hunter, finding 4.** Both success paths restart only `own` (also lines 660-661). Neither refreshes the independent workbench resource. The sender can continue seeing `Only me` after a successful grant, or a removed recipient after stopping. Refresh the authoritative workbench view on these successful mutations.
+- [x] [Review][Patch] Refresh received and own shares on explicit workbench reload [crates/web/src/sharing.rs:682-683]
+  - **medium; blind-hunter, finding 5.** `ReceivedShares` has no reactive revision dependency; `own` at line 486 has the same omission. `Reload workbench` restarts only the parent resource (`crates/web/src/workbench.rs:189`), whose successful read advances `workbench_revision`, but only the material picker subscribes to that signal. Newly shared content stays absent and stopped content stays displayed despite the explicit refresh.
+- [x] [Review][Patch] Preserve insight edits made during a pending save [crates/web/src/sharing.rs:512-521]
+  - **medium; blind-hunter, finding 6.** The textarea remains editable, while success unconditionally clears its current signal even though only the captured earlier body was saved. Disable editing during submission or clear only an unchanged submitted draft.
+- [x] [Review][Patch] Respect the paused-session guard for summary generation [crates/web/src/sharing.rs:544-548]
+  - **medium; blind-hunter, finding 7.** The button considers remaining allowance but not `exhausted && !resumed`; after a limit increase it enables an operation that `compose_summary` necessarily rejects (`crates/application/src/services/ai_session.rs:763-766`). Apply the existing private-question paused-session condition to the button and handler.
+- [x] [Review][Patch] Count newly revoked evidence in the core summary warning [crates/application/src/services/workbench.rs:505-516]
+  - **medium; blind-hunter, finding 8.** Final reauthorization removes citations and increases claim-level inaccessible counts, but leaves the distinct `denied` set unchanged. `summarize(&view, denied.len())` therefore omits or undercounts its inaccessible-evidence warning when a share stops during the read. Include the newly denied material IDs before building the summary.
+- [x] [Review][Patch] Verify selected attachment text at the model boundary [crates/application/tests/ai_session.rs:428-446]
+  - **medium regression gap; verification-gap, finding 10.** The selected-turn test supplies no materials; integration models do not assert attached text. Assert that selected material title/body reach `ModelPort` and unselected material text does not. Existing lineage and sharing assertions would not detect omitted attachment prompt text.
+- [x] [Review][Patch] Verify rejection of an existing inaccessible summary attachment [crates/application/tests/ai_session.rs:472-507]
+  - **medium regression gap; verification-gap, finding 11.** The negative test uses an unknown ID and exits before the authorization branch. Supply another member's existing unshared material and assert `NotFound`, no protected-body read, no model call and no budget/summary commit. This records a missing regression boundary, not evidence that the current implementation permits that input.
+- [x] [Review][Patch] Verify grant revocation during summary assembly before inference [crates/application/src/services/ai_session.rs:878-893]
+  - **medium regression gap; verification-gap, finding 12.** Existing controlled revocation races exercise received-share reads, not summary generation. Pause a selected input body read, stop its grant, resume, and assert zero inference calls and no summary commit. A post-inference rejection alone cannot undo transmission to the provider.
+- [x] [Review][Patch] Verify original-Q&A publication delivers only the selected turn [crates/application/src/services/sharing.rs:238-251]
+  - **medium regression gap; verification-gap, finding 13.** No application/server sharing test selects a `Turn`; browser Q&A selection is for summary input, not direct publication. Select a non-first turn from distinct private exchanges and assert exact preview/recipient content plus absence of the other exchange and private session identifiers.
+
+#### Intent alignment
+
+The intent-alignment lens established no additional defect. The implementation follows the documented D39 owner exception and this story's S-03/S-04 scope, not unconditional recipient access to every owned input or a universal recursive derivative policy. Whole-item selection, standalone handwritten insights, and topic-perspective context in summaries are explicit plan decisions.
+
+#### Rejected
+
+None. Each of the 13 normalized findings retains its verdict and evidence above; findings 1 and 9 were grouped only after independent verification because they describe the same stale-preview defect.
+
+#### Applied patches and verification — 2026-10-20
+
+All 12 approved patches are implemented. References above retain the reviewed pre-fix locations. The plan status remains `built`; no ticket status or commit was created.
+
+- `SharingContentWire.material_metadata` carries original location, source revision and authored timestamp. Material preview and recipient rendering use the same authorized values.
+- Preview commitments now include topic, selections and recipients as well as authorization versions. UI responses retain their request, and submission is disabled/guarded while pending or mismatched.
+- Final received-share authorization refilters input titles without exposing material identifiers. Workbench revocation updates the distinct denied-evidence set before building its core summary.
+- One event-driven workbench revision refreshes materials, the attachment picker, own shares and received shares after successful mutations or explicit reload, without a resource-completion refresh loop.
+- Pending insight saves disable draft editing. Paused-session conditions guard summary generation.
+- Added/expanded application, server and browser regressions for all recorded privacy boundaries and stale-preview interactions. README documents the changed behavior.
+
+Observed verification:
+
+1. **Failing-before evidence:** the expanded sharing browser scenario against the unchanged baseline bundle failed at the absent material metadata preview. The new `revoked_evidence_during_read_updates_distinct_core_summary_limit` regression failed before the workbench filter fix, at the missing distinct inaccessible-evidence summary warning.
+2. `cargo test --workspace`: **464 passed, 0 failed, 23 ignored**, across 104 result summaries. This includes all new summary-boundary tests, sharing/server assertions and the now-passing workbench regression.
+3. `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`, `cargo xtask check-license-headers`, `cargo xtask verify`: **passed**; license check `PASS`, architectural verification `ALL GUARDS PASSED`. Positive-control caught panics are expected.
+4. PostgreSQL explicit suites (`pg_sharing`, `pg_ai_session`, `pg_workbench`, `pg_tracer`, `pg_access_upgrade`): **5/5 passed**. CLI `seed_rerun`: **1/1 passed**. `cargo xtask conformance`: both backends passed with identical normalized transcripts.
+5. Rebuilt native web/server bundle, test-kit server and CLI. Dioxus CLI 0.7.10 reports its existing mismatch with library 0.7.9 but completed both bundles successfully.
+6. Native Playwright on `127.0.0.1:8083`, isolated CLI-migrated database, deterministic test-kit model and input budget 1500: full suite **10/10 passed** across six specs (54.6s). Expanded `sharing.spec.ts --repeat-each=2`: **2/2 passed** (27.4s). It exercises displayed metadata, delayed-preview selection/recipient races with zero commits, pending insight protection, audience updates and received-share reloads.
+7. Standalone browser smoke exhausted a session, raised its allowance to 12 through the real admin CLI, observed two remaining questions with summary generation disabled, then explicitly resumed and observed generation enabled. Screenshot inspected at `/tmp/ideapot-patch-runtime-lla27jms/paused-summary.png`. The first smoke attempt used a topic excluded by later test-fixture processing approvals; a fresh isolated fixture with current approval resolved that setup failure.
+
+Runtime limits and cleanup: managed browser/service tools failed daemon-broker startup, so verification used standalone Playwright and an explicitly managed native process. No production provider or Docker Compose execution was performed. The native server was stopped, the worker-created database dropped, and temporary credential, fixture and smoke-script files removed. No credentials are recorded here.

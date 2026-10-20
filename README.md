@@ -317,15 +317,24 @@ sharing**, or use **Share** beside one of your **Only me** materials.
 
 The review displays the exact selected content, excluded private-item counts,
 current topic recipients (none preselected), **This topic**, and **Read**.
+Material previews also show the original location, source revision, and authored
+timestamp that recipients will be able to read.
 Every recipient must be able to access every input of a derived summary.
 Restricted inputs block sharing; remove that recipient or return to edit.
-Cancel and Escape preserve selections. A changed permission or input requires
-another preview; client requests cannot override the server's decision.
+Cancel and Escape preserve selections. Changing the selected items, recipients,
+permissions, or inputs requires a matching fresh preview; Share stays disabled
+while that preview is pending. Client requests cannot reuse an earlier preview
+for different disclosure choices or override the server's decision.
 
 Recipients see authorized items in **Shared with you**. **Your shares** lists
 your active shares even without a private session; **Stop sharing** requires
 confirmation. New reads apply current permissions, including input-share
 withdrawal and membership removal. Already-read content cannot be recalled.
+Successful sharing and withdrawal refresh material audience labels.
+**Reload workbench** also refreshes **Shared with you** and **Your shares**.
+Insight drafts cannot be edited while saving. An exhausted session remains paused
+after its allowance is raised; explicitly **Resume session** before generating
+another summary.
 
 The sharing browser specification seeds a third demo-only account,
 `tracer_consultant`, using `TRACER_CONSULTANT_PASSWORD`. Set all three tracer
