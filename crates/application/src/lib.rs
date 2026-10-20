@@ -112,9 +112,7 @@ pub use ports::topic::{TopicListItem, TopicListPort, TopicOpenResult};
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
 };
-pub use services::access::{
-    AccessAuthorizationFilter, AccessResult, AccessService, EvidenceCandidate, EvidenceFilterResult,
-};
+pub use services::access::{AccessResult, AccessService, EvidenceCandidate, EvidenceFilterResult};
 pub use services::ai_session::{
     approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
     record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,

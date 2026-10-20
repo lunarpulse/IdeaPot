@@ -87,7 +87,7 @@ impl LedgerReaderPort for ScriptedRealtimeEventReader {
         scope: &EventScope,
     ) -> Result<ReplayBatch, PortError> {
         let watermark = crate::LedgerPosition(self.watermark.load(Ordering::Acquire));
-        let events = self
+        let events: Vec<_> = self
             .events
             .iter()
             .filter(|event| {
@@ -96,8 +96,14 @@ impl LedgerReaderPort for ScriptedRealtimeEventReader {
                     && scope.includes(event.recorded.header.stream_id)
                     && !self.omitted_cursors.contains(&event.cursor.get())
             })
+            .take(crate::ports::realtime::REPLAY_PAGE_LIMIT)
             .cloned()
             .collect();
+        let watermark = if events.len() == crate::ports::realtime::REPLAY_PAGE_LIMIT {
+            events.last().expect("full page").cursor
+        } else {
+            watermark
+        };
 
         Ok(ReplayBatch {
             after_cursor,

@@ -465,9 +465,92 @@ docker compose --profile e2e down -v
 The demo fixture creates `tracer_owner` and `tracer_observer`; accounts that
 already exist are left unchanged.
 
-## Implementation Notes
+## Live updates
 
-The legacy SSE endpoint still uses its global numeric resume cursor, and the
-legacy artifact/comment routes do not enforce the new owner-only topic scope.
-Those paths remain out of scope for this tracer story; they must not be treated
-as satisfying the topic cursor or ownership contract.
+Authenticated screens share one `EventSource` at `/api/events` per browser tab.
+The server emits only named `change` notifications with
+`{ "schema_version": 1, "kind": "material", "topic_id": "<UUID>", "cursor": "<opaque token>" }`.
+Kinds are `resync`, `access_recheck`, `topic`, `material`, `claim`, `share`, and
+`ai_session`. Notifications contain no record identifiers, content, actor,
+timestamp, denial reason, or numeric ledger position. The SSE `id` is exactly
+the notification's cursor: an authenticated, randomized ChaCha20Poly1305 token
+using the same `CURSOR_KEY` as topic and command receipts.
+
+A new connection starts at the ledger head with `resync`; it does not replay
+history. A valid `Last-Event-ID` first receives `access_recheck`, then visible
+commits after its cursor in ledger order. Invalid, damaged, wrong-key, and
+future cursors receive the same recheck at the head, without historical replay.
+Both starting signals, and all access rechecks, have `topic_id: null`.
+Delivery applies current AD-8 membership, private-material, sharing, and session
+ownership policy, rechecking each candidate immediately before its send rather
+than relying on an earlier page decision. Removed members and affected share
+recipients receive only an identifier-free access recheck; legacy events and
+processing approvals emit no notification.
+
+Connections read bounded ledger pages (256 events), use a one-slot send queue,
+and disconnect after a five-second blocked send.
+Replay head metadata includes only streams changed in the page interval, so
+idle polls return no historical stream heads; those heads are derived
+independently of the returned event rows to retain omission detection.
+Durable doorbells only reduce latency: a 250 ms reconciliation poll recovers
+commits from other processes and missed notifications. An SSE keepalive is sent
+every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
+the presence library remains available pending a separate architecture decision.
+
+S-01 through S-04 requery authorized server reads without navigation. Reads
+accept the triggering cursor as a minimum reflected position and return either
+`{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
+`{ "status": "pending" }`. Pending reads retry while retaining the current view.
+Ordinary updates preserve drafts, focus, and the version captured when a form
+was first edited, so a stale submission still reports its existing conflict.
+An access recheck or unknown notification clears protected bodies, session
+state, drafts, selections, and sharing previews before rereading. Reflected
+views expose `data-reflected-cursor`; refresh completion uses a polite
+`role="status"` announcement. The legacy `/session/:id` screen has no live
+updates.
+
+### Commit workbench changes from another process
+
+The operator command uses the same application command and idempotent receipt
+as the browser:
+
+```bash
+ideapot-cli admin workbench --as tracer_owner --command /tmp/workbench.json
+```
+
+The file is a `WorkbenchCommandWire` JSON value, for example:
+
+```json
+{
+  "command_id": "11111111-1111-4111-8111-111111111111",
+  "topic_id": "22222222-2222-4222-8222-222222222222",
+  "action": {
+    "RegisterMaterial": {
+      "filename": "notes.md",
+      "title": "Meeting notes",
+      "body": "# Notes",
+      "audience": "Topic members",
+      "original_location": null,
+      "source_revision": null,
+      "authored_at_micros": null
+    }
+  }
+}
+```
+
+Use real account/topic identifiers and a new command UUID for new intent;
+repeat the identical command to retry its original receipt. Success writes
+`WorkbenchResultWire` JSON (`target_id` and opaque `cursor`) to stdout.
+Unknown accounts, denied or absent topics, and invalid commands fail with a
+nonzero exit status and a generic error. The CLI and server must share the
+database and `CURSOR_KEY`.
+
+`live-updates.spec.ts` is the seventh configured Playwright specification. It
+uses separate browser contexts and CLI commits to cover automatic refresh,
+private and unrelated-topic suppression, preserved stale drafts, reconnect
+replay, revocation without navigation, and forged opaque cursors:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/live-updates.spec.ts --repeat-each=3
+```

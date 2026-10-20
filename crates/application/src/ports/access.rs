@@ -27,3 +27,8 @@ pub trait AccessReadPort: Send + Sync {
         principal: Uuid,
     ) -> Result<Vec<TopicAccessSnapshot>, PortError>;
 }
+
+/// Metadata-only reads used for per-recipient notification policy.
+pub trait NotificationReadPort: super::WorkbenchReadPort + super::AiSessionReadPort {}
+
+impl<T: super::WorkbenchReadPort + super::AiSessionReadPort + ?Sized> NotificationReadPort for T {}

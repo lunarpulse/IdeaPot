@@ -35,7 +35,7 @@ async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
         .ok_or_else(|| ServerFnError::new("not found"))
 }
 
-#[server]
+#[cfg(feature = "server")]
 pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire, ServerFnError> {
     let actor = principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
@@ -46,7 +46,7 @@ pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
-#[server]
+#[cfg(feature = "server")]
 pub async fn read_workbench_material(
     topic_id: String,
     material_id: String,
@@ -59,6 +59,38 @@ pub async fn read_workbench_material(
         .material(actor_id, topic_id, material_id)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[server]
+pub async fn read_topic_workbench_reflected(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<TopicWorkbenchWire>, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (value, position) = service()?
+        .read_reflected(actor_id, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
+#[server]
+pub async fn read_workbench_material_reflected(
+    topic_id: String,
+    material_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<MaterialDetailWire>, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (value, position) = service()?
+        .material_reflected(actor_id, topic_id, material_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
 }
 
 #[server]
@@ -133,13 +165,32 @@ pub fn TopicWorkbench(
     mut workbench_revision: Signal<u64>,
     #[props(default)] onshare: EventHandler<Uuid>,
 ) -> Element {
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let minimum_cursor = crate::live_updates::use_minimum(
+        Some(topic_id.clone()),
+        &[
+            ideapot_wire::ChangeKind::Topic,
+            ideapot_wire::ChangeKind::Material,
+            ideapot_wire::ChangeKind::Claim,
+            ideapot_wire::ChangeKind::Share,
+        ],
+    );
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let requested_target = detail_request();
         let _revision = workbench_revision();
+        let minimum = minimum_cursor();
         async move {
-            read_topic_workbench(topic_id)
-                .await
-                .map(|data| (requested_target, data))
+            let refreshed = minimum.is_some();
+            crate::live_updates::read_reflected(|| {
+                read_topic_workbench_reflected(topic_id.clone(), minimum.clone())
+            })
+            .await
+            .map(|(data, cursor)| {
+                if refreshed {
+                    live.applied.set(Some(cursor.clone()));
+                }
+                (requested_target, data, cursor)
+            })
         }
     }));
     let mut official = use_signal(|| false);
@@ -152,7 +203,7 @@ pub fn TopicWorkbench(
     #[cfg(feature = "web")]
     use_effect(move || {
         let response = resource.read();
-        let Some(Ok((Some(target), _))) = &*response else {
+        let Some(Ok((Some(target), _, _))) = &*response else {
             return;
         };
         if detail_request.peek().as_ref() != Some(target) {
@@ -168,8 +219,8 @@ pub fn TopicWorkbench(
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     match &*resource.read_unchecked() {
-        Some(Ok((_, data))) => rsx! {
-            section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}",
+        Some(Ok((_, data, cursor))) => rsx! {
+            section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}", "data-reflected-cursor": "{cursor}",
                 header {
                     h1 { class: "mt-4 text-display text-ink", "{data.title}" }
                     p { class: "mt-2 whitespace-pre-wrap text-doc-body", "{data.purpose}" }
@@ -299,6 +350,13 @@ pub fn TopicWorkbench(
 
 #[component]
 fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
+    let minimum_cursor = crate::live_updates::use_minimum(
+        Some(topic_id.to_string()),
+        &[
+            ideapot_wire::ChangeKind::Material,
+            ideapot_wire::ChangeKind::Share,
+        ],
+    );
     let mut detail = use_signal(|| None::<MaterialDetailWire>);
     let mut pending = use_signal(|| false);
     let mut error = use_signal(|| false);
@@ -312,9 +370,10 @@ fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
             button { r#type: "button", disabled: pending(), onclick: move |_| {
                 if detail().is_some() { detail.set(None); return; }
                 pending.set(true); error.set(false);
+                let minimum = minimum_cursor();
                 spawn(async move {
-                    match read_workbench_material(topic_id.to_string(), material.material_id.to_string()).await {
-                        Ok(value) => detail.set(Some(value)),
+                    match crate::live_updates::read_reflected(|| read_workbench_material_reflected(topic_id.to_string(), material.material_id.to_string(), minimum.clone())).await {
+                        Ok((value, _)) => detail.set(Some(value)),
                         Err(_) => { detail.set(None); error.set(true); }
                     }
                     pending.set(false);

@@ -426,73 +426,35 @@ pub fn presence_state(age: core::time::Duration) -> PresenceStateWire {
     }
 }
 
-// ============================================================================
-// SSE tagged union — types only, no transport (Story 3.1)
-// ============================================================================
-
-/// SSE tagged union — types only, no transport.
-///
-/// Architecture D45/AR-7: the wire SSE envelope is a tagged union.
-/// `DurableFrame` sets the SSE `id:` line for `Last-Event-ID` resume.
-/// `EphemeralFrame` has no `id:` — presence/generation tokens are not resumable.
-///
-/// The actual SSE endpoint lands in Story 3.1. This story defines only the types.
-/// Tag values are pinned with `#[serde(rename)]` to decouple the wire
-/// contract from Rust variant names. Renaming a variant without updating
-/// the rename attribute is a compile-time no-op but a wire-breaking change
-/// — golden vector tests catch this.
-///
-/// `SseFrame` derives `PartialEq` only because it may carry `RecordedEventWire`,
-/// whose `serde_json::Value` payload is `!Eq`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "frame_type")]
-// Boxing the common durable frame would add an allocation to every delivery.
-#[allow(clippy::large_enum_variant)]
-pub enum SseFrame {
-    /// Durable event frame — sets SSE `id:` for `Last-Event-ID` resume.
-    #[serde(rename = "durable")]
-    Durable(DurableFrame),
-    /// Ephemeral frame — no SSE `id:`, not resumable.
-    #[serde(rename = "ephemeral")]
-    Ephemeral(EphemeralFrame),
-}
-
-/// A durable event delivered over SSE. Sets `id: {cursor}` on the SSE stream.
-///
-/// `cursor` is the global, commit-safe delivery order used by `Last-Event-ID`.
-/// `event.event_id` is the domain event identity. They are deliberately
-/// independent: one SSE stream multiplexes events from many domain streams.
-///
-/// `DurableFrame` derives `PartialEq` only because it carries a
-/// `RecordedEventWire` containing `serde_json::Value` (`!Eq`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DurableFrame {
-    /// Global commit-safe delivery cursor used as the SSE `id:` value.
-    pub cursor: u64,
-    /// The full recorded event in wire format.
-    pub event: RecordedEventWire,
-}
-
-impl DurableFrame {
-    pub fn new(cursor: u64, event: RecordedEventWire) -> Self {
-        Self { cursor, event }
-    }
-}
-
-/// An ephemeral frame delivered over SSE. No `id:` — not resumable.
-/// Presence, generation tokens, conflict notices.
+/// Metadata-only invalidation contract. Unknown kinds fail closed at the client.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "ephemeral_kind")]
-pub enum EphemeralFrame {
-    /// Real-time presence update (viewing, active, away, etc.).
-    #[serde(rename = "presence")]
-    Presence(PresenceWire),
-    /// Streaming generation token (AI output in progress).
-    #[serde(rename = "generation_token")]
-    GenerationToken(GenerationTokenWire),
-    /// Real-time conflict notice (optimistic concurrency clash).
-    #[serde(rename = "conflict_notice")]
-    ConflictNotice(ConflictNoticeWire),
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Resync,
+    AccessRecheck,
+    Topic,
+    Material,
+    Claim,
+    Share,
+    AiSession,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangeNotificationWire {
+    pub schema_version: u16,
+    pub kind: ChangeKind,
+    pub topic_id: Option<Uuid>,
+    pub cursor: String,
+}
+
+/// A read either reflects its minimum position or returns no protected content.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReflectedReadWire<T> {
+    Ready { value: T, cursor: String },
+    Pending,
 }
 
 /// Wire DTO for a presence update.
@@ -508,20 +470,6 @@ pub struct PresenceWire {
     pub region_id: Option<String>,
 }
 
-/// Wire DTO for a streaming generation token.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GenerationTokenWire {
-    pub token: String,
-    pub generation_id: String,
-}
-
-/// Wire DTO for an optimistic concurrency conflict notice.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ConflictNoticeWire {
-    pub block_id: String,
-    pub expected_version: u64,
-    pub actual_version: u64,
-}
 /// Private, owner-authorized AI session snapshot. It contains no user or access-control metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiSessionWire {

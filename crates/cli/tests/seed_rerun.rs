@@ -249,6 +249,111 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         .expect("effective processing approval");
         assert_eq!(effective, vec![approved_topic]);
     }
+
+    // Workbench CLI uses the same application command, receipt and opaque
+    // cursor as the browser rather than writing projection rows itself.
+    use ideapot_application::ports::CursorTokenPort;
+    let command_path = std::env::temp_dir().join(format!("ideapot-workbench-{nonce}.json"));
+    let command_id = ideapot_kernel::Uuid::now_v7();
+    let mut command = serde_json::json!({
+        "command_id": command_id, "topic_id": topic_id,
+        "action": { "RegisterMaterial": {
+            "filename": "operator.md", "title": "Operator source", "body": "# Operator content",
+            "audience": "Topic members", "original_location": null,
+            "source_revision": null, "authored_at_micros": null
+        }}
+    });
+    tokio::fs::write(&command_path, serde_json::to_vec(&command).unwrap())
+        .await
+        .unwrap();
+    let invoke = |handle: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
+            .args([
+                "admin",
+                "workbench",
+                "--as",
+                handle,
+                "--command",
+                command_path.to_str().unwrap(),
+            ])
+            .env("DATABASE_URL", &database_url)
+            .env("CURSOR_KEY", CURSOR_KEY)
+            .output()
+            .expect("run workbench command")
+    };
+    let committed = invoke("tracer_owner");
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    let result: ideapot_wire::WorkbenchResultWire =
+        serde_json::from_slice(&committed.stdout).unwrap();
+    let position: i64 =
+        sqlx::query_scalar("SELECT MAX(sequence_number) FROM events WHERE stream_id = $1")
+            .bind(result.target_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let codec =
+        ideapot_adapters::pg::cursor::ChaChaCursorToken::new(std::array::from_fn(|index| {
+            index as u8
+        }));
+    assert_eq!(
+        codec.decode(&result.cursor).unwrap(),
+        ideapot_kernel::LedgerPosition(position as u64)
+    );
+    assert!(result.cursor.parse::<u64>().is_err());
+    assert_eq!(
+        invoke("tracer_owner").stdout,
+        committed.stdout,
+        "retry returns the original receipt"
+    );
+    let missing_account = invoke("missing-workbench-account");
+    assert!(!missing_account.status.success());
+    assert!(missing_account.stdout.is_empty());
+    let removal = Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
+        .args([
+            "admin",
+            "topic-member",
+            "remove",
+            "--topic",
+            &topic_id.to_string(),
+            "--actor-id",
+            &owner_id.to_string(),
+            "--member-handle",
+            "tracer_observer",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .env("CURSOR_KEY", CURSOR_KEY)
+        .output()
+        .unwrap();
+    assert!(
+        removal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removal.stderr)
+    );
+    command["command_id"] = serde_json::json!(ideapot_kernel::Uuid::now_v7());
+    tokio::fs::write(&command_path, serde_json::to_vec(&command).unwrap())
+        .await
+        .unwrap();
+    let denied = invoke("tracer_observer");
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    assert_eq!(denied.stderr, missing_account.stderr);
+    command["topic_id"] = serde_json::json!(ideapot_kernel::Uuid::now_v7());
+    tokio::fs::write(&command_path, serde_json::to_vec(&command).unwrap())
+        .await
+        .unwrap();
+    let absent_topic = invoke("tracer_observer");
+    assert_eq!(absent_topic.stderr, denied.stderr);
+    tokio::fs::write(&command_path, b"{\"invalid\":")
+        .await
+        .unwrap();
+    let malformed = invoke("tracer_owner");
+    assert!(!malformed.status.success());
+    assert!(malformed.stdout.is_empty());
+    tokio::fs::remove_file(&command_path).await.unwrap();
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE \"{database_name}\""))
         .execute(&admin_pool)

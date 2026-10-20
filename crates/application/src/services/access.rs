@@ -6,6 +6,81 @@ use std::sync::Arc;
 use ideapot_domain::access::{decide_access, AccessDecision, AccessDenial, AccessTarget};
 
 use crate::{ports::AccessReadPort, ContentRef, EventId, PortError, TopicAccessSnapshot, Uuid};
+pub use ideapot_domain::access::NotificationDecision;
+
+impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Sized>
+    AccessService<P>
+{
+    /// One authoritative workbench snapshot per topic in the bounded page.
+    pub async fn notifications(
+        &self,
+        principal: Uuid,
+        events: &[crate::ports::realtime::SequencedEvent],
+    ) -> Result<Vec<Option<(NotificationDecision, Uuid)>>, PortError> {
+        let mut topics = std::collections::BTreeMap::new();
+        let mut sessions = std::collections::BTreeMap::new();
+        let mut metadata = Vec::with_capacity(events.len());
+        for sequenced in events {
+            let recorded = &sequenced.recorded;
+            let (topic_id, owner) = if matches!(recorded.event, crate::DomainEvent::AiSession(_)) {
+                let session = recorded.header.stream_id;
+                if let std::collections::btree_map::Entry::Vacant(entry) = sessions.entry(session) {
+                    entry.insert(self.reads.session_facts(session).await?);
+                }
+                let Some((state, _)) = &sessions[&session] else {
+                    metadata.push(None);
+                    continue;
+                };
+                (state.topic_id, Some(state.owner_id))
+            } else {
+                let Some(topic_id) = ideapot_domain::access::notification_topic(&recorded.event)
+                else {
+                    metadata.push(None);
+                    continue;
+                };
+                (topic_id, None)
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = topics.entry(topic_id) {
+                entry.insert(self.reads.workbench_snapshot(topic_id).await?);
+            }
+            metadata.push(Some((topic_id, owner)));
+        }
+        let mut decisions = vec![None; events.len()];
+        for (topic_id, snapshot) in topics {
+            let Some(snapshot) = snapshot else {
+                continue;
+            };
+            let shares = Self::sharing_states(&snapshot);
+            let materials: Vec<_> = snapshot
+                .events
+                .iter()
+                .filter_map(|recorded| match &recorded.event {
+                    crate::DomainEvent::MaterialRegistered(material) => Some(material),
+                    _ => None,
+                })
+                .collect();
+            for (index, (sequenced, metadata)) in events.iter().zip(&metadata).enumerate() {
+                let Some((event_topic, owner)) = metadata else {
+                    continue;
+                };
+                if *event_topic != topic_id {
+                    continue;
+                }
+                let decision = ideapot_domain::access::notification_decision(
+                    principal,
+                    &sequenced.recorded.event,
+                    &snapshot.access.facts,
+                    &materials,
+                    &shares,
+                    *owner,
+                );
+                decisions[index] =
+                    (decision != NotificationDecision::None).then_some((decision, topic_id));
+            }
+        }
+        Ok(decisions)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessResult {
@@ -432,7 +507,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorization_scope_contains_only_member_topics_not_related_topics() {
+    async fn visible_topics_exclude_related_nonmember_topics() {
         let principal_id = Uuid::from_u128(1);
         let member_topic = Uuid::from_u128(2);
         let related_only_topic = Uuid::from_u128(3);
@@ -457,64 +532,10 @@ mod tests {
                 BTreeSet::from([principal_id]),
             ),
         ]));
-        let principal = crate::Principal {
-            actor: ideapot_kernel::hashchain::Actor {
-                id: principal_id.to_string(),
-                kind: ideapot_kernel::hashchain::ActorKind::Human,
-            },
-        };
-        let scope = crate::ports::authorization_filter::AuthorizationFilterPort::resolve_scope(
-            &AccessAuthorizationFilter::new(reads),
-            &principal,
-        )
-        .await
-        .expect("scope resolves");
-        assert_eq!(
-            scope,
-            crate::ports::realtime::EventScope::Streams(BTreeSet::from([member_topic]))
-        );
-    }
-}
-
-pub struct AccessAuthorizationFilter {
-    access: AccessService<dyn AccessReadPort>,
-}
-
-impl AccessAuthorizationFilter {
-    pub fn new(reads: Arc<dyn AccessReadPort>) -> Self {
-        Self {
-            access: AccessService::new(reads),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::ports::authorization_filter::AuthorizationFilterPort for AccessAuthorizationFilter {
-    async fn resolve_scope(
-        &self,
-        principal: &crate::Principal,
-    ) -> Result<
-        crate::ports::realtime::EventScope,
-        crate::ports::authorization_filter::AuthorizationFilterError,
-    > {
-        let principal_id = principal.actor.id.parse::<Uuid>().map_err(|_| {
-            crate::ports::authorization_filter::AuthorizationFilterError::Resolution(
-                "topic scope unavailable".to_owned(),
-            )
-        })?;
-        let topics = self
-            .access
+        let topics = AccessService::new(reads)
             .visible_topic_ids(principal_id)
             .await
-            .map_err(|_| {
-                crate::ports::authorization_filter::AuthorizationFilterError::Resolution(
-                    "topic scope unavailable".to_owned(),
-                )
-            })?;
-        Ok(crate::ports::realtime::EventScope::Streams(
-            topics
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>(),
-        ))
+            .unwrap();
+        assert_eq!(topics, vec![member_topic]);
     }
 }

@@ -10,9 +10,8 @@
 
 use ideapot_wire::{
     ActorKindWire, ActorWire, CommandWire, CommentAddedWire, CommentVisibilityWire,
-    ConflictNoticeWire, CostAttribution, DurableFrame, EphemeralFrame, GenerationTokenWire,
-    PresenceStateWire, PresenceWire, ProvenanceCausation, RecordedEventWire, SourceCapability,
-    SseFrame, WireEnvelope, MAX_CAUSE_EVENT_IDS, WIRE_SCHEMA_VERSION,
+    CostAttribution, ProvenanceCausation, RecordedEventWire, SourceCapability, WireEnvelope,
+    MAX_CAUSE_EVENT_IDS, WIRE_SCHEMA_VERSION,
 };
 use uuid::Uuid;
 
@@ -141,44 +140,6 @@ fn empty_reserved_structs_are_omitted() {
 }
 
 #[test]
-fn sse_frame_durable_round_trip() {
-    let frame = SseFrame::Durable(DurableFrame::new(9, recorded_event()));
-    let json = serde_json::to_string(&frame).unwrap();
-    let back: SseFrame = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, frame);
-}
-
-#[test]
-fn sse_frame_ephemeral_all_variants() {
-    let variants = [
-        EphemeralFrame::Presence(PresenceWire {
-            actor: ActorWire {
-                kind: ActorKindWire::Human,
-                id: "u1".to_string(),
-            },
-            actor_name: "User One".to_string(),
-            state: PresenceStateWire::Viewing,
-            region_id: None,
-        }),
-        EphemeralFrame::GenerationToken(GenerationTokenWire {
-            token: "tok".to_string(),
-            generation_id: "gen-1".to_string(),
-        }),
-        EphemeralFrame::ConflictNotice(ConflictNoticeWire {
-            block_id: "b1".to_string(),
-            expected_version: 3,
-            actual_version: 4,
-        }),
-    ];
-    for variant in &variants {
-        let frame = SseFrame::Ephemeral(variant.clone());
-        let json = serde_json::to_string(&frame).unwrap();
-        let back: SseFrame = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, frame, "ephemeral variant did not round-trip: {json}");
-    }
-}
-
-#[test]
 fn recorded_event_wire_round_trip() {
     let ev = recorded_event();
     let json = serde_json::to_string(&ev).unwrap();
@@ -265,77 +226,6 @@ fn unknown_fields_silently_ignored_in_envelope() {
 }
 
 // ============================================================================
-// AC1 — SSE tag pinning: serde(rename) decouples the wire tag from the Rust name
-// ============================================================================
-
-#[test]
-fn sse_frame_tag_values_pinned() {
-    let mut ev = recorded_event();
-    ev.event_id = 1;
-    let durable = serde_json::to_string(&SseFrame::Durable(DurableFrame::new(1, ev))).unwrap();
-    assert!(
-        durable.contains(r#""frame_type":"durable""#),
-        "wire tag drifted from Rust variant name: {durable}"
-    );
-
-    let ephemeral = serde_json::to_string(&SseFrame::Ephemeral(EphemeralFrame::Presence(
-        PresenceWire {
-            actor: ActorWire {
-                kind: ActorKindWire::Human,
-                id: "u1".into(),
-            },
-            actor_name: "User One".into(),
-            state: PresenceStateWire::Viewing,
-            region_id: None,
-        },
-    )))
-    .unwrap();
-    assert!(
-        ephemeral.contains(r#""frame_type":"ephemeral""#),
-        "wire tag drifted: {ephemeral}"
-    );
-}
-
-#[test]
-fn ephemeral_frame_tag_values_pinned() {
-    let presence = serde_json::to_string(&EphemeralFrame::Presence(PresenceWire {
-        actor: ActorWire {
-            kind: ActorKindWire::Human,
-            id: "u1".into(),
-        },
-        actor_name: "User One".into(),
-        state: PresenceStateWire::Viewing,
-        region_id: None,
-    }))
-    .unwrap();
-    assert!(
-        presence.contains(r#""ephemeral_kind":"presence""#),
-        "{presence}"
-    );
-
-    let generation = serde_json::to_string(&EphemeralFrame::GenerationToken(GenerationTokenWire {
-        token: "t".into(),
-        generation_id: "g".into(),
-    }))
-    .unwrap();
-    assert!(
-        generation.contains(r#""ephemeral_kind":"generation_token""#),
-        "{generation}"
-    );
-
-    let conflict = serde_json::to_string(&EphemeralFrame::ConflictNotice(ConflictNoticeWire {
-        block_id: "b".into(),
-        expected_version: 1,
-        actual_version: 2,
-    }))
-    .unwrap();
-    assert!(
-        conflict.contains(r#""ephemeral_kind":"conflict_notice""#),
-        "{conflict}"
-    );
-}
-
-// ============================================================================
 // Negative deserialization — malformed input must Err, never panic
 // ============================================================================
 
@@ -393,37 +283,6 @@ fn unknown_visibility_returns_error() {
     let json = r#"{"comment_id":7,"author_id":"u1","body":"hi","reputation_score":"1.5","parent_id":null,"visibility":"Pwned"}"#;
     let result: Result<CommentAddedWire, _> = serde_json::from_str(json);
     assert!(result.is_err(), "unknown visibility must error cleanly");
-}
-
-#[test]
-fn unknown_sse_discriminant_returns_error() {
-    let json = r#"{"frame_type":"future_thing","event_id":1,"event":{"event_id":1,"stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}}"#;
-    let result: Result<SseFrame, _> = serde_json::from_str(json);
-    assert!(
-        result.is_err(),
-        "unknown SSE discriminant must error (reject, don't misread)"
-    );
-}
-
-#[test]
-fn missing_frame_type_returns_error() {
-    let json = r#"{"event_id":1,"event":{"event_id":1,"stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}}"#;
-    let result: Result<SseFrame, _> = serde_json::from_str(json);
-    assert!(result.is_err(), "missing frame_type must error cleanly");
-}
-
-#[test]
-fn missing_ephemeral_kind_returns_error() {
-    let json = r#"{"frame_type":"ephemeral","actor":{"kind":"Human","id":"u1"},"state":"viewing"}"#;
-    let result: Result<SseFrame, _> = serde_json::from_str(json);
-    assert!(result.is_err(), "missing ephemeral_kind must error cleanly");
-}
-
-#[test]
-fn unknown_ephemeral_kind_returns_error() {
-    let json = r#"{"frame_type":"ephemeral","ephemeral_kind":"future_kind","data":1}"#;
-    let result: Result<SseFrame, _> = serde_json::from_str(json);
-    assert!(result.is_err(), "unknown ephemeral_kind must error cleanly");
 }
 
 #[test]
@@ -509,21 +368,6 @@ fn cause_event_ids_length_bound() {
 }
 
 // ============================================================================
-// Invariants
-// ============================================================================
-
-#[test]
-fn durable_frame_cursor_is_independent_from_domain_event_id() {
-    let event = recorded_event();
-    let frame = DurableFrame::new(41, event);
-
-    assert_eq!(frame.cursor, 41);
-    assert_eq!(frame.event.event_id, 9);
-    let json = serde_json::to_string(&frame).unwrap();
-    assert!(json.contains(r#""cursor":41"#), "{json}");
-}
-
-// ============================================================================
 // Golden vectors — byte-exact wire-format stability (catches field rename /
 // reorder / serde-attribute drift).
 // ============================================================================
@@ -540,12 +384,28 @@ fn golden_wire_envelope() {
 }
 
 #[test]
-fn golden_durable_frame() {
-    let frame = SseFrame::Durable(DurableFrame::new(41, recorded_event()));
-    let json = serde_json::to_string(&frame).unwrap();
+fn change_notification_contract_and_unknown_kind() {
+    use ideapot_wire::{ChangeKind, ChangeNotificationWire, ReflectedReadWire};
+    let notification = ChangeNotificationWire {
+        schema_version: 1,
+        kind: ChangeKind::AccessRecheck,
+        topic_id: None,
+        cursor: "opaque-token".into(),
+    };
+    let json = serde_json::to_value(&notification).unwrap();
     assert_eq!(
         json,
-        include_str!("golden/durable_frame.json").trim_end(),
-        "durable frame golden drift"
+        serde_json::json!({
+            "schema_version": 1, "kind": "access_recheck", "topic_id": null,
+            "cursor": "opaque-token"
+        })
     );
+    let unknown: ChangeNotificationWire = serde_json::from_value(serde_json::json!({
+        "schema_version": 2, "kind": "future_kind", "topic_id": null, "cursor": "opaque"
+    }))
+    .unwrap();
+    assert_eq!(unknown.kind, ChangeKind::Unknown);
+    let pending = serde_json::to_value(ReflectedReadWire::<String>::Pending).unwrap();
+    assert_eq!(pending, serde_json::json!({"status": "pending"}));
+    assert!(serde_json::from_str::<ChangeNotificationWire>("{}").is_err());
 }

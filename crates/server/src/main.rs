@@ -10,8 +10,6 @@ use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 #[cfg(feature = "server")]
 use ideapot_adapters::pg::ledger::make_pg_ledger;
 #[cfg(feature = "server")]
-use ideapot_adapters::presence::PgPresence;
-#[cfg(feature = "server")]
 use ideapot_adapters::render::SharedRenderer;
 #[cfg(feature = "server")]
 use ideapot_application::ports::acquisition::{
@@ -20,9 +18,7 @@ use ideapot_application::ports::acquisition::{
 #[cfg(feature = "server")]
 use ideapot_application::ports::ModelPort;
 #[cfg(feature = "server")]
-use ideapot_application::ports::{ClockPort, IdentityPort, PresenceBusPort, PresencePort};
-#[cfg(feature = "server")]
-use ideapot_application::services::presence::LocalPresenceBus;
+use ideapot_application::ports::{ClockPort, IdentityPort};
 #[cfg(feature = "server")]
 use ideapot_application::RequestIdentity;
 #[cfg(feature = "server")]
@@ -104,27 +100,18 @@ fn main() {
             .filter(|budget| *budget > 0);
 
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
-        let authorization_filter = Arc::new(ideapot_application::AccessAuthorizationFilter::new(
-            topic_access.clone(),
-        ));
 
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
-        let presence: Arc<dyn PresencePort> = Arc::new(PgPresence::new(pool.clone()));
-        let bus_hub = Arc::clone(&hub);
-        let presence_bus: Arc<dyn PresenceBusPort> =
-            Arc::new(LocalPresenceBus::new(move |presence| {
-                bus_hub.publish(ideapot_wire::SseFrame::Ephemeral(
-                    ideapot_wire::EphemeralFrame::Presence(presence),
-                ))
-            }));
-        let sse_state = Arc::new(ideapot_server::sse::SseState::new_with_presence(
+        let cursor: Arc<dyn ideapot_application::ports::CursorTokenPort> = Arc::new(
+            ideapot_adapters::pg::cursor::ChaChaCursorToken::from_env()
+                .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+        );
+        let sse_state = Arc::new(ideapot_server::sse::SseState::new(
             Arc::clone(&hub),
             Arc::new(ledger_reader.clone()),
             sse_identity,
-            authorization_filter,
-            Arc::clone(&presence),
-            Arc::clone(&presence_bus),
-            Arc::clone(&clock_port),
+            topic_store.clone(),
+            Arc::clone(&cursor),
         ));
         let durable_doorbell = {
             let hub = Arc::clone(&hub);
@@ -140,8 +127,7 @@ fn main() {
             id_port: Box::new(id_port),
             clock_port: Arc::clone(&clock_port),
             identity: Box::new(RequestIdentity),
-            presence,
-            presence_bus,
+            cursor,
             topic_commit: Some(topic_commit),
             topic_content: Some(topic_content),
             topic_access: Some(topic_access),

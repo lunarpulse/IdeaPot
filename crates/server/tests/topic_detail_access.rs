@@ -9,14 +9,12 @@ use std::sync::{
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ideapot_application::services::presence::LocalPresenceBus;
 use ideapot_application::testkit::{
     acquisition_stub::AcquisitionStub,
     commit_memory::MemoryCommitPort,
     determinism_fakes::{FakeClock, FakeId},
     fakes::make_in_memory_ledger,
     identity_stub::DevStubIdentity,
-    presence_stub::ScriptedPresence,
     render_stub::StubContentRenderPort,
 };
 use ideapot_application::{
@@ -141,6 +139,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         access: access.clone(),
         topic: TopicAiContext {
             topic_id: opened.topic_id,
+            reflected_position: Default::default(),
             title: opened.title.clone(),
             purpose: opened.purpose.clone(),
             title_text: "Protected detail title".into(),
@@ -187,8 +186,9 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         id_port: Box::new(FakeId::new(200, 2_000)),
         clock_port: clock.clone(),
         identity: Box::new(DevStubIdentity::new(&owner.to_string())),
-        presence: Arc::new(ScriptedPresence::default()),
-        presence_bus: Arc::new(LocalPresenceBus::new(|_| 0)),
+        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
+            [1; 32],
+        )),
         topic_commit: Some(access.clone()),
         topic_content: None,
         topic_access: Some(access.clone()),

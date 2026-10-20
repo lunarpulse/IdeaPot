@@ -266,7 +266,28 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     });
     entered_rx.recv().await.expect("provider call entered");
     release.send(()).expect("release provider call");
-    let (answer, retried) = task.await.expect("concurrent questions");
+    let (answers, ()) = tokio::join!(task, async {
+        for _ in 0..32 {
+            let snapshot = store.session_content(session_id).await.unwrap().unwrap();
+            let used = u64::from(snapshot.state.questions_used);
+            assert_eq!(
+                snapshot.turns.len() as u64,
+                used,
+                "state and content must share a snapshot"
+            );
+            assert_eq!(
+                snapshot.version,
+                before as u64 + 4 * used,
+                "stream version must describe those turns"
+            );
+            assert_eq!(
+                snapshot.authorization_position.0,
+                authorization_head as u64 + 4 * used,
+                "reflected head must belong to the content snapshot, not a later head query"
+            );
+        }
+    });
+    let (answer, retried) = answers.expect("concurrent questions");
     let answer = answer.expect("first question");
     assert_eq!(retried.expect("duplicate question"), answer);
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);

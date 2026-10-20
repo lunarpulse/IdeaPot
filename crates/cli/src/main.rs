@@ -20,12 +20,12 @@ async fn main() {
         Some("seed") => seed(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -47,11 +47,42 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("account") => admin_account(args).await,
         Some("session-limit") => admin_session_limit(args).await,
         Some("topic-member") => admin_topic_member(args).await,
+        Some("workbench") => admin_workbench(args).await,
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, or admin data-processing approve".into()),
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, or admin data-processing approve".into()),
     }
+}
+
+async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = argument(args, "--as")?;
+    let path = argument(args, "--command")?;
+    let request: ideapot_wire::WorkbenchCommandWire =
+        serde_json::from_slice(&tokio::fs::read(path).await?)
+            .map_err(|_| "workbench request failed")?;
+    let pool = database_pool().await?;
+    let principal_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM accounts WHERE handle = $1")
+            .bind(handle)
+            .fetch_optional(&pool)
+            .await?
+            .ok_or("workbench request failed")?;
+    let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
+    let result = ideapot_application::services::workbench::handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &UuidV7Id::default(),
+        &SystemClock::default(),
+        &admin_principal(principal_id),
+        request,
+    )
+    .await
+    .map_err(|_| "workbench request failed")?;
+    println!("{}", serde_json::to_string(&result)?);
+    pool.close().await;
+    Ok(())
 }
 
 async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

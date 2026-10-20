@@ -318,10 +318,9 @@ async fn upgrade_existing_data(pool: &PgPool) {
     );
 
     // A caught-up checkpoint prevents replay from hiding a missing migration backfill.
-    let visible = access.visible_topic_ids(owner).await.unwrap();
-    let topics = store.list_topics(&visible).await.unwrap();
+    let (topics, _) = store.list_topics(owner).await.unwrap();
     assert_eq!(topics.len(), 1);
-    assert_eq!(topics[0].title, "Existing title");
+    assert_eq!(topics[0].0.title, "Existing title");
     let checkpoint: i64 = sqlx::query_scalar(
         "SELECT ledger_position FROM topic_projection_checkpoint WHERE singleton = TRUE",
     )

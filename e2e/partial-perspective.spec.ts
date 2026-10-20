@@ -175,6 +175,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
   const unique = randomUUID();
   const key = `stale-perspective-${unique}`;
   const context = await browser.newContext();
+  let releaseStaleReads = () => {};
   try {
     const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
     fixture.topics = [
@@ -194,6 +195,14 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     await owner.goto(`/topic/${topic}`);
     await ready(owner);
     await openSession(owner);
+    // Hold live background reads to exercise a genuinely stale workbench even
+    // though the normal SSE path would now refresh it automatically.
+    let allowTargetRefresh = false;
+    const staleReads = new Promise<void>(resolve => { releaseStaleReads = resolve; });
+    await owner.route("**/*read_topic_workbench*", async route => {
+      if (!allowTargetRefresh) await staleReads;
+      await route.continue();
+    });
 
     const writer = await context.newPage();
     await writer.goto(`/topic/${topic}`);
@@ -211,13 +220,16 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     const answer = await ask(owner, `Consider newly recorded perspectives ${unique}`);
     await perspectiveNotice(answer, [["View uncertainty 1", anchor]], "1 uncertainty");
     await expect(owner.locator(`#${anchor}`)).toHaveCount(0);
+    allowTargetRefresh = true;
     await answer.getByRole("link", { name: "View uncertainty 1", exact: true }).click();
     await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
     await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(owner.locator(`#${anchor}`)).toBeVisible();
     await expect(owner.locator(`#${anchor}`)).toBeInViewport();
     await expect(owner.locator(`#${anchor}`)).toContainText(longUncertainty);
+    releaseStaleReads();
   } finally {
+    releaseStaleReads();
     await context.close();
     rmSync(directory, { recursive: true, force: true });
   }

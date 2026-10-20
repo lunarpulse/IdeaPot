@@ -63,6 +63,7 @@ impl AiSessionReadPort for ReadFixture {
     async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
         Ok((topic_id == self.topic).then(|| TopicAiContext {
             topic_id,
+            reflected_position: Default::default(),
             title: content_ref(4),
             purpose: content_ref(5),
             title_text: "private title".into(),

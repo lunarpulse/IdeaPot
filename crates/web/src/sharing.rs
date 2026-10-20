@@ -32,7 +32,7 @@ async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
 fn actor_id(principal: &ideapot_application::Principal) -> Result<Uuid, ServerFnError> {
     Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
 }
-#[server]
+#[cfg(feature = "server")]
 pub async fn preview_sharing(
     request: SharingPreviewRequestWire,
 ) -> Result<SharingPreviewWire, ServerFnError> {
@@ -42,7 +42,7 @@ pub async fn preview_sharing(
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
-#[server]
+#[cfg(feature = "server")]
 pub async fn read_received_shares(topic_id: Uuid) -> Result<Vec<SharedItemWire>, ServerFnError> {
     let principal = principal().await?;
     service()?
@@ -50,7 +50,7 @@ pub async fn read_received_shares(topic_id: Uuid) -> Result<Vec<SharedItemWire>,
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
-#[server]
+#[cfg(feature = "server")]
 pub async fn read_own_shares(topic_id: Uuid) -> Result<Vec<OwnShareWire>, ServerFnError> {
     let principal = principal().await?;
     service()?
@@ -58,6 +58,45 @@ pub async fn read_own_shares(topic_id: Uuid) -> Result<Vec<OwnShareWire>, Server
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
+#[server]
+pub async fn preview_sharing_reflected(
+    request: SharingPreviewRequestWire,
+    minimum: Option<String>,
+) -> Result<ReflectedReadWire<SharingPreviewWire>, ServerFnError> {
+    let principal = principal().await?;
+    let (value, position) = service()?
+        .preview_reflected(actor_id(&principal)?, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
+#[server]
+pub async fn read_received_shares_reflected(
+    topic_id: Uuid,
+    minimum: Option<String>,
+) -> Result<ReflectedReadWire<Vec<SharedItemWire>>, ServerFnError> {
+    let principal = principal().await?;
+    let (value, position) = service()?
+        .received_reflected(actor_id(&principal)?, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
+#[server]
+pub async fn read_own_shares_reflected(
+    topic_id: Uuid,
+    minimum: Option<String>,
+) -> Result<ReflectedReadWire<Vec<OwnShareWire>>, ServerFnError> {
+    let principal = principal().await?;
+    let (value, position) = service()?
+        .own_shares_reflected(actor_id(&principal)?, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
 #[server]
 pub async fn share_selected_items(request: ShareItemsWire) -> Result<Vec<Uuid>, ServerFnError> {
     let principal = principal().await?;
@@ -472,12 +511,36 @@ pub fn SharingWorkspace(
     mut focus_return: Signal<String>,
     onfollow: EventHandler<String>,
 ) -> Element {
+    let mut live = use_context::<crate::live_updates::LiveState>();
     let Ok(topic) = Uuid::parse_str(&topic_id) else {
         return rsx! {};
     };
     let mut recipients = use_signal(Vec::<Uuid>::new);
+    let mut preview_cursor = use_signal(String::new);
+    let mut own_cursor = use_signal(String::new);
+    let preview_minimum = crate::live_updates::use_minimum(
+        Some(topic_id.clone()),
+        &[
+            ChangeKind::Topic,
+            ChangeKind::Material,
+            ChangeKind::Share,
+            ChangeKind::AiSession,
+        ],
+    );
+    let own_minimum =
+        crate::live_updates::use_minimum(Some(topic_id.clone()), &[ChangeKind::Share]);
+    let material_minimum = crate::live_updates::use_minimum(
+        Some(topic_id),
+        &[
+            ChangeKind::Topic,
+            ChangeKind::Material,
+            ChangeKind::Claim,
+            ChangeKind::Share,
+        ],
+    );
     let mut preview = use_resource(move || {
         let open = preview_open();
+        let minimum = preview_minimum();
         let request = SharingPreviewRequestWire {
             topic_id: topic,
             items: selection(),
@@ -485,7 +548,17 @@ pub fn SharingWorkspace(
         };
         async move {
             if open {
-                let result = preview_sharing(request.clone()).await;
+                let result = crate::live_updates::read_reflected(|| {
+                    preview_sharing_reflected(request.clone(), minimum.clone())
+                })
+                .await
+                .map(|(value, cursor)| {
+                    if minimum.is_some() {
+                        live.applied.set(Some(cursor.clone()));
+                    }
+                    preview_cursor.set(cursor);
+                    value
+                });
                 Some((request, result))
             } else {
                 None
@@ -494,11 +567,31 @@ pub fn SharingWorkspace(
     });
     let own = use_resource(move || {
         let _revision = workbench_revision();
-        async move { read_own_shares(topic).await }
+        let minimum = own_minimum();
+        async move {
+            crate::live_updates::read_reflected(|| {
+                read_own_shares_reflected(topic, minimum.clone())
+            })
+            .await
+            .map(|(value, cursor)| {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+                own_cursor.set(cursor);
+                value
+            })
+        }
     });
     let materials = use_resource(move || {
         let _revision = workbench_revision();
-        async move { crate::workbench::read_topic_workbench(topic.to_string()).await }
+        let minimum = material_minimum();
+        async move {
+            crate::live_updates::read_reflected(|| {
+                crate::workbench::read_topic_workbench_reflected(topic.to_string(), minimum.clone())
+            })
+            .await
+            .map(|(value, _)| value)
+        }
     });
     let mut pending = use_signal(|| false);
     let mut feedback = use_signal(|| None::<String>);
@@ -588,7 +681,7 @@ pub fn SharingWorkspace(
             if let Some(text) = feedback() { p { role: "status", "{text}" } }
         }
         if preview_open() {
-            section { "data-component": "sharing-preview", "aria-labelledby": "sharing-heading", class: "mt-5 rounded border border-rule p-5",
+            section { "data-component": "sharing-preview", "data-reflected-cursor": "{preview_cursor}", "aria-labelledby": "sharing-heading", class: "mt-5 rounded border border-rule p-5",
                 tabindex: "-1",
                 onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
                 onkeydown: move |event| { if event.key() == Key::Escape { close_preview(preview_open, focus_return()); } },
@@ -652,7 +745,7 @@ pub fn SharingWorkspace(
                 button { r#type: "button", onclick: move |_| close_preview(preview_open, focus_return()), "Cancel" }
             }
         }
-        section { "aria-label": "Your shares", class: "mt-5 rounded border border-rule p-5", h2 { "Your shares" }
+        section { "aria-label": "Your shares", "data-reflected-cursor": "{own_cursor}", class: "mt-5 rounded border border-rule p-5", h2 { "Your shares" }
             match &*own.read() {
                 Some(Ok(items)) => rsx! {
                     if items.is_empty() { p { "You have no active shares in this topic." } }
@@ -700,12 +793,35 @@ pub(crate) fn ReceivedShares(
     workbench_revision: Signal<u64>,
     onfollow: EventHandler<String>,
 ) -> Element {
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let mut reflected_cursor = use_signal(String::new);
+    let minimum_cursor = crate::live_updates::use_minimum(
+        Some(topic_id.to_string()),
+        &[
+            ChangeKind::Share,
+            ChangeKind::Material,
+            ChangeKind::AiSession,
+        ],
+    );
     let received = use_resource(move || {
         let _revision = workbench_revision();
-        async move { read_received_shares(topic_id).await }
+        let minimum = minimum_cursor();
+        async move {
+            crate::live_updates::read_reflected(|| {
+                read_received_shares_reflected(topic_id, minimum.clone())
+            })
+            .await
+            .map(|(value, cursor)| {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+                reflected_cursor.set(cursor);
+                value
+            })
+        }
     });
     rsx! {
-        section { "aria-label": "Shared with you", class: "mt-5 rounded border border-rule p-5", h2 { "Shared with you" }
+        section { "aria-label": "Shared with you", "data-reflected-cursor": "{reflected_cursor}", class: "mt-5 rounded border border-rule p-5", h2 { "Shared with you" }
             match &*received.read() {
                 Some(Ok(items)) => rsx! {
                     if items.is_empty() { p { "Nothing has been shared with you in this topic." } }

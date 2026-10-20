@@ -69,6 +69,8 @@ pub struct MaterialCitationWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbenchResultWire {
     pub target_id: Uuid,
+    #[serde(default)]
+    pub cursor: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicWorkbenchWire {

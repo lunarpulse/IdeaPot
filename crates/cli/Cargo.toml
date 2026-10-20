@@ -12,6 +12,7 @@ path = "src/main.rs"
 ideapot-application = { workspace = true }
 ideapot-adapters = { workspace = true, features = ["pg"] }
 ideapot-kernel = { workspace = true }
+ideapot-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }

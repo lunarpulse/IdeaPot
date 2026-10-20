@@ -124,7 +124,6 @@ pub async fn authenticate_request(
     if principal.is_none() && is_protected_path(request.uri().path()) {
         if matches!(request.method(), &Method::GET | &Method::HEAD)
             && !request.uri().path().starts_with("/api/")
-            && request.uri().path() != crate::sse::PRESENCE_PATH
         {
             return Redirect::to("/login").into_response();
         }
@@ -142,7 +141,6 @@ fn is_protected_path(path: &str) -> bool {
         || path.starts_with("/topic/")
         || (path.starts_with("/api/") && path != "/api/login" && path != "/api/logout")
         || path == crate::sse::SSE_PATH
-        || path == crate::sse::PRESENCE_PATH
 }
 
 fn is_write(method: &Method) -> bool {
@@ -190,7 +188,6 @@ mod tests {
         assert!(is_protected_path("/session/topic"));
         assert!(is_protected_path("/api/open_topic"));
         assert!(is_protected_path(crate::sse::SSE_PATH));
-        assert!(is_protected_path(crate::sse::PRESENCE_PATH));
         assert!(!is_protected_path("/login"));
         assert!(!is_protected_path("/api/login"));
         assert!(!is_protected_path("/api/logout"));

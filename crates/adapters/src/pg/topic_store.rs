@@ -1,11 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Atomic commit adapter for OpenTopic events and versioned content.
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chacha20poly1305::{
-    aead::{Aead, KeyInit},
-    ChaCha20Poly1305, Nonce,
-};
+use super::cursor::ChaChaCursorToken;
+use ideapot_application::ports::CursorTokenPort;
 use ideapot_application::TopicAccessFacts;
 use ideapot_application::{
     ports::{
@@ -15,7 +12,6 @@ use ideapot_application::{
     AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
-use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
 use std::collections::BTreeSet;
@@ -25,12 +21,15 @@ use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 #[derive(Clone)]
 pub struct PgTopicStore {
     pool: PgPool,
-    cursor_key: [u8; 32],
+    cursor: ChaChaCursorToken,
 }
 
 impl PgTopicStore {
     pub fn new(pool: PgPool, cursor_key: [u8; 32]) -> Self {
-        Self { pool, cursor_key }
+        Self {
+            pool,
+            cursor: ChaChaCursorToken::new(cursor_key),
+        }
     }
 
     pub fn from_env(pool: PgPool) -> Result<Self, Box<dyn std::error::Error>> {
@@ -43,17 +42,8 @@ impl PgTopicStore {
     }
 
     fn cursor_token(&self, position: i64) -> Result<String, PortError> {
-        LedgerPosition::try_from(position).map_err(storage_error)?;
-        let cipher = ChaCha20Poly1305::new((&self.cursor_key).into());
-        let mut nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce);
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), position.to_be_bytes().as_slice())
-            .map_err(|_| PortError::Unavailable("cursor encryption failed".to_owned()))?;
-        let mut token = Vec::with_capacity(nonce.len() + ciphertext.len());
-        token.extend_from_slice(&nonce);
-        token.extend_from_slice(&ciphertext);
-        Ok(URL_SAFE_NO_PAD.encode(token))
+        self.cursor
+            .encode(LedgerPosition::try_from(position).map_err(storage_error)?)
     }
     fn receipt(
         result_bytes: Vec<u8>,
@@ -526,18 +516,23 @@ impl AiSessionReadPort for PgTopicStore {
         &self,
         session_id: Uuid,
     ) -> Result<Option<ideapot_application::AiSessionView>, PortError> {
-        let Some(row) = session_row(&self.pool, session_id).await? else {
+        let mut tx = self.begin_topic_projection_read().await?;
+        let row = sqlx::query(
+            "SELECT p.*, COALESCE((SELECT MAX(stream_version) FROM events WHERE stream_id = p.session_id), 0) AS stream_version \
+             FROM ai_session_projection p WHERE p.session_id = $1",
+        ).bind(session_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
+        let Some(row) = row else {
             return Ok(None);
         };
         let version: i64 = row.get("stream_version");
         let state = session_state(&row)?;
         let authorization_position: i64 =
             sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(database_error)?;
         let events = sqlx::query("SELECT metadata FROM events WHERE stream_id = $1 AND event_type = 'AiSession' ORDER BY stream_version")
-            .bind(session_id).fetch_all(&self.pool).await.map_err(database_error)?;
+            .bind(session_id).fetch_all(&mut *tx).await.map_err(database_error)?;
         let mut turns = Vec::new();
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
@@ -547,14 +542,8 @@ impl AiSessionReadPort for PgTopicStore {
                 AiSessionEvent::QuestionAnswered {
                     question, answer, ..
                 } => {
-                    let question_text = self
-                        .get(&question)
-                        .await?
-                        .ok_or_else(|| storage_error("missing question content"))?;
-                    let answer_text = self
-                        .get(&answer)
-                        .await?
-                        .ok_or_else(|| storage_error("missing answer content"))?;
+                    let question_text = snapshot_content(&mut tx, &question).await?;
+                    let answer_text = snapshot_content(&mut tx, &answer).await?;
                     turns.push(ideapot_application::SessionTurn {
                         question: question_text,
                         answer: answer_text,
@@ -593,6 +582,7 @@ impl AiSessionReadPort for PgTopicStore {
                 | AiSessionEvent::EvidenceUsed { .. } => {}
             }
         }
+        tx.commit().await.map_err(database_error)?;
         Ok(Some(ideapot_application::AiSessionView {
             state,
             version: u64::try_from(version).map_err(storage_error)?,
@@ -648,9 +638,16 @@ impl AiSessionReadPort for PgTopicStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
+        let reflected_position: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(database_error)?;
         tx.commit().await.map_err(database_error)?;
         Ok(Some(ideapot_application::TopicAiContext {
             topic_id,
+            reflected_position: LedgerPosition::try_from(reflected_position)
+                .map_err(storage_error)?,
             title,
             purpose,
             title_text,
@@ -703,6 +700,19 @@ impl AiSessionReadPort for PgTopicStore {
             u64::try_from(version).map_err(storage_error)?,
         )))
     }
+}
+
+async fn snapshot_content(
+    connection: &mut PgConnection,
+    reference: &ContentRef,
+) -> Result<String, PortError> {
+    sqlx::query_scalar("SELECT body FROM topic_content WHERE content_id = $1 AND version = $2")
+        .bind(reference.content_id)
+        .bind(i64::try_from(reference.version).map_err(storage_error)?)
+        .fetch_optional(connection)
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| storage_error("missing session content"))
 }
 
 async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, PortError> {
@@ -969,41 +979,45 @@ impl PgTopicStore {
 impl ideapot_application::ports::TopicListPort for PgTopicStore {
     async fn list_topics(
         &self,
-        topic_ids: &[Uuid],
-    ) -> Result<Vec<ideapot_application::TopicListItem>, PortError> {
+        principal: Uuid,
+    ) -> Result<ideapot_application::ports::topic::TopicListSnapshot, PortError> {
         let mut tx = self.begin_topic_projection_read().await?;
-
-        let topics = sqlx::query(
-            "SELECT topic_id, title_content_id, title_version, ledger_position \
-             FROM topic_list_projection WHERE topic_id = ANY($1) ORDER BY ledger_position",
-        )
-        .bind(topic_ids.to_vec())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(database_error)?;
-        let mut list = Vec::with_capacity(topics.len());
-        for topic in topics {
-            let topic_id: Uuid = topic.get("topic_id");
-            let title_content_id: Uuid = topic.get("title_content_id");
-            let title_version: i64 = topic.get("title_version");
-            let title = sqlx::query_scalar::<_, String>(
-                "SELECT body FROM topic_content WHERE content_id = $1 AND version = $2",
-            )
-            .bind(title_content_id)
-            .bind(title_version)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(database_error)?;
-            let position: i64 = topic.get("ledger_position");
-            list.push(ideapot_application::TopicListItem {
-                topic_id,
+        let position: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(database_error)?;
+        let position = LedgerPosition::try_from(position).map_err(storage_error)?;
+        // This only narrows candidates. The application applies AD-8 to the
+        // facts paired with each metadata item before returning any of them.
+        let rows = sqlx::query(
+            "SELECT t.topic_id, c.body AS title, t.title_version, t.ledger_position AS item_position, \
+             ARRAY(SELECT member_id FROM topic_member_projection WHERE topic_id = t.topic_id) AS members, \
+             ARRAY(SELECT member_id FROM topic_related_projection WHERE topic_id = t.topic_id) AS related, \
+             (SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = t.topic_id) AS topic_version, \
+             (SELECT COALESCE(MAX(sequence_number), 0) FROM events) AS authorization_position \
+             FROM topic_list_projection t \
+             JOIN topic_content c ON c.content_id = t.title_content_id AND c.version = t.title_version \
+             WHERE EXISTS (SELECT 1 FROM topic_member_projection m WHERE m.topic_id = t.topic_id AND m.member_id = $1) \
+             ORDER BY t.ledger_position",
+        ).bind(principal).fetch_all(&mut *tx).await.map_err(database_error)?;
+        let mut list = Vec::with_capacity(rows.len());
+        for row in rows {
+            let title = row.get("title");
+            let version =
+                u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?;
+            let item_position = row.get("item_position");
+            let access = access_snapshot_from_row(row)?;
+            let item = ideapot_application::TopicListItem {
+                topic_id: access.facts.topic_id,
                 title,
-                version: 1,
-                cursor: self.cursor_token(position)?,
-            });
+                version,
+                cursor: self.cursor_token(item_position)?,
+            };
+            list.push((item, access));
         }
         tx.commit().await.map_err(database_error)?;
-        Ok(list)
+        Ok((list, position))
     }
 }
 

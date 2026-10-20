@@ -4,6 +4,9 @@ use ideapot_kernel::{LedgerPosition, Uuid};
 
 use crate::RecordedDomainEvent;
 
+/// Maximum number of events returned by one commit-safe replay read.
+pub const REPLAY_PAGE_LIMIT: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventScope {
     All,

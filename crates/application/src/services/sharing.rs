@@ -572,6 +572,16 @@ impl SharingService {
         principal: Uuid,
         request: SharingPreviewRequestWire,
     ) -> Result<SharingPreviewWire, SharingError> {
+        self.preview_reflected(principal, request)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub async fn preview_reflected(
+        &self,
+        principal: Uuid,
+        request: SharingPreviewRequestWire,
+    ) -> Result<(SharingPreviewWire, crate::LedgerPosition), SharingError> {
         let snapshot = self.snapshot(principal, request.topic_id).await?;
         let selection = self.select(principal, &snapshot, &request.items).await?;
         let recipients = Self::recipients(principal, &snapshot, &request.recipients)?;
@@ -607,35 +617,48 @@ impl SharingService {
                 return Err(SharingError::Conflict);
             }
         }
-        Ok(SharingPreviewWire {
-            content,
-            candidates: snapshot
-                .access
-                .facts
-                .members
-                .iter()
-                .filter(|id| **id != principal)
-                .map(|id| SharingRecipientWire {
-                    principal_id: *id,
-                    handle: handle(&snapshot, *id),
-                })
-                .collect(),
-            recipients,
-            excluded: selection.excluded,
-            blocks,
-            expected_versions: version_wire(
-                &snapshot,
-                &selection.expected,
-                &request.items,
-                &request.recipients,
-            ),
-        })
+        Ok((
+            SharingPreviewWire {
+                content,
+                candidates: snapshot
+                    .access
+                    .facts
+                    .members
+                    .iter()
+                    .filter(|id| **id != principal)
+                    .map(|id| SharingRecipientWire {
+                        principal_id: *id,
+                        handle: handle(&snapshot, *id),
+                    })
+                    .collect(),
+                recipients,
+                excluded: selection.excluded,
+                blocks,
+                expected_versions: version_wire(
+                    &snapshot,
+                    &selection.expected,
+                    &request.items,
+                    &request.recipients,
+                ),
+            },
+            snapshot.access.authorization_position,
+        ))
     }
     pub async fn received(
         &self,
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<Vec<SharedItemWire>, SharingError> {
+        self.received_reflected(principal, topic_id)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub async fn received_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(Vec<SharedItemWire>, crate::LedgerPosition), SharingError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let mut result = Vec::new();
         for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
@@ -684,13 +707,26 @@ impl SharingService {
                     )
             })
         });
-        Ok(result.into_iter().map(|(item, _)| item).collect())
+        Ok((
+            result.into_iter().map(|(item, _)| item).collect(),
+            snapshot.access.authorization_position,
+        ))
     }
     pub async fn own_shares(
         &self,
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<Vec<OwnShareWire>, SharingError> {
+        self.own_shares_reflected(principal, topic_id)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub async fn own_shares_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(Vec<OwnShareWire>, crate::LedgerPosition), SharingError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let mut result = Vec::new();
         for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
@@ -723,7 +759,7 @@ impl SharingService {
             }
         }
         self.stable(principal, &snapshot).await?;
-        Ok(result)
+        Ok((result, snapshot.access.authorization_position))
     }
 }
 fn principal_id(principal: &Principal) -> Result<Uuid, SharingError> {

@@ -21,6 +21,7 @@ ideapot-adapters = { workspace = true, features = ["pg", "render", "llm"], optio
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
+tokio-stream = { version = "0.1", optional = true }
 sqlx = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -39,6 +40,7 @@ server = [
     "dep:serde_json",
     "dep:axum",
     "dep:tokio",
+    "dep:tokio-stream",
     "dep:sqlx",
 ]
 test-kit = ["server"]

@@ -72,6 +72,7 @@ pub trait ModelPort: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicAiContext {
     pub topic_id: Uuid,
+    pub reflected_position: LedgerPosition,
     pub title: ContentRef,
     pub purpose: ContentRef,
     pub title_text: String,

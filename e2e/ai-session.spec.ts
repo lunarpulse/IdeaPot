@@ -80,7 +80,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
         await expect(response.getByText("남은 불확실성을 구체화하기 위해서입니다.", { exact: true })).toBeVisible();
       }
 
-      await expect(owner.getByRole("status")).toContainText("Question budget exhausted. Unresolved questions remain.");
+      await expect(owner.getByRole("region", { name: "Private AI facilitation", exact: true }).getByRole("status")).toContainText("Question budget exhausted. Unresolved questions remain.");
       await expect(owner.getByRole("textbox", { name: "Question" })).toBeDisabled();
       await expect(owner.getByRole("button", { name: "Ask privately" })).toBeDisabled();
 

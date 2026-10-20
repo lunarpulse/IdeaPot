@@ -24,8 +24,14 @@ pub struct TopicListItem {
     pub cursor: String,
 }
 
-/// Candidate-body lookup for topic IDs already authorized by AccessService.
+/// Candidate metadata and authorization facts observed at one ledger position.
+pub type TopicListSnapshot = (
+    Vec<(TopicListItem, super::TopicAccessSnapshot)>,
+    crate::LedgerPosition,
+);
+
+/// The application authorizes candidate metadata using its paired snapshot facts.
 #[async_trait]
 pub trait TopicListPort: Send + Sync {
-    async fn list_topics(&self, topic_ids: &[Uuid]) -> Result<Vec<TopicListItem>, PortError>;
+    async fn list_topics(&self, principal: Uuid) -> Result<TopicListSnapshot, PortError>;
 }

@@ -135,7 +135,8 @@ pub trait LedgerReaderPort: Send + Sync {
         after_version: u64,
     ) -> Result<Vec<RecordedDomainEvent>, PortError>;
 
-    /// Reads a commit-safe snapshot ordered by global ledger position.
+    /// Reads at most `realtime::REPLAY_PAGE_LIMIT` events in commit-safe order.
+    /// A full page's watermark and stream heads end at its final event.
     async fn load_events_after_global(
         &self,
         after_cursor: LedgerPosition,

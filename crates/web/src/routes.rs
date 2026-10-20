@@ -324,10 +324,25 @@ pub(crate) async fn session_payload(
 }
 
 /// Load a topic's private S-03 panel; an unavailable/foreign topic is indistinguishable.
-#[server]
+#[cfg(feature = "server")]
 pub async fn load_topic_ai(
     topic_id: String,
 ) -> Result<(String, String, String, Option<AiSessionWire>), ServerFnError> {
+    load_topic_ai_snapshot(topic_id)
+        .await
+        .map(|(value, _)| value)
+}
+
+#[cfg(feature = "server")]
+async fn load_topic_ai_snapshot(
+    topic_id: String,
+) -> Result<
+    (
+        (String, String, String, Option<AiSessionWire>),
+        ideapot_kernel::LedgerPosition,
+    ),
+    ServerFnError,
+> {
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
@@ -358,6 +373,7 @@ pub async fn load_topic_ai(
         .await
         .map_err(|error| persistence_failure(error, "topic"))?
         .ok_or_else(|| ServerFnError::new("not found"))?;
+    let mut position = topic.reflected_position;
     let mut session = None;
     for (session_id, session_owner) in reader
         .session_facts_for_topic(topic_id)
@@ -375,6 +391,7 @@ pub async fn load_topic_ai(
                 .await
                 .map_err(|error| persistence_failure(error, "session"))?
             {
+                position = position.min(view.authorization_position);
                 session = Some(session_payload(view).await?);
             }
             break;
@@ -389,11 +406,26 @@ pub async fn load_topic_ai(
         return Err(ServerFnError::new("not found"));
     }
     Ok((
-        topic_id.to_string(),
-        topic.title_text,
-        topic.purpose_text,
-        session,
+        (
+            topic_id.to_string(),
+            topic.title_text,
+            topic.purpose_text,
+            session,
+        ),
+        position,
     ))
+}
+
+#[server]
+pub async fn load_topic_ai_reflected(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<
+    ideapot_wire::ReflectedReadWire<(String, String, String, Option<AiSessionWire>)>,
+    ServerFnError,
+> {
+    let (value, position) = load_topic_ai_snapshot(topic_id).await?;
+    crate::live_updates::reflected(value, position, minimum)
 }
 
 #[server]
@@ -550,8 +582,14 @@ pub(crate) async fn request_principal(
 }
 
 /// Read the S-01 list after bringing its global ledger checkpoint to the head.
-#[server]
-pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, ServerFnError> {
+#[cfg(feature = "server")]
+async fn list_topics_snapshot() -> Result<
+    (
+        Vec<ideapot_wire::TopicListItemWire>,
+        ideapot_kernel::LedgerPosition,
+    ),
+    ServerFnError,
+> {
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
@@ -564,15 +602,11 @@ pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, Serve
             .clone()
             .ok_or_else(|| ServerFnError::new("topic list unavailable"))?,
     );
-    let visible_ids = access
-        .visible_topic_ids(principal_id)
-        .await
-        .map_err(|error| persistence_failure(error, "topic list"))?;
-    let topics = state
+    let (topics, position) = state
         .topic_list
         .as_ref()
         .ok_or_else(|| ServerFnError::new("topic list unavailable"))?
-        .list_topics(&visible_ids)
+        .list_topics(principal_id)
         .await
         .map_err(|error| persistence_failure(error, "topic list"))?;
     let current_ids = access
@@ -580,16 +614,31 @@ pub async fn list_topics() -> Result<Vec<ideapot_wire::TopicListItemWire>, Serve
         .await
         .map_err(|error| persistence_failure(error, "topic list"))?;
     let current_ids: std::collections::HashSet<_> = current_ids.into_iter().collect();
-    Ok(topics
-        .into_iter()
-        .filter(|topic| current_ids.contains(&topic.topic_id))
-        .map(|topic| ideapot_wire::TopicListItemWire {
-            topic_id: topic.topic_id,
-            title: topic.title,
-            version: topic.version,
-            cursor: topic.cursor,
-        })
-        .collect())
+    use ideapot_application::{ports::AccessReadPort, AccessService};
+    Ok((
+        topics
+            .into_iter()
+            .filter(|(topic, facts)| {
+                AccessService::<dyn AccessReadPort>::topic_decision(principal_id, facts).allowed
+                    && current_ids.contains(&topic.topic_id)
+            })
+            .map(|(topic, _)| ideapot_wire::TopicListItemWire {
+                topic_id: topic.topic_id,
+                title: topic.title,
+                version: topic.version,
+                cursor: topic.cursor,
+            })
+            .collect(),
+        position,
+    ))
+}
+
+#[server]
+pub async fn list_topics_reflected(
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<Vec<ideapot_wire::TopicListItemWire>>, ServerFnError> {
+    let (value, position) = list_topics_snapshot().await?;
+    crate::live_updates::reflected(value, position, minimum)
 }
 
 /// Open a topic through the application command handler and atomic commit port.
@@ -992,6 +1041,16 @@ pub enum Route {
 /// toggle) are NOT here — they stay in `Shell`.
 #[component]
 fn AppLayout() -> Element {
+    let notification = use_signal(|| None::<ideapot_wire::ChangeNotificationWire>);
+    let epoch = use_signal(|| 0_u64);
+    let applied = use_signal(|| None::<String>);
+    use_context_provider(|| crate::live_updates::LiveState {
+        notification,
+        #[cfg(feature = "web")]
+        epoch,
+        applied,
+    });
+    let route = use_route::<Route>();
     let commands = use_signal(Vec::<_>::new);
     let registry = CommandRegistry::new(commands);
     use_context_provider(|| registry);
@@ -1027,12 +1086,23 @@ fn AppLayout() -> Element {
     rsx! {
         div { class: "flex h-screen flex-col bg-surface-page font-ui text-ink",
             AppHeader { dark_mode }
+            if !matches!(route, Route::Login {}) {
+                crate::live_updates::LiveConnection {}
+            }
             div { class: "flex flex-1 flex-col overflow-hidden",
-                Outlet::<Route> {}
+                ProtectedRoutes { key: "{epoch}" }
             }
             CommandPalette {}
+            p { role: "status", class: "sr-only",
+                if let Some(cursor) = applied() { span { key: "{cursor}", "View refreshed." } }
+            }
         }
     }
+}
+
+#[component]
+fn ProtectedRoutes() -> Element {
+    rsx! { Outlet::<Route> {} }
 }
 
 /// Single source of truth for chrome-level overlay state, owned by
@@ -1118,21 +1188,45 @@ fn TopicHome() -> Element {
     let mut hydrated = use_signal(|| false);
     #[cfg(not(feature = "web"))]
     let hydrated = use_signal(|| false);
+    let reflected_cursor = use_signal(String::new);
+    #[cfg(feature = "web")]
+    {
+        let mut live = use_context::<crate::live_updates::LiveState>();
+        let mut reflected_cursor = reflected_cursor;
+        let minimum_cursor =
+            crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
+        use_effect(move || {
+            let minimum = minimum_cursor();
+            let generation = list_generation.peek().wrapping_add(1);
+            list_generation.set(generation);
+            spawn(async move {
+                let result =
+                    crate::live_updates::read_reflected(|| list_topics_reflected(minimum.clone()))
+                        .await;
+                if *list_generation.peek() != generation {
+                    return;
+                }
+                match result {
+                    Ok((items, cursor)) => {
+                        if minimum.is_some() {
+                            live.applied.set(Some(cursor.clone()));
+                        }
+                        reflected_cursor.set(cursor);
+                        topics.set(Some(Ok(items)));
+                    }
+                    Err(error) => topics.set(Some(Err(error.to_string()))),
+                }
+            });
+        });
+    }
     rsx! {
         main {
             "data-hydrated": if hydrated() { "true" } else { "false" },
+            "data-reflected-cursor": "{reflected_cursor}",
             onmounted: move |_| {
                 #[cfg(feature = "web")]
                 {
                     hydrated.set(true);
-                    let generation = list_generation() + 1;
-                    list_generation.set(generation);
-                    spawn(async move {
-                        let result = list_topics().await.map_err(|problem| problem.to_string());
-                        if list_generation() == generation {
-                            topics.set(Some(result));
-                        }
-                    });
                 }
             },
             class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
@@ -1204,8 +1298,8 @@ fn TopicHome() -> Element {
                                             {
                                                 let generation = list_generation() + 1;
                                                 list_generation.set(generation);
-                                                let result = list_topics()
-                                                    .await
+                                                let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
+                                                    .await.map(|(items, _)| items)
                                                     .map_err(|problem| problem.to_string());
                                                 if list_generation() == generation {
                                                     topics.set(Some(result));
@@ -1260,7 +1354,31 @@ fn TopicHome() -> Element {
 
 #[component]
 fn Topic(id: String) -> Element {
-    let resource = use_resource(use_reactive!(|id| async move { load_topic_ai(id).await }));
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let minimum_cursor = crate::live_updates::use_minimum(
+        Some(id.clone()),
+        &[
+            ideapot_wire::ChangeKind::Topic,
+            ideapot_wire::ChangeKind::AiSession,
+            ideapot_wire::ChangeKind::Share,
+        ],
+    );
+    let resource = use_resource(use_reactive!(|id| {
+        let minimum = minimum_cursor();
+        async move {
+            let result = crate::live_updates::read_reflected(|| {
+                load_topic_ai_reflected(id.clone(), minimum.clone())
+            })
+            .await;
+            if let Ok((_, cursor)) = &result {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+            }
+            result
+        }
+    }));
+    let mut loaded_cursor = use_signal(|| None::<String>);
     let mut session = use_signal(|| None::<AiSessionWire>);
     let mut loaded_topic_id = use_signal(|| None::<String>);
     let mut question = use_signal(String::new);
@@ -1275,7 +1393,7 @@ fn Topic(id: String) -> Element {
     let workbench_revision = use_signal(|| 0_u64);
 
     match &*resource.read_unchecked() {
-        Some(Ok((loaded_id, _title, _purpose, loaded_session))) if loaded_id == &id => {
+        Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) if loaded_id == &id => {
             if loaded_topic_id() != Some(id.clone()) {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
@@ -1289,8 +1407,12 @@ fn Topic(id: String) -> Element {
                 message.set(None);
                 pending.set(false);
             }
+            if loaded_cursor() != Some(cursor.clone()) {
+                loaded_cursor.set(Some(cursor.clone()));
+                session.set(loaded_session.clone());
+            }
             rsx! {
-                main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
+                main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink", "data-reflected-cursor": "{cursor}",
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
                         crate::workbench::TopicWorkbench {

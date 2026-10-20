@@ -200,6 +200,13 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     member.off("request", countViewWrite);
     expect(viewWrites).toBe(0);
 
+    // Open the draft before the notification; its captured baseline must stay stale.
+    const staleReviewArticle = member.locator(`#claim-${conditional}`);
+    await staleReviewArticle.locator(":scope > details").last().locator("summary").click();
+    const staleReview = staleReviewArticle.getByRole("form", { name: "Review claim", exact: true });
+    await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
+    await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
+    await staleReview.getByLabel("Review result").fill("Stale review draft");
     // Review appends history and retains the previous verification state.
     const review = owner.locator(`#claim-${conditional}`).getByRole("form", { name: "Review claim", exact: true });
     await owner.locator(`#claim-${conditional} > details`).last().locator("summary").click();
@@ -244,13 +251,6 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await uncertainHistory.locator(":scope > summary").click();
     await expect(uncertainHistory.getByText("Condition: Measure monthly operating cost", { exact: true })).toBeVisible();
 
-    // Member still holds the versions loaded before the owner's latest review.
-    const staleReviewArticle = member.locator(`#claim-${conditional}`);
-    await staleReviewArticle.locator(":scope > details").last().locator("summary").click();
-    const staleReview = staleReviewArticle.getByRole("form", { name: "Review claim", exact: true });
-    await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
-    await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
-    await staleReview.getByLabel("Review result").fill("Stale review draft");
     await staleReview.getByRole("button", { name: "Review claim", exact: true }).click();
     await expect(staleReview.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
     await expect(staleReview.getByLabel("Review result")).toHaveValue("Stale review draft");
@@ -281,17 +281,18 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
     await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
 
-    await reviseInvariant.getByLabel("Statement").fill("Keep every exact source version");
-    await reviseInvariant.getByLabel("Change reason").fill("Clarify provenance again");
-    await commit(owner, reviseInvariant, "Revise invariant");
-    await expect(invariants.getByText("Keep every exact source version", { exact: true })).toBeVisible();
-    const memberOriginalInvariant = member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" });
+    const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" }).getAttribute("id");
+    const memberOriginalInvariant = member.locator(`#${originalInvariantId}`);
     await memberOriginalInvariant.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
     const staleInvariant = memberOriginalInvariant.getByRole("form", { name: "Revise invariant", exact: true });
     await staleInvariant.getByLabel("Statement").fill("Stale invariant draft");
     await staleInvariant.getByLabel("Source", { exact: true }).fill("Member charter");
     await staleInvariant.getByLabel("Applicability").fill("All evidence");
     await staleInvariant.getByLabel("Change reason").fill("My provenance change");
+    await reviseInvariant.getByLabel("Statement").fill("Keep every exact source version");
+    await reviseInvariant.getByLabel("Change reason").fill("Clarify provenance again");
+    await commit(owner, reviseInvariant, "Revise invariant");
+    await expect(invariants.getByText("Keep every exact source version", { exact: true })).toBeVisible();
     await staleInvariant.getByRole("button", { name: "Revise invariant", exact: true }).click();
     await expect(staleInvariant.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
     await expect(staleInvariant.getByLabel("Statement")).toHaveValue("Stale invariant draft");

@@ -162,6 +162,158 @@ pub fn derivative_inputs_visible(
         })
 }
 
+/// A notification decision contains no content and never grants read access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationDecision {
+    None,
+    AccessRecheck,
+    Topic,
+    Material,
+    Claim,
+    Share,
+    AiSession,
+}
+
+/// Topic metadata carried by the closed event vocabulary; private sessions are
+/// resolved from their authoritative session facts by the application service.
+pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
+    use crate::DomainEvent::*;
+    match event {
+        TopicOpened(e) => Some(e.topic_id),
+        TopicPurposeRevised(e) => Some(e.topic_id),
+        TopicInvariantProposed(e) => Some(e.topic_id),
+        TopicInvariantRevised(e) => Some(e.topic_id),
+        TopicMemberAdmitted(e) => Some(e.topic_id),
+        TopicMemberRemoved(e) => Some(e.topic_id),
+        TopicMemberRelated(e) => Some(e.topic_id),
+        MaterialRegistered(e) => Some(e.topic_id),
+        ClaimRecorded(e) => Some(e.topic_id),
+        ClaimReviewed(e) => Some(e.topic_id),
+        ClaimRelated(e) => Some(e.topic_id),
+        ItemShared(e) => Some(e.topic_id),
+        ShareStopped(e) => Some(e.topic_id),
+        AiSession(_)
+        | AnchorReceiptRecorded(_)
+        | ArtifactImported(_)
+        | ArtifactVersionCreated(_)
+        | CommentAdded(_)
+        | CommentAnchored(_)
+        | ConstitutionAmended(_)
+        | ConstitutionGenesis(_)
+        | DataProcessingApproved(_)
+        | RoundOpened(_) => None,
+    }
+}
+
+/// AD-8 delivery-time policy. Revocation targets deliberately do not require
+/// current membership and receive no topic identifier or record kind.
+pub fn notification_decision(
+    principal: Uuid,
+    event: &crate::DomainEvent,
+    topic: &TopicAccessFacts,
+    materials: &[&crate::source::MaterialRegistered],
+    shares: &[crate::sharing::ShareState],
+    session_owner: Option<Uuid>,
+) -> NotificationDecision {
+    use crate::DomainEvent::*;
+    use NotificationDecision as N;
+    let member = decide_access(principal, AccessTarget::Topic(topic)) == AccessDecision::Allow;
+    match event {
+        TopicMemberRemoved(e) => {
+            let affected = principal == e.member_id
+                || shares.iter().any(|state| {
+                    !state.stopped
+                        && state.share.as_ref().is_some_and(|share| {
+                            share.topic_id == e.topic_id
+                                && share.sharer == e.member_id
+                                && share.recipients.contains(&principal)
+                        })
+                });
+            if affected {
+                N::AccessRecheck
+            } else if member {
+                N::Topic
+            } else {
+                N::None
+            }
+        }
+        ShareStopped(e) => {
+            let original = shares
+                .iter()
+                .filter_map(|state| state.share.as_ref())
+                .find(|share| share.share_id == e.share_id);
+            match original {
+                Some(share) if share.recipients.contains(&principal) => N::AccessRecheck,
+                Some(share) if member && share.sharer == principal => N::Share,
+                _ => N::None,
+            }
+        }
+        TopicOpened(_)
+        | TopicPurposeRevised(_)
+        | TopicInvariantProposed(_)
+        | TopicInvariantRevised(_)
+        | TopicMemberAdmitted(_)
+        | TopicMemberRelated(_) => {
+            if member {
+                N::Topic
+            } else {
+                N::None
+            }
+        }
+        MaterialRegistered(material) => {
+            if material_visible(principal, topic, material, shares) {
+                N::Material
+            } else {
+                N::None
+            }
+        }
+        ClaimRecorded(_) | ClaimReviewed(_) | ClaimRelated(_) => {
+            if member {
+                N::Claim
+            } else {
+                N::None
+            }
+        }
+        ItemShared(e) => {
+            let state = shares.iter().find(|state| {
+                state
+                    .share
+                    .as_ref()
+                    .is_some_and(|share| share.share_id == e.share_id)
+            });
+            if member
+                && (e.sharer == principal
+                    || state.is_some_and(|state| {
+                        shared_visible(principal, topic, state, materials, shares)
+                    }))
+            {
+                N::Share
+            } else {
+                N::None
+            }
+        }
+        AiSession(_) => {
+            if session_owner.is_some_and(|owner| {
+                decide_access(principal, AccessTarget::Session { topic, owner })
+                    == AccessDecision::Allow
+            }) {
+                N::AiSession
+            } else {
+                N::None
+            }
+        }
+        AnchorReceiptRecorded(_)
+        | ArtifactImported(_)
+        | ArtifactVersionCreated(_)
+        | CommentAdded(_)
+        | CommentAnchored(_)
+        | ConstitutionAmended(_)
+        | ConstitutionGenesis(_)
+        | DataProcessingApproved(_)
+        | RoundOpened(_) => N::None,
+    }
+}
+
 /// Fold access-relevant topic ledger events into the authorization projection.
 /// Callers supply stream version from the ledger envelope.
 pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEvent, version: u64) {
@@ -325,6 +477,177 @@ mod tests {
                 },
             ),
             AccessDecision::Deny(AccessDenial::PrivateOwner)
+        );
+    }
+    #[test]
+    fn notification_visibility_uses_current_grants_and_revocations_target_former_recipients() {
+        use crate::{
+            sharing::{ItemShared, ShareState, ShareStopped, SharedItem},
+            source::{MaterialAudience, MaterialRegistered},
+            topic::ContentRef,
+            DomainEvent,
+        };
+        use NotificationDecision as N;
+        let owner = Uuid::from_u128(1);
+        let recipient = Uuid::from_u128(2);
+        let unrelated = Uuid::from_u128(3);
+        let related = Uuid::from_u128(4);
+        let former = Uuid::from_u128(5);
+        let topic_id = Uuid::from_u128(100);
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(200),
+            version: 1,
+        };
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, recipient, unrelated].into(),
+            related: [related].into(),
+            version: 9,
+        };
+        let material = MaterialRegistered {
+            schema_version: 1,
+            material_id: Uuid::from_u128(201),
+            topic_id,
+            title: reference.clone(),
+            body: reference,
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: owner,
+        };
+        let shared = ItemShared {
+            schema_version: 1,
+            share_id: Uuid::from_u128(300),
+            topic_id,
+            sharer: owner,
+            recipients: vec![recipient, former],
+            item: SharedItem::Material {
+                material_id: material.material_id,
+            },
+        };
+        let mut shares = [ShareState {
+            share: Some(shared.clone()),
+            stopped: false,
+        }];
+        for (principal, expected) in [
+            (owner, N::Material),
+            (recipient, N::Material),
+            (unrelated, N::None),
+            (related, N::None),
+            (former, N::None),
+        ] {
+            assert_eq!(
+                notification_decision(
+                    principal,
+                    &DomainEvent::MaterialRegistered(material.clone()),
+                    &facts,
+                    &[&material],
+                    &shares,
+                    None
+                ),
+                expected
+            );
+        }
+        for (principal, expected) in [
+            (owner, N::Share),
+            (recipient, N::Share),
+            (unrelated, N::None),
+            (related, N::None),
+            (former, N::None),
+        ] {
+            assert_eq!(
+                notification_decision(
+                    principal,
+                    &DomainEvent::ItemShared(shared.clone()),
+                    &facts,
+                    &[&material],
+                    &shares,
+                    None
+                ),
+                expected
+            );
+        }
+        shares[0].stopped = true;
+        let stopped = DomainEvent::ShareStopped(ShareStopped {
+            schema_version: 1,
+            topic_id,
+            share_id: shared.share_id,
+            stopped_by: owner,
+        });
+        for (principal, expected) in [
+            (owner, N::Share),
+            (recipient, N::AccessRecheck),
+            (former, N::AccessRecheck),
+            (unrelated, N::None),
+            (related, N::None),
+        ] {
+            assert_eq!(
+                notification_decision(principal, &stopped, &facts, &[&material], &shares, None),
+                expected
+            );
+        }
+        assert_eq!(
+            notification_decision(
+                recipient,
+                &DomainEvent::MaterialRegistered(material.clone()),
+                &facts,
+                &[&material],
+                &shares,
+                None
+            ),
+            N::None
+        );
+        shares[0].stopped = false;
+        facts.members.remove(&owner);
+        let removal = DomainEvent::TopicMemberRemoved(crate::topic::TopicMemberRemoved {
+            schema_version: 1,
+            topic_id,
+            member_id: owner,
+        });
+        for (principal, expected) in [
+            (owner, N::AccessRecheck),
+            (recipient, N::AccessRecheck),
+            (former, N::AccessRecheck),
+            (unrelated, N::Topic),
+            (related, N::None),
+        ] {
+            assert_eq!(
+                notification_decision(principal, &removal, &facts, &[&material], &shares, None),
+                expected
+            );
+        }
+        assert_eq!(
+            notification_decision(
+                recipient,
+                &DomainEvent::MaterialRegistered(material.clone()),
+                &facts,
+                &[&material],
+                &shares,
+                None
+            ),
+            N::None
+        );
+        let private_session =
+            DomainEvent::AiSession(crate::ai_session::AiSessionEvent::QuestionBudgetExhausted {
+                session_id: Uuid::from_u128(400),
+            });
+        assert_eq!(
+            notification_decision(owner, &private_session, &facts, &[], &[], Some(owner)),
+            N::None
+        );
+        facts.members.insert(owner);
+        assert_eq!(
+            notification_decision(owner, &private_session, &facts, &[], &[], Some(owner)),
+            N::AiSession
+        );
+        assert_eq!(
+            notification_decision(recipient, &private_session, &facts, &[], &[], Some(owner)),
+            N::None
+        );
+        assert_eq!(
+            notification_decision(owner, &private_session, &facts, &[], &[], None),
+            N::None
         );
     }
 }

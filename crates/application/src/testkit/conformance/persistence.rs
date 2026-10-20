@@ -13,7 +13,10 @@ use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
     Decimal, LedgerPosition, Uuid,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStage {
@@ -299,6 +302,74 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
         .validate_gap_free()
         .expect("cursor_beyond_head: coherent snapshot");
     transcript.push_str("cursor_beyond_head: empty watermark=head\n");
+
+    let paged = h.fresh().await;
+    let limit = crate::ports::realtime::REPLAY_PAGE_LIMIT;
+    let paging_receipt = paged
+        .commit
+        .commit(batch(owner, 2000, &[(a, 0, limit + 7), (b, 0, limit + 11)]))
+        .await
+        .expect("bounded_paging: commit");
+    let mut cursor = LedgerPosition::ZERO;
+    let mut positions = Vec::new();
+    loop {
+        let page = paged
+            .reader
+            .load_events_after_global(cursor, &EventScope::All)
+            .await
+            .expect("bounded_paging: read");
+        page.validate_gap_free()
+            .expect("bounded_paging: gap free across pages");
+        assert!(
+            page.events.len() <= limit,
+            "bounded_paging: unbounded result"
+        );
+        let changed_streams: BTreeSet<_> = page
+            .events
+            .iter()
+            .map(|event| event.recorded.header.stream_id)
+            .collect();
+        assert_eq!(
+            page.stream_versions_at_watermark
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            changed_streams,
+            "bounded_paging: heads contain only streams changed in the page interval"
+        );
+        assert!(
+            page.stream_versions_before
+                .keys()
+                .all(|stream| changed_streams.contains(stream)),
+            "bounded_paging: prior heads contain no idle historical streams"
+        );
+        if !page.events.is_empty() {
+            let mut omitted = page.clone();
+            omitted.events.pop();
+            assert!(
+                omitted.validate_gap_free().is_err(),
+                "bounded_paging: independent heads detect an omitted event"
+            );
+        }
+        if page.events.len() == limit {
+            assert_eq!(
+                page.watermark,
+                page.events.last().unwrap().cursor,
+                "bounded_paging: bound heads to page"
+            );
+        }
+        if page.events.is_empty() {
+            break;
+        }
+        positions.extend(page.events.iter().map(|event| event.cursor));
+        cursor = page.watermark;
+    }
+    assert_eq!(
+        positions, paging_receipt.sequence_numbers,
+        "bounded_paging: exact receipt order"
+    );
+    assert_eq!(cursor, *paging_receipt.sequence_numbers.last().unwrap());
+    transcript.push_str("bounded_paging: bounded ordered gap_free receipt_exact\n");
 
     let p = h.fresh().await;
     let first_content = batch(owner, 5, &[]);

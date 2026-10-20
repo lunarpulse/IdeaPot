@@ -16,6 +16,7 @@ pub mod delivery_fault_stub;
 pub mod determinism_fakes;
 pub mod fakes;
 pub mod identity_stub;
+pub mod notification_reads;
 pub mod notification_stub;
 pub mod panic_adapters;
 pub mod presence_stub;

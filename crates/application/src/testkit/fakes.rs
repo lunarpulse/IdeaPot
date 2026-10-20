@@ -302,7 +302,7 @@ impl InMemoryLedgerReader {
             .and_then(|value| u64::try_from(value).ok())
             .map(crate::LedgerPosition)
             .unwrap_or_default();
-        let events = store
+        let events: Vec<_> = store
             .global_events
             .iter()
             .filter(|event| {
@@ -310,8 +310,14 @@ impl InMemoryLedgerReader {
                     && event.cursor <= watermark
                     && scope.includes(event.recorded.header.stream_id)
             })
+            .take(crate::ports::realtime::REPLAY_PAGE_LIMIT)
             .cloned()
             .collect();
+        let watermark = if events.len() == crate::ports::realtime::REPLAY_PAGE_LIMIT {
+            events.last().expect("full page").cursor
+        } else {
+            watermark
+        };
 
         Ok(ReplayBatch {
             after_cursor,

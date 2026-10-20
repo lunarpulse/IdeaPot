@@ -9,13 +9,11 @@ use ideapot_application::{
         identity::{with_request_principal, RequestIdentity},
         workbench::WorkbenchReadPort,
     },
-    services::presence::LocalPresenceBus,
     testkit::{
         acquisition_stub::AcquisitionStub,
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
-        presence_stub::ScriptedPresence,
         render_stub::StubContentRenderPort,
     },
     ContentRef, ContentStorePort, MembershipAction, MembershipRequest, OpenTopicRequest, PortError,
@@ -159,8 +157,9 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         id_port: Box::new(FakeId::new(500, 5000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        presence: Arc::new(ScriptedPresence::default()),
-        presence_bus: Arc::new(LocalPresenceBus::new(|_| 0)),
+        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
+            [1; 32],
+        )),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),
@@ -173,6 +172,65 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
     });
+    use ideapot_application::ports::CursorTokenPort;
+    use ideapot_wire::ReflectedReadWire;
+    let codec = ideapot_adapters::pg::cursor::ChaChaCursorToken::new([1; 32]);
+    let reflected = store
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap()
+        .access
+        .authorization_position;
+    let pending_token = codec
+        .encode(ideapot_kernel::LedgerPosition(reflected.0 + 1))
+        .unwrap();
+    let pending = with_request_principal(
+        Some(actor(owner)),
+        ideapot_web::workbench::read_topic_workbench_reflected(
+            topic.to_string(),
+            Some(pending_token),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(pending).unwrap(),
+        serde_json::json!({"status": "pending"})
+    );
+    let ready = with_request_principal(
+        Some(actor(owner)),
+        ideapot_web::workbench::read_topic_workbench_reflected(
+            topic.to_string(),
+            Some(codec.encode(reflected).unwrap()),
+        ),
+    )
+    .await
+    .unwrap();
+    let ReflectedReadWire::Ready { value, cursor } = ready else {
+        panic!("caught-up snapshot must return data")
+    };
+    assert_eq!(value.title, "Workbench topic");
+    assert_eq!(codec.decode(&cursor).unwrap(), reflected);
+    for token in [
+        "1".to_owned(),
+        "invalid".to_owned(),
+        ideapot_adapters::pg::cursor::ChaChaCursorToken::new([2; 32])
+            .encode(reflected)
+            .unwrap(),
+    ] {
+        let error = with_request_principal(
+            Some(actor(owner)),
+            ideapot_web::workbench::read_topic_workbench_reflected(topic.to_string(), Some(token)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            dioxus::prelude::ServerFnError::new("request failed").to_string()
+        );
+        assert!(!error.to_string().contains("Workbench topic"));
+    }
     let shared = submit(owner, topic, material("Shared memo", "Topic members"))
         .await
         .expect("shared material")

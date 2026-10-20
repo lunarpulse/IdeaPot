@@ -356,6 +356,17 @@ impl TopicWorkbenchService {
         topic_id: Uuid,
         material_id: Uuid,
     ) -> Result<MaterialDetailWire, WorkbenchError> {
+        self.material_reflected(principal, topic_id, material_id)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub async fn material_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+        material_id: Uuid,
+    ) -> Result<(MaterialDetailWire, crate::LedgerPosition), WorkbenchError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
         if !allowed_materials(principal, &snapshot, &fold).contains(&material_id) {
@@ -377,13 +388,23 @@ impl TopicWorkbenchService {
             return Err(WorkbenchError::NotFound);
         }
         self.reauthorize(principal, &snapshot).await?;
-        Ok(detail)
+        Ok((detail, snapshot.access.authorization_position))
     }
     pub async fn read(
         &self,
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<TopicWorkbenchWire, WorkbenchError> {
+        self.read_reflected(principal, topic_id)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub async fn read_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(TopicWorkbenchWire, crate::LedgerPosition), WorkbenchError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
         let allowed = allowed_materials(principal, &snapshot, &fold);
@@ -519,7 +540,7 @@ impl TopicWorkbenchService {
         }
         self.reauthorize(principal, &snapshot).await?;
         view.summary = summarize(&view, denied.len());
-        Ok(view)
+        Ok((view, snapshot.access.authorization_position))
     }
 }
 fn summary_item(text: impl Into<String>, claim_ids: Vec<Uuid>) -> SummaryItemWire {
@@ -836,8 +857,14 @@ pub async fn handle_workbench(
     };
     let _guard = commit.acquire_command_guard(&key).await?;
     if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
-        return serde_json::from_slice(&receipt.result_bytes)
-            .map_err(|_| WorkbenchError::Unavailable);
+        let mut result: WorkbenchResultWire = serde_json::from_slice(&receipt.result_bytes)
+            .map_err(|_| WorkbenchError::Unavailable)?;
+        result.cursor = receipt
+            .cursor_tokens
+            .into_iter()
+            .next()
+            .ok_or(WorkbenchError::Unavailable)?;
+        return Ok(result);
     }
     let snapshot = reads
         .workbench_snapshot(request.topic_id)
@@ -1134,6 +1161,7 @@ pub async fn handle_workbench(
             DomainEvent::TopicInvariantRevised(event) => event.invariant_id,
             _ => target_id,
         },
+        cursor: String::new(),
     };
     let recorded = RecordedDomainEvent {
         header: EventHeader {
@@ -1162,5 +1190,12 @@ pub async fn handle_workbench(
             },
         })
         .await?;
-    serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)
+    let mut result: WorkbenchResultWire =
+        serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    result.cursor = receipt
+        .cursor_tokens
+        .into_iter()
+        .next()
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok(result)
 }

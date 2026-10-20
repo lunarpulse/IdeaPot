@@ -36,6 +36,15 @@ fn server_owns_the_extensible_axum_router() {
     let state = Arc::new(ideapot_server::sse::SseState::new(
         Arc::new(ideapot_server::sse::SseHub::default()),
         Arc::new(reader),
+        Arc::new(
+            ideapot_application::testkit::identity_stub::DevStubIdentity::new(
+                "00000000-0000-0000-0000-000000000001",
+            ),
+        ),
+        Arc::new(ideapot_application::testkit::notification_reads::NotificationReads::default()),
+        Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
+            [1; 32],
+        )),
     ));
     let _: axum::Router = ideapot_server::app_router_with_state(state);
 

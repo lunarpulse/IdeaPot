@@ -1,6 +1,7 @@
 pub mod app;
 pub mod app_state;
 pub mod components;
+pub(crate) mod live_updates;
 pub mod routes;
 pub mod sharing;
 pub mod workbench;

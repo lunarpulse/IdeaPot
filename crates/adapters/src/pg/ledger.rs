@@ -439,9 +439,7 @@ impl LedgerReaderPort for PgLedgerReader {
             snapshot_xmin = %snapshot_xmin,
             "replay watermark derived under advisory barrier (xmin is protocol evidence, not standalone safety proof)"
         );
-        let watermark_sql: i64 = watermark_row.get("watermark");
-        let watermark = LedgerPosition::try_from(watermark_sql)
-            .map_err(|_| PortError::Unavailable("negative replay watermark".to_owned()))?;
+        let mut watermark_sql: i64 = watermark_row.get("watermark");
 
         let stream_ids = match scope {
             EventScope::All => None,
@@ -458,11 +456,12 @@ impl LedgerReaderPort for PgLedgerReader {
                  FROM events \
                  WHERE sequence_number > $1 AND sequence_number <= $2 \
                    AND stream_id = ANY($3) \
-                 ORDER BY sequence_number ASC",
+                 ORDER BY sequence_number ASC LIMIT $4",
             )
             .bind(after_cursor_sql)
             .bind(watermark_sql)
             .bind(stream_ids)
+            .bind(ideapot_application::ports::realtime::REPLAY_PAGE_LIMIT as i64)
             .fetch_all(&mut *transaction)
             .await
             .map_err(|error| read_database_error(error, "load scoped global replay"))?,
@@ -473,14 +472,20 @@ impl LedgerReaderPort for PgLedgerReader {
                         (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events \
                  WHERE sequence_number > $1 AND sequence_number <= $2 \
-                 ORDER BY sequence_number ASC",
+                 ORDER BY sequence_number ASC LIMIT $3",
             )
             .bind(after_cursor_sql)
             .bind(watermark_sql)
+            .bind(ideapot_application::ports::realtime::REPLAY_PAGE_LIMIT as i64)
             .fetch_all(&mut *transaction)
             .await
             .map_err(|error| read_database_error(error, "load global replay"))?,
         };
+        if event_rows.len() == ideapot_application::ports::realtime::REPLAY_PAGE_LIMIT {
+            watermark_sql = event_rows.last().expect("full page").get("sequence_number");
+        }
+        let watermark = LedgerPosition::try_from(watermark_sql)
+            .map_err(|_| PortError::Unavailable("negative replay watermark".to_owned()))?;
 
         let head_rows = match stream_ids.as_deref() {
             Some([]) => Vec::new(),
@@ -501,14 +506,18 @@ impl LedgerReaderPort for PgLedgerReader {
             .await
             .map_err(|error| read_database_error(error, "load scoped replay heads"))?,
             None => sqlx::query(
-                "SELECT stream_id, \
-                        MAX(stream_version) FILTER (WHERE sequence_number <= $1)::bigint \
+                "WITH changed_streams AS MATERIALIZED ( \
+                     SELECT DISTINCT stream_id FROM events \
+                     WHERE sequence_number > $1 AND sequence_number <= $2 \
+                 ) \
+                 SELECT e.stream_id, \
+                        MAX(e.stream_version) FILTER (WHERE e.sequence_number <= $1)::bigint \
                             AS before_version, \
-                        MAX(stream_version) FILTER (WHERE sequence_number <= $2)::bigint \
-                            AS watermark_version \
-                 FROM events \
-                 WHERE sequence_number <= $2 \
-                 GROUP BY stream_id",
+                        MAX(e.stream_version)::bigint AS watermark_version \
+                 FROM changed_streams \
+                 JOIN events e USING (stream_id) \
+                 WHERE e.sequence_number <= $2 \
+                 GROUP BY e.stream_id",
             )
             .bind(after_cursor_sql)
             .bind(watermark_sql)

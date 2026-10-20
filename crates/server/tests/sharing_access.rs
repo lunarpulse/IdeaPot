@@ -4,13 +4,11 @@
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
-    services::presence::LocalPresenceBus,
     testkit::{
         acquisition_stub::AcquisitionStub,
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
-        presence_stub::ScriptedPresence,
         render_stub::StubContentRenderPort,
     },
     *,
@@ -226,6 +224,12 @@ impl AiSessionReadPort for Reader {
         };
         Ok(Some(TopicAiContext {
             topic_id: topic,
+            reflected_position: self
+                .store
+                .topic_access_snapshot(topic)
+                .await?
+                .ok_or(PortError::NotFound)?
+                .authorization_position,
             title_text: self.store.get(&title).await?.ok_or(PortError::NotFound)?,
             purpose_text: self.store.get(&purpose).await?.ok_or(PortError::NotFound)?,
             title,
@@ -400,8 +404,9 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         id_port: Box::new(FakeId::new(10_000, 100_000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        presence: Arc::new(ScriptedPresence::default()),
-        presence_bus: Arc::new(LocalPresenceBus::new(|_| 0)),
+        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
+            [1; 32],
+        )),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),

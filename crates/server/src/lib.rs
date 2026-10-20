@@ -34,7 +34,6 @@ use axum::{
 pub fn app_router_with_state(state: Arc<sse::SseState>) -> Router {
     Router::new()
         .route(sse::SSE_PATH, get(sse::subscribe))
-        .route(sse::PRESENCE_PATH, post(sse::post_presence))
         .layer(Extension(state))
         .serve_dioxus_application(ServeConfig::new(), App)
 }
@@ -47,7 +46,6 @@ pub fn app_router_with_auth_state(
 ) -> Router {
     Router::new()
         .route(sse::SSE_PATH, get(sse::subscribe))
-        .route(sse::PRESENCE_PATH, post(sse::post_presence))
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
         .with_state(auth_state.clone())

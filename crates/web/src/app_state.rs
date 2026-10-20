@@ -9,7 +9,7 @@ use ideapot_application::ports::{
     identity::IdentityPort,
     ledger::{LedgerReaderPort, LedgerWriterPort},
     render::ContentRenderPort,
-    PresenceBusPort, PresencePort,
+    CursorTokenPort,
 };
 /// Server-side composition root (Story 1.8).
 ///
@@ -25,8 +25,7 @@ pub struct AppState {
     pub id_port: Box<dyn IdPort>,
     pub clock_port: Arc<dyn ClockPort>,
     pub identity: Box<dyn IdentityPort>,
-    pub presence: Arc<dyn PresencePort>,
-    pub presence_bus: Arc<dyn PresenceBusPort>,
+    pub cursor: Arc<dyn CursorTokenPort>,
     pub topic_commit: Option<Arc<dyn ideapot_application::CommitPort>>,
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
     pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,

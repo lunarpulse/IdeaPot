@@ -218,11 +218,6 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
     });
     expect(openTopic.status()).toBe(401);
 
-    const presence = await page.request.post(`${baseUrl}/api/presence`, {
-      headers: { Origin: origin },
-      data: { actor_name: "Anonymous", region_id: null, state: "active" },
-    });
-    expect(presence.status()).toBe(401);
     const events = await page.request.get(`${baseUrl}/api/events`);
     expect(events.status()).toBe(401);
 

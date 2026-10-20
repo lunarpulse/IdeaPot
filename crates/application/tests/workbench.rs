@@ -989,6 +989,12 @@ impl AiSessionReadPort for AiReader {
         let purpose_text = self.store.get(&purpose).await?.ok_or(PortError::NotFound)?;
         Ok(Some(TopicAiContext {
             topic_id: topic,
+            reflected_position: self
+                .store
+                .topic_access_snapshot(topic)
+                .await?
+                .ok_or(PortError::NotFound)?
+                .authorization_position,
             title,
             purpose,
             title_text,

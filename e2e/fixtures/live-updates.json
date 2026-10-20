@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "accounts": [
+    { "handle": "tracer_owner", "password_env": "TRACER_OWNER_PASSWORD" },
+    { "handle": "tracer_observer", "password_env": "TRACER_OBSERVER_PASSWORD" },
+    { "handle": "tracer_consultant", "password_env": "TRACER_CONSULTANT_PASSWORD" }
+  ],
+  "topics": [
+    { "key": "live-team", "owner": "tracer_owner", "title": "Live team topic", "purpose": "Verify authorized live reads", "members": ["tracer_observer", "tracer_consultant"], "related": [] },
+    { "key": "live-private", "owner": "tracer_owner", "title": "Unrelated private topic", "purpose": "Must not notify nonmembers", "members": [], "related": [] }
+  ],
+  "data_processing": {
+    "provider": "openai", "model_id": "gpt-6-luna", "purpose": "demo",
+    "store_responses": false, "hosted_tools": [], "approver": "tracer_owner",
+    "approved_topics": ["live-team", "live-private"]
+  }
+}

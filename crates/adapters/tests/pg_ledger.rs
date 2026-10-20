@@ -400,6 +400,69 @@ async fn pg_global_replay_is_scoped_commit_safe_and_allows_sequence_holes() {
     assert_eq!(batch.validate_gap_free(), Ok(()));
 }
 
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_global_replay_heads_are_bounded_to_streams_changed_after_the_cursor() {
+    use ideapot_application::{ports::realtime::REPLAY_PAGE_LIMIT, LedgerPosition};
+    let (_database, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+    let active = Uuid::new_v4();
+    for index in 0..REPLAY_PAGE_LIMIT + 3 {
+        let stream = if index == 0 { active } else { Uuid::new_v4() };
+        writer
+            .append(
+                stream,
+                Uuid::new_v4(),
+                0,
+                vec![make_test_event(stream, index as u64, index as u64, Uuid::new_v4()).into()],
+            )
+            .await
+            .unwrap();
+    }
+    let head: i64 = sqlx::query_scalar("SELECT MAX(sequence_number) FROM events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let after = LedgerPosition(head as u64);
+    let idle = reader
+        .load_events_after_global(after, &EventScope::All)
+        .await
+        .unwrap();
+    assert!(idle.events.is_empty());
+    assert!(idle.stream_versions_before.is_empty());
+    assert!(idle.stream_versions_at_watermark.is_empty());
+    idle.validate_gap_free().unwrap();
+
+    let new_stream = Uuid::new_v4();
+    for (stream, version) in [(active, 1), (new_stream, 0)] {
+        writer
+            .append(
+                stream,
+                Uuid::new_v4(),
+                version,
+                vec![make_test_event(stream, 1000, 1000, Uuid::new_v4()).into()],
+            )
+            .await
+            .unwrap();
+    }
+    let mut page = reader
+        .load_events_after_global(after, &EventScope::All)
+        .await
+        .unwrap();
+    assert_eq!(page.events.len(), 2);
+    assert_eq!(page.stream_versions_before, [(active, 1)].into());
+    assert_eq!(
+        page.stream_versions_at_watermark,
+        [(active, 2), (new_stream, 1)].into()
+    );
+    page.validate_gap_free().unwrap();
+    page.events.pop();
+    assert!(
+        page.validate_gap_free().is_err(),
+        "an entirely omitted stream must still be detected"
+    );
+}
+
 // ── Legacy row backward-compatibility ─────────────────────────────────────────
 
 /// Legacy rows (pre-Story-3.1) store no `metadata.event_id`. The reader

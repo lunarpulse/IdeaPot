@@ -84,14 +84,12 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).toBeVisible();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).not.toBeChecked();
 
-    // Explicit reloads also refresh materials registered by another member.
+    // Notifications refresh materials registered by another member without a reload.
     const freshTopicTitle = `New topic attachment ${unique}`;
     await registration.getByLabel("Material title").fill(freshTopicTitle);
     await registration.getByLabel("Markdown file").setInputFiles({ name: "new-topic.md", mimeType: "text/markdown", buffer: Buffer.from("New topic material") });
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await commit(consultant, registration, "Register material");
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).toHaveCount(0);
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).toBeVisible();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).not.toBeChecked();
     let sessionId = "";

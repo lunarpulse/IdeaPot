@@ -295,15 +295,44 @@ impl LedgerReaderPort for MemoryCommitPort {
         scope: &EventScope,
     ) -> Result<ReplayBatch, PortError> {
         let state = self.state.lock();
-        let watermark = state
+        let head = state
             .events
             .last()
             .map_or(LedgerPosition::ZERO, |(p, _)| *p);
+        let after_index = state.events.partition_point(|(p, _)| *p <= after_cursor);
+        let watermark = state.events[after_index..]
+            .iter()
+            .filter(|(_, event)| scope.includes(event.header.stream_id))
+            .nth(crate::ports::realtime::REPLAY_PAGE_LIMIT - 1)
+            .map_or(head, |(p, _)| *p);
+        let changed_streams = matches!(scope, EventScope::All).then(|| {
+            state.events[after_index..]
+                .iter()
+                .take_while(|(p, _)| *p <= watermark)
+                .map(|(_, event)| event.header.stream_id)
+                .collect::<HashSet<_>>()
+        });
         let mut before = BTreeMap::new();
         let mut heads = BTreeMap::new();
         let mut events = Vec::new();
+        if changed_streams.as_ref().is_some_and(HashSet::is_empty) {
+            return Ok(ReplayBatch {
+                after_cursor,
+                watermark,
+                events,
+                stream_versions_before: before,
+                stream_versions_at_watermark: heads,
+            });
+        }
         for (position, event) in &state.events {
-            if !scope.includes(event.header.stream_id) {
+            if *position > watermark {
+                break;
+            }
+            if !scope.includes(event.header.stream_id)
+                || changed_streams
+                    .as_ref()
+                    .is_some_and(|streams| !streams.contains(&event.header.stream_id))
+            {
                 continue;
             }
             let version = heads.entry(event.header.stream_id).or_insert(0);

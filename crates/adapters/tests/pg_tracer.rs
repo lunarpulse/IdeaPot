@@ -31,9 +31,18 @@ async fn list_visible(
     store: &PgTopicStore,
     principal_id: Uuid,
 ) -> Vec<ideapot_application::TopicListItem> {
-    let access = ideapot_application::AccessService::new(std::sync::Arc::new(store.clone()));
-    let topic_ids = access.visible_topic_ids(principal_id).await.unwrap();
-    store.list_topics(&topic_ids).await.unwrap()
+    store
+        .list_topics(principal_id)
+        .await
+        .unwrap()
+        .0
+        .into_iter()
+        .filter(|(_, facts)| {
+            ideapot_application::AccessService::<PgTopicStore>::topic_decision(principal_id, facts)
+                .allowed
+        })
+        .map(|(topic, _)| topic)
+        .collect()
 }
 struct PgHarness {
     _container: Option<ContainerAsync<Postgres>>,
