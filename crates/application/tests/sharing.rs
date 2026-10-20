@@ -1,0 +1,742 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Sharing publication and current-permission reads through the application boundary.
+use async_trait::async_trait;
+use ideapot_application::testkit::{
+    commit_memory::MemoryCommitPort,
+    determinism_fakes::{FakeClock, FakeId},
+};
+use ideapot_application::*;
+use ideapot_wire::sharing::*;
+use std::sync::Arc;
+
+struct Sessions(Arc<MemoryCommitPort>, Option<AiSessionView>);
+#[async_trait]
+impl AccessReadPort for Sessions {
+    async fn topic_access_snapshot(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
+        self.0.topic_access_snapshot(id).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        id: Uuid,
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
+        self.0.topic_access_snapshots(id).await
+    }
+}
+#[async_trait]
+impl AiSessionReadPort for Sessions {
+    async fn session_content(&self, id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        Ok(self.1.clone().filter(|v| v.state.session_id == id))
+    }
+    async fn session_facts(&self, id: Uuid) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        Ok(self
+            .1
+            .as_ref()
+            .filter(|v| v.state.session_id == id)
+            .map(|v| (v.state.clone(), v.version)))
+    }
+    async fn session_facts_for_topic(&self, _: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        Ok(Vec::new())
+    }
+    async fn topic_content(&self, _: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        Ok(None)
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        Ok(None)
+    }
+}
+fn principal(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+fn reference(id: u128) -> ContentRef {
+    ContentRef {
+        content_id: Uuid::from_u128(id),
+        version: 1,
+    }
+}
+async fn append(
+    store: &MemoryCommitPort,
+    ids: &FakeId,
+    event: DomainEvent,
+    stream: Uuid,
+    version: u64,
+    body: Vec<ContentWrite>,
+) {
+    let actor = principal(Uuid::from_u128(1));
+    store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: ideapot_kernel::hashchain::EventHeader {
+                    schema_version: 1,
+                    event_id: ids.next_event_id(),
+                    actor: actor.actor,
+                    recorded_at: 1,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: body,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: Uuid::from_u128(1),
+                    command_type: "Fixture".into(),
+                    scope_marker: stream.to_string(),
+                    key: ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .unwrap();
+}
+
+struct StopOnRead {
+    store: Arc<MemoryCommitPort>,
+    topic: Uuid,
+    share: Uuid,
+    owner: Uuid,
+    stopped: std::sync::atomic::AtomicBool,
+}
+#[async_trait]
+impl ContentStorePort for StopOnRead {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            handle_stop_sharing(
+                self.store.as_ref(),
+                self.store.clone(),
+                &FakeId::new(90000, 90000),
+                &FakeClock::new(1),
+                &principal(self.owner),
+                StopSharingWire {
+                    command_id: Uuid::from_u128(90000),
+                    topic_id: self.topic,
+                    share_id: self.share,
+                },
+            )
+            .await
+            .map_err(|_| PortError::Conflict)?;
+        }
+        self.store.get(reference).await
+    }
+}
+#[tokio::test]
+async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(100, 1000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let opened = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let topic = opened.topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let material = Uuid::from_u128(30);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(31),
+            body: reference(32),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: owner,
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(31),
+                body: "Private memo".into(),
+            },
+            ContentWrite {
+                reference: reference(32),
+                body: "Selected body".into(),
+            },
+        ],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(store.clone(), None));
+    let service = SharingService::new(store.clone(), sessions.clone(), store.clone());
+    assert!(service.received(recipient, topic).await.unwrap().is_empty());
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = service
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: items.clone(),
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview.content.len(), 1);
+    assert_eq!(preview.content[0].body, "Selected body");
+    assert!(preview.blocks.is_empty());
+    let request = ShareItemsWire {
+        command_id: ids.next_uuid(),
+        topic_id: topic,
+        items,
+        recipients: vec![recipient],
+        expected_versions: preview.expected_versions,
+    };
+    let before = store.event_count();
+    let shares = handle_share_items(
+        store.as_ref(),
+        store.clone(),
+        sessions.clone(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        request.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        handle_share_items(
+            store.as_ref(),
+            store.clone(),
+            sessions.clone(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            request
+        )
+        .await
+        .unwrap(),
+        shares
+    );
+    assert_eq!(store.event_count(), before + 1);
+    assert_eq!(service.received(recipient, topic).await.unwrap().len(), 1);
+    let stale_preview = service
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: vec![ShareSelectionWire::Material {
+                    material_id: material,
+                }],
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    let mut stale = stale_preview.expected_versions.clone();
+    stale[0].token.push('x');
+    assert_eq!(
+        handle_share_items(
+            store.as_ref(),
+            store.clone(),
+            sessions.clone(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            ShareItemsWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                items: vec![ShareSelectionWire::Material {
+                    material_id: material
+                }],
+                recipients: vec![recipient],
+                expected_versions: stale
+            }
+        )
+        .await,
+        Err(SharingError::Conflict)
+    );
+    // A real permission change between preview and share invalidates the preview.
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: Uuid::from_u128(3),
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let unchanged = store.event_count();
+    assert_eq!(
+        handle_share_items(
+            store.as_ref(),
+            store.clone(),
+            sessions.clone(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            ShareItemsWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                items: vec![ShareSelectionWire::Material {
+                    material_id: material
+                }],
+                recipients: vec![recipient],
+                expected_versions: stale_preview.expected_versions
+            }
+        )
+        .await,
+        Err(SharingError::Conflict)
+    );
+    assert_eq!(store.event_count(), unchanged);
+    let stop = StopSharingWire {
+        command_id: ids.next_uuid(),
+        topic_id: topic,
+        share_id: shares[0],
+    };
+    assert_eq!(
+        handle_stop_sharing(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(recipient),
+            stop.clone()
+        )
+        .await,
+        Err(SharingError::Denied)
+    );
+    handle_stop_sharing(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        stop.clone(),
+    )
+    .await
+    .unwrap();
+    handle_stop_sharing(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        stop,
+    )
+    .await
+    .unwrap();
+    assert!(service.received(recipient, topic).await.unwrap().is_empty());
+    assert!(service.own_shares(owner, topic).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn derivative_requires_each_input_grant_and_disappears_when_source_stops() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(200, 2000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let registrant = Uuid::from_u128(3);
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    for member in [recipient, registrant] {
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            MembershipRequest {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                member_id: member,
+                action: MembershipAction::Admit,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let material = Uuid::from_u128(30);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(31),
+            body: reference(32),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: registrant,
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(31),
+                body: "Consultant memo".into(),
+            },
+            ContentWrite {
+                reference: reference(32),
+                body: "Restricted source".into(),
+            },
+        ],
+    )
+    .await;
+    let source_share = Uuid::from_u128(40);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::ItemShared(ItemShared {
+            schema_version: 1,
+            share_id: source_share,
+            topic_id: topic,
+            sharer: registrant,
+            recipients: vec![owner],
+            item: SharedItem::Material {
+                material_id: material,
+            },
+        }),
+        source_share,
+        0,
+        vec![],
+    )
+    .await;
+    let session_id = Uuid::from_u128(50);
+    let opened = AiSessionEvent::SessionOpened {
+        session_id,
+        topic_id: topic,
+        owner_id: owner,
+        title: reference(31),
+        purpose: reference(32),
+        question_limit: 10,
+    };
+    let mut state = None;
+    ideapot_domain::ai_session::evolve(&mut state, &opened);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(opened),
+        session_id,
+        0,
+        vec![],
+    )
+    .await;
+    let answer = ModelAnswer {
+        evidence: vec!["Derived protected output".into()],
+        hypotheses: vec![],
+        unknowns: vec![],
+        follow_up: None,
+        inaccessible_evidence_count: 0,
+        partial_perspective: Default::default(),
+    };
+    let output = reference(51);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+            session_id,
+            owner_id: owner,
+            summary_id: output.content_id,
+            turns: vec![],
+            materials: vec![MaterialCitation {
+                material_id: material,
+                version: 1,
+            }],
+            output: output.clone(),
+        }),
+        session_id,
+        1,
+        vec![ContentWrite {
+            reference: output.clone(),
+            body: serde_json::to_string(&answer).unwrap(),
+        }],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(
+        store.clone(),
+        Some(AiSessionView {
+            state: state.unwrap(),
+            version: 2,
+            authorization_position: LedgerPosition(1),
+            turns: vec![],
+            insights: vec![],
+            summaries: vec![SessionSummary {
+                summary_id: output.content_id,
+                turns: vec![],
+                materials: vec![MaterialCitation {
+                    material_id: material,
+                    version: 1,
+                }],
+                output,
+            }],
+        }),
+    ));
+    let service = SharingService::new(store.clone(), sessions.clone(), store.clone());
+    let selection = ShareSelectionWire::Summary {
+        session_id,
+        summary_id: Uuid::from_u128(51),
+    };
+    let preview = service
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: vec![selection.clone()],
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    let serialized_versions = serde_json::to_value(&preview.expected_versions).unwrap();
+    let tokens = serialized_versions.as_array().expect("commitment array");
+    assert_eq!(tokens.len(), 2);
+    for entry in tokens {
+        let fields = entry.as_object().expect("commitment object");
+        assert_eq!(fields.len(), 1);
+        let token = fields
+            .get("token")
+            .and_then(serde_json::Value::as_str)
+            .expect("opaque token");
+        assert_eq!(token.len(), 64);
+        assert!(token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+    }
+    let serialized_versions = serialized_versions.to_string();
+    for protected_id in [topic, session_id, material, source_share] {
+        assert!(
+            !serialized_versions.contains(&protected_id.to_string()),
+            "preview must not serialize dependency stream IDs"
+        );
+    }
+    assert_eq!(preview.blocks.len(), 1);
+    assert_eq!(preview.blocks[0].input_title, "Consultant memo");
+    let count = store.event_count();
+    assert_eq!(
+        handle_share_items(
+            store.as_ref(),
+            store.clone(),
+            sessions.clone(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            ShareItemsWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                items: vec![selection.clone()],
+                recipients: vec![recipient],
+                expected_versions: preview.expected_versions
+            }
+        )
+        .await,
+        Err(SharingError::Denied)
+    );
+    assert_eq!(store.event_count(), count);
+    assert!(service.received(recipient, topic).await.unwrap().is_empty());
+    let recipient_grant = Uuid::from_u128(41);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::ItemShared(ItemShared {
+            schema_version: 1,
+            share_id: recipient_grant,
+            topic_id: topic,
+            sharer: registrant,
+            recipients: vec![recipient],
+            item: SharedItem::Material {
+                material_id: material,
+            },
+        }),
+        recipient_grant,
+        0,
+        vec![],
+    )
+    .await;
+    let preview = service
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: vec![selection.clone()],
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(preview.blocks.is_empty());
+    handle_share_items(
+        store.as_ref(),
+        store.clone(),
+        sessions.clone(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        ShareItemsWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            items: vec![selection.clone()],
+            recipients: vec![recipient],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(service
+        .received(recipient, topic)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.content.kind == "AI summary"));
+    let racing = SharingService::new(
+        store.clone(),
+        sessions.clone(),
+        Arc::new(StopOnRead {
+            store: store.clone(),
+            topic,
+            share: recipient_grant,
+            owner: registrant,
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }),
+    );
+    assert!(!racing
+        .received(recipient, topic)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.content.kind == "AI summary"));
+    assert!(!service
+        .received(recipient, topic)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.content.kind == "AI summary"));
+    handle_stop_sharing(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(registrant),
+        StopSharingWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            share_id: source_share,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service
+            .preview(
+                owner,
+                SharingPreviewRequestWire {
+                    topic_id: topic,
+                    items: vec![selection],
+                    recipients: vec![recipient]
+                }
+            )
+            .await,
+        Err(SharingError::NotFound)
+    );
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Remove,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service.received(recipient, topic).await,
+        Err(SharingError::NotFound)
+    );
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: owner,
+            action: MembershipAction::Remove,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service.own_shares(owner, topic).await,
+        Err(SharingError::NotFound)
+    );
+}

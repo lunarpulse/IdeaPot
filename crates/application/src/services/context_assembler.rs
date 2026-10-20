@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v2";
+pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v1";
 
 /// How one claim's bodies render: its body, then its current condition and scope if present.
 #[derive(Clone, Copy)]
@@ -115,6 +116,7 @@ fn claim_candidates(
             reference: reference.clone(),
             topic_id: claim.topic_id,
             private_owner: None,
+            shared_recipients: Default::default(),
             event_id,
         })
 }
@@ -153,6 +155,54 @@ pub struct AssembledContext {
 
 pub struct ContextAssembler;
 impl ContextAssembler {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn share_summary(
+        title: &str,
+        purpose: &str,
+        fixed_text: &str,
+        fixed: Vec<ContentRef>,
+        perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+        input_budget: u32,
+    ) -> AssembledContext {
+        let mut result = AssembledContext {
+            prompt: format!("Topic title: {title}\nCurrent purpose: {purpose}\nSummarize only the selected Q&A and attached materials. Distinguish evidence, hypotheses and unknowns. Do not imply agreement.\n{fixed_text}\nPerspective records:\n"),
+            used_content: fixed,
+            used_event_ids: Vec::new(),
+            excluded_count: 0,
+            excluded_reason: String::new(),
+            partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
+        };
+        let mut remaining = input_budget as usize;
+        for (record, bodies) in perspectives {
+            let block = record.render(&bodies);
+            let cost = block.chars().count();
+            if cost > remaining {
+                result.partial_perspective.missing.push(record.missing);
+                continue;
+            }
+            remaining -= cost;
+            result.prompt.push_str(&block);
+            for candidate in record.candidates {
+                if !result.used_content.contains(&candidate.reference) {
+                    result.used_content.push(candidate.reference);
+                }
+                if let Some(event) = candidate.event_id {
+                    if !result.used_event_ids.contains(&event) {
+                        result.used_event_ids.push(event);
+                    }
+                }
+            }
+            for event in record.state_events {
+                if !result.used_event_ids.contains(&event) {
+                    result.used_event_ids.push(event);
+                }
+            }
+        }
+        if !result.partial_perspective.missing.is_empty() {
+            result.prompt.push_str("\nSome perspectives were omitted because of the input budget. Do not present this as a complete analysis.\n");
+        }
+        result
+    }
     /// Candidates retain creation order, while references reflect the current fold.
     pub(crate) fn perspectives(snapshot: &WorkbenchSnapshot) -> Vec<PerspectiveRecord> {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
@@ -224,6 +274,7 @@ impl ContextAssembler {
                             reference: reference.clone(),
                             topic_id: created.topic_id,
                             private_owner: None,
+                            shared_recipients: Default::default(),
                             event_id,
                         })
                         .collect(),
@@ -424,6 +475,8 @@ mod tests {
             version: 1,
             authorization_position: LedgerPosition(1),
             turns: Vec::new(),
+            insights: Vec::new(),
+            summaries: Vec::new(),
         }
     }
     fn approval() -> DataProcessingApproved {
@@ -442,6 +495,7 @@ mod tests {
             reference: reference(id),
             topic_id: Uuid::from_u128(101),
             private_owner: None,
+            shared_recipients: Default::default(),
             event_id: Some(id as EventId),
         }
     }
@@ -483,12 +537,14 @@ mod tests {
                         reference: turn.question_ref.clone(),
                         topic_id: session.state.topic_id,
                         private_owner: Some(session.state.owner_id),
+                        shared_recipients: Default::default(),
                         event_id: Some(turn.event_id),
                     },
                     EvidenceCandidate {
                         reference: turn.answer_ref.clone(),
                         topic_id: session.state.topic_id,
                         private_owner: Some(session.state.owner_id),
+                        shared_recipients: Default::default(),
                         event_id: Some(turn.event_id),
                     },
                 ]

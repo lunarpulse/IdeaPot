@@ -523,6 +523,8 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::ClaimRecorded(_)
         | DomainEvent::ClaimReviewed(_)
         | DomainEvent::ClaimRelated(_)
+        | DomainEvent::ItemShared(_)
+        | DomainEvent::ShareStopped(_)
         | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this aggregate ignores comment events.
         }

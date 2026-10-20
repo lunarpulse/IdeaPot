@@ -41,6 +41,28 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
     };
     let cases = [
         (
+            "ai_insight_recorded",
+            encode_hex(&AiSessionEvent::InsightRecorded {
+                session_id: session,
+                owner_id: owner,
+                insight_id: answer.content_id,
+                body: answer.clone(),
+            }),
+            include_str!("golden/ai_insight_recorded.canonical.hex"),
+        ),
+        (
+            "ai_summary_composed",
+            encode_hex(&AiSessionEvent::SummaryComposed {
+                session_id: session,
+                owner_id: owner,
+                summary_id: answer.content_id,
+                turns: vec![answer.clone()],
+                materials: vec![],
+                output: answer.clone(),
+            }),
+            include_str!("golden/ai_summary_composed.canonical.hex"),
+        ),
+        (
             "ai_session_opened",
             encode_hex(&AiSessionEvent::SessionOpened {
                 session_id: session,

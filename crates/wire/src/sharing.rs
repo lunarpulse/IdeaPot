@@ -1,0 +1,105 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Selected, authorized sharing values; never a whole private session.
+use crate::AiAnswerWire;
+use ideapot_kernel::Uuid;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShareSelectionWire {
+    Material { material_id: Uuid },
+    Insight { session_id: Uuid, insight_id: Uuid },
+    Turn { session_id: Uuid, turn_id: Uuid },
+    Summary { session_id: Uuid, summary_id: Uuid },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingPreviewRequestWire {
+    pub topic_id: Uuid,
+    pub items: Vec<ShareSelectionWire>,
+    pub recipients: Vec<Uuid>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingVersionWire {
+    /// Opaque server commitment to the complete authorization dependency set.
+    /// Neither stream identifiers nor dependency counts cross this boundary.
+    pub token: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareItemsWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub items: Vec<ShareSelectionWire>,
+    pub recipients: Vec<Uuid>,
+    pub expected_versions: Vec<SharingVersionWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopSharingWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub share_id: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingRecipientWire {
+    pub principal_id: Uuid,
+    pub handle: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingInputWire {
+    pub title: String,
+    pub allowed: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingContentWire {
+    pub kind: String,
+    pub title: String,
+    pub author: String,
+    pub body: String,
+    pub question: Option<String>,
+    pub answer: Option<AiAnswerWire>,
+    pub inputs: Vec<SharingInputWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingBlockWire {
+    pub recipient_id: Uuid,
+    pub recipient_handle: String,
+    pub input_title: String,
+    pub item_title: String,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingExcludedWire {
+    pub turns: usize,
+    pub insights: usize,
+    pub summaries: usize,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingPreviewWire {
+    pub content: Vec<SharingContentWire>,
+    pub candidates: Vec<SharingRecipientWire>,
+    pub recipients: Vec<SharingRecipientWire>,
+    pub excluded: SharingExcludedWire,
+    pub blocks: Vec<SharingBlockWire>,
+    pub expected_versions: Vec<SharingVersionWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedItemWire {
+    pub share_id: Uuid,
+    pub sharer: String,
+    pub content: SharingContentWire,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnShareWire {
+    pub share_id: Uuid,
+    pub content: SharingContentWire,
+    pub recipients: Vec<SharingRecipientWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiInsightWire {
+    pub insight_id: String,
+    pub body: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSummaryWire {
+    pub summary_id: String,
+    pub answer: Option<AiAnswerWire>,
+    pub inputs: Vec<String>,
+    pub available: bool,
+}

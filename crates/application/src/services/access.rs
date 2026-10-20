@@ -19,6 +19,7 @@ pub struct EvidenceCandidate {
     pub reference: ContentRef,
     pub topic_id: Uuid,
     pub private_owner: Option<Uuid>,
+    pub shared_recipients: std::collections::BTreeSet<Uuid>,
     pub event_id: Option<EventId>,
 }
 
@@ -139,9 +140,10 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
             };
             match decide_access(
                 principal,
-                AccessTarget::Evidence {
+                AccessTarget::SharedEvidence {
                     topic: &snapshot.facts,
                     private_owner: candidate.private_owner,
+                    shared_recipients: &candidate.shared_recipients,
                 },
             ) {
                 AccessDecision::Allow => allowed.push(candidate),
@@ -198,6 +200,90 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         }
     }
 
+    /// Fold grants only from the authoritative workbench ledger snapshot.
+    pub fn sharing_states(
+        snapshot: &crate::WorkbenchSnapshot,
+    ) -> Vec<ideapot_domain::sharing::ShareState> {
+        let mut shares = std::collections::BTreeMap::new();
+        for recorded in &snapshot.events {
+            let id = match &recorded.event {
+                crate::DomainEvent::ItemShared(event) => event.share_id,
+                crate::DomainEvent::ShareStopped(event) => event.share_id,
+                _ => continue,
+            };
+            ideapot_domain::sharing::evolve(shares.entry(id).or_default(), &recorded.event);
+        }
+        shares.into_values().collect()
+    }
+
+    pub fn material_visible(
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        material: &crate::MaterialRegistered,
+    ) -> bool {
+        ideapot_domain::access::material_visible(
+            principal,
+            &snapshot.access.facts,
+            material,
+            &Self::sharing_states(snapshot),
+        )
+    }
+
+    pub fn summary_inputs_visible(
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        sharer: Uuid,
+        materials: &[crate::MaterialCitation],
+    ) -> bool {
+        let lineage: Vec<_> = materials
+            .iter()
+            .map(
+                |citation| ideapot_domain::sharing::DerivativeInput::Material {
+                    material_id: citation.material_id,
+                    version: citation.version,
+                },
+            )
+            .collect();
+        let sources: Vec<_> = snapshot
+            .events
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                crate::DomainEvent::MaterialRegistered(material) => Some(material),
+                _ => None,
+            })
+            .collect();
+        ideapot_domain::access::derivative_inputs_visible(
+            principal,
+            &snapshot.access.facts,
+            sharer,
+            &lineage,
+            &sources,
+            &Self::sharing_states(snapshot),
+        )
+    }
+
+    pub fn shared_item_visible(
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        state: &ideapot_domain::sharing::ShareState,
+    ) -> bool {
+        let materials: Vec<_> = snapshot
+            .events
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                crate::DomainEvent::MaterialRegistered(material) => Some(material),
+                _ => None,
+            })
+            .collect();
+        ideapot_domain::access::shared_visible(
+            principal,
+            &snapshot.access.facts,
+            state,
+            &materials,
+            &Self::sharing_states(snapshot),
+        )
+    }
+
     fn decide_evidence(
         principal: Uuid,
         snapshot: TopicAccessSnapshot,
@@ -243,6 +329,7 @@ mod tests {
             },
             topic_id,
             private_owner,
+            shared_recipients: Default::default(),
             event_id: Some(id as EventId),
         };
         let result = AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
@@ -256,6 +343,63 @@ mod tests {
         assert_eq!(result.excluded_reason, "private_owner");
         assert_eq!(result.authorization_position, crate::LedgerPosition(19));
     }
+    #[test]
+    fn shared_evidence_requires_current_membership_for_recipient_and_owner() {
+        let recipient = Uuid::from_u128(1);
+        let owner = Uuid::from_u128(2);
+        let topic_id = Uuid::from_u128(3);
+        let mut snapshot = TopicAccessSnapshot {
+            facts: ideapot_domain::access::TopicAccessFacts {
+                topic_id,
+                members: BTreeSet::from([recipient, owner]),
+                related: BTreeSet::new(),
+                version: 1,
+            },
+            authorization_position: crate::LedgerPosition(1),
+        };
+        let candidate = EvidenceCandidate {
+            reference: ContentRef {
+                content_id: Uuid::from_u128(4),
+                version: 1,
+            },
+            topic_id,
+            private_owner: Some(owner),
+            shared_recipients: BTreeSet::from([recipient]),
+            event_id: None,
+        };
+        assert_eq!(
+            AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+                recipient,
+                vec![candidate.clone()],
+                &[snapshot.clone()],
+            )
+            .allowed
+            .len(),
+            1
+        );
+        snapshot.facts.members.remove(&owner);
+        assert!(
+            AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+                recipient,
+                vec![candidate.clone()],
+                &[snapshot.clone()],
+            )
+            .allowed
+            .is_empty()
+        );
+        snapshot.facts.members.insert(owner);
+        snapshot.facts.members.remove(&recipient);
+        assert!(
+            AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+                recipient,
+                vec![candidate],
+                &[snapshot],
+            )
+            .allowed
+            .is_empty()
+        );
+    }
+
     struct AccessFixture(Vec<TopicAccessSnapshot>);
 
     #[async_trait::async_trait]

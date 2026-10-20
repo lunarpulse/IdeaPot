@@ -1044,6 +1044,16 @@ fn reconstruct_event(
                 .map(DomainEvent::MaterialRegistered)
                 .map_err(|error| error.to_string())
         }
+        "ItemShared" => {
+            serde_json::from_value::<ideapot_application::ItemShared>(event_json.clone())
+                .map(DomainEvent::ItemShared)
+                .map_err(|error| error.to_string())
+        }
+        "ShareStopped" => {
+            serde_json::from_value::<ideapot_application::ShareStopped>(event_json.clone())
+                .map(DomainEvent::ShareStopped)
+                .map_err(|error| error.to_string())
+        }
         "ClaimRecorded" => {
             serde_json::from_value::<ideapot_application::ClaimRecorded>(event_json.clone())
                 .map(DomainEvent::ClaimRecorded)

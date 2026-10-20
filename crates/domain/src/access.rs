@@ -26,6 +26,11 @@ pub enum AccessTarget<'a> {
         topic: &'a TopicAccessFacts,
         private_owner: Option<Uuid>,
     },
+    SharedEvidence {
+        topic: &'a TopicAccessFacts,
+        private_owner: Option<Uuid>,
+        shared_recipients: &'a BTreeSet<Uuid>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +54,16 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
             topic,
             private_owner,
         } => (topic.members.contains(&principal), private_owner),
+        AccessTarget::SharedEvidence {
+            topic,
+            private_owner,
+            shared_recipients,
+        } => {
+            let owner = private_owner.filter(|owner| {
+                !topic.members.contains(owner) || !shared_recipients.contains(&principal)
+            });
+            (topic.members.contains(&principal), owner)
+        }
     };
     if !member {
         AccessDecision::Deny(AccessDenial::TopicMembership)
@@ -57,6 +72,94 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
     } else {
         AccessDecision::Allow
     }
+}
+
+/// Current membership bounds even explicit private-material grants.
+pub fn material_visible(
+    principal: Uuid,
+    topic: &TopicAccessFacts,
+    material: &crate::source::MaterialRegistered,
+    shares: &[crate::sharing::ShareState],
+) -> bool {
+    use crate::{sharing::SharedItem, source::MaterialAudience};
+    material.topic_id == topic.topic_id
+        && topic.members.contains(&principal)
+        && (material.audience == MaterialAudience::TopicMembers
+            || principal == material.registered_by
+            || (topic.members.contains(&material.registered_by)
+                && shares.iter().any(|state| {
+                    !state.stopped
+                        && state.share.as_ref().is_some_and(|share| {
+                            share.topic_id == topic.topic_id
+                                && share.sharer == material.registered_by
+                                && share.recipients.contains(&principal)
+                                && matches!(share.item, SharedItem::Material { material_id }
+                                if material_id == material.material_id)
+                        })
+                })))
+}
+
+/// Intersect every input's visibility on every read. Ownership permits a sharer
+/// to widen their own input, never another owner's input.
+pub fn shared_visible(
+    principal: Uuid,
+    topic: &TopicAccessFacts,
+    state: &crate::sharing::ShareState,
+    materials: &[&crate::source::MaterialRegistered],
+    shares: &[crate::sharing::ShareState],
+) -> bool {
+    use crate::sharing::SharedItem;
+    let Some(share) = state.share.as_ref() else {
+        return false;
+    };
+    if state.stopped
+        || share.topic_id != topic.topic_id
+        || !topic.members.contains(&principal)
+        || !topic.members.contains(&share.sharer)
+        || (principal != share.sharer && !share.recipients.contains(&principal))
+    {
+        return false;
+    }
+    match &share.item {
+        SharedItem::Material { material_id } => materials.iter().any(|material| {
+            material.material_id == *material_id
+                && material.topic_id == topic.topic_id
+                && material.registered_by == share.sharer
+                && material.audience == crate::source::MaterialAudience::Registrant
+        }),
+        SharedItem::Insight { .. } | SharedItem::Turn { .. } => true,
+        SharedItem::Summary { inputs, .. } => {
+            derivative_inputs_visible(principal, topic, share.sharer, inputs, materials, shares)
+        }
+    }
+}
+
+/// Shared summaries and owner-side selection use the same lineage intersection.
+pub fn derivative_inputs_visible(
+    principal: Uuid,
+    topic: &TopicAccessFacts,
+    sharer: Uuid,
+    lineage: &[crate::sharing::DerivativeInput],
+    materials: &[&crate::source::MaterialRegistered],
+    shares: &[crate::sharing::ShareState],
+) -> bool {
+    use crate::sharing::DerivativeInput;
+    topic.members.contains(&principal)
+        && topic.members.contains(&sharer)
+        && lineage.iter().all(|input| match input {
+            DerivativeInput::Turn { .. } => true,
+            DerivativeInput::Material {
+                material_id,
+                version,
+            } => materials.iter().any(|material| {
+                material.material_id == *material_id
+                    && material.topic_id == topic.topic_id
+                    && material.body.version == *version
+                    && material_visible(sharer, topic, material, shares)
+                    && (material.registered_by == sharer
+                        || material_visible(principal, topic, material, shares))
+            }),
+        })
 }
 
 /// Fold access-relevant topic ledger events into the authorization projection.
@@ -179,6 +282,15 @@ mod tests {
                     AccessTarget::Evidence { private_owner, .. } => AccessTarget::Evidence {
                         topic: &related_facts,
                         private_owner,
+                    },
+                    AccessTarget::SharedEvidence {
+                        private_owner,
+                        shared_recipients,
+                        ..
+                    } => AccessTarget::SharedEvidence {
+                        topic: &related_facts,
+                        private_owner,
+                        shared_recipients,
                     },
                 };
                 assert_eq!(

@@ -127,13 +127,20 @@ fn claim_title(claims: &[ClaimWire], claim_id: Uuid) -> &str {
 }
 
 #[component]
-pub fn TopicWorkbench(topic_id: String, detail_request: Signal<Option<String>>) -> Element {
+pub fn TopicWorkbench(
+    topic_id: String,
+    mut detail_request: Signal<Option<String>>,
+    mut workbench_revision: Signal<u64>,
+    #[props(default)] onshare: EventHandler<Uuid>,
+) -> Element {
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let requested_target = detail_request();
         async move {
-            read_topic_workbench(topic_id)
-                .await
-                .map(|data| (requested_target, data))
+            read_topic_workbench(topic_id).await.map(|data| {
+                let next_revision = workbench_revision.peek().wrapping_add(1);
+                workbench_revision.set(next_revision);
+                (requested_target, data)
+            })
         }
     }));
     let mut official = use_signal(|| false);
@@ -221,7 +228,17 @@ pub fn TopicWorkbench(topic_id: String, detail_request: Signal<Option<String>>) 
                         if data.materials.is_empty() { p { "None yet" } }
                         for material in &data.materials {
                             MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone() }
+                            if material.can_share {
+                                button { id: "share-material-{material.material_id}", r#type: "button", onclick: {
+                                    let material_id = material.material_id;
+                                    move |_| onshare.call(material_id)
+                                }, "Share" }
+                            }
                         }
+                    }
+                    crate::sharing::ReceivedShares {
+                        topic_id: data.topic_id,
+                        onfollow: move |target| detail_request.set(Some(target)),
                     }
                     section { "aria-label": "Claims", class: "mt-5",
                         h2 { class: "text-doc-h3", "Claims" }

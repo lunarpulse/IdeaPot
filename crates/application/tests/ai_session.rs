@@ -263,7 +263,11 @@ struct Model {
 }
 #[async_trait]
 impl ModelPort for Model {
-    async fn answer(&self, _request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        if request.purpose == "share-summary" {
+            assert!(request.prompt.contains("Selected question"));
+            assert!(!request.prompt.contains("Unselected secret"));
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.fail {
             return Err(ModelError::Unavailable);
@@ -325,6 +329,8 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         version: 0,
         authorization_position: ideapot_kernel::LedgerPosition(25),
         turns: Vec::<SessionTurn>::new(),
+        insights: Vec::new(),
+        summaries: Vec::new(),
     }
 }
 fn approval(topic: Uuid) -> DataProcessingApproved {
@@ -345,6 +351,158 @@ fn principal(owner: Uuid) -> Principal {
             id: owner.to_string(),
         },
     }
+}
+
+#[tokio::test]
+async fn private_insight_retry_keeps_one_record_without_spending_question_budget() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 2, 2, true)),
+        approval: None,
+    };
+    let commit = MemoryCommitPort::default();
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    for _ in 0..2 {
+        let result = ideapot_application::record_insight(
+            &commit,
+            &reader,
+            &ids,
+            &clock,
+            &principal(owner),
+            Uuid::from_u128(10),
+            Uuid::from_u128(77),
+            "Private insight".into(),
+        )
+        .await
+        .expect("insight");
+        assert_eq!(result.remaining, 0);
+        assert!(result.answer.is_none());
+    }
+    assert_eq!(commit.event_count(), 1);
+    assert!(matches!(
+        &commit.events()[0].event,
+        DomainEvent::AiSession(AiSessionEvent::InsightRecorded { .. })
+    ));
+}
+
+#[tokio::test]
+async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let mut session = state(owner, topic, 0, 1, false);
+    for (id, text) in [(60, "Selected question"), (70, "Unselected secret")] {
+        session.turns.push(SessionTurn {
+            question: text.into(),
+            answer: serde_json::to_string(&ModelAnswer {
+                evidence: vec![text.into()],
+                hypotheses: vec![],
+                unknowns: vec![],
+                follow_up: None,
+                inaccessible_evidence_count: 0,
+                partial_perspective: Default::default(),
+            })
+            .unwrap(),
+            question_ref: content_ref(id),
+            answer_ref: content_ref(id + 1),
+            event_id: id as u64,
+        });
+    }
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(session),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    for _ in 0..2 {
+        let result = ideapot_application::compose_summary(
+            &commit,
+            &reader,
+            &reader,
+            &Content,
+            &model,
+            &ids,
+            &clock,
+            &principal(owner),
+            Uuid::from_u128(10),
+            Uuid::from_u128(77),
+            vec![Uuid::from_u128(61)],
+            vec![],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .expect("summary");
+        assert_eq!(result.remaining, 0);
+    }
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 4);
+    let events = commit.events();
+    let used = events
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+                purpose,
+                assembly_version,
+                used_content,
+                ..
+            }) => Some((purpose, assembly_version, used_content)),
+            _ => None,
+        })
+        .expect("lineage");
+    assert_eq!(used.0, "share-summary");
+    assert_eq!(used.1, "share-summary-v1");
+    assert!(used.2.contains(&content_ref(60)));
+    assert!(used.2.contains(&content_ref(61)));
+    assert!(!used.2.contains(&content_ref(70)));
+    assert!(!used.2.contains(&content_ref(71)));
+}
+
+#[tokio::test]
+async fn summary_rejects_unknown_material_before_model_or_commit() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 0, 2, false)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![Uuid::from_u128(90)],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::NotFound));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
 }
 
 #[tokio::test]
@@ -1241,4 +1399,41 @@ async fn successful_resume_retry_returns_original_success() {
     .await
     .expect("retry returns original success without re-reading session state");
     assert_eq!(commit.event_count(), 1);
+}
+
+#[tokio::test]
+async fn exhausted_summary_budget_never_calls_model() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 1, 1, true)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::BudgetExhausted));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
 }

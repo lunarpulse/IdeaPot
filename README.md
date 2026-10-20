@@ -279,7 +279,7 @@ port, leaving the production app's host port free. The e2e profile passes the sa
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
 `IDEAPOT_CONTEXT_INPUT_BUDGET`. Run all e2e specifications, including
-`ai-session.spec.ts` and `partial-perspective.spec.ts`, with:
+`ai-session.spec.ts`, `partial-perspective.spec.ts`, and `sharing.spec.ts`, with:
 
 ```bash
 docker compose --profile e2e run --rm --build playwright
@@ -300,11 +300,38 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  TRACER_CONSULTANT_PASSWORD="$TRACER_CONSULTANT_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
 
 The fixture's seed result uses schema version 3 and includes account, topic,
 member, related-member, session-test, and processing-approval identifiers.
+
+### Selective sharing
+
+Private Q&A, private insights, and AI summaries remain private until explicitly
+selected. Save insights in **Private insights**; **Summaries for sharing** uses
+only the checked Q&A and attached readable materials, consumes one question,
+and retains missing-perspective qualifications. Select items and choose **Review
+sharing**, or use **Share** beside one of your **Only me** materials.
+
+The review displays the exact selected content, excluded private-item counts,
+current topic recipients (none preselected), **This topic**, and **Read**.
+Every recipient must be able to access every input of a derived summary.
+Restricted inputs block sharing; remove that recipient or return to edit.
+Cancel and Escape preserve selections. A changed permission or input requires
+another preview; client requests cannot override the server's decision.
+
+Recipients see authorized items in **Shared with you**. **Your shares** lists
+your active shares even without a private session; **Stop sharing** requires
+confirmation. New reads apply current permissions, including input-share
+withdrawal and membership removal. Already-read content cannot be recalled.
+
+The sharing browser specification seeds a third demo-only account,
+`tracer_consultant`, using `TRACER_CONSULTANT_PASSWORD`. Set all three tracer
+password variables for native Playwright or the Compose e2e profile. To repeat
+the sharing scenarios, append `sharing.spec.ts --repeat-each=2` to the native
+Playwright command above.
 
 ### S-02 topic workbench
 

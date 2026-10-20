@@ -6,7 +6,26 @@ use ideapot_kernel::hashchain::EventId;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
+use crate::claim::MaterialCitation;
 use crate::topic::ContentRef;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordInsight {
+    pub session_id: Uuid,
+    pub owner_id: Uuid,
+    pub insight_id: Uuid,
+    pub body: ContentRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeSummary {
+    pub session_id: Uuid,
+    pub owner_id: Uuid,
+    pub summary_id: Uuid,
+    pub turns: Vec<ContentRef>,
+    pub materials: Vec<MaterialCitation>,
+    pub generation: AskQuestion,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenAiSession {
@@ -47,6 +66,20 @@ pub struct ResumeAiSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiSessionEvent {
+    InsightRecorded {
+        session_id: Uuid,
+        owner_id: Uuid,
+        insight_id: Uuid,
+        body: ContentRef,
+    },
+    SummaryComposed {
+        session_id: Uuid,
+        owner_id: Uuid,
+        summary_id: Uuid,
+        turns: Vec<ContentRef>,
+        materials: Vec<MaterialCitation>,
+        output: ContentRef,
+    },
     SessionOpened {
         session_id: Uuid,
         topic_id: Uuid,
@@ -173,6 +206,50 @@ pub fn decide_ask(
     Ok(events)
 }
 
+pub fn decide_record_insight(
+    state: &AiSessionState,
+    command: RecordInsight,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if command.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if command.owner_id != state.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    Ok(vec![AiSessionEvent::InsightRecorded {
+        session_id: state.session_id,
+        owner_id: state.owner_id,
+        insight_id: command.insight_id,
+        body: command.body,
+    }])
+}
+
+pub fn decide_compose_summary(
+    state: &AiSessionState,
+    command: ComposeSummary,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if command.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if command.owner_id != state.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    let output = command.generation.answer.clone();
+    let mut events = decide_ask(state, command.generation)?;
+    events[0] = AiSessionEvent::SummaryComposed {
+        session_id: state.session_id,
+        owner_id: state.owner_id,
+        summary_id: command.summary_id,
+        turns: command.turns,
+        materials: command.materials,
+        output,
+    };
+    if let AiSessionEvent::EvidenceUsed { purpose, .. } = &mut events[1] {
+        *purpose = "share-summary".to_owned();
+    }
+    Ok(events)
+}
+
 pub fn decide_raise_limit(
     state: &AiSessionState,
     command: RaiseQuestionLimit,
@@ -250,13 +327,48 @@ pub fn evolve(state: &mut Option<AiSessionState>, event: &AiSessionEvent) {
                 value.resumed = true;
             }
         }
-        AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. } => {}
+        AiSessionEvent::QuestionAnswered { .. }
+        | AiSessionEvent::InsightRecorded { .. }
+        | AiSessionEvent::SummaryComposed { .. }
+        | AiSessionEvent::EvidenceUsed { .. } => {}
     }
 }
 
 impl CanonicalEncode for AiSessionEvent {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         match self {
+            Self::InsightRecorded {
+                session_id,
+                owner_id,
+                insight_id,
+                body,
+            } => {
+                enc.begin_map();
+                enc.field("body", body);
+                enc.field("event_type", "InsightRecorded");
+                enc.field("insight_id", insight_id);
+                enc.field("owner_id", owner_id);
+                enc.field("session_id", session_id);
+                enc.finish_map();
+            }
+            Self::SummaryComposed {
+                session_id,
+                owner_id,
+                summary_id,
+                turns,
+                materials,
+                output,
+            } => {
+                enc.begin_map();
+                enc.field("event_type", "SummaryComposed");
+                enc.field("materials", materials);
+                enc.field("output", output);
+                enc.field("owner_id", owner_id);
+                enc.field("session_id", session_id);
+                enc.field("summary_id", summary_id);
+                enc.field("turns", turns);
+                enc.finish_map();
+            }
             Self::SessionOpened {
                 session_id,
                 topic_id,

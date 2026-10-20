@@ -341,18 +341,21 @@ pub async fn ask_question(
         reference: topic.title.clone(),
         topic_id: view.state.topic_id,
         private_owner: None,
+        shared_recipients: Default::default(),
         event_id: None,
     });
     evidence_candidates.push(crate::EvidenceCandidate {
         reference: topic.purpose.clone(),
         topic_id: view.state.topic_id,
         private_owner: None,
+        shared_recipients: Default::default(),
         event_id: None,
     });
     evidence_candidates.push(crate::EvidenceCandidate {
         reference: question_ref.clone(),
         topic_id: view.state.topic_id,
         private_owner: Some(owner),
+        shared_recipients: Default::default(),
         event_id: Some(question_event_id),
     });
     for turn in &view.turns {
@@ -360,12 +363,14 @@ pub async fn ask_question(
             reference: turn.question_ref.clone(),
             topic_id: view.state.topic_id,
             private_owner: Some(owner),
+            shared_recipients: Default::default(),
             event_id: Some(turn.event_id),
         });
         evidence_candidates.push(crate::EvidenceCandidate {
             reference: turn.answer_ref.clone(),
             topic_id: view.state.topic_id,
             private_owner: Some(owner),
+            shared_recipients: Default::default(),
             event_id: Some(turn.event_id),
         });
     }
@@ -555,6 +560,454 @@ pub async fn ask_question(
                 key,
                 request_digest: digest,
                 result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    decode_result(
+        receipt.result_bytes,
+        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_insight(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+    body: String,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "RecordInsight".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let digest = hash(&[session_id.as_bytes(), body.as_bytes()].concat());
+    let _guard = commit
+        .acquire_command_guard(&key)
+        .await
+        .map_err(map_commit)?;
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        );
+    }
+    if body.trim().is_empty() {
+        return Err(AiSessionCommandError::Denied);
+    }
+    let (state, version) = reader
+        .session_facts(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let snapshot = reader
+        .topic_access_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let access = super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        owner,
+        &snapshot,
+        state.owner_id,
+    );
+    if !access.allowed {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let reference = crate::ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let events = ideapot_domain::ai_session::decide_record_insight(
+        &state,
+        ideapot_domain::ai_session::RecordInsight {
+            session_id,
+            owner_id: owner,
+            insight_id: reference.content_id,
+            body: reference.clone(),
+        },
+    )
+    .map_err(|_| AiSessionCommandError::Denied)?;
+    let result = AiSessionResult {
+        session_id,
+        topic_id: state.topic_id,
+        remaining: state.question_limit.saturating_sub(state.questions_used),
+        answer: None,
+        cursor: String::new(),
+    };
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: state.topic_id,
+                    version: access.topic_version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version,
+                },
+            ],
+            events: events
+                .into_iter()
+                .map(|event| {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                    )
+                })
+                .collect(),
+            content_writes: vec![ContentWrite { reference, body }],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result)
+                    .map_err(|_| AiSessionCommandError::Storage)?,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    decode_result(
+        receipt.result_bytes,
+        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn compose_summary(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    workbench: &dyn crate::WorkbenchReadPort,
+    content: &dyn ContentStorePort,
+    model: &dyn ModelPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+    mut turn_ids: Vec<Uuid>,
+    mut material_ids: Vec<Uuid>,
+    model_id: &str,
+    input_budget: Option<u32>,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    turn_ids.sort();
+    turn_ids.dedup();
+    material_ids.sort();
+    material_ids.dedup();
+    let digest = hash(
+        &serde_json::to_vec(&(session_id, &turn_ids, &material_ids))
+            .map_err(|_| AiSessionCommandError::Storage)?,
+    );
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "ComposeSummary".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let _guard = commit
+        .acquire_command_guard(&key)
+        .await
+        .map_err(map_commit)?;
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        );
+    }
+    if turn_ids.is_empty() {
+        return Err(AiSessionCommandError::Denied);
+    }
+    let budget = input_budget
+        .filter(|v| *v > 0)
+        .ok_or(AiSessionCommandError::Denied)?;
+    let (state, _) = reader
+        .session_facts(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let snapshot = workbench
+        .workbench_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let access = super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        owner,
+        &snapshot.access,
+        state.owner_id,
+    );
+    if !access.allowed {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let view = reader
+        .session_content(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if view.state.questions_used >= view.state.question_limit
+        || (view.state.exhausted && !view.state.resumed)
+    {
+        return Err(AiSessionCommandError::BudgetExhausted);
+    }
+    let (approval, approval_position) = reader
+        .current_data_processing()
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Denied)?;
+    if !approval.permits("openai", model_id, "demo", state.topic_id) {
+        return Err(AiSessionCommandError::Denied);
+    }
+    let fold = super::workbench::Fold::from_snapshot(&snapshot);
+    let mut materials = Vec::new();
+    for id in material_ids {
+        let (material, _) = fold
+            .materials
+            .get(&id)
+            .ok_or(AiSessionCommandError::NotFound)?;
+        if !super::access::AccessService::<dyn AccessReadPort>::material_visible(
+            owner, &snapshot, material,
+        ) || !approval.permits("openai", model_id, "demo", material.topic_id)
+        {
+            return Err(AiSessionCommandError::NotFound);
+        }
+        materials.push(material);
+    }
+    let topic = reader
+        .topic_content(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let mut fixed = vec![topic.title.clone(), topic.purpose.clone()];
+    let mut fixed_text = String::new();
+    let mut turns = Vec::new();
+    for id in turn_ids {
+        let turn = view
+            .turns
+            .iter()
+            .find(|turn| turn.answer_ref.content_id == id)
+            .ok_or(AiSessionCommandError::NotFound)?;
+        fixed_text.push_str(&format!(
+            "\nQuestion: {}\nAnswer: {}\n",
+            turn.question, turn.answer
+        ));
+        fixed.extend([turn.question_ref.clone(), turn.answer_ref.clone()]);
+        turns.push(turn.answer_ref.clone());
+    }
+    let mut citations = Vec::new();
+    for material in &materials {
+        let title = content
+            .get(&material.title)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        let body = content
+            .get(&material.body)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        fixed_text.push_str(&format!("\nMaterial: {title}\n{body}\n"));
+        fixed.extend([material.title.clone(), material.body.clone()]);
+        citations.push(crate::MaterialCitation {
+            material_id: material.material_id,
+            version: *fold
+                .versions
+                .get(&material.material_id)
+                .ok_or(AiSessionCommandError::Storage)?,
+        });
+    }
+    let mut perspectives = Vec::new();
+    for record in super::context_assembler::ContextAssembler::perspectives(&snapshot) {
+        let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
+            owner,
+            record.candidates.clone(),
+            std::slice::from_ref(&snapshot.access),
+        );
+        if evidence.allowed.len() != record.candidates.len() {
+            continue;
+        }
+        let mut bodies = Vec::new();
+        for candidate in &record.candidates {
+            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+                return Err(AiSessionCommandError::Denied);
+            }
+            bodies.push(
+                content
+                    .get(&candidate.reference)
+                    .await
+                    .map_err(map_commit)?
+                    .ok_or(AiSessionCommandError::Storage)?,
+            );
+        }
+        perspectives.push((record, bodies));
+    }
+    let title = content
+        .get(&topic.title)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Storage)?;
+    let purpose = content
+        .get(&topic.purpose)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Storage)?;
+    let context = super::context_assembler::ContextAssembler::share_summary(
+        &title,
+        &purpose,
+        &fixed_text,
+        fixed,
+        perspectives,
+        budget,
+    );
+    let refresh = workbench
+        .workbench_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Conflict)?;
+    if refresh.events != snapshot.events
+        || refresh.access.facts.version != snapshot.access.facts.version
+    {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    let mut answer = model
+        .answer(ModelRequest {
+            model_id: model_id.to_owned(),
+            prompt: context.prompt,
+            purpose: "share-summary".into(),
+            topic_id: state.topic_id,
+        })
+        .await
+        .map_err(|error| match error {
+            crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
+            crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
+        })?;
+    let refreshed = workbench
+        .workbench_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Conflict)?;
+    if refreshed.events != snapshot.events
+        || refreshed.access.facts.version != snapshot.access.facts.version
+        || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+            owner,
+            &refreshed.access,
+            state.owner_id,
+        )
+        .allowed
+        || materials.iter().any(|material| {
+            !super::access::AccessService::<dyn AccessReadPort>::material_visible(
+                owner, &refreshed, material,
+            )
+        })
+    {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
+        return Err(AiSessionCommandError::InvalidModelResponse);
+    }
+    answer.partial_perspective = context.partial_perspective;
+    answer.inaccessible_evidence_count = context.excluded_count;
+    let output = crate::ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let events = ideapot_domain::ai_session::decide_compose_summary(
+        &view.state,
+        ideapot_domain::ai_session::ComposeSummary {
+            session_id,
+            owner_id: owner,
+            summary_id: output.content_id,
+            turns,
+            materials: citations,
+            generation: AskQuestion {
+                session_id,
+                owner_id: owner,
+                question: output.clone(),
+                answer: output.clone(),
+                used_content: context.used_content,
+                used_event_ids: context.used_event_ids,
+                model_id: model_id.into(),
+                assembly_version: super::context_assembler::SHARE_SUMMARY_ASSEMBLY_VERSION.into(),
+                authorization_position: i64::try_from(
+                    access.authorization_position.max(approval_position),
+                )
+                .map_err(|_| AiSessionCommandError::Storage)?,
+                excluded_count: context.excluded_count,
+                excluded_reason: context.excluded_reason,
+            },
+        },
+    )
+    .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
+    let mut expected_versions: Vec<_> = fold
+        .versions
+        .iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion {
+            stream_id: *stream_id,
+            version: *version,
+        })
+        .collect();
+    if !expected_versions
+        .iter()
+        .any(|v| v.stream_id == state.topic_id)
+    {
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: state.topic_id,
+            version: access.topic_version,
+        });
+    }
+    expected_versions.push(ExpectedStreamVersion {
+        stream_id: session_id,
+        version: view.version,
+    });
+    let result = AiSessionResult {
+        session_id,
+        topic_id: state.topic_id,
+        remaining: view
+            .state
+            .question_limit
+            .saturating_sub(view.state.questions_used + 1),
+        answer: Some(answer.clone()),
+        cursor: String::new(),
+    };
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions,
+            events: events
+                .into_iter()
+                .map(|event| {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                    )
+                })
+                .collect(),
+            content_writes: vec![ContentWrite {
+                reference: output,
+                body: serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::Storage)?,
+            }],
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result)
+                    .map_err(|_| AiSessionCommandError::Storage)?,
             },
         })
         .await

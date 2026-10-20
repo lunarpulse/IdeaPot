@@ -1,0 +1,701 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-04 selected-content review and server-authoritative sharing delivery.
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::*;
+
+#[cfg(feature = "server")]
+fn service() -> Result<ideapot_application::services::sharing::SharingService, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(ideapot_application::services::sharing::SharingService::new(
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .ai_session_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_content
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+    ))
+}
+#[cfg(feature = "server")]
+async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
+    crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("not found"))
+}
+#[cfg(feature = "server")]
+fn actor_id(principal: &ideapot_application::Principal) -> Result<Uuid, ServerFnError> {
+    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+}
+#[server]
+pub async fn preview_sharing(
+    request: SharingPreviewRequestWire,
+) -> Result<SharingPreviewWire, ServerFnError> {
+    let principal = principal().await?;
+    service()?
+        .preview(actor_id(&principal)?, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+pub async fn read_received_shares(topic_id: Uuid) -> Result<Vec<SharedItemWire>, ServerFnError> {
+    let principal = principal().await?;
+    service()?
+        .received(actor_id(&principal)?, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+pub async fn read_own_shares(topic_id: Uuid) -> Result<Vec<OwnShareWire>, ServerFnError> {
+    let principal = principal().await?;
+    service()?
+        .own_shares(actor_id(&principal)?, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+pub async fn share_selected_items(request: ShareItemsWire) -> Result<Vec<Uuid>, ServerFnError> {
+    let principal = principal().await?;
+    let state = crate::app_state::app_state();
+    ideapot_application::services::sharing::handle_share_items(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .ai_session_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_content
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        request,
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+pub async fn stop_selected_share(request: StopSharingWire) -> Result<Vec<Uuid>, ServerFnError> {
+    let principal = principal().await?;
+    let state = crate::app_state::app_state();
+    ideapot_application::services::sharing::handle_stop_sharing(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        request,
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[server]
+pub async fn save_private_insight(
+    session_id: String,
+    command_id: String,
+    body: String,
+) -> Result<AiSessionWire, ServerFnError> {
+    let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
+    let principal = principal().await?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    ideapot_application::record_insight(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+        body,
+    )
+    .await
+    .map_err(crate::routes::ai_session_failure)?;
+    let (_, view) = crate::routes::owned_ai_session(&session_id.to_string()).await?;
+    crate::routes::session_payload(view).await
+}
+
+#[server]
+pub async fn generate_sharing_summary(
+    session_id: String,
+    command_id: String,
+    turn_ids: Vec<String>,
+    material_ids: Vec<Uuid>,
+) -> Result<AiSessionWire, ServerFnError> {
+    let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
+    let principal = principal().await?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let turns = turn_ids
+        .iter()
+        .map(|id| Uuid::parse_str(id).map_err(|_| ServerFnError::new("invalid request")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+    ideapot_application::compose_summary(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .workbench_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_content
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .ai_model
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+        turns,
+        material_ids,
+        model_id,
+        state.ai_context_input_budget,
+    )
+    .await
+    .map_err(crate::routes::ai_session_failure)?;
+    let (_, view) = crate::routes::owned_ai_session(&session_id.to_string()).await?;
+    crate::routes::session_payload(view).await
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn session_sharing_content(
+    view: &ideapot_application::AiSessionView,
+) -> Result<(Vec<AiInsightWire>, Vec<AiSummaryWire>), ServerFnError> {
+    if view.insights.is_empty() && view.summaries.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    use ideapot_application::{AccessReadPort, AccessService, DomainEvent};
+    let state = crate::app_state::app_state();
+    let principal = actor_id(&principal().await?)?;
+    let reads = state
+        .workbench_read
+        .as_ref()
+        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let content = state
+        .topic_content
+        .as_ref()
+        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let snapshot = reads
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(|_| ServerFnError::new("unavailable"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    if !AccessService::<dyn AccessReadPort>::session_decision(
+        principal,
+        &snapshot.access,
+        view.state.owner_id,
+    )
+    .allowed
+    {
+        return Err(ServerFnError::new("not found"));
+    }
+    let mut insights = Vec::new();
+    for insight in &view.insights {
+        let body = content
+            .get(&insight.body)
+            .await
+            .map_err(|_| ServerFnError::new("unavailable"))?
+            .ok_or_else(|| ServerFnError::new("unavailable"))?;
+        insights.push(AiInsightWire {
+            insight_id: insight.insight_id.to_string(),
+            body,
+        });
+    }
+    let mut summaries = Vec::new();
+    for summary in &view.summaries {
+        let available = AccessService::<dyn AccessReadPort>::summary_inputs_visible(
+            principal,
+            &snapshot,
+            view.state.owner_id,
+            &summary.materials,
+        );
+        let mut wire = AiSummaryWire {
+            summary_id: summary.summary_id.to_string(),
+            answer: None,
+            inputs: Vec::new(),
+            available,
+        };
+        if available {
+            let body = content
+                .get(&summary.output)
+                .await
+                .map_err(|_| ServerFnError::new("unavailable"))?
+                .ok_or_else(|| ServerFnError::new("unavailable"))?;
+            wire.answer =
+                Some(serde_json::from_str(&body).map_err(|_| ServerFnError::new("unavailable"))?);
+            for reference in &summary.turns {
+                if let Some(index) = view
+                    .turns
+                    .iter()
+                    .position(|turn| &turn.answer_ref == reference)
+                {
+                    wire.inputs.push(format!("Q&A {}", index + 1));
+                }
+            }
+            for citation in &summary.materials {
+                if let Some(material) = snapshot.events.iter().find_map(|recorded| match &recorded
+                    .event
+                {
+                    DomainEvent::MaterialRegistered(item)
+                        if item.material_id == citation.material_id =>
+                    {
+                        Some(item)
+                    }
+                    _ => None,
+                }) {
+                    let title = content
+                        .get(&material.title)
+                        .await
+                        .map_err(|_| ServerFnError::new("unavailable"))?
+                        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+                    wire.inputs.push(title);
+                }
+            }
+        }
+        summaries.push(wire);
+    }
+    // Re-evaluate each derivative, not just the topic version: input-share streams
+    // may have been stopped while content was being read.
+    let current = reads
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(|_| ServerFnError::new("unavailable"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    if !AccessService::<dyn AccessReadPort>::session_decision(
+        principal,
+        &current.access,
+        view.state.owner_id,
+    )
+    .allowed
+    {
+        return Err(ServerFnError::new("not found"));
+    }
+    for (summary, wire) in view.summaries.iter().zip(&mut summaries) {
+        if !AccessService::<dyn AccessReadPort>::summary_inputs_visible(
+            principal,
+            &current,
+            view.state.owner_id,
+            &summary.materials,
+        ) {
+            wire.available = false;
+            wire.answer = None;
+            wire.inputs.clear();
+        }
+    }
+    Ok((insights, summaries))
+}
+
+fn failure(error: ServerFnError) -> String {
+    let text = error.to_string();
+    if text.contains("Conflict") || text.contains("conflict") || text.contains("Sharing changed") {
+        "Sharing changed since the preview; review again.".into()
+    } else if text.contains("Denied")
+        || text.contains("denied")
+        || text.contains("recipient cannot")
+    {
+        "Not shared: a recipient cannot access every input. Review the preview again.".into()
+    } else {
+        "Sharing could not be confirmed. Your selections are retained; retry to confirm the same request.".into()
+    }
+}
+fn excluded_notice(excluded: &SharingExcludedWire) -> String {
+    let mut parts = Vec::new();
+    for (count, singular, plural) in [
+        (excluded.turns, "private Q&A turn", "private Q&A turns"),
+        (excluded.insights, "insight", "insights"),
+        (excluded.summaries, "summary", "summaries"),
+    ] {
+        if count > 0 {
+            parts.push(format!(
+                "{count} {}",
+                if count == 1 { singular } else { plural }
+            ));
+        }
+    }
+    match parts.split_last() {
+        None => "Not shared: no other private content is included.".into(),
+        Some((last, [])) => format!("Not shared: {last} you did not select."),
+        Some((last, earlier)) => format!(
+            "Not shared: {} and {last} you did not select.",
+            earlier.join(", ")
+        ),
+    }
+}
+fn excerpt(content: &SharingContentWire) -> String {
+    let text = if !content.body.is_empty() {
+        content.body.as_str()
+    } else if let Some(question) = &content.question {
+        question.as_str()
+    } else {
+        content
+            .answer
+            .as_ref()
+            .and_then(|answer| {
+                answer
+                    .evidence
+                    .iter()
+                    .chain(&answer.hypotheses)
+                    .chain(&answer.unknowns)
+                    .next()
+            })
+            .map_or(content.title.as_str(), String::as_str)
+    };
+    let mut chars = text.chars();
+    let mut value: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        value.push('…');
+    }
+    value
+}
+fn toggle<T: PartialEq + 'static>(mut signal: Signal<Vec<T>>, value: T, checked: bool) {
+    signal.write().retain(|item| item != &value);
+    if checked {
+        signal.write().push(value);
+    }
+}
+fn close_preview(mut open: Signal<bool>, focus_return: String) {
+    open.set(false);
+    #[cfg(not(feature = "web"))]
+    let _ = focus_return;
+    #[cfg(feature = "web")]
+    if let Some(element) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(&focus_return))
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(button) = element.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = button.focus();
+        }
+    }
+}
+
+#[component]
+pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>) -> Element {
+    rsx! {
+        article { class: "mt-3 rounded border border-rule p-4",
+            h3 { "{content.title}" }
+            p {
+                if content.kind == "AI summary" { "AI summary · derived" }
+                else if content.kind == "Q&A" { "Q&A · original" }
+                else { "{content.kind}" }
+                " · by {content.author}"
+            }
+            if !content.body.is_empty() { p { class: "whitespace-pre-wrap", "{content.body}" } }
+            if let Some(question) = &content.question { h4 { "Question" } p { "{question}" } }
+            if let Some(answer) = &content.answer { SharingAnswer { answer: answer.clone(), onfollow } }
+            if !content.inputs.is_empty() {
+                h4 { "Inputs used" }
+                for (index, input) in content.inputs.iter().enumerate() { p { key: "{index}", "{input.title}" } }
+            }
+        }
+    }
+}
+#[component]
+pub fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
+    rsx! {
+        crate::routes::PartialPerspectiveNotice { perspective: answer.partial_perspective.clone(), onfollow }
+        if answer.inaccessible_evidence_count > 0 {
+            p { "{answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible." }
+        }
+        h4 { "Evidence" }
+        for (index, text) in answer.evidence.iter().enumerate() { p { key: "e-{index}", class: "whitespace-pre-wrap", "{text}" } }
+        h4 { "Hypotheses" }
+        for (index, text) in answer.hypotheses.iter().enumerate() { p { key: "h-{index}", class: "whitespace-pre-wrap", "{text}" } }
+        h4 { "Unknowns" }
+        for (index, text) in answer.unknowns.iter().enumerate() { p { key: "u-{index}", class: "whitespace-pre-wrap", "{text}" } }
+        if let Some(follow_up) = &answer.follow_up {
+            h4 { "Follow-up question" }
+            p { class: "whitespace-pre-wrap", "{follow_up.question}" }
+            p { "{follow_up.reason}" }
+        }
+    }
+}
+
+#[component]
+pub fn SharingWorkspace(
+    topic_id: String,
+    workbench_revision: Signal<u64>,
+    mut session: Signal<Option<AiSessionWire>>,
+    selection: Signal<Vec<ShareSelectionWire>>,
+    mut preview_open: Signal<bool>,
+    mut focus_return: Signal<String>,
+    onfollow: EventHandler<String>,
+) -> Element {
+    let Ok(topic) = Uuid::parse_str(&topic_id) else {
+        return rsx! {};
+    };
+    let mut recipients = use_signal(Vec::<Uuid>::new);
+    let mut preview = use_resource(move || {
+        let open = preview_open();
+        let request = SharingPreviewRequestWire {
+            topic_id: topic,
+            items: selection(),
+            recipients: recipients(),
+        };
+        async move {
+            if open {
+                Some(preview_sharing(request).await)
+            } else {
+                None
+            }
+        }
+    });
+    let mut own = use_resource(move || async move { read_own_shares(topic).await });
+    let materials = use_resource(move || {
+        let _revision = workbench_revision();
+        async move { crate::workbench::read_topic_workbench(topic.to_string()).await }
+    });
+    let mut pending = use_signal(|| false);
+    let mut feedback = use_signal(|| None::<String>);
+    let mut retry = use_signal(|| None::<ShareItemsWire>);
+    let mut stopping = use_signal(|| None::<OwnShareWire>);
+    let mut stop_retry = use_signal(|| None::<StopSharingWire>);
+    let mut insight = use_signal(String::new);
+    let mut insight_retry = use_signal(|| None::<(String, String)>);
+    let summary_turns = use_signal(Vec::<String>::new);
+    let summary_materials = use_signal(Vec::<Uuid>::new);
+    let mut summary_retry = use_signal(|| None::<(Vec<String>, Vec<Uuid>, String)>);
+    rsx! {
+        section { class: "mt-5 rounded border border-rule p-5", "aria-label": "Private sharing selections",
+            if let Some(current) = session() {
+                h2 { "Private insights" }
+                form { onsubmit: move |event| {
+                    event.prevent_default();
+                    let Some(current) = session() else { return; };
+                    let body = insight();
+                    if pending() || body.trim().is_empty() { return; }
+                    let command = insight_retry().filter(|(old, _)| old == &body).map(|(_, id)| id).unwrap_or_else(|| Uuid::now_v7().to_string());
+                    insight_retry.set(Some((body.clone(), command.clone()))); pending.set(true);
+                    spawn(async move {
+                        match save_private_insight(current.session_id, command, body).await {
+                            Ok(value) => { session.set(Some(value)); insight.set(String::new()); insight_retry.set(None); feedback.set(Some("Insight saved.".into())); },
+                            Err(error) => feedback.set(Some(failure(error))),
+                        }
+                        pending.set(false);
+                    });
+                },
+                    label { r#for: "private-insight", "Insight" }
+                    textarea { id: "private-insight", value: "{insight}", oninput: move |event| insight.set(event.value()), class: "block w-full rounded border border-rule p-3" }
+                    button { r#type: "submit", disabled: pending(), "Save insight" }
+                }
+                for (index, item) in current.insights.iter().enumerate() {
+                    article { key: "{item.insight_id}", h3 { "Insight {index + 1}" } p { "{item.body}" }
+                        if let (Ok(session_id), Ok(insight_id)) = (Uuid::parse_str(&current.session_id), Uuid::parse_str(&item.insight_id)) {
+                            Selection { label: format!("Select insight {} for sharing", index + 1), value: ShareSelectionWire::Insight { session_id, insight_id }, selection }
+                        }
+                    }
+                }
+                h2 { "Summaries for sharing" }
+                for (index, turn) in current.turns.iter().enumerate() {
+                    label { class: "block", input { r#type: "checkbox", checked: summary_turns.read().contains(&turn.turn_id), onchange: {
+                        let id = turn.turn_id.clone(); move |event: Event<FormData>| toggle(summary_turns, id.clone(), event.checked())
+                    } } "Include Q&A {index + 1}" }
+                }
+                if let Some(Ok(data)) = &*materials.read() {
+                    for material in &data.materials {
+                        label { class: "block", input { r#type: "checkbox", checked: summary_materials.read().contains(&material.material_id), onchange: {
+                            let id = material.material_id; move |event: Event<FormData>| toggle(summary_materials, id, event.checked())
+                        } } "Attach material: {material.title}" }
+                    }
+                }
+                button { r#type: "button", disabled: pending() || summary_turns.read().is_empty() || current.remaining == 0,
+                    onclick: move |_| {
+                        let Some(current) = session() else { return; };
+                        let turns = summary_turns(); let attached = summary_materials();
+                        if pending() || turns.is_empty() { return; }
+                        let command = summary_retry().filter(|(old_turns, old_materials, _)| old_turns == &turns && old_materials == &attached).map(|(_, _, id)| id).unwrap_or_else(|| Uuid::now_v7().to_string());
+                        summary_retry.set(Some((turns.clone(), attached.clone(), command.clone()))); pending.set(true);
+                        spawn(async move {
+                            match generate_sharing_summary(current.session_id, command, turns, attached).await {
+                                Ok(value) => { session.set(Some(value)); summary_retry.set(None); feedback.set(Some("Summary generated.".into())); },
+                                Err(error) => feedback.set(Some(failure(error))),
+                            }
+                            pending.set(false);
+                        });
+                    }, "Generate summary"
+                }
+                for (index, summary) in current.summaries.iter().enumerate() {
+                    article { key: "{summary.summary_id}", h3 { "AI summary {index + 1}" }
+                        if summary.available {
+                            if let Some(answer) = &summary.answer { SharingAnswer { answer: answer.clone(), onfollow } }
+                            h4 { "Inputs used" }
+                            for (input_index, input) in summary.inputs.iter().enumerate() { p { key: "{input_index}", "{input}" } }
+                            if let (Ok(session_id), Ok(summary_id)) = (Uuid::parse_str(&current.session_id), Uuid::parse_str(&summary.summary_id)) {
+                                Selection { label: format!("Select summary {} for sharing", index + 1), value: ShareSelectionWire::Summary { session_id, summary_id }, selection }
+                            }
+                        } else { p { "This summary is unavailable because you can no longer access one of its inputs." } }
+                    }
+                }
+                p { id: "review-sharing-reason", if selection.read().is_empty() { "Select at least one item to share." } }
+                button { id: "review-sharing", r#type: "button", "aria-disabled": "{selection.read().is_empty()}", "aria-describedby": "review-sharing-reason",
+                    onclick: move |_| { if !selection.read().is_empty() { focus_return.set("review-sharing".into()); preview_open.set(true); } }, "Review sharing" }
+            }
+            if let Some(text) = feedback() { p { role: "status", "{text}" } }
+        }
+        if preview_open() {
+            section { "data-component": "sharing-preview", "aria-labelledby": "sharing-heading", class: "mt-5 rounded border border-rule p-5",
+                tabindex: "-1",
+                onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+                onkeydown: move |event| { if event.key() == Key::Escape { close_preview(preview_open, focus_return()); } },
+                h2 { id: "sharing-heading", "Review before sharing" }
+                match &*preview.read() {
+                    Some(Some(Ok(value))) => rsx! {
+                        h3 { "Selected content" }
+                        for (index, content) in value.content.iter().enumerate() { SharedContent { key: "{index}", content: content.clone(), onfollow } }
+                        p { "{excluded_notice(&value.excluded)}" }
+                        section { "data-component": "permission-panel",
+                            h3 { "Recipients, scope and permission" }
+                            fieldset { legend { "Recipients" }
+                                for candidate in &value.candidates {
+                                    label { class: "block", input { r#type: "checkbox", checked: recipients.read().contains(&candidate.principal_id), onchange: {
+                                        let id = candidate.principal_id; move |event: Event<FormData>| toggle(recipients, id, event.checked())
+                                    } } "{candidate.handle}" }
+                                }
+                            }
+                            p { "Scope: This topic" } p { "Permission: Read" }
+                        }
+                        div { id: "sharing-reason", "data-component": "feedback-message", role: "status",
+                            if !value.blocks.is_empty() {
+                                p { span { "aria-hidden": "true", "✕ " } "Sharing blocked — a recipient cannot access an input" }
+                                for (index, block) in value.blocks.iter().enumerate() {
+                                    p { key: "reason-{index}", "{block.recipient_handle} cannot access “{block.input_title}”, an input of {block.item_title}. Widening a derived item requires a share from every input owner." }
+                                    button { r#type: "button", onclick: { let id = block.recipient_id; move |_| recipients.write().retain(|recipient| recipient != &id) }, "Remove {block.recipient_handle} from recipients" }
+                                }
+                            } else if recipients.read().is_empty() { p { "Choose at least one recipient." } }
+                            else { p { "All recipients can access every input of the selected content." } }
+                        }
+                        p { "If you stop sharing later, new reads use the current permissions. Content already read is not recalled." }
+                        button { r#type: "button", "aria-disabled": "{pending() || !value.blocks.is_empty() || recipients.read().is_empty()}", "aria-describedby": "sharing-reason",
+                            onclick: {
+                                let value = value.clone(); move |_| {
+                                    if pending() || !value.blocks.is_empty() || recipients.read().is_empty() { return; }
+                                    let proposed = ShareItemsWire { command_id: Uuid::now_v7(), topic_id: topic, items: selection(), recipients: recipients(), expected_versions: value.expected_versions.clone() };
+                                    let request = retry().filter(|old| old.items == proposed.items && old.recipients == proposed.recipients && old.expected_versions == proposed.expected_versions).unwrap_or(proposed);
+                                    retry.set(Some(request.clone())); pending.set(true);
+                                    spawn(async move {
+                                        match share_selected_items(request).await {
+                                            Ok(_) => { retry.set(None); recipients.set(Vec::new()); feedback.set(Some("Shared.".into())); close_preview(preview_open, focus_return()); own.restart(); },
+                                            Err(error) => {
+                                                let text = failure(error);
+                                                if text.starts_with("Sharing changed") || text.starts_with("Not shared:") { retry.set(None); preview.restart(); }
+                                                feedback.set(Some(text));
+                                            },
+                                        }
+                                        pending.set(false);
+                                    });
+                                }
+                            }, "Share"
+                        }
+                    },
+                    Some(Some(Err(_))) => rsx! { p { role: "alert", "The sharing preview is unavailable. Your selections are retained." } },
+                    _ => rsx! { p { role: "status", "Preparing sharing preview…" } },
+                }
+                button { r#type: "button", onclick: move |_| close_preview(preview_open, focus_return()), "Back to edit" }
+                button { r#type: "button", onclick: move |_| close_preview(preview_open, focus_return()), "Cancel" }
+            }
+        }
+        section { "aria-label": "Your shares", class: "mt-5 rounded border border-rule p-5", h2 { "Your shares" }
+            match &*own.read() {
+                Some(Ok(items)) => rsx! {
+                    if items.is_empty() { p { "You have no active shares in this topic." } }
+                    for share in items {
+                        article { key: "{share.share_id}",
+                            p { "{share.content.kind}: {excerpt(&share.content)} — shared with {share.recipients.iter().map(|recipient| recipient.handle.as_str()).collect::<Vec<_>>().join(\", \")}" }
+                            button { r#type: "button", onclick: { let share = share.clone(); move |_| stopping.set(Some(share.clone())) }, "Stop sharing" }
+                        }
+                    }
+                },
+                Some(Err(_)) => rsx! { p { role: "alert", "Your shares are unavailable." } },
+                None => rsx! { p { role: "status", "Reading your shares…" } },
+            }
+            if let Some(share) = stopping() {
+                p { "Stop sharing with {share.recipients.iter().map(|recipient| recipient.handle.as_str()).collect::<Vec<_>>().join(\", \")}? New reads use the current permissions. Content already read is not recalled." }
+                button { r#type: "button", disabled: pending(), onclick: move |_| {
+                    let request = stop_retry().filter(|old| old.share_id == share.share_id).unwrap_or_else(|| StopSharingWire { command_id: Uuid::now_v7(), topic_id: topic, share_id: share.share_id });
+                    stop_retry.set(Some(request.clone())); pending.set(true);
+                    spawn(async move {
+                        match stop_selected_share(request).await {
+                            Ok(_) => { stop_retry.set(None); stopping.set(None); own.restart(); feedback.set(Some("Sharing stopped.".into())); },
+                            Err(error) => feedback.set(Some(failure(error))),
+                        }
+                        pending.set(false);
+                    });
+                }, "Confirm stop sharing" }
+                button { r#type: "button", onclick: move |_| stopping.set(None), "Keep sharing" }
+            }
+        }
+    }
+}
+#[component]
+pub(crate) fn Selection(
+    label: String,
+    value: ShareSelectionWire,
+    selection: Signal<Vec<ShareSelectionWire>>,
+) -> Element {
+    rsx! { label { class: "block", input { r#type: "checkbox", checked: selection.read().contains(&value), onchange: move |event: Event<FormData>| toggle(selection, value.clone(), event.checked()) } "{label}" } }
+}
+
+#[component]
+pub(crate) fn ReceivedShares(topic_id: Uuid, onfollow: EventHandler<String>) -> Element {
+    let received = use_resource(move || async move { read_received_shares(topic_id).await });
+    rsx! {
+        section { "aria-label": "Shared with you", class: "mt-5 rounded border border-rule p-5", h2 { "Shared with you" }
+            match &*received.read() {
+                Some(Ok(items)) => rsx! {
+                    if items.is_empty() { p { "Nothing has been shared with you in this topic." } }
+                    for share in items {
+                        div { key: "{share.share_id}",
+                            h3 { "{share.content.kind} shared by {share.sharer}" }
+                            SharedContent { content: share.content.clone(), onfollow }
+                        }
+                    }
+                },
+                Some(Err(_)) => rsx! { p { role: "alert", "Shared content is unavailable." } },
+                None => rsx! { p { role: "status", "Reading shared content…" } },
+            }
+        }
+    }
+}

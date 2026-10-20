@@ -86,11 +86,25 @@ pub struct SessionTurn {
     pub event_id: EventId,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInsight {
+    pub insight_id: Uuid,
+    pub body: ContentRef,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub summary_id: Uuid,
+    pub turns: Vec<ContentRef>,
+    pub materials: Vec<crate::MaterialCitation>,
+    pub output: ContentRef,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSessionView {
     pub state: AiSessionState,
     pub version: u64,
     pub authorization_position: LedgerPosition,
     pub turns: Vec<SessionTurn>,
+    pub insights: Vec<SessionInsight>,
+    pub summaries: Vec<SessionSummary>,
 }
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {

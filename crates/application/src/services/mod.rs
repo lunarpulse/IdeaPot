@@ -11,6 +11,7 @@ pub mod comment_handler;
 pub mod context_assembler;
 pub mod presence;
 pub mod round_opening;
+pub mod sharing;
 pub mod topic_membership;
 pub mod topic_opening;
 pub mod workbench;

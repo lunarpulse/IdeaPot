@@ -1,0 +1,695 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Request-scoped delivery checks: selected-only DTOs, command replay and revocation races.
+#![cfg(feature = "server")]
+use async_trait::async_trait;
+use ideapot_application::{
+    ports::identity::{with_request_principal, RequestIdentity},
+    services::presence::LocalPresenceBus,
+    testkit::{
+        acquisition_stub::AcquisitionStub,
+        commit_memory::MemoryCommitPort,
+        determinism_fakes::{FakeClock, FakeId},
+        fakes::make_in_memory_ledger,
+        presence_stub::ScriptedPresence,
+        render_stub::StubContentRenderPort,
+    },
+    *,
+};
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind},
+    LedgerPosition, Uuid,
+};
+use ideapot_web::{
+    app_state::{init_app_state, AppState},
+    routes::{ask_topic_ai, open_topic_ai_session},
+    sharing::{
+        generate_sharing_summary, preview_sharing, read_own_shares, read_received_shares,
+        save_private_insight, share_selected_items, stop_selected_share,
+    },
+    workbench::submit_workbench,
+};
+use ideapot_wire::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tokio::sync::Notify;
+
+fn actor(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+struct Reader {
+    store: Arc<MemoryCommitPort>,
+}
+#[async_trait]
+impl AccessReadPort for Reader {
+    async fn topic_access_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
+        self.store.topic_access_snapshot(topic).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        who: Uuid,
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
+        self.store.topic_access_snapshots(who).await
+    }
+}
+#[async_trait]
+impl AiSessionReadPort for Reader {
+    async fn session_facts(
+        &self,
+        session: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        let mut state: Option<AiSessionState> = None;
+        let mut version = 0;
+        for recorded in self
+            .store
+            .events()
+            .iter()
+            .filter(|event| event.header.stream_id == session)
+        {
+            version += 1;
+            if let DomainEvent::AiSession(event) = &recorded.event {
+                match event {
+                    AiSessionEvent::SessionOpened {
+                        session_id,
+                        topic_id,
+                        owner_id,
+                        title,
+                        purpose,
+                        question_limit,
+                    } => {
+                        state = Some(AiSessionState {
+                            session_id: *session_id,
+                            topic_id: *topic_id,
+                            owner_id: *owner_id,
+                            title: title.clone(),
+                            purpose: purpose.clone(),
+                            question_limit: *question_limit,
+                            questions_used: 0,
+                            exhausted: false,
+                            resumed: false,
+                        })
+                    }
+                    AiSessionEvent::QuestionBudgetDebited { used, .. } => {
+                        if let Some(state) = &mut state {
+                            state.questions_used = *used;
+                        }
+                    }
+                    AiSessionEvent::QuestionBudgetExhausted { .. } => {
+                        if let Some(state) = &mut state {
+                            state.exhausted = true;
+                        }
+                    }
+                    AiSessionEvent::QuestionLimitRaised { new_limit, .. } => {
+                        if let Some(state) = &mut state {
+                            state.question_limit = *new_limit;
+                        }
+                    }
+                    AiSessionEvent::AiSessionResumed { .. } => {
+                        if let Some(state) = &mut state {
+                            state.resumed = true;
+                            state.exhausted = false;
+                        }
+                    }
+                    AiSessionEvent::QuestionAnswered { .. }
+                    | AiSessionEvent::EvidenceUsed { .. }
+                    | AiSessionEvent::InsightRecorded { .. }
+                    | AiSessionEvent::SummaryComposed { .. } => {}
+                }
+            }
+        }
+        Ok(state.map(|state| (state, version)))
+    }
+    async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        let Some((state, version)) = self.session_facts(session).await? else {
+            return Ok(None);
+        };
+        let mut turns = Vec::new();
+        let mut insights = Vec::new();
+        let mut summaries = Vec::new();
+        for recorded in self
+            .store
+            .events()
+            .iter()
+            .filter(|event| event.header.stream_id == session)
+        {
+            match &recorded.event {
+                DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
+                    question,
+                    answer,
+                    ..
+                }) => turns.push(SessionTurn {
+                    question: self.store.get(question).await?.ok_or(PortError::NotFound)?,
+                    answer: self.store.get(answer).await?.ok_or(PortError::NotFound)?,
+                    question_ref: question.clone(),
+                    answer_ref: answer.clone(),
+                    event_id: recorded.header.event_id,
+                }),
+                DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
+                    insight_id,
+                    body,
+                    ..
+                }) => insights.push(SessionInsight {
+                    insight_id: *insight_id,
+                    body: body.clone(),
+                }),
+                DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                    summary_id,
+                    turns,
+                    materials,
+                    output,
+                    ..
+                }) => summaries.push(SessionSummary {
+                    summary_id: *summary_id,
+                    turns: turns.clone(),
+                    materials: materials.clone(),
+                    output: output.clone(),
+                }),
+                _ => {}
+            }
+        }
+        Ok(Some(AiSessionView {
+            state,
+            version,
+            authorization_position: LedgerPosition(self.store.event_count() as u64),
+            turns,
+            insights,
+            summaries,
+        }))
+    }
+    async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        Ok(self
+            .store
+            .events()
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                    session_id,
+                    topic_id,
+                    owner_id,
+                    ..
+                }) if *topic_id == topic => Some((*session_id, *owner_id)),
+                _ => None,
+            })
+            .collect())
+    }
+    async fn topic_content(&self, topic: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        let mut refs = None;
+        for recorded in self
+            .store
+            .events()
+            .iter()
+            .filter(|event| event.header.stream_id == topic)
+        {
+            match &recorded.event {
+                DomainEvent::TopicOpened(event) => {
+                    refs = Some((event.title.clone(), event.purpose.clone()))
+                }
+                DomainEvent::TopicPurposeRevised(event) => {
+                    if let Some((_, purpose)) = &mut refs {
+                        *purpose = event.purpose.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((title, purpose)) = refs else {
+            return Ok(None);
+        };
+        Ok(Some(TopicAiContext {
+            topic_id: topic,
+            title_text: self.store.get(&title).await?.ok_or(PortError::NotFound)?,
+            purpose_text: self.store.get(&purpose).await?.ok_or(PortError::NotFound)?,
+            title,
+            purpose,
+        }))
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        Ok(self
+            .store
+            .events()
+            .iter()
+            .rev()
+            .find_map(|recorded| match &recorded.event {
+                DomainEvent::DataProcessingApproved(event) => Some((
+                    event.clone(),
+                    LedgerPosition(self.store.event_count() as u64),
+                )),
+                _ => None,
+            }))
+    }
+}
+struct Model;
+#[async_trait]
+impl ModelPort for Model {
+    async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        Ok(ModelAnswer {
+            evidence: vec!["Private answer sentinel".into()],
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 0,
+            follow_up: None,
+            partial_perspective: Default::default(),
+        })
+    }
+}
+struct PausedContent {
+    store: Arc<MemoryCommitPort>,
+    pause: AtomicBool,
+    entered: Notify,
+    release: Notify,
+}
+#[async_trait]
+impl ContentStorePort for PausedContent {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if self.pause.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.store.get(reference).await
+    }
+}
+async fn share(
+    who: Uuid,
+    topic: Uuid,
+    items: Vec<ShareSelectionWire>,
+    recipients: Vec<Uuid>,
+) -> Vec<Uuid> {
+    let preview = with_request_principal(
+        Some(actor(who)),
+        preview_sharing(SharingPreviewRequestWire {
+            topic_id: topic,
+            items: items.clone(),
+            recipients: recipients.clone(),
+        }),
+    )
+    .await
+    .expect("preview");
+    with_request_principal(
+        Some(actor(who)),
+        share_selected_items(ShareItemsWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            items,
+            recipients,
+            expected_versions: preview.expected_versions,
+        }),
+    )
+    .await
+    .expect("share")
+}
+
+#[tokio::test]
+async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks_stopped_inputs() {
+    let owner = Uuid::from_u128(1);
+    let observer = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let store = Arc::new(MemoryCommitPort::default());
+    for (id, handle) in [
+        (owner, "junho"),
+        (observer, "jimin"),
+        (consultant, "minseo"),
+    ] {
+        store.set_handle(id, handle);
+    }
+    let ids = FakeId::new(100, 1000);
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        OpenTopicRequest {
+            command_id: Uuid::now_v7(),
+            title: "Shared topic".into(),
+            purpose: "Selected disclosure".into(),
+        },
+    )
+    .await
+    .expect("topic")
+    .topic_id;
+    for member_id in [observer, consultant] {
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            clock.as_ref(),
+            &actor(owner),
+            MembershipRequest {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                member_id,
+                action: MembershipAction::Admit,
+            },
+        )
+        .await
+        .expect("member");
+    }
+    approve_data_processing(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        ApproveDataProcessing {
+            provider: "openai".into(),
+            model_id: "test-model".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: Vec::new(),
+            approved_topic_ids: vec![topic],
+            approver_id: owner,
+        },
+        Uuid::now_v7(),
+    )
+    .await
+    .expect("approval");
+    let reader = Arc::new(Reader {
+        store: store.clone(),
+    });
+    let content = Arc::new(PausedContent {
+        store: store.clone(),
+        pause: AtomicBool::new(false),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let (writer, ledger) = make_in_memory_ledger();
+    init_app_state(AppState {
+        ledger_writer: Box::new(writer),
+        ledger_reader: Box::new(ledger),
+        renderer: Box::new(StubContentRenderPort::new()),
+        acquisition: Box::new(AcquisitionStub::with_error(
+            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
+                "unused".into(),
+            ),
+        )),
+        id_port: Box::new(FakeId::new(10_000, 100_000)),
+        clock_port: clock.clone(),
+        identity: Box::new(RequestIdentity),
+        presence: Arc::new(ScriptedPresence::default()),
+        presence_bus: Arc::new(LocalPresenceBus::new(|_| 0)),
+        topic_commit: Some(store.clone()),
+        topic_content: Some(content.clone()),
+        topic_access: Some(store.clone()),
+        topic_list: None,
+        workbench_read: Some(store.clone()),
+        ai_session_read: Some(reader.clone()),
+        ai_model: Some(Arc::new(Model)),
+        ai_model_id: Some("test-model".into()),
+        ai_question_limit: Some(10),
+        ai_context_input_budget: Some(1500),
+        durable_doorbell: Arc::new(|_| {}),
+    });
+    let material = with_request_principal(
+        Some(actor(consultant)),
+        submit_workbench(WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::RegisterMaterial {
+                filename: "memo.md".into(),
+                title: "Hidden memo title".into(),
+                body: "Hidden memo body".into(),
+                audience: "Only me".into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+            },
+        }),
+    )
+    .await
+    .expect("material")
+    .target_id;
+    let source_share = share(
+        consultant,
+        topic,
+        vec![ShareSelectionWire::Material {
+            material_id: material,
+        }],
+        vec![owner],
+    )
+    .await[0];
+    let session =
+        with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
+            .await
+            .expect("session");
+    let session_id = Uuid::parse_str(&session.session_id).expect("session id");
+    let turn = with_request_principal(
+        Some(actor(owner)),
+        ask_topic_ai(
+            session.session_id.clone(),
+            Uuid::now_v7().to_string(),
+            "Private question sentinel".into(),
+        ),
+    )
+    .await
+    .expect("question");
+    let mut session = turn;
+    for body in ["Selected insight", "Unselected insight sentinel"] {
+        session = with_request_principal(
+            Some(actor(owner)),
+            save_private_insight(
+                session.session_id.clone(),
+                Uuid::now_v7().to_string(),
+                body.into(),
+            ),
+        )
+        .await
+        .expect("insight");
+    }
+    session = with_request_principal(
+        Some(actor(owner)),
+        generate_sharing_summary(
+            session.session_id.clone(),
+            Uuid::now_v7().to_string(),
+            vec![session.turns[0].turn_id.clone()],
+            vec![material],
+        ),
+    )
+    .await
+    .expect("summary");
+    let selected = ShareSelectionWire::Insight {
+        session_id,
+        insight_id: session.insights[0].insight_id.parse().expect("insight id"),
+    };
+    let preview = with_request_principal(
+        Some(actor(owner)),
+        preview_sharing(SharingPreviewRequestWire {
+            topic_id: topic,
+            items: vec![selected.clone()],
+            recipients: vec![observer],
+        }),
+    )
+    .await
+    .expect("insight preview");
+    let request = ShareItemsWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        items: vec![selected],
+        recipients: vec![observer],
+        expected_versions: preview.expected_versions,
+    };
+    let shares = with_request_principal(Some(actor(owner)), share_selected_items(request.clone()))
+        .await
+        .expect("share insight");
+    let count = store.event_count();
+    assert_eq!(
+        with_request_principal(Some(actor(owner)), share_selected_items(request))
+            .await
+            .expect("retry"),
+        shares
+    );
+    assert_eq!(store.event_count(), count);
+    let received = with_request_principal(Some(actor(observer)), read_received_shares(topic))
+        .await
+        .expect("received");
+    assert_eq!(received.len(), 1);
+    let json = serde_json::to_string(&received).expect("serialize received");
+    assert!(json.contains("Selected insight"));
+    for secret in [
+        "Unselected insight sentinel",
+        "Private question sentinel",
+        "Private answer sentinel",
+        "Hidden memo title",
+        "Hidden memo body",
+        &session.session_id,
+        &material.to_string(),
+        &session.summaries[0].summary_id,
+    ] {
+        assert!(
+            !json.contains(secret),
+            "denied metadata must not cross delivery boundary"
+        );
+    }
+    let summary = ShareSelectionWire::Summary {
+        session_id,
+        summary_id: session.summaries[0].summary_id.parse().expect("summary id"),
+    };
+    let preview = with_request_principal(
+        Some(actor(owner)),
+        preview_sharing(SharingPreviewRequestWire {
+            topic_id: topic,
+            items: vec![summary.clone()],
+            recipients: vec![observer],
+        }),
+    )
+    .await
+    .expect("blocked preview");
+    assert!(!preview.blocks.is_empty());
+    let count = store.event_count();
+    let bypass = with_request_principal(
+        Some(actor(owner)),
+        share_selected_items(ShareItemsWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            items: vec![summary.clone()],
+            recipients: vec![observer],
+            expected_versions: preview.expected_versions,
+        }),
+    )
+    .await
+    .expect_err("forged share must be denied");
+    assert!(bypass
+        .to_string()
+        .contains("Not shared: a recipient cannot access every input"));
+    assert_eq!(store.event_count(), count);
+    // A separate observer grant permits the derivative without exposing private Q&A.
+    let observer_source = share(
+        consultant,
+        topic,
+        vec![ShareSelectionWire::Material {
+            material_id: material,
+        }],
+        vec![observer],
+    )
+    .await[0];
+    share(owner, topic, vec![summary], vec![observer]).await;
+    assert_eq!(
+        with_request_principal(Some(actor(observer)), read_received_shares(topic))
+            .await
+            .expect("visible summary")
+            .iter()
+            .filter(|item| item.content.kind == "AI summary")
+            .count(),
+        1
+    );
+    content.pause.store(true, Ordering::SeqCst);
+    let inflight = tokio::spawn(with_request_principal(
+        Some(actor(observer)),
+        read_received_shares(topic),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        content.entered.notified().await;
+        with_request_principal(
+            Some(actor(consultant)),
+            stop_selected_share(StopSharingWire {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                share_id: observer_source,
+            }),
+        )
+        .await
+        .expect("stop input share");
+        content.release.notify_one();
+    })
+    .await
+    .expect("controlled read does not hang");
+    let result = inflight.await.expect("read task").expect("rechecked read");
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].content.kind, "Insight");
+    let stop = StopSharingWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        share_id: shares[0],
+    };
+    content.pause.store(true, Ordering::SeqCst);
+    let inflight = tokio::spawn(with_request_principal(
+        Some(actor(observer)),
+        read_received_shares(topic),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        content.entered.notified().await;
+        with_request_principal(Some(actor(owner)), stop_selected_share(stop.clone()))
+            .await
+            .expect("stop insight during read");
+        content.release.notify_one();
+    })
+    .await
+    .expect("direct-share race does not hang");
+    assert!(inflight
+        .await
+        .expect("read task")
+        .expect("rechecked direct share")
+        .is_empty());
+    let count = store.event_count();
+    with_request_principal(Some(actor(owner)), stop_selected_share(stop))
+        .await
+        .expect("stop retry");
+    assert_eq!(store.event_count(), count);
+    assert!(
+        with_request_principal(Some(actor(observer)), read_received_shares(topic))
+            .await
+            .expect("withdrawn")
+            .is_empty()
+    );
+    assert!(
+        with_request_principal(Some(actor(owner)), read_own_shares(topic))
+            .await
+            .expect("own shares")
+            .iter()
+            .all(|share| share.share_id != shares[0])
+    );
+    // Losing the owner's material input also hides their private derived output.
+    with_request_principal(
+        Some(actor(consultant)),
+        stop_selected_share(StopSharingWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            share_id: source_share,
+        }),
+    )
+    .await
+    .expect("stop owner input");
+    let private = with_request_principal(
+        Some(actor(owner)),
+        ideapot_web::routes::load_topic_ai(topic.to_string()),
+    )
+    .await
+    .expect("owner read")
+    .3
+    .expect("session");
+    assert!(!private.summaries[0].available);
+    assert!(private.summaries[0].answer.is_none());
+    assert!(private.summaries[0].inputs.is_empty());
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: observer,
+            action: MembershipAction::Remove,
+        },
+    )
+    .await
+    .expect("remove recipient");
+    let denied = with_request_principal(Some(actor(observer)), read_received_shares(topic))
+        .await
+        .expect_err("removed member");
+    let missing =
+        with_request_principal(Some(actor(observer)), read_received_shares(Uuid::now_v7()))
+            .await
+            .expect_err("missing topic");
+    assert_eq!(denied.to_string(), missing.to_string());
+}

@@ -3,9 +3,9 @@
 use crate::{
     AccessReadPort, AccessService, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort,
     ContentRef, ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
-    EvidenceCandidate, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
-    MaterialAudience, MaterialCitation, MaterialRegistered, PortError, Principal,
-    RecordedDomainEvent, RelationKind, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, MaterialAudience,
+    MaterialCitation, MaterialRegistered, PortError, Principal, RecordedDomainEvent, RelationKind,
+    Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
@@ -78,11 +78,11 @@ pub(crate) struct Fold {
     purpose: Option<ContentRef>,
     purpose_change: Option<ChangeRefs>,
     pub(crate) invariants: BTreeMap<Uuid, InvariantRefs>,
-    materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
+    pub(crate) materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
     pub(crate) claims: BTreeMap<Uuid, ClaimRefs>,
     pub(crate) relations: Vec<ClaimRelated>,
     related: BTreeMap<Uuid, ContentRef>,
-    versions: BTreeMap<Uuid, u64>,
+    pub(crate) versions: BTreeMap<Uuid, u64>,
 }
 impl Fold {
     pub(crate) fn from_snapshot(snapshot: &WorkbenchSnapshot) -> Self {
@@ -227,36 +227,13 @@ fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
         .cloned()
         .unwrap_or_else(|| id.to_string())
 }
-fn private_owner(material: &MaterialRegistered) -> Option<Uuid> {
-    match material.audience {
-        MaterialAudience::TopicMembers => None,
-        MaterialAudience::Registrant => Some(material.registered_by),
-    }
-}
 fn allowed_materials(principal: Uuid, snapshot: &WorkbenchSnapshot, fold: &Fold) -> BTreeSet<Uuid> {
-    let candidates = fold
-        .materials
-        .values()
-        .map(|(material, _)| EvidenceCandidate {
-            reference: material.body.clone(),
-            topic_id: material.topic_id,
-            private_owner: private_owner(material),
-            event_id: None,
-        })
-        .collect();
-    let allowed = AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
-        principal,
-        candidates,
-        std::slice::from_ref(&snapshot.access),
-    );
-    let refs: BTreeSet<_> = allowed
-        .allowed
-        .iter()
-        .map(|candidate| candidate.reference.content_id)
-        .collect();
     fold.materials
         .iter()
-        .filter_map(|(id, (material, _))| refs.contains(&material.body.content_id).then_some(*id))
+        .filter_map(|(id, (material, _))| {
+            AccessService::<dyn AccessReadPort>::material_visible(principal, snapshot, material)
+                .then_some(*id)
+        })
         .collect()
 }
 
@@ -330,21 +307,38 @@ impl TopicWorkbenchService {
     }
     async fn material_metadata(
         &self,
+        principal: Uuid,
         snapshot: &WorkbenchSnapshot,
         material: &MaterialRegistered,
         at: i64,
     ) -> Result<MaterialWire, WorkbenchError> {
+        let shared_with: BTreeSet<_> = AccessService::<dyn AccessReadPort>::sharing_states(snapshot)
+            .into_iter().filter(|state| !state.stopped)
+            .filter_map(|state| state.share)
+            .filter(|share| matches!(share.item, ideapot_domain::sharing::SharedItem::Material { material_id } if material_id == material.material_id))
+            .flat_map(|share| share.recipients)
+            .filter(|id| snapshot.access.facts.members.contains(id))
+            .map(|id| handle(snapshot, id)).collect();
         Ok(MaterialWire {
             material_id: material.material_id,
             title: self.body(&material.title).await?,
             contributor: handle(snapshot, material.registered_by),
             registered_at_micros: at,
             version: material.body.version,
+            can_share: principal == material.registered_by
+                && material.audience == MaterialAudience::Registrant,
             audience: match material.audience {
-                MaterialAudience::TopicMembers => "Topic members",
-                MaterialAudience::Registrant => "Only me",
-            }
-            .into(),
+                MaterialAudience::TopicMembers => "Topic members".into(),
+                MaterialAudience::Registrant if principal != material.registered_by => format!(
+                    "Shared with you by {}",
+                    handle(snapshot, material.registered_by)
+                ),
+                MaterialAudience::Registrant if !shared_with.is_empty() => format!(
+                    "Only me · shared with {}",
+                    shared_with.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+                MaterialAudience::Registrant => "Only me".into(),
+            },
             original_location: self
                 .optional_body(material.original_location.as_ref())
                 .await?
@@ -372,9 +366,16 @@ impl TopicWorkbenchService {
             .get(&material_id)
             .ok_or(WorkbenchError::NotFound)?;
         let detail = MaterialDetailWire {
-            material: self.material_metadata(&snapshot, material, *at).await?,
+            material: self
+                .material_metadata(principal, &snapshot, material, *at)
+                .await?,
             body: self.body(&material.body).await?,
         };
+        let current = self.snapshot(principal, topic_id).await?;
+        let current_fold = Fold::from_snapshot(&current);
+        if !allowed_materials(principal, &current, &current_fold).contains(&material_id) {
+            return Err(WorkbenchError::NotFound);
+        }
         self.reauthorize(principal, &snapshot).await?;
         Ok(detail)
     }
@@ -438,8 +439,10 @@ impl TopicWorkbenchService {
         }
         for id in &allowed {
             let (material, at) = &fold.materials[id];
-            view.materials
-                .push(self.material_metadata(&snapshot, material, *at).await?);
+            view.materials.push(
+                self.material_metadata(principal, &snapshot, material, *at)
+                    .await?,
+            );
         }
         let mut denied = BTreeSet::new();
         for (id, refs) in &fold.claims {
@@ -494,6 +497,20 @@ impl TopicWorkbenchService {
                 }
                 .into(),
             });
+        }
+        let current = self.snapshot(principal, topic_id).await?;
+        let current_fold = Fold::from_snapshot(&current);
+        let still_allowed = allowed_materials(principal, &current, &current_fold);
+        view.materials
+            .retain(|material| still_allowed.contains(&material.material_id));
+        for claim in &mut view.claims {
+            let previous = claim.evidence.len();
+            claim
+                .evidence
+                .retain(|citation| still_allowed.contains(&citation.material_id));
+            claim.inaccessible_evidence_count = claim
+                .inaccessible_evidence_count
+                .saturating_add(u32::try_from(previous - claim.evidence.len()).unwrap_or(u32::MAX));
         }
         self.reauthorize(principal, &snapshot).await?;
         view.summary = summarize(&view, denied.len());

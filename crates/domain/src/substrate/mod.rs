@@ -136,6 +136,8 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
         | DomainEvent::ClaimRecorded(_)
         | DomainEvent::ClaimReviewed(_)
         | DomainEvent::ClaimRelated(_)
+        | DomainEvent::ItemShared(_)
+        | DomainEvent::ShareStopped(_)
         | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this substrate ignores artifact/comment events.
         }

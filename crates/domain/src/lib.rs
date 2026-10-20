@@ -18,6 +18,7 @@ pub mod comment;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
+pub mod sharing;
 pub mod source;
 pub mod substrate;
 pub mod topic;
@@ -156,6 +157,8 @@ pub enum DomainEvent {
     TopicInvariantProposed(topic::TopicInvariantProposed),
     TopicInvariantRevised(topic::TopicInvariantRevised),
     MaterialRegistered(source::MaterialRegistered),
+    ItemShared(sharing::ItemShared),
+    ShareStopped(sharing::ShareStopped),
     ClaimRecorded(claim::ClaimRecorded),
     ClaimReviewed(claim::ClaimReviewed),
     ClaimRelated(claim::ClaimRelated),
@@ -222,6 +225,8 @@ impl CanonicalEncode for DomainEvent {
             Self::TopicInvariantProposed(event) => enc.field("TopicInvariantProposed", event),
             Self::TopicInvariantRevised(event) => enc.field("TopicInvariantRevised", event),
             Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
+            Self::ItemShared(event) => enc.field("ItemShared", event),
+            Self::ShareStopped(event) => enc.field("ShareStopped", event),
             Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),
             Self::ClaimReviewed(event) => enc.field("ClaimReviewed", event),
             Self::ClaimRelated(event) => enc.field("ClaimRelated", event),

@@ -886,7 +886,34 @@ impl AiSessionReadPort for AiReader {
     }
     async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
         let mut turns = Vec::new();
+        let mut insights = Vec::new();
+        let mut summaries = Vec::new();
         for recorded in self.store.events() {
+            if recorded.header.stream_id == session {
+                match &recorded.event {
+                    DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
+                        insight_id,
+                        body,
+                        ..
+                    }) => insights.push(ideapot_application::SessionInsight {
+                        insight_id: *insight_id,
+                        body: body.clone(),
+                    }),
+                    DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                        summary_id,
+                        turns,
+                        materials,
+                        output,
+                        ..
+                    }) => summaries.push(ideapot_application::SessionSummary {
+                        summary_id: *summary_id,
+                        turns: turns.clone(),
+                        materials: materials.clone(),
+                        output: output.clone(),
+                    }),
+                    _ => {}
+                }
+            }
             if let DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
                 session_id,
                 question,
@@ -917,6 +944,8 @@ impl AiSessionReadPort for AiReader {
                 version,
                 authorization_position: LedgerPosition(self.store.event_count() as u64),
                 turns,
+                insights,
+                summaries,
             }))
     }
     async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {

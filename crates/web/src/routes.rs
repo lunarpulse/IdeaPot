@@ -91,7 +91,9 @@ pub struct CommentPayload {
 }
 
 #[cfg(feature = "server")]
-fn ai_session_failure(error: ideapot_application::AiSessionCommandError) -> ServerFnError {
+pub(crate) fn ai_session_failure(
+    error: ideapot_application::AiSessionCommandError,
+) -> ServerFnError {
     use ideapot_application::AiSessionCommandError as E;
     match error {
         E::Unauthenticated => ServerFnError::new("unauthenticated"),
@@ -120,7 +122,7 @@ fn persistence_failure(error: ideapot_application::PortError, operation: &str) -
 }
 
 #[cfg(feature = "server")]
-async fn owned_ai_session(
+pub(crate) async fn owned_ai_session(
     session_id: &str,
 ) -> Result<
     (
@@ -176,7 +178,7 @@ async fn owned_ai_session(
 }
 
 #[component]
-fn PartialPerspectiveNotice(
+pub(crate) fn PartialPerspectiveNotice(
     perspective: ideapot_wire::PartialPerspectiveWire,
     onfollow: EventHandler<String>,
 ) -> Element {
@@ -234,9 +236,10 @@ fn PartialPerspectiveNotice(
 }
 
 #[cfg(feature = "server")]
-fn session_payload(
+pub(crate) async fn session_payload(
     view: ideapot_application::AiSessionView,
 ) -> Result<AiSessionWire, ServerFnError> {
+    let (insights, summaries) = crate::sharing::session_sharing_content(&view).await?;
     let turns = view
         .turns
         .into_iter()
@@ -244,6 +247,7 @@ fn session_payload(
             let answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
                 .map_err(|_| ServerFnError::new("session unavailable"))?;
             Ok(AiSessionTurnWire {
+                turn_id: turn.answer_ref.content_id.to_string(),
                 question: turn.question,
                 answer: AiAnswerWire {
                     evidence: answer.evidence,
@@ -314,6 +318,8 @@ fn session_payload(
         exhausted: view.state.exhausted,
         resumed: view.state.resumed,
         turns,
+        insights,
+        summaries,
     })
 }
 
@@ -364,12 +370,13 @@ pub async fn load_topic_ai(
             .map_err(|error| persistence_failure(error, "session access"))?
             .is_some_and(|decision| decision.allowed)
         {
-            session = reader
+            if let Some(view) = reader
                 .session_content(session_id)
                 .await
                 .map_err(|error| persistence_failure(error, "session"))?
-                .map(session_payload)
-                .transpose()?;
+            {
+                session = Some(session_payload(view).await?);
+            }
             break;
         }
     }
@@ -426,7 +433,7 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
     .await
     .map_err(ai_session_failure)?;
     let (_, view) = owned_ai_session(&result.session_id.to_string()).await?;
-    session_payload(view)
+    session_payload(view).await
 }
 
 #[server]
@@ -487,7 +494,7 @@ pub async fn ask_topic_ai(
     .await
     .map_err(ai_session_failure)?;
     let (_, view) = owned_ai_session(&session_id.to_string()).await?;
-    session_payload(view)
+    session_payload(view).await
 }
 
 #[server]
@@ -529,7 +536,7 @@ pub async fn resume_topic_ai_session(
     .await
     .map_err(ai_session_failure)?;
     let (_, view) = owned_ai_session(&session_id.to_string()).await?;
-    session_payload(view)
+    session_payload(view).await
 }
 
 #[cfg(feature = "server")]
@@ -1262,6 +1269,10 @@ fn Topic(id: String) -> Element {
     let mut ask_retry = use_signal(|| None::<(String, String)>);
     let mut resume_retry = use_signal(|| None::<String>);
     let mut perspective_target = use_signal(|| None::<String>);
+    let mut sharing_selection = use_signal(Vec::<ideapot_wire::ShareSelectionWire>::new);
+    let mut sharing_open = use_signal(|| false);
+    let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
+    let workbench_revision = use_signal(|| 0_u64);
 
     match &*resource.read_unchecked() {
         Some(Ok((loaded_id, _title, _purpose, loaded_session))) if loaded_id == &id => {
@@ -1272,6 +1283,9 @@ fn Topic(id: String) -> Element {
                 ask_retry.set(None);
                 resume_retry.set(None);
                 perspective_target.set(None);
+                sharing_selection.set(Vec::new());
+                sharing_open.set(false);
+                sharing_focus_return.set("review-sharing".into());
                 message.set(None);
                 pending.set(false);
             }
@@ -1280,7 +1294,13 @@ fn Topic(id: String) -> Element {
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
                         crate::workbench::TopicWorkbench {
-                            key: "{id}", topic_id: id.clone(), detail_request: perspective_target
+                            key: "{id}", topic_id: id.clone(), detail_request: perspective_target,
+                            workbench_revision,
+                            onshare: move |material_id| {
+                                sharing_selection.set(vec![ideapot_wire::ShareSelectionWire::Material { material_id }]);
+                                sharing_focus_return.set(format!("share-material-{material_id}"));
+                                sharing_open.set(true);
+                            },
                         }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
@@ -1298,6 +1318,13 @@ fn Topic(id: String) -> Element {
                                     article { key: "{index}", class: "mt-4 rounded border border-rule p-4",
                                         h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
                                         p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
+                                        if let (Ok(session_id), Ok(turn_id)) = (Uuid::parse_str(&current.session_id), Uuid::parse_str(&turn.turn_id)) {
+                                            crate::sharing::Selection {
+                                                label: format!("Select Q&A {} for sharing", index + 1),
+                                                value: ideapot_wire::ShareSelectionWire::Turn { session_id, turn_id },
+                                                selection: sharing_selection,
+                                            }
+                                        }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
                                         PartialPerspectiveNotice {
                                             perspective: turn.answer.partial_perspective.clone(),
@@ -1424,7 +1451,9 @@ fn Topic(id: String) -> Element {
                                     r#type: "button",
                                     disabled: pending(),
                                     class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent",
-                                    onclick: move |_| {
+                                    onclick: {
+                                        let id = id.clone();
+                                        move |_| {
                                         pending.set(true);
                                         message.set(None);
                                         let topic_id = id.clone();
@@ -1437,10 +1466,18 @@ fn Topic(id: String) -> Element {
                                             }
                                             pending.set(false);
                                         });
+                                        }
                                     },
                                     "Open private session"
                                 }
                             }
+                        }
+                        crate::sharing::SharingWorkspace {
+                            key: "sharing-{id}", topic_id: id.clone(), session,
+                            workbench_revision,
+                            selection: sharing_selection, preview_open: sharing_open,
+                            focus_return: sharing_focus_return,
+                            onfollow: move |target| perspective_target.set(Some(target)),
                         }
                     }
                 }

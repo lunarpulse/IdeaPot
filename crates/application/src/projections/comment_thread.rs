@@ -71,6 +71,8 @@ impl ProjectionFold for CommentThreadSummary {
                 | DomainEvent::ClaimRecorded(_)
                 | DomainEvent::ClaimReviewed(_)
                 | DomainEvent::ClaimRelated(_)
+                | DomainEvent::ItemShared(_)
+                | DomainEvent::ShareStopped(_)
                 | DomainEvent::TopicOpened(_) => {}
             }
         }

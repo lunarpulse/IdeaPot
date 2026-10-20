@@ -101,6 +101,8 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::ClaimRecorded(_)
         | DomainEvent::ClaimReviewed(_)
         | DomainEvent::ClaimRelated(_)
+        | DomainEvent::ItemShared(_)
+        | DomainEvent::ShareStopped(_)
         | DomainEvent::TopicOpened(_) => canonical_root(canonicalize(event)),
     }
 }

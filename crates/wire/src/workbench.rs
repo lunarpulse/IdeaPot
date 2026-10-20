@@ -116,6 +116,8 @@ pub struct MaterialWire {
     pub registered_at_micros: i64,
     pub version: u64,
     pub audience: String,
+    #[serde(default)]
+    pub can_share: bool,
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,

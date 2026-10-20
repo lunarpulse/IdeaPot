@@ -179,6 +179,8 @@ pub async fn handle_open_round(
             | DomainEvent::ClaimRecorded(_)
             | DomainEvent::ClaimReviewed(_)
             | DomainEvent::ClaimRelated(_)
+            | DomainEvent::ItemShared(_)
+            | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}
         }
 
@@ -259,6 +261,8 @@ fn constitution_facts(
             | DomainEvent::ClaimRecorded(_)
             | DomainEvent::ClaimReviewed(_)
             | DomainEvent::ClaimRelated(_)
+            | DomainEvent::ItemShared(_)
+            | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}
         }
     }

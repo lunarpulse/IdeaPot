@@ -13,8 +13,8 @@ pub mod testkit;
 pub use ideapot_domain::{
     access::{decide_access, evolve_topic_access, AccessDecision, AccessTarget, TopicAccessFacts},
     ai_session::{
-        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, OpenAiSession,
-        RaiseQuestionLimit, ResumeAiSession,
+        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, ComposeSummary, OpenAiSession,
+        RaiseQuestionLimit, RecordInsight, ResumeAiSession,
     },
     artifact::{
         compute_span_anchors, decide_import, decide_reimport, evolve as artifact_evolve,
@@ -27,6 +27,10 @@ pub use ideapot_domain::{
     constitution_version,
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
     extract_policy_slice, open_round,
+    sharing::{
+        DerivativeInput, ItemShared, ShareItems, ShareState, ShareStopped, SharedItem,
+        SharingError as SharingDomainError, StopSharing,
+    },
     substrate::AddComment,
     topic::{
         decide as decide_open_topic, ContentRef, OpenTopic, TopicMemberAdmitted,
@@ -81,7 +85,7 @@ pub use ports::acquisition::{
 pub use ports::ai_session::{
     AiSessionReadPort, AiSessionView, FollowUpQuestion, MissingPerspective, ModelAnswer,
     ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
-    SessionTurn, TopicAiContext,
+    SessionInsight, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
@@ -112,8 +116,8 @@ pub use services::access::{
     AccessAuthorizationFilter, AccessResult, AccessService, EvidenceCandidate, EvidenceFilterResult,
 };
 pub use services::ai_session::{
-    approve_data_processing, ask_question, open_ai_session, raise_question_limit,
-    resume_ai_session, AiSessionCommandError, AiSessionResult,
+    approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
+    record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,
 };
 pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,
@@ -129,4 +133,7 @@ pub use ideapot_domain::topic::{
     TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
 };
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
+pub use services::sharing::{
+    handle_share_items, handle_stop_sharing, SharingError, SharingService,
+};
 pub use services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError};

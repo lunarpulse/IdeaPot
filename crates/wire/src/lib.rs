@@ -24,6 +24,8 @@
 pub use ideapot_kernel;
 pub mod workbench;
 pub use workbench::*;
+pub mod sharing;
+pub use sharing::*;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -531,10 +533,13 @@ pub struct AiSessionWire {
     pub exhausted: bool,
     pub resumed: bool,
     pub turns: Vec<AiSessionTurnWire>,
+    pub insights: Vec<AiInsightWire>,
+    pub summaries: Vec<AiSummaryWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiSessionTurnWire {
+    pub turn_id: String,
     pub question: String,
     pub answer: AiAnswerWire,
 }

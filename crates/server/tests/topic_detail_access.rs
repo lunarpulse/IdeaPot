@@ -167,6 +167,8 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
                 answer_ref: opened.purpose,
                 event_id: 41,
             }],
+            insights: Vec::new(),
+            summaries: Vec::new(),
         },
         pause_next_read: AtomicBool::new(false),
         entered: Notify::new(),

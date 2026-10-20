@@ -1,0 +1,839 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Ledger-backed selection, recipient preview, publication and revocation.
+use crate::{
+    AccessReadPort, AccessService, AiSessionReadPort, ClockPort, CommitBatch, CommitPort,
+    ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    IdempotencyRecord, MaterialAudience, MaterialRegistered, PortError, Principal,
+    RecordedDomainEvent, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+};
+use ideapot_domain::sharing::{self, DerivativeInput, ShareState, SharedItem};
+use ideapot_kernel::{
+    hashchain::EventHeader,
+    sha2::{Digest, Sha256},
+};
+use ideapot_wire::sharing::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharingError {
+    NotFound,
+    Denied,
+    Conflict,
+    Unavailable,
+    Invalid(String),
+}
+impl std::fmt::Display for SharingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "not found",
+            Self::Denied => {
+                "Not shared: a recipient cannot access every input. Review the preview again."
+            }
+            Self::Conflict => "Sharing changed since the preview; review again.",
+            Self::Unavailable => "Sharing unavailable",
+            Self::Invalid(message) => message,
+        })
+    }
+}
+impl std::error::Error for SharingError {}
+impl From<PortError> for SharingError {
+    fn from(error: PortError) -> Self {
+        match error {
+            PortError::NotFound => Self::NotFound,
+            PortError::Denied => Self::Denied,
+            PortError::Conflict => Self::Conflict,
+            PortError::Unavailable(_) => Self::Unavailable,
+        }
+    }
+}
+fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
+    snapshot
+        .handles
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| id.to_string())
+}
+fn material(snapshot: &WorkbenchSnapshot, id: Uuid) -> Option<&MaterialRegistered> {
+    snapshot
+        .events
+        .iter()
+        .find_map(|recorded| match &recorded.event {
+            DomainEvent::MaterialRegistered(item) if item.material_id == id => Some(item),
+            _ => None,
+        })
+}
+fn versions(snapshot: &WorkbenchSnapshot) -> BTreeMap<Uuid, u64> {
+    let mut result = BTreeMap::new();
+    for recorded in &snapshot.events {
+        *result.entry(recorded.header.stream_id).or_default() += 1;
+    }
+    result.insert(
+        snapshot.access.facts.topic_id,
+        snapshot.access.facts.version,
+    );
+    result
+}
+fn version_commitment(values: &BTreeMap<Uuid, u64>) -> SharingVersionWire {
+    let mut digest = Sha256::new();
+    for (stream_id, version) in values {
+        digest.update(stream_id.as_bytes());
+        digest.update(version.to_be_bytes());
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut token = String::with_capacity(64);
+    for byte in digest.finalize() {
+        token.push(char::from(HEX[usize::from(byte >> 4)]));
+        token.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    SharingVersionWire { token }
+}
+fn version_wire(
+    snapshot: &WorkbenchSnapshot,
+    values: &BTreeMap<Uuid, u64>,
+) -> Vec<SharingVersionWire> {
+    // Fixed-size commitments, never private stream identifiers or stream counts.
+    vec![
+        version_commitment(&versions(snapshot)),
+        version_commitment(values),
+    ]
+}
+struct Selection {
+    items: Vec<SharedItem>,
+    labels: Vec<String>,
+    expected: BTreeMap<Uuid, u64>,
+    excluded: SharingExcludedWire,
+}
+
+pub struct SharingService {
+    reads: Arc<dyn WorkbenchReadPort>,
+    sessions: Arc<dyn AiSessionReadPort>,
+    content: Arc<dyn ContentStorePort>,
+}
+impl SharingService {
+    pub fn new(
+        reads: Arc<dyn WorkbenchReadPort>,
+        sessions: Arc<dyn AiSessionReadPort>,
+        content: Arc<dyn ContentStorePort>,
+    ) -> Self {
+        Self {
+            reads,
+            sessions,
+            content,
+        }
+    }
+    async fn snapshot(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<WorkbenchSnapshot, SharingError> {
+        let snapshot = self
+            .reads
+            .workbench_snapshot(topic_id)
+            .await?
+            .ok_or(SharingError::NotFound)?;
+        if !AccessService::<dyn AccessReadPort>::topic_decision(principal, &snapshot.access).allowed
+        {
+            return Err(SharingError::NotFound);
+        }
+        Ok(snapshot)
+    }
+    async fn text(&self, reference: &ContentRef) -> Result<String, SharingError> {
+        self.content
+            .get(reference)
+            .await?
+            .ok_or(SharingError::Unavailable)
+    }
+    async fn select(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        selections: &[ShareSelectionWire],
+    ) -> Result<Selection, SharingError> {
+        if selections.is_empty() {
+            return Err(SharingError::Invalid(
+                "Select at least one item to share.".into(),
+            ));
+        }
+        let mut expected = versions(snapshot);
+        let mut items = Vec::new();
+        let mut excluded = SharingExcludedWire::default();
+        let mut labels = Vec::new();
+        let mut sessions = BTreeMap::new();
+        let mut unique = BTreeSet::new();
+        for selection in selections {
+            if !unique.insert(serde_json::to_vec(selection).map_err(|_| SharingError::Unavailable)?)
+            {
+                return Err(SharingError::Invalid("Select each item once.".into()));
+            }
+            let session_id = match selection {
+                ShareSelectionWire::Material { material_id } => {
+                    let item = material(snapshot, *material_id).ok_or(SharingError::NotFound)?;
+                    if item.registered_by != principal
+                        || item.audience != MaterialAudience::Registrant
+                    {
+                        return Err(SharingError::NotFound);
+                    }
+                    items.push(SharedItem::Material {
+                        material_id: *material_id,
+                    });
+                    labels.push(String::new());
+                    continue;
+                }
+                ShareSelectionWire::Insight { session_id, .. }
+                | ShareSelectionWire::Turn { session_id, .. }
+                | ShareSelectionWire::Summary { session_id, .. } => *session_id,
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = sessions.entry(session_id) {
+                let (facts, _) = self
+                    .sessions
+                    .session_facts(session_id)
+                    .await?
+                    .ok_or(SharingError::NotFound)?;
+                if facts.topic_id != snapshot.access.facts.topic_id
+                    || !AccessService::<dyn AccessReadPort>::session_decision(
+                        principal,
+                        &snapshot.access,
+                        facts.owner_id,
+                    )
+                    .allowed
+                {
+                    return Err(SharingError::NotFound);
+                }
+                let session = self
+                    .sessions
+                    .session_content(session_id)
+                    .await?
+                    .ok_or(SharingError::NotFound)?;
+                if session.state.owner_id != principal
+                    || session.state.topic_id != snapshot.access.facts.topic_id
+                {
+                    return Err(SharingError::NotFound);
+                }
+                expected.insert(session_id, session.version);
+                excluded.turns += session.turns.len();
+                excluded.insights += session.insights.len();
+                excluded.summaries += session.summaries.len();
+                entry.insert(session);
+            }
+            let session = &sessions[&session_id];
+            items.push(match selection {
+                ShareSelectionWire::Insight { insight_id, .. } => {
+                    let (ordinal, insight) = session
+                        .insights
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.insight_id == *insight_id)
+                        .ok_or(SharingError::NotFound)?;
+                    labels.push(format!("Insight {}", ordinal + 1));
+                    excluded.insights = excluded.insights.saturating_sub(1);
+                    SharedItem::Insight {
+                        session_id,
+                        insight_id: *insight_id,
+                        body: insight.body.clone(),
+                    }
+                }
+                ShareSelectionWire::Turn { turn_id, .. } => {
+                    let (ordinal, turn) = session
+                        .turns
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.answer_ref.content_id == *turn_id)
+                        .ok_or(SharingError::NotFound)?;
+                    labels.push(format!("Q&A {}", ordinal + 1));
+                    excluded.turns = excluded.turns.saturating_sub(1);
+                    SharedItem::Turn {
+                        session_id,
+                        question: turn.question_ref.clone(),
+                        answer: turn.answer_ref.clone(),
+                    }
+                }
+                ShareSelectionWire::Summary { summary_id, .. } => {
+                    let (ordinal, summary) = session
+                        .summaries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.summary_id == *summary_id)
+                        .ok_or(SharingError::NotFound)?;
+                    labels.push(format!("AI summary {}", ordinal + 1));
+                    if !AccessService::<dyn AccessReadPort>::summary_inputs_visible(
+                        principal,
+                        snapshot,
+                        principal,
+                        &summary.materials,
+                    ) {
+                        return Err(SharingError::NotFound);
+                    }
+                    excluded.summaries = excluded.summaries.saturating_sub(1);
+                    let inputs = summary
+                        .turns
+                        .iter()
+                        .cloned()
+                        .map(|answer| DerivativeInput::Turn { answer })
+                        .chain(
+                            summary
+                                .materials
+                                .iter()
+                                .map(|item| DerivativeInput::Material {
+                                    material_id: item.material_id,
+                                    version: item.version,
+                                }),
+                        )
+                        .collect();
+                    SharedItem::Summary {
+                        session_id,
+                        summary_id: *summary_id,
+                        output: summary.output.clone(),
+                        inputs,
+                    }
+                }
+                ShareSelectionWire::Material { .. } => unreachable!(),
+            });
+        }
+        Ok(Selection {
+            items,
+            labels,
+            expected,
+            excluded,
+        })
+    }
+    async fn content(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        sharer: Uuid,
+        item: &SharedItem,
+    ) -> Result<SharingContentWire, SharingError> {
+        let mut result = SharingContentWire {
+            kind: String::new(),
+            title: String::new(),
+            author: handle(snapshot, sharer),
+            body: String::new(),
+            question: None,
+            answer: None,
+            inputs: Vec::new(),
+        };
+        match item {
+            SharedItem::Material { material_id } => {
+                let item = material(snapshot, *material_id).ok_or(SharingError::NotFound)?;
+                result.kind = "Material".into();
+                result.title = self.text(&item.title).await?;
+                result.body = self.text(&item.body).await?
+            }
+            SharedItem::Insight { body, .. } => {
+                result.kind = "Insight".into();
+                result.title = "Insight".into();
+                result.body = self.text(body).await?
+            }
+            SharedItem::Turn {
+                question, answer, ..
+            } => {
+                result.kind = "Q&A".into();
+                result.title = "Q&A".into();
+                result.question = Some(self.text(question).await?);
+                result.answer = Some(self.answer(principal, snapshot, answer).await?)
+            }
+            SharedItem::Summary { output, inputs, .. } => {
+                result.kind = "AI summary".into();
+                result.title = "AI summary".into();
+                result.answer = Some(self.answer(principal, snapshot, output).await?);
+                for input in inputs {
+                    match input {
+                        DerivativeInput::Turn { .. } => {
+                            if principal == sharer {
+                                result.inputs.push(SharingInputWire {
+                                    title: "Selected Q&A".into(),
+                                    allowed: true,
+                                })
+                            }
+                        }
+                        DerivativeInput::Material { material_id, .. } => {
+                            if let Some(item) = material(snapshot, *material_id) {
+                                if AccessService::<dyn AccessReadPort>::material_visible(
+                                    principal, snapshot, item,
+                                ) {
+                                    result.inputs.push(SharingInputWire {
+                                        title: self.text(&item.title).await?,
+                                        allowed: true,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+    async fn answer(
+        &self,
+        _principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        reference: &ContentRef,
+    ) -> Result<ideapot_wire::AiAnswerWire, SharingError> {
+        let mut answer: ideapot_wire::AiAnswerWire =
+            serde_json::from_str(&self.text(reference).await?)
+                .map_err(|_| SharingError::Unavailable)?;
+        // Missing-perspective metadata is filtered to records present in this topic snapshot.
+        let claims: BTreeSet<_> = snapshot
+            .events
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::ClaimRecorded(item) => Some(item.claim_id.to_string()),
+                _ => None,
+            })
+            .collect();
+        let invariants: BTreeSet<_> = snapshot
+            .events
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::TopicInvariantProposed(item) => Some(item.invariant_id.to_string()),
+                _ => None,
+            })
+            .collect();
+        answer
+            .partial_perspective
+            .missing
+            .retain(|missing| match &missing.target {
+                ideapot_wire::PerspectiveTargetWire::Claim { id } => claims.contains(id),
+                ideapot_wire::PerspectiveTargetWire::Invariant { id } => invariants.contains(id),
+                ideapot_wire::PerspectiveTargetWire::Disputes { from, to } => {
+                    claims.contains(from) && claims.contains(to)
+                }
+            });
+        // Inaccessible-input counts belong to the private generation recipient, not a new reader.
+        answer.inaccessible_evidence_count = 0;
+        Ok(answer)
+    }
+    fn recipients(
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        ids: &[Uuid],
+    ) -> Result<Vec<SharingRecipientWire>, SharingError> {
+        let unique: BTreeSet<_> = ids.iter().copied().collect();
+        if unique.len() != ids.len()
+            || unique.iter().any(|id| {
+                *id == principal
+                    || !AccessService::<dyn AccessReadPort>::topic_decision(*id, &snapshot.access)
+                        .allowed
+            })
+        {
+            return Err(SharingError::Denied);
+        }
+        Ok(unique
+            .into_iter()
+            .map(|id| SharingRecipientWire {
+                principal_id: id,
+                handle: handle(snapshot, id),
+            })
+            .collect())
+    }
+    async fn blocks(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        items: &[SharedItem],
+        labels: &[String],
+        recipients: &[Uuid],
+    ) -> Result<Vec<SharingBlockWire>, SharingError> {
+        let mut blocks = Vec::new();
+        for (item_index, item) in items.iter().enumerate() {
+            for recipient in recipients {
+                let state = ShareState {
+                    share: Some(sharing::ItemShared {
+                        schema_version: 1,
+                        share_id: Uuid::nil(),
+                        topic_id: snapshot.access.facts.topic_id,
+                        sharer: principal,
+                        recipients: vec![*recipient],
+                        item: item.clone(),
+                    }),
+                    stopped: false,
+                };
+                if !AccessService::<dyn AccessReadPort>::shared_item_visible(
+                    *recipient, snapshot, &state,
+                ) {
+                    let mut titles = Vec::new();
+                    if let SharedItem::Summary { inputs, .. } = item {
+                        for input in inputs {
+                            if let DerivativeInput::Material { material_id, .. } = input {
+                                if let Some(source) = material(snapshot, *material_id) {
+                                    if AccessService::<dyn AccessReadPort>::material_visible(
+                                        principal, snapshot, source,
+                                    ) && !AccessService::<dyn AccessReadPort>::material_visible(
+                                        *recipient, snapshot, source,
+                                    ) {
+                                        titles.push(self.text(&source.title).await?)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if titles.is_empty() {
+                        titles.push("Selected input".into())
+                    }
+                    for title in titles {
+                        blocks.push(SharingBlockWire {
+                            recipient_id: *recipient,
+                            recipient_handle: handle(snapshot, *recipient),
+                            input_title: title,
+                            item_title: labels[item_index].clone(),
+                        })
+                    }
+                }
+            }
+        }
+        Ok(blocks)
+    }
+    async fn stable(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+    ) -> Result<WorkbenchSnapshot, SharingError> {
+        let current = self
+            .snapshot(principal, snapshot.access.facts.topic_id)
+            .await?;
+        if versions(&current) != versions(snapshot) {
+            return Err(SharingError::Conflict);
+        }
+        Ok(current)
+    }
+    pub async fn preview(
+        &self,
+        principal: Uuid,
+        request: SharingPreviewRequestWire,
+    ) -> Result<SharingPreviewWire, SharingError> {
+        let snapshot = self.snapshot(principal, request.topic_id).await?;
+        let selection = self.select(principal, &snapshot, &request.items).await?;
+        let recipients = Self::recipients(principal, &snapshot, &request.recipients)?;
+        let mut content = Vec::new();
+        for (index, item) in selection.items.iter().enumerate() {
+            let mut entry = self.content(principal, &snapshot, principal, item).await?;
+            if !selection.labels[index].is_empty() {
+                entry.title = selection.labels[index].clone();
+            }
+            content.push(entry)
+        }
+        let blocks = self
+            .blocks(
+                principal,
+                &snapshot,
+                &selection.items,
+                &selection.labels,
+                &request.recipients,
+            )
+            .await?;
+        self.stable(principal, &snapshot).await?;
+        for (id, version) in &selection.expected {
+            if *id != request.topic_id
+                && !snapshot
+                    .events
+                    .iter()
+                    .any(|event| event.header.stream_id == *id)
+                && self.sessions.session_facts(*id).await?.map(|(_, v)| v) != Some(*version)
+            {
+                return Err(SharingError::Conflict);
+            }
+        }
+        Ok(SharingPreviewWire {
+            content,
+            candidates: snapshot
+                .access
+                .facts
+                .members
+                .iter()
+                .filter(|id| **id != principal)
+                .map(|id| SharingRecipientWire {
+                    principal_id: *id,
+                    handle: handle(&snapshot, *id),
+                })
+                .collect(),
+            recipients,
+            excluded: selection.excluded,
+            blocks,
+            expected_versions: version_wire(&snapshot, &selection.expected),
+        })
+    }
+    pub async fn received(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<Vec<SharedItemWire>, SharingError> {
+        let snapshot = self.snapshot(principal, topic_id).await?;
+        let mut result = Vec::new();
+        for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
+            if let Some(share) = &state.share {
+                if share.sharer != principal
+                    && AccessService::<dyn AccessReadPort>::shared_item_visible(
+                        principal, &snapshot, &state,
+                    )
+                {
+                    result.push(SharedItemWire {
+                        share_id: share.share_id,
+                        sharer: handle(&snapshot, share.sharer),
+                        content: self
+                            .content(principal, &snapshot, share.sharer, &share.item)
+                            .await?,
+                    })
+                }
+            }
+        }
+        let current = self.snapshot(principal, topic_id).await?;
+        let states = AccessService::<dyn AccessReadPort>::sharing_states(&current);
+        result.retain(|item| {
+            states.iter().any(|state| {
+                state
+                    .share
+                    .as_ref()
+                    .is_some_and(|share| share.share_id == item.share_id)
+                    && AccessService::<dyn AccessReadPort>::shared_item_visible(
+                        principal, &current, state,
+                    )
+            })
+        });
+        Ok(result)
+    }
+    pub async fn own_shares(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<Vec<OwnShareWire>, SharingError> {
+        let snapshot = self.snapshot(principal, topic_id).await?;
+        let mut result = Vec::new();
+        for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
+            if let Some(share) = &state.share {
+                if share.sharer == principal && !state.stopped {
+                    // Revocable shares remain listed without inaccessible derivative content.
+                    let content = if AccessService::<dyn AccessReadPort>::shared_item_visible(
+                        principal, &snapshot, &state,
+                    ) {
+                        self.content(principal, &snapshot, principal, &share.item)
+                            .await?
+                    } else {
+                        SharingContentWire{kind:"AI summary".into(),title:"Unavailable summary".into(),author:handle(&snapshot,principal),body:"This summary is unavailable because you can no longer access one of its inputs.".into(),question:None,answer:None,inputs:Vec::new()}
+                    };
+                    result.push(OwnShareWire {
+                        share_id: share.share_id,
+                        content,
+                        recipients: share
+                            .recipients
+                            .iter()
+                            .filter(|id| snapshot.access.facts.members.contains(id))
+                            .map(|id| SharingRecipientWire {
+                                principal_id: *id,
+                                handle: handle(&snapshot, *id),
+                            })
+                            .collect(),
+                    })
+                }
+            }
+        }
+        self.stable(principal, &snapshot).await?;
+        Ok(result)
+    }
+}
+fn principal_id(principal: &Principal) -> Result<Uuid, SharingError> {
+    principal
+        .actor
+        .id
+        .parse()
+        .map_err(|_| SharingError::NotFound)
+}
+fn recorded(
+    event: DomainEvent,
+    stream_id: Uuid,
+    principal: &Principal,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+) -> RecordedDomainEvent {
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ids.next_event_id(),
+            actor: principal.actor.clone(),
+            recorded_at: clock.now_micros(),
+            stream_id,
+            payload: crate::canonicalize(&event),
+        },
+        event,
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_share_items(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    sessions: Arc<dyn AiSessionReadPort>,
+    content: Arc<dyn ContentStorePort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: ShareItemsWire,
+) -> Result<Vec<Uuid>, SharingError> {
+    let owner = principal_id(principal)?;
+    let digest: [u8; 32] =
+        Sha256::digest(serde_json::to_vec(&request).map_err(|_| SharingError::Unavailable)?).into();
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "ShareItems".into(),
+        scope_marker: request.topic_id.to_string(),
+        key: request.command_id,
+    };
+    let _guard = commit.acquire_command_guard(&key).await?;
+    if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
+        return serde_json::from_slice(&receipt.result_bytes)
+            .map_err(|_| SharingError::Unavailable);
+    }
+    let service = SharingService::new(reads, sessions, content);
+    let snapshot = service.snapshot(owner, request.topic_id).await?;
+    // Preview tokens bind the authorization dependencies before evaluating
+    // the current request, so a revoked grant is a stale preview, not a new denial.
+    if request.expected_versions.first() != Some(&version_commitment(&versions(&snapshot))) {
+        return Err(SharingError::Conflict);
+    }
+    SharingService::recipients(owner, &snapshot, &request.recipients)?;
+    if request.recipients.is_empty() {
+        return Err(SharingError::Denied);
+    }
+    let selection = service.select(owner, &snapshot, &request.items).await?;
+    if !service
+        .blocks(
+            owner,
+            &snapshot,
+            &selection.items,
+            &selection.labels,
+            &request.recipients,
+        )
+        .await?
+        .is_empty()
+    {
+        return Err(SharingError::Denied);
+    }
+    if request.expected_versions != version_wire(&snapshot, &selection.expected) {
+        return Err(SharingError::Conflict);
+    }
+    let mut expected = selection.expected;
+    let mut events = Vec::new();
+    let mut result = Vec::new();
+    for item in selection.items {
+        let share_id = ids.next_uuid();
+        let event = sharing::decide_share(
+            &ShareState::default(),
+            sharing::ShareItems {
+                share_id,
+                topic_id: request.topic_id,
+                sharer: owner,
+                recipients: request.recipients.clone(),
+                item,
+            },
+        )
+        .map_err(|_| SharingError::Denied)?;
+        expected.insert(share_id, 0);
+        events.push(recorded(
+            DomainEvent::ItemShared(event),
+            share_id,
+            principal,
+            ids,
+            clock,
+        ));
+        result.push(share_id)
+    }
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: expected
+                .into_iter()
+                .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+                .collect(),
+            events,
+            content_writes: Vec::new(),
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result).map_err(|_| SharingError::Unavailable)?,
+            },
+        })
+        .await?;
+    serde_json::from_slice(&receipt.result_bytes).map_err(|_| SharingError::Unavailable)
+}
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_stop_sharing(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: StopSharingWire,
+) -> Result<Vec<Uuid>, SharingError> {
+    let owner = principal_id(principal)?;
+    let digest: [u8; 32] =
+        Sha256::digest(serde_json::to_vec(&request).map_err(|_| SharingError::Unavailable)?).into();
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "StopSharing".into(),
+        scope_marker: request.topic_id.to_string(),
+        key: request.command_id,
+    };
+    let _guard = commit.acquire_command_guard(&key).await?;
+    if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
+        return serde_json::from_slice(&receipt.result_bytes)
+            .map_err(|_| SharingError::Unavailable);
+    }
+    let snapshot = reads
+        .workbench_snapshot(request.topic_id)
+        .await?
+        .ok_or(SharingError::NotFound)?;
+    if !AccessService::<dyn AccessReadPort>::topic_decision(owner, &snapshot.access).allowed {
+        return Err(SharingError::NotFound);
+    }
+    let state = AccessService::<dyn AccessReadPort>::sharing_states(&snapshot)
+        .into_iter()
+        .find(|state| {
+            state
+                .share
+                .as_ref()
+                .is_some_and(|share| share.share_id == request.share_id)
+        })
+        .ok_or(SharingError::NotFound)?;
+    let event = sharing::decide_stop(
+        &state,
+        sharing::StopSharing {
+            share_id: request.share_id,
+            topic_id: request.topic_id,
+            stopped_by: owner,
+        },
+    )
+    .map_err(|_| SharingError::Denied)?;
+    let all_versions = versions(&snapshot);
+    let result = vec![request.share_id];
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: request.topic_id,
+                    version: snapshot.access.facts.version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: request.share_id,
+                    version: *all_versions
+                        .get(&request.share_id)
+                        .ok_or(SharingError::NotFound)?,
+                },
+            ],
+            events: vec![recorded(
+                DomainEvent::ShareStopped(event),
+                request.share_id,
+                principal,
+                ids,
+                clock,
+            )],
+            content_writes: Vec::new(),
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result).map_err(|_| SharingError::Unavailable)?,
+            },
+        })
+        .await?;
+    serde_json::from_slice(&receipt.result_bytes).map_err(|_| SharingError::Unavailable)
+}

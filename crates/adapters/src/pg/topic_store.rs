@@ -434,6 +434,8 @@ impl CommitPort for PgTopicStore {
                 | DomainEvent::TopicInvariantProposed(_)
                 | DomainEvent::TopicInvariantRevised(_)
                 | DomainEvent::MaterialRegistered(_)
+                | DomainEvent::ItemShared(_)
+                | DomainEvent::ShareStopped(_)
                 | DomainEvent::ClaimRecorded(_)
                 | DomainEvent::ClaimReviewed(_)
                 | DomainEvent::ClaimRelated(_)
@@ -537,27 +539,58 @@ impl AiSessionReadPort for PgTopicStore {
         let events = sqlx::query("SELECT metadata FROM events WHERE stream_id = $1 AND event_type = 'AiSession' ORDER BY stream_version")
             .bind(session_id).fetch_all(&self.pool).await.map_err(database_error)?;
         let mut turns = Vec::new();
+        let mut insights = Vec::new();
+        let mut summaries = Vec::new();
         for row in events {
             let metadata: Json<AiSessionEventMetadata> = row.get("metadata");
-            if let AiSessionEvent::QuestionAnswered {
-                question, answer, ..
-            } = metadata.0.event
-            {
-                let question_text = self
-                    .get(&question)
-                    .await?
-                    .ok_or_else(|| storage_error("missing question content"))?;
-                let answer_text = self
-                    .get(&answer)
-                    .await?
-                    .ok_or_else(|| storage_error("missing answer content"))?;
-                turns.push(ideapot_application::SessionTurn {
-                    question: question_text,
-                    answer: answer_text,
-                    question_ref: question,
-                    answer_ref: answer,
-                    event_id: metadata.0.event_id,
-                });
+            match metadata.0.event {
+                AiSessionEvent::QuestionAnswered {
+                    question, answer, ..
+                } => {
+                    let question_text = self
+                        .get(&question)
+                        .await?
+                        .ok_or_else(|| storage_error("missing question content"))?;
+                    let answer_text = self
+                        .get(&answer)
+                        .await?
+                        .ok_or_else(|| storage_error("missing answer content"))?;
+                    turns.push(ideapot_application::SessionTurn {
+                        question: question_text,
+                        answer: answer_text,
+                        question_ref: question,
+                        answer_ref: answer,
+                        event_id: metadata.0.event_id,
+                    });
+                }
+                AiSessionEvent::InsightRecorded {
+                    insight_id, body, ..
+                } => {
+                    insights.push(ideapot_application::ports::ai_session::SessionInsight {
+                        insight_id,
+                        body,
+                    });
+                }
+                AiSessionEvent::SummaryComposed {
+                    summary_id,
+                    turns,
+                    materials,
+                    output,
+                    ..
+                } => {
+                    summaries.push(ideapot_application::ports::ai_session::SessionSummary {
+                        summary_id,
+                        turns,
+                        materials,
+                        output,
+                    });
+                }
+                AiSessionEvent::SessionOpened { .. }
+                | AiSessionEvent::QuestionBudgetDebited { .. }
+                | AiSessionEvent::QuestionBudgetExhausted { .. }
+                | AiSessionEvent::QuestionLimitRaised { .. }
+                | AiSessionEvent::AiSessionResumed { .. }
+                | AiSessionEvent::EvidenceUsed { .. } => {}
             }
         }
         Ok(Some(ideapot_application::AiSessionView {
@@ -566,6 +599,8 @@ impl AiSessionReadPort for PgTopicStore {
             authorization_position: LedgerPosition::try_from(authorization_position)
                 .map_err(storage_error)?,
             turns,
+            insights,
+            summaries,
         }))
     }
 
@@ -713,7 +748,9 @@ async fn update_ai_session_projection(
         AiSessionEvent::QuestionBudgetExhausted { session_id } => sqlx::query("UPDATE ai_session_projection SET exhausted = TRUE, resumed = FALSE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::QuestionLimitRaised { session_id, new_limit } => sqlx::query("UPDATE ai_session_projection SET question_limit = $2, ledger_position = $3 WHERE session_id = $1").bind(session_id).bind(i32::try_from(*new_limit).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id).bind(position).execute(&mut **tx).await.map_err(database_error)?,
-        AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. } | AiSessionEvent::SessionOpened { .. } => return Ok(()),
+        AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. }
+        | AiSessionEvent::InsightRecorded { .. } | AiSessionEvent::SummaryComposed { .. }
+        | AiSessionEvent::SessionOpened { .. } => return Ok(()),
     };
     Ok(())
 }
@@ -760,7 +797,8 @@ impl PgTopicStore {
              WHERE sequence_number > $1 AND sequence_number <= $2 AND event_type IN \
              ('TopicOpened', 'TopicMemberAdmitted', 'TopicMemberRemoved', 'TopicMemberRelated', \
               'TopicPurposeRevised', 'TopicInvariantProposed', 'TopicInvariantRevised', \
-              'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated') \
+              'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated', \
+              'ItemShared', 'ShareStopped') \
              ORDER BY sequence_number",
         )
         .bind(checkpoint)
@@ -882,6 +920,8 @@ impl PgTopicStore {
                 | "MaterialRegistered"
                 | "ClaimRecorded"
                 | "ClaimReviewed"
+                | "ItemShared"
+                | "ShareStopped"
                 | "ClaimRelated" => {}
                 unexpected => {
                     return Err(storage_error(format!(
@@ -1110,6 +1150,8 @@ async fn project_workbench_event(
             DomainEvent::TopicInvariantProposed(event) => event.topic_id,
             DomainEvent::TopicInvariantRevised(event) => event.topic_id,
             DomainEvent::MaterialRegistered(event) => event.topic_id,
+            DomainEvent::ItemShared(event) => event.topic_id,
+            DomainEvent::ShareStopped(event) => event.topic_id,
             DomainEvent::ClaimRecorded(event) => event.topic_id,
             DomainEvent::ClaimReviewed(event) => event.topic_id,
             DomainEvent::ClaimRelated(event) => event.topic_id,
