@@ -31,8 +31,8 @@
   evidence: Backend parity requires canonical lowercase hyphenated UUID text; existing PostgreSQL UUID storage is intentionally unchanged by entry 1.4.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Integrate existing topic/access/AI projections with ProjectionStorePort and bound global replay memory use in entry 8.
-  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Existing projection behavior stays intact; `crates/adapters/src/pg/ledger.rs` global replay still uses unbounded `fetch_all` and needs a bounded replay design alongside projection rebuild integration.
+  summary: Integrate existing topic/access/AI projections with ProjectionStorePort in entry 13.
+  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Projection integration remains separate. Entry 8's bounded replay work is closed by story-sse: PG, memory, and stub reads cap each page, page watermark and stream heads stop at its last event, and persistence conformance covers ordered gap-free replay across page boundaries.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
   summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new ticket before entry 11.
@@ -45,3 +45,9 @@
   verdict: medium.
   evidence: `PerspectiveRecord::render` (`crates/application/src/services/context_assembler.rs:20-39`) inserts any member's claim, condition, scope and invariant text verbatim into the prompt, and `OpenAiModel::answer` (`crates/adapters/src/llm.rs:80`) sends it as one user message with no system/developer message. Record text can therefore steer another member's private answer. The app-owned notice, counts and lineage stay intact because the application overwrites them. Topic title, purpose and history follow the same pattern since `ai-thin-v1`.
   reason: Cross-cutting: needs ModelPort instruction/data split covering title, purpose, history.
+
+## Deferred from: story-sse
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-sse-plan.md`
+  summary: Decide presence-library retirement in a new architecture decision.
+  evidence: Story SSE removes the legacy presence route, application composition, heartbeat client, and frame protocol only. Presence domain/application ports/services, adapters, testkit, and PresenceChip remain intentionally unchanged; their deletion requires a separate AD.
