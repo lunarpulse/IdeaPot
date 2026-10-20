@@ -127,15 +127,42 @@ fn claim_title(claims: &[ClaimWire], claim_id: Uuid) -> &str {
 }
 
 #[component]
-pub fn TopicWorkbench(topic_id: String) -> Element {
-    let mut resource = use_resource(use_reactive!(|topic_id| async move {
-        read_topic_workbench(topic_id).await
+pub fn TopicWorkbench(topic_id: String, detail_request: Signal<Option<String>>) -> Element {
+    let mut resource = use_resource(use_reactive!(|topic_id| {
+        let requested_target = detail_request();
+        async move {
+            read_topic_workbench(topic_id)
+                .await
+                .map(|data| (requested_target, data))
+        }
     }));
     let mut official = use_signal(|| false);
+    use_effect(move || {
+        if detail_request().is_some() {
+            official.set(false);
+        }
+    });
+    // Run after the refreshed records render, not when the link first changes the fragment.
+    #[cfg(feature = "web")]
+    use_effect(move || {
+        let response = resource.read();
+        let Some(Ok((Some(target), _))) = &*response else {
+            return;
+        };
+        if detail_request.peek().as_ref() != Some(target) {
+            return;
+        }
+        if let Some(element) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id(target))
+        {
+            element.scroll_into_view();
+        }
+    });
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     match &*resource.read_unchecked() {
-        Some(Ok(data)) => rsx! {
+        Some(Ok((_, data))) => rsx! {
             section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}",
                 header {
                     h1 { class: "mt-4 text-display text-ink", "{data.title}" }

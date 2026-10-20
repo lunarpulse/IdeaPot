@@ -236,6 +236,10 @@ skipped while later records are still considered. Remaining space holds the most
 recent consecutive conversation turns. Missing perspective records are persisted
 with the applied budget and shown above the private answer with links to their
 workbench records; inaccessible evidence remains a separate count.
+Following a missing-record link refreshes the workbench, reveals Exploration view,
+and scrolls to the record after it renders. Prior answers included in conversation
+history retain their own omission kind/count qualifications; those qualifications
+consume the same whole-turn input budget.
 
 Neither setting has a code-level default. Missing, zero, or invalid input budgets
 deny session opening and questions without a model call or commit. Set

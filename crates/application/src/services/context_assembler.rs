@@ -128,6 +128,19 @@ fn endpoint_label(state: EpistemicState) -> &'static str {
     }
 }
 
+fn missing_perspective_counts(missing: &[MissingPerspective]) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for record in missing {
+        let index = match record.kind {
+            PerspectiveKind::UnresolvedDissent => 0,
+            PerspectiveKind::Condition => 1,
+            PerspectiveKind::Uncertainty => 2,
+        };
+        counts[index] += 1;
+    }
+    counts
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembledContext {
     pub prompt: String,
@@ -356,6 +369,13 @@ impl ContextAssembler {
                     follow_up.question, follow_up.reason
                 ));
             }
+            if !answer.partial_perspective.missing.is_empty() {
+                let counts = missing_perspective_counts(&answer.partial_perspective.missing);
+                block.push_str(&format!(
+                    "[이전 답변의 관점 누락] 당시 입력 예산으로 미해결 이견 {}개, 조건 {}개, 불확실성 {}개가 빠진 답변이다.\n",
+                    counts[0], counts[1], counts[2]
+                ));
+            }
             let cost = block.chars().count();
             if cost > remaining {
                 break;
@@ -370,19 +390,7 @@ impl ContextAssembler {
             result.prompt.push_str(block);
         }
         if !result.partial_perspective.missing.is_empty() {
-            let counts = [
-                PerspectiveKind::UnresolvedDissent,
-                PerspectiveKind::Condition,
-                PerspectiveKind::Uncertainty,
-            ]
-            .map(|kind| {
-                result
-                    .partial_perspective
-                    .missing
-                    .iter()
-                    .filter(|record| record.kind == kind)
-                    .count()
-            });
+            let counts = missing_perspective_counts(&result.partial_perspective.missing);
             result.prompt.push_str(&format!("\n일부 관점이 빠짐: 입력 예산 때문에 미해결 이견 {}개, 조건 {}개, 불확실성 {}개를 넣지 못했다. 전체 분석처럼 답하지 말 것.\n", counts[0], counts[1], counts[2]));
         }
         Ok(result)
@@ -552,6 +560,103 @@ mod tests {
             answer_ref: reference(id + 1),
             event_id: id as EventId,
         }
+    }
+    fn partial_turn(id: u128, question: &str) -> SessionTurn {
+        let mut turn = turn(id, question);
+        let mut answer: ModelAnswer = serde_json::from_str(&turn.answer).unwrap();
+        answer.inaccessible_evidence_count = 77;
+        answer.partial_perspective.input_budget = Some(30);
+        answer.partial_perspective.missing = [
+            PerspectiveKind::Condition,
+            PerspectiveKind::Condition,
+            PerspectiveKind::Uncertainty,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| MissingPerspective {
+            kind,
+            target: PerspectiveTarget::Claim {
+                id: Uuid::from_u128(900 + index as u128),
+            },
+        })
+        .collect();
+        answer.partial_perspective.missing.push(MissingPerspective {
+            kind: PerspectiveKind::UnresolvedDissent,
+            target: PerspectiveTarget::Disputes {
+                from: Uuid::from_u128(903),
+                to: Uuid::from_u128(904),
+            },
+        });
+        turn.answer = serde_json::to_string(&answer).unwrap();
+        turn
+    }
+    #[test]
+    fn historical_partial_answers_keep_qualification_without_current_omissions() {
+        let mut session = session();
+        session.turns = vec![partial_turn(10, "HISTORY")];
+        let context = assemble(&session, Vec::new(), 1000);
+        assert!(context.partial_perspective.missing.is_empty());
+        assert!(context.prompt.contains(
+            "질문: HISTORY\n답변:\n[근거] answer\n[이전 답변의 관점 누락] 당시 입력 예산으로 미해결 이견 1개, 조건 2개, 불확실성 1개가 빠진 답변이다.\n"
+        ));
+        assert!(!context.prompt.contains("일부 관점이 빠짐"));
+        assert!(!context.prompt.contains("77"));
+        for id in 900..=904 {
+            assert!(!context.prompt.contains(&Uuid::from_u128(id).to_string()));
+        }
+        assert!(context.used_content.contains(&reference(10)));
+        assert!(context.used_content.contains(&reference(11)));
+        assert!(context.used_event_ids.contains(&10));
+    }
+    #[test]
+    fn historical_qualification_is_budgeted_with_the_whole_turn_and_lineage() {
+        let mut session = session();
+        session.turns = vec![turn(10, "HISTORY😀")];
+        let ordinary = "질문: HISTORY😀\n답변:\n[근거] answer\n";
+        let budget = ordinary.chars().count() as u32;
+        let legacy = assemble(&session, Vec::new(), budget);
+        assert!(legacy.prompt.ends_with(ordinary));
+
+        session.turns = vec![partial_turn(10, "HISTORY😀")];
+        let dropped = assemble(&session, Vec::new(), budget);
+        assert!(!dropped.prompt.contains("HISTORY😀"));
+        assert!(!dropped.prompt.contains("[근거] answer"));
+        assert!(!dropped.prompt.contains("[이전 답변의 관점 누락]"));
+        assert!(!dropped.used_content.contains(&reference(10)));
+        assert!(!dropped.used_content.contains(&reference(11)));
+        assert!(!dropped.used_event_ids.contains(&10));
+        assert!(dropped.partial_perspective.missing.is_empty());
+
+        let full = assemble(&session, Vec::new(), 1000);
+        let qualified_cost = full
+            .prompt
+            .split_once("\n이전 대화:\n")
+            .unwrap()
+            .1
+            .chars()
+            .count() as u32;
+        let exact = assemble(&session, Vec::new(), qualified_cost);
+        assert_eq!(exact.prompt, full.prompt);
+        assert_eq!(exact.used_content, full.used_content);
+        assert_eq!(exact.used_event_ids, full.used_event_ids);
+        let below_boundary = assemble(&session, Vec::new(), qualified_cost - 1);
+        assert!(!below_boundary.prompt.contains("HISTORY😀"));
+        assert!(!below_boundary.used_content.contains(&reference(10)));
+        assert!(!below_boundary.used_content.contains(&reference(11)));
+        assert!(!below_boundary.used_event_ids.contains(&10));
+    }
+    #[test]
+    fn legacy_and_empty_partial_history_render_identically() {
+        let mut session = session();
+        session.turns = vec![turn(10, "HISTORY")];
+        let legacy = assemble(&session, Vec::new(), 1000);
+        let mut answer: ModelAnswer = serde_json::from_str(&session.turns[0].answer).unwrap();
+        answer.partial_perspective.input_budget = Some(30);
+        session.turns[0].answer = serde_json::to_string(&answer).unwrap();
+        assert_eq!(assemble(&session, Vec::new(), 1000), legacy);
+        assert!(legacy
+            .prompt
+            .ends_with("질문: HISTORY\n답변:\n[근거] answer\n"));
     }
     #[test]
     fn history_is_latest_contiguous_suffix_rendered_chronologically_not_json() {

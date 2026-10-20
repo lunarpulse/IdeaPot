@@ -122,14 +122,23 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await relations.getByLabel("To claim").selectOption(premise);
     await commit(owner, relations, "Relate claims");
 
+    const longInvariant = `Preserve capacity ${unique} ${"불".repeat(inputBudget + 1)}`;
+    const propose = await form(owner, "Propose invariant");
+    await propose.getByLabel("Statement").fill(longInvariant);
+    await propose.getByLabel("Source", { exact: true }).fill("Capacity charter");
+    await propose.getByLabel("Applicability").fill("Every capacity claim");
+    const invariant = (await commit(owner, propose, "Propose invariant")).target_id;
+
     const partialQuestion = `Consider the expanded perspectives ${unique}`;
     const partialAnswer = await ask(owner, partialQuestion);
     const anchors = [
       ["View unresolved dissent 1", `relation-disputes-${condition}-${premise}`],
       ["View condition 1", `claim-${condition}`],
       ["View uncertainty 1", `claim-${uncertainty}`],
+      ["View condition 2", `invariant-${invariant}`],
     ] as const;
-    await perspectiveNotice(partialAnswer, anchors);
+    const missingCounts = "1 unresolved dissent, 2 conditions, 1 uncertainty";
+    await perspectiveNotice(partialAnswer, anchors, missingCounts);
     await excludesPrivateContext(owner, privateValues);
 
     await owner.reload();
@@ -139,17 +148,77 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await expect(restoredComplete.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
     await expect(restoredComplete.locator('[data-component="partial-perspective"]')).toHaveCount(0);
     const restoredPartial = facilitation.getByRole("article").filter({ has: owner.getByText(partialQuestion, { exact: true }) });
-    await perspectiveNotice(restoredPartial, anchors);
+    await perspectiveNotice(restoredPartial, anchors, missingCounts);
     await expect(facilitation.getByRole("article")).toHaveCount(2);
     for (const [name, anchor] of anchors) {
+      await owner.getByRole("button", { name: "Official view", exact: true }).click();
+      await expect(owner.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(owner.locator(`#${anchor}`)).not.toBeVisible();
       await restoredPartial.getByRole("link", { name, exact: true }).click();
       await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
+      await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(owner.locator(`#${anchor}`)).toBeVisible();
       await expect(owner.locator(`#${anchor}`)).toBeInViewport();
     }
+    await expect(owner.locator(`#invariant-${invariant}`)).toContainText(longInvariant);
     await excludesPrivateContext(owner, privateValues);
   } finally {
     await ownerContext.close();
     await memberContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("S-03 refreshes a stale workbench before navigating to a newly omitted perspective", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-stale-perspective-"));
+  const unique = randomUUID();
+  const key = `stale-perspective-${unique}`;
+  const context = await browser.newContext();
+  try {
+    const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+    fixture.topics = [
+      { key, owner: "tracer_owner", title: `Stale perspectives ${unique}`, purpose: "Navigate newly recorded perspectives", members: [], related: [] },
+    ];
+    fixture.data_processing.approved_topics = [key];
+    const fixturePath = join(directory, "fixture.json");
+    writeFileSync(fixturePath, JSON.stringify(fixture));
+    const seeded = JSON.parse(execFileSync(cli, ["seed", "--fixture", fixturePath, "--json"], {
+      encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"],
+    }));
+    const topic = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
+    if (!topic) throw new Error("Seed CLI did not return the stale-perspective topic");
+
+    const owner = await context.newPage();
+    await signIn(owner, "tracer_owner", ownerPassword);
+    await owner.goto(`/topic/${topic}`);
+    await ready(owner);
+    await openSession(owner);
+
+    const writer = await context.newPage();
+    await writer.goto(`/topic/${topic}`);
+    await ready(writer);
+    const record = await form(writer, "Record claim");
+    const longUncertainty = `New capacity uncertainty ${unique} ${"불".repeat(inputBudget + 1)}`;
+    await record.getByLabel("Claim body").fill(longUncertainty);
+    await record.getByLabel("Contribution form").selectOption({ label: "Claim" });
+    await record.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
+    const uncertainty = (await commit(writer, record, "Record claim")).target_id;
+    const anchor = `claim-${uncertainty}`;
+    await expect(writer.locator(`#${anchor}`)).toContainText(longUncertainty);
+    await expect(owner.locator(`#${anchor}`)).toHaveCount(0);
+
+    const answer = await ask(owner, `Consider newly recorded perspectives ${unique}`);
+    await perspectiveNotice(answer, [["View uncertainty 1", anchor]], "1 uncertainty");
+    await expect(owner.locator(`#${anchor}`)).toHaveCount(0);
+    await answer.getByRole("link", { name: "View uncertainty 1", exact: true }).click();
+    await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
+    await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(owner.locator(`#${anchor}`)).toBeVisible();
+    await expect(owner.locator(`#${anchor}`)).toBeInViewport();
+    await expect(owner.locator(`#${anchor}`)).toContainText(longUncertainty);
+  } finally {
+    await context.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -201,15 +270,15 @@ async function ask(page: Page, question: string): Promise<Locator> {
   return answer;
 }
 
-async function perspectiveNotice(answer: Locator, anchors: readonly (readonly [string, string])[]) {
+async function perspectiveNotice(answer: Locator, anchors: readonly (readonly [string, string])[], missingCounts: string) {
   const notice = answer.locator('[data-component="partial-perspective"]');
   await expect(notice).toBeVisible();
   await expect(notice).toContainText("Some perspectives are missing.");
-  await expect(notice.getByText("Records not reflected in this answer: 1 unresolved dissent, 1 condition, 1 uncertainty.", { exact: true })).toBeVisible();
+  await expect(notice.getByText(`Records not reflected in this answer: ${missingCounts}.`, { exact: true })).toBeVisible();
   await expect(notice.locator('[aria-hidden="true"]')).toHaveText("◐");
   expect(await notice.evaluate(element => element.previousElementSibling?.textContent)).toBe("Private AI response");
   await expect(notice).not.toContainText(/evidence|inaccessible|not accessible/i);
-  await expect(notice.getByRole("link")).toHaveCount(3);
+  await expect(notice.getByRole("link")).toHaveCount(anchors.length);
   for (const [name, anchor] of anchors) {
     await expect(notice.getByRole("link", { name, exact: true })).toHaveAttribute("href", `#${anchor}`);
   }

@@ -176,7 +176,10 @@ async fn owned_ai_session(
 }
 
 #[component]
-fn PartialPerspectiveNotice(perspective: ideapot_wire::PartialPerspectiveWire) -> Element {
+fn PartialPerspectiveNotice(
+    perspective: ideapot_wire::PartialPerspectiveWire,
+    onfollow: EventHandler<String>,
+) -> Element {
     use ideapot_wire::{PerspectiveKindWire, PerspectiveTargetWire};
     if perspective.missing.is_empty() {
         return rsx! {};
@@ -217,7 +220,14 @@ fn PartialPerspectiveNotice(perspective: ideapot_wire::PartialPerspectiveWire) -
             p { span { "aria-hidden": "true", "◐" } " Some perspectives are missing." }
             p { "Records not reflected in this answer: {summary}." }
             for (index, (href, label)) in links.iter().enumerate() {
-                a { key: "{index}", class: "mr-3 inline-block underline", href: "{href}", "{label}" }
+                a {
+                    key: "{index}", class: "mr-3 inline-block underline", href: "{href}",
+                    onclick: {
+                        let target = href.trim_start_matches('#').to_owned();
+                        move |_| onfollow.call(target.clone())
+                    },
+                    "{label}"
+                }
             }
         }
     }
@@ -1251,6 +1261,7 @@ fn Topic(id: String) -> Element {
     let mut message = use_signal(|| None::<String>);
     let mut ask_retry = use_signal(|| None::<(String, String)>);
     let mut resume_retry = use_signal(|| None::<String>);
+    let mut perspective_target = use_signal(|| None::<String>);
 
     match &*resource.read_unchecked() {
         Some(Ok((loaded_id, _title, _purpose, loaded_session))) if loaded_id == &id => {
@@ -1260,6 +1271,7 @@ fn Topic(id: String) -> Element {
                 question.set(String::new());
                 ask_retry.set(None);
                 resume_retry.set(None);
+                perspective_target.set(None);
                 message.set(None);
                 pending.set(false);
             }
@@ -1267,7 +1279,9 @@ fn Topic(id: String) -> Element {
                 main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
-                        crate::workbench::TopicWorkbench { key: "{id}", topic_id: id.clone() }
+                        crate::workbench::TopicWorkbench {
+                            key: "{id}", topic_id: id.clone(), detail_request: perspective_target
+                        }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
                             "aria-labelledby": "private-ai-heading",
@@ -1285,7 +1299,10 @@ fn Topic(id: String) -> Element {
                                         h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
                                         p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
-                                        PartialPerspectiveNotice { perspective: turn.answer.partial_perspective.clone() }
+                                        PartialPerspectiveNotice {
+                                            perspective: turn.answer.partial_perspective.clone(),
+                                            onfollow: move |target| perspective_target.set(Some(target)),
+                                        }
                                         if turn.answer.inaccessible_evidence_count > 0 {
                                             p { class: "mt-1 text-ui text-ink-soft",
                                                 "{turn.answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible."
@@ -1569,24 +1586,27 @@ fn setup_app_keyboard(mut chrome: ChromeModal) -> AppKeyboardCleanup {
 
 #[cfg(test)]
 mod partial_perspective_tests {
-    use dioxus::prelude::VirtualDom;
+    use dioxus::prelude::*;
     use ideapot_wire::{
         MissingPerspectiveWire, PartialPerspectiveWire, PerspectiveKindWire, PerspectiveTargetWire,
     };
     use uuid::Uuid;
 
-    use super::{PartialPerspectiveNotice, PartialPerspectiveNoticeProps};
+    use super::PartialPerspectiveNotice;
 
     fn render_notice(missing: Vec<MissingPerspectiveWire>) -> String {
-        let mut vdom = VirtualDom::new_with_props(
-            PartialPerspectiveNotice,
-            PartialPerspectiveNoticeProps {
-                perspective: PartialPerspectiveWire {
-                    input_budget: Some(1_000),
-                    missing,
-                },
-            },
-        );
+        fn notice(missing: Vec<MissingPerspectiveWire>) -> Element {
+            rsx! {
+                PartialPerspectiveNotice {
+                    perspective: PartialPerspectiveWire {
+                        input_budget: Some(1_000),
+                        missing,
+                    },
+                    onfollow: |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new_with_props(notice, missing);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
     }

@@ -1471,6 +1471,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     );
     assert_eq!(answer.inaccessible_evidence_count, 0);
     let prompt = &model.0.lock()[0].prompt;
+    assert!(prompt.contains("사안 제목: Topic A\n"));
     assert!(prompt.contains("SHORT_IF_PREMISE"));
     assert!(prompt.contains("CURRENT_QUESTION"));
     assert!(!prompt.contains(&long_body));
