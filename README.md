@@ -411,6 +411,46 @@ The server boundary regression is
 The full configured Playwright run also includes `tracer`, `ai-session`, and
 `access-boundary`; keep these regressions in the final verification run.
 
+### S-07 understanding and stance
+
+The **Understanding and stance** section follows the topic workbench. Members
+add key questions visible to every current topic member; every question is
+required. Understanding checks record the displayed **Topic vN** with answers
+and a required reason. The domain records **Aligned** only when every question
+has a non-empty answer and no answer is marked **Meaning still unclear**.
+Otherwise it records **Alignment held**, with unresolved questions shown.
+No check can be recorded before a key question exists.
+
+Checks, answers, reasons, identifiers, and even their existence are visible only
+to their author while that author remains a topic member. An understanding
+check is not agreement with any decision. **Support**, **Oppose**, and
+**Undecided** stances are independent records: explicitly choose Position and
+Visibility (**Only me** or **Topic members**) and supply a reason. There is no
+default visibility. Current personal stance and collapsed history preserve old
+records; other members see only shared stances, with author handle, UTC time,
+reason, and topic version, never a claim that these are that author's current
+stance.
+
+Failed submissions preserve inputs. A changed topic version rejects a stale
+check or stance without writing; **Reload understanding** lets you compare
+the new questions while retaining answers. **Outcome unknown** retries reuse
+the same command ID and request. An old check says which topic version it
+recorded and which version is now current; no invalidation is inferred.
+Topic and permission-filtered understanding notifications refresh S-07 through
+the reflected-read cursor contract, without exposing private record activity.
+
+`alignment-stance.spec.ts` is the eighth configured Playwright specification.
+It uses isolated CLI-seeded topics and two browser contexts to cover held and
+aligned checks, unclear meaning, independent shared/private stances, live
+refresh, historical versions, and HTML/accessibility/title/DTO privacy.
+Run it with the same server, CLI, database, cursor key, and tracer passwords
+as the existing browser specifications:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/alignment-stance.spec.ts --repeat-each=3
+```
+
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
 
@@ -498,7 +538,7 @@ commits from other processes and missed notifications. An SSE keepalive is sent
 every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
 the presence library remains available pending a separate architecture decision.
 
-S-01 through S-04 requery authorized server reads without navigation. Reads
+S-01 through S-04 and S-07 requery authorized server reads without navigation. Reads
 accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.
@@ -553,7 +593,7 @@ Unknown accounts, denied or absent topics, and invalid commands fail with a
 nonzero exit status and a generic error. The CLI and server must share the
 database and `CURSOR_KEY`.
 
-`live-updates.spec.ts` is the seventh configured Playwright specification. It
+`live-updates.spec.ts` is one of eight configured Playwright specifications. It
 uses separate browser contexts and CLI commits to cover automatic refresh,
 private and unrelated-topic suppression, preserved stale drafts, reconnect
 replay, revocation without navigation, and forged opaque cursors:

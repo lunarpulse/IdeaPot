@@ -1033,6 +1033,21 @@ fn reconstruct_event(
         "TopicMemberRelated" => serde_json::from_value::<TopicMemberRelated>(event_json.clone())
             .map(DomainEvent::TopicMemberRelated)
             .map_err(|error| format!("TopicMemberRelated deserialize: {error}")),
+        "TopicKeyQuestionPosed" => {
+            serde_json::from_value::<ideapot_application::TopicKeyQuestionPosed>(event_json.clone())
+                .map(DomainEvent::TopicKeyQuestionPosed)
+                .map_err(|error| error.to_string())
+        }
+        "AlignmentRecorded" => {
+            serde_json::from_value::<ideapot_application::AlignmentRecorded>(event_json.clone())
+                .map(DomainEvent::AlignmentRecorded)
+                .map_err(|error| error.to_string())
+        }
+        "StanceRecorded" => {
+            serde_json::from_value::<ideapot_application::StanceRecorded>(event_json.clone())
+                .map(DomainEvent::StanceRecorded)
+                .map_err(|error| error.to_string())
+        }
         "TopicPurposeRevised" => {
             serde_json::from_value::<ideapot_application::TopicPurposeRevised>(event_json.clone())
                 .map(DomainEvent::TopicPurposeRevised)

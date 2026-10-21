@@ -221,6 +221,7 @@ pub async fn subscribe(
                         NotificationDecision::Claim => ChangeKind::Claim,
                         NotificationDecision::Share => ChangeKind::Share,
                         NotificationDecision::AiSession => ChangeKind::AiSession,
+                        NotificationDecision::Understanding => ChangeKind::Understanding,
                         NotificationDecision::None => unreachable!("filtered by AccessService"),
                     };
                     let topic_id = (kind != ChangeKind::AccessRecheck).then_some(topic_id);

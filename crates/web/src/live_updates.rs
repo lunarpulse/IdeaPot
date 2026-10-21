@@ -210,6 +210,7 @@ mod tests {
             ChangeKind::Claim,
             ChangeKind::Share,
             ChangeKind::AiSession,
+            ChangeKind::Understanding,
         ] {
             let input = notification(1, kind);
             assert_eq!(

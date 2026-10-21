@@ -14,4 +14,5 @@ pub mod round_opening;
 pub mod sharing;
 pub mod topic_membership;
 pub mod topic_opening;
+pub mod understanding;
 pub mod workbench;

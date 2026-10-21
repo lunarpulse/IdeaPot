@@ -1481,6 +1481,7 @@ fn Topic(id: String) -> Element {
                                 sharing_open.set(true);
                             },
                         }
+                        crate::understanding::TopicUnderstanding { key: "understanding-{id}", topic_id: id.clone() }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
                             "aria-labelledby": "private-ai-heading",

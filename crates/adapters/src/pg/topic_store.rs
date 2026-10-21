@@ -423,6 +423,9 @@ impl CommitPort for PgTopicStore {
                 | DomainEvent::TopicPurposeRevised(_)
                 | DomainEvent::TopicInvariantProposed(_)
                 | DomainEvent::TopicInvariantRevised(_)
+                | DomainEvent::TopicKeyQuestionPosed(_)
+                | DomainEvent::AlignmentRecorded(_)
+                | DomainEvent::StanceRecorded(_)
                 | DomainEvent::MaterialRegistered(_)
                 | DomainEvent::ItemShared(_)
                 | DomainEvent::ShareStopped(_)
@@ -447,6 +450,7 @@ impl CommitPort for PgTopicStore {
                     | DomainEvent::TopicPurposeRevised(_)
                     | DomainEvent::TopicInvariantProposed(_)
                     | DomainEvent::TopicInvariantRevised(_)
+                    | DomainEvent::TopicKeyQuestionPosed(_)
             ) {
                 sqlx::query(
                     "INSERT INTO topic_access_version_projection \
@@ -808,7 +812,8 @@ impl PgTopicStore {
              ('TopicOpened', 'TopicMemberAdmitted', 'TopicMemberRemoved', 'TopicMemberRelated', \
               'TopicPurposeRevised', 'TopicInvariantProposed', 'TopicInvariantRevised', \
               'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated', \
-              'ItemShared', 'ShareStopped') \
+              'ItemShared', 'ShareStopped', 'TopicKeyQuestionPosed', \
+              'AlignmentRecorded', 'StanceRecorded') \
              ORDER BY sequence_number",
         )
         .bind(checkpoint)
@@ -927,6 +932,9 @@ impl PgTopicStore {
                 "TopicPurposeRevised"
                 | "TopicInvariantProposed"
                 | "TopicInvariantRevised"
+                | "TopicKeyQuestionPosed"
+                | "AlignmentRecorded"
+                | "StanceRecorded"
                 | "MaterialRegistered"
                 | "ClaimRecorded"
                 | "ClaimReviewed"
@@ -948,6 +956,7 @@ impl PgTopicStore {
                     | "TopicPurposeRevised"
                     | "TopicInvariantProposed"
                     | "TopicInvariantRevised"
+                    | "TopicKeyQuestionPosed"
             ) {
                 sqlx::query(
                     "INSERT INTO topic_access_version_projection \
@@ -1163,6 +1172,9 @@ async fn project_workbench_event(
             }
             DomainEvent::TopicInvariantProposed(event) => event.topic_id,
             DomainEvent::TopicInvariantRevised(event) => event.topic_id,
+            DomainEvent::TopicKeyQuestionPosed(event) => event.topic_id,
+            DomainEvent::AlignmentRecorded(event) => event.topic_id,
+            DomainEvent::StanceRecorded(event) => event.topic_id,
             DomainEvent::MaterialRegistered(event) => event.topic_id,
             DomainEvent::ItemShared(event) => event.topic_id,
             DomainEvent::ShareStopped(event) => event.topic_id,

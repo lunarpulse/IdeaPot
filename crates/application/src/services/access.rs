@@ -139,6 +139,23 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         Ok(Some(Self::topic_decision(principal, &snapshot)))
     }
 
+    /// Personal records share the central policy and current membership boundary.
+    pub fn personal_record_visible(
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        owner: Uuid,
+        members_can_read: bool,
+    ) -> bool {
+        decide_access(
+            principal,
+            AccessTarget::PersonalRecord {
+                topic: &snapshot.access.facts,
+                owner,
+                members_can_read,
+            },
+        ) == AccessDecision::Allow
+    }
+
     /// Session reads require both current topic membership and session ownership.
     pub async fn session_access(
         &self,

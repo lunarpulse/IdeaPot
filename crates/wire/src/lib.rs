@@ -26,6 +26,8 @@ pub mod workbench;
 pub use workbench::*;
 pub mod sharing;
 pub use sharing::*;
+pub mod understanding;
+pub use understanding::*;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -437,6 +439,7 @@ pub enum ChangeKind {
     Claim,
     Share,
     AiSession,
+    Understanding,
     #[serde(other)]
     Unknown,
 }

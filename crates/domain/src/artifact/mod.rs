@@ -506,6 +506,9 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
             state.span_anchors = evt.span_anchors.clone();
         }
         DomainEvent::AiSession(_)
+        | DomainEvent::AlignmentRecorded(_)
+        | DomainEvent::StanceRecorded(_)
+        | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::CommentAdded(_)

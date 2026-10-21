@@ -29,7 +29,7 @@ fn service(
 }
 
 #[cfg(feature = "server")]
-async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
+pub(crate) async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
         .await
         .ok_or_else(|| ServerFnError::new("not found"))
@@ -392,7 +392,7 @@ fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
     }
 }
 
-type Fields = BTreeMap<String, String>;
+pub(crate) type Fields = BTreeMap<String, String>;
 fn value(fields: &Fields, name: &str) -> String {
     fields.get(name).cloned().unwrap_or_default()
 }
@@ -429,7 +429,7 @@ fn utc_date(micros: i64) -> String {
 }
 
 #[component]
-fn TextField(
+pub(crate) fn TextField(
     name: &'static str,
     fields: Signal<Fields>,
     #[props(default)] multiline: bool,
@@ -447,7 +447,11 @@ fn TextField(
 }
 
 #[component]
-fn Choice(name: &'static str, options: Vec<(String, String)>, fields: Signal<Fields>) -> Element {
+pub(crate) fn Choice(
+    name: &'static str,
+    options: Vec<(String, String)>,
+    fields: Signal<Fields>,
+) -> Element {
     let current = value(&fields.read(), name);
     rsx! { label { class: "mt-3 flex flex-col gap-1", "{name}"
         select { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", onchange: move |event| { fields.write().insert(name.into(), event.value()); },
@@ -457,7 +461,7 @@ fn Choice(name: &'static str, options: Vec<(String, String)>, fields: Signal<Fie
     } }
 }
 
-fn submission_failure(error: ServerFnError) -> (String, bool) {
+pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
     match error {
         ServerFnError::ServerError { message, .. }
             if message != "Topic workbench unavailable" =>

@@ -220,7 +220,7 @@ fn relation_label(kind: RelationKind) -> &'static str {
         RelationKind::Disputes => "Disputes",
     }
 }
-fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
+pub(crate) fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
     snapshot
         .handles
         .get(&id)
@@ -729,7 +729,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
     sections
 }
 
-fn required(value: &str, reason: &'static str) -> Result<(), WorkbenchError> {
+pub(crate) fn required(value: &str, reason: &'static str) -> Result<(), WorkbenchError> {
     if value.trim().is_empty() {
         Err(WorkbenchError::Invalid(reason.into()))
     } else {
@@ -755,7 +755,11 @@ fn parse_form(value: &str) -> Result<ContributionForm, WorkbenchError> {
         _ => Err(WorkbenchError::Invalid("Choose a contribution form".into())),
     }
 }
-fn content(writes: &mut Vec<ContentWrite>, ids: &dyn IdPort, body: String) -> ContentRef {
+pub(crate) fn content(
+    writes: &mut Vec<ContentWrite>,
+    ids: &dyn IdPort,
+    body: String,
+) -> ContentRef {
     let reference = ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -817,7 +821,7 @@ fn claim_state(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> ideapot_domain::
     }
     state
 }
-fn domain_error(error: impl core::fmt::Display) -> WorkbenchError {
+pub(crate) fn domain_error(error: impl core::fmt::Display) -> WorkbenchError {
     WorkbenchError::Invalid(error.to_string())
 }
 

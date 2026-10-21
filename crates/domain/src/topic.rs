@@ -219,6 +219,8 @@ pub struct TopicWorkbenchState {
     pub topic_id: Option<Uuid>,
     pub purpose: Option<ContentRef>,
     pub invariants: std::collections::BTreeMap<Uuid, TopicInvariant>,
+    /// Required understanding questions in ledger (posed) order.
+    pub key_questions: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +287,35 @@ pub struct TopicInvariantRevised {
     pub revised_by: Uuid,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoseKeyQuestion {
+    pub topic_id: Uuid,
+    pub question_id: Uuid,
+    pub question: ContentRef,
+    pub posed_by: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicKeyQuestionPosed {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub question_id: Uuid,
+    pub question: ContentRef,
+    pub posed_by: Uuid,
+}
+
+impl CanonicalEncode for TopicKeyQuestionPosed {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("posed_by", &self.posed_by);
+        enc.field("question", &self.question);
+        enc.field("question_id", &self.question_id);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
 impl CanonicalEncode for TopicPurposeRevised {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
@@ -330,6 +361,7 @@ pub enum TopicWorkbenchError {
     PurposeVersion,
     InvariantExists,
     InvariantMissing,
+    KeyQuestionExists,
     InvalidContentReference,
 }
 impl core::fmt::Display for TopicWorkbenchError {
@@ -341,6 +373,7 @@ impl core::fmt::Display for TopicWorkbenchError {
             }
             Self::InvariantExists => "invariant already proposed",
             Self::InvariantMissing => "invariant not found",
+            Self::KeyQuestionExists => "key question already posed",
             Self::InvalidContentReference => {
                 "content and reason references require a positive version"
             }
@@ -437,6 +470,29 @@ pub fn decide_revise_invariant(
     })
 }
 
+/// Key questions are append-only topic facts; their order is alignment's scope.
+pub fn decide_pose_key_question(
+    state: &TopicWorkbenchState,
+    command: PoseKeyQuestion,
+) -> Result<TopicKeyQuestionPosed, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    if state.key_questions.contains(&command.question_id) {
+        return Err(TopicWorkbenchError::KeyQuestionExists);
+    }
+    if command.question.version == 0 {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    Ok(TopicKeyQuestionPosed {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        question_id: command.question_id,
+        question: command.question,
+        posed_by: command.posed_by,
+    })
+}
+
 pub fn evolve_workbench(state: &mut TopicWorkbenchState, event: &crate::DomainEvent) {
     match event {
         crate::DomainEvent::TopicOpened(e) => {
@@ -467,6 +523,9 @@ pub fn evolve_workbench(state: &mut TopicWorkbenchState, event: &crate::DomainEv
                     applicability: e.applicability.clone(),
                 },
             );
+        }
+        crate::DomainEvent::TopicKeyQuestionPosed(e) if state.topic_id == Some(e.topic_id) => {
+            state.key_questions.push(e.question_id);
         }
         _ => {}
     }
@@ -554,5 +613,74 @@ mod tests {
             ),
             Err(MembershipDecisionError::RelatedNonMember)
         );
+    }
+
+    #[test]
+    fn key_questions_require_topic_unique_id_and_valid_reference() -> Result<(), TopicWorkbenchError>
+    {
+        let topic_id = Uuid::from_u128(1);
+        let mut state = TopicWorkbenchState {
+            topic_id: Some(topic_id),
+            ..Default::default()
+        };
+        let command = PoseKeyQuestion {
+            topic_id,
+            question_id: Uuid::from_u128(8),
+            question: ContentRef {
+                content_id: Uuid::from_u128(9),
+                version: 1,
+            },
+            posed_by: Uuid::from_u128(2),
+        };
+        assert_eq!(
+            decide_pose_key_question(&TopicWorkbenchState::default(), command.clone()),
+            Err(TopicWorkbenchError::TopicMismatch)
+        );
+        let mut invalid = command.clone();
+        invalid.question.version = 0;
+        assert_eq!(
+            decide_pose_key_question(&state, invalid),
+            Err(TopicWorkbenchError::InvalidContentReference)
+        );
+        let first = decide_pose_key_question(&state, command.clone())?;
+        assert_eq!(first.schema_version, 1);
+        assert_eq!(first.question, command.question);
+        assert_eq!(first.posed_by, command.posed_by);
+        evolve_workbench(
+            &mut state,
+            &crate::DomainEvent::TopicKeyQuestionPosed(first),
+        );
+        assert_eq!(
+            decide_pose_key_question(&state, command.clone()),
+            Err(TopicWorkbenchError::KeyQuestionExists)
+        );
+        let second = decide_pose_key_question(
+            &state,
+            PoseKeyQuestion {
+                question_id: Uuid::from_u128(6),
+                ..command.clone()
+            },
+        )?;
+        evolve_workbench(
+            &mut state,
+            &crate::DomainEvent::TopicKeyQuestionPosed(second),
+        );
+        assert_eq!(
+            state.key_questions,
+            vec![command.question_id, Uuid::from_u128(6)]
+        );
+        let foreign = TopicKeyQuestionPosed {
+            schema_version: 1,
+            topic_id: Uuid::from_u128(99),
+            question_id: Uuid::from_u128(100),
+            question: command.question,
+            posed_by: command.posed_by,
+        };
+        evolve_workbench(
+            &mut state,
+            &crate::DomainEvent::TopicKeyQuestionPosed(foreign),
+        );
+        assert_eq!(state.key_questions.len(), 2);
+        Ok(())
     }
 }

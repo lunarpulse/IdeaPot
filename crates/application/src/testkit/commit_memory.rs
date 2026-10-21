@@ -540,6 +540,8 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                     DomainEvent::ClaimRecorded(event) => event.topic_id == topic_id,
                     DomainEvent::ClaimReviewed(event) => event.topic_id == topic_id,
                     DomainEvent::ClaimRelated(event) => event.topic_id == topic_id,
+                    DomainEvent::AlignmentRecorded(event) => event.topic_id == topic_id,
+                    DomainEvent::StanceRecorded(event) => event.topic_id == topic_id,
                     _ => recorded.header.stream_id == topic_id,
                 };
                 belongs.then(|| recorded.clone())

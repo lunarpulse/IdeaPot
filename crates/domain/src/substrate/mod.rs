@@ -118,6 +118,9 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
             state.comment_ids.insert(ca.comment_id);
         }
         DomainEvent::AiSession(_)
+        | DomainEvent::AlignmentRecorded(_)
+        | DomainEvent::StanceRecorded(_)
+        | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)

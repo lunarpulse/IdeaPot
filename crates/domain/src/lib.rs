@@ -12,6 +12,7 @@
 
 pub mod access;
 pub mod ai_session;
+pub mod alignment;
 pub mod artifact;
 pub mod claim;
 pub mod comment;
@@ -20,6 +21,7 @@ pub mod data_processing;
 pub mod deliberation;
 pub mod sharing;
 pub mod source;
+pub mod stance;
 pub mod substrate;
 pub mod topic;
 pub mod value;
@@ -140,6 +142,7 @@ pub struct AnchorReceiptRecorded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainEvent {
     AiSession(ai_session::AiSessionEvent),
+    AlignmentRecorded(alignment::AlignmentRecorded),
     AnchorReceiptRecorded(AnchorReceiptRecorded),
     ArtifactImported(ArtifactImported),
     ArtifactVersionCreated(ArtifactVersionCreated),
@@ -156,12 +159,14 @@ pub enum DomainEvent {
     TopicPurposeRevised(topic::TopicPurposeRevised),
     TopicInvariantProposed(topic::TopicInvariantProposed),
     TopicInvariantRevised(topic::TopicInvariantRevised),
+    TopicKeyQuestionPosed(topic::TopicKeyQuestionPosed),
     MaterialRegistered(source::MaterialRegistered),
     ItemShared(sharing::ItemShared),
     ShareStopped(sharing::ShareStopped),
     ClaimRecorded(claim::ClaimRecorded),
     ClaimReviewed(claim::ClaimReviewed),
     ClaimRelated(claim::ClaimRelated),
+    StanceRecorded(stance::StanceRecorded),
 }
 
 /// Recorded reference event used only as a canonical/hash-chain golden subject.
@@ -208,6 +213,7 @@ impl CanonicalEncode for DomainEvent {
         enc.begin_map();
         match self {
             Self::AiSession(event) => enc.field("AiSession", event),
+            Self::AlignmentRecorded(event) => enc.field("AlignmentRecorded", event),
             Self::AnchorReceiptRecorded(event) => enc.field("AnchorReceiptRecorded", event),
             Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
             Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
@@ -224,12 +230,14 @@ impl CanonicalEncode for DomainEvent {
             Self::TopicPurposeRevised(event) => enc.field("TopicPurposeRevised", event),
             Self::TopicInvariantProposed(event) => enc.field("TopicInvariantProposed", event),
             Self::TopicInvariantRevised(event) => enc.field("TopicInvariantRevised", event),
+            Self::TopicKeyQuestionPosed(event) => enc.field("TopicKeyQuestionPosed", event),
             Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
             Self::ItemShared(event) => enc.field("ItemShared", event),
             Self::ShareStopped(event) => enc.field("ShareStopped", event),
             Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),
             Self::ClaimReviewed(event) => enc.field("ClaimReviewed", event),
             Self::ClaimRelated(event) => enc.field("ClaimRelated", event),
+            Self::StanceRecorded(event) => enc.field("StanceRecorded", event),
         }
         enc.finish_map();
     }

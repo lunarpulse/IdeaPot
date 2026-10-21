@@ -22,6 +22,12 @@ pub enum AccessTarget<'a> {
         topic: &'a TopicAccessFacts,
         owner: Uuid,
     },
+    /// Understanding checks are owner-only; stance visibility is explicit.
+    PersonalRecord {
+        topic: &'a TopicAccessFacts,
+        owner: Uuid,
+        members_can_read: bool,
+    },
     Evidence {
         topic: &'a TopicAccessFacts,
         private_owner: Option<Uuid>,
@@ -50,6 +56,14 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
     let (member, private_owner) = match target {
         AccessTarget::Topic(topic) => (topic.members.contains(&principal), None),
         AccessTarget::Session { topic, owner } => (topic.members.contains(&principal), Some(owner)),
+        AccessTarget::PersonalRecord {
+            topic,
+            owner,
+            members_can_read,
+        } => (
+            topic.members.contains(&principal),
+            if members_can_read { None } else { Some(owner) },
+        ),
         AccessTarget::Evidence {
             topic,
             private_owner,
@@ -172,6 +186,7 @@ pub enum NotificationDecision {
     Claim,
     Share,
     AiSession,
+    Understanding,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -183,6 +198,9 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         TopicPurposeRevised(e) => Some(e.topic_id),
         TopicInvariantProposed(e) => Some(e.topic_id),
         TopicInvariantRevised(e) => Some(e.topic_id),
+        TopicKeyQuestionPosed(e) => Some(e.topic_id),
+        AlignmentRecorded(e) => Some(e.topic_id),
+        StanceRecorded(e) => Some(e.topic_id),
         TopicMemberAdmitted(e) => Some(e.topic_id),
         TopicMemberRemoved(e) => Some(e.topic_id),
         TopicMemberRelated(e) => Some(e.topic_id),
@@ -252,10 +270,43 @@ pub fn notification_decision(
         | TopicPurposeRevised(_)
         | TopicInvariantProposed(_)
         | TopicInvariantRevised(_)
+        | TopicKeyQuestionPosed(_)
         | TopicMemberAdmitted(_)
         | TopicMemberRelated(_) => {
             if member {
                 N::Topic
+            } else {
+                N::None
+            }
+        }
+        AlignmentRecorded(e) => {
+            if e.topic_id == topic.topic_id
+                && decide_access(
+                    principal,
+                    AccessTarget::PersonalRecord {
+                        topic,
+                        owner: e.member,
+                        members_can_read: false,
+                    },
+                ) == AccessDecision::Allow
+            {
+                N::Understanding
+            } else {
+                N::None
+            }
+        }
+        StanceRecorded(e) => {
+            if e.topic_id == topic.topic_id
+                && decide_access(
+                    principal,
+                    AccessTarget::PersonalRecord {
+                        topic,
+                        owner: e.member,
+                        members_can_read: e.audience == crate::stance::StanceAudience::TopicMembers,
+                    },
+                ) == AccessDecision::Allow
+            {
+                N::Understanding
             } else {
                 N::None
             }
@@ -348,6 +399,9 @@ pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEv
         crate::DomainEvent::TopicInvariantRevised(e) if e.topic_id == facts.topic_id => {
             facts.version = version;
         }
+        crate::DomainEvent::TopicKeyQuestionPosed(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
         _ => {}
     }
 }
@@ -424,6 +478,11 @@ mod tests {
                     topic: &facts,
                     private_owner: None,
                 },
+                AccessTarget::PersonalRecord {
+                    topic: &facts,
+                    owner: principal,
+                    members_can_read: false,
+                },
             ] {
                 let related_target = match target {
                     AccessTarget::Topic(_) => AccessTarget::Topic(&related_facts),
@@ -443,6 +502,15 @@ mod tests {
                         topic: &related_facts,
                         private_owner,
                         shared_recipients,
+                    },
+                    AccessTarget::PersonalRecord {
+                        owner,
+                        members_can_read,
+                        ..
+                    } => AccessTarget::PersonalRecord {
+                        topic: &related_facts,
+                        owner,
+                        members_can_read,
                     },
                 };
                 assert_eq!(
@@ -648,6 +716,138 @@ mod tests {
         assert_eq!(
             notification_decision(owner, &private_session, &facts, &[], &[], None),
             N::None
+        );
+    }
+
+    #[test]
+    fn personal_records_and_notifications_use_current_membership_and_explicit_visibility() {
+        use crate::alignment::{AlignmentOutcome, AlignmentRecorded};
+        use crate::stance::{StanceAudience, StancePosition, StanceRecorded};
+        use crate::topic::{ContentRef, TopicKeyQuestionPosed};
+        use crate::DomainEvent;
+        use NotificationDecision as N;
+
+        let owner = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(2);
+        let outsider = Uuid::from_u128(3);
+        let topic_id = Uuid::from_u128(4);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, peer].into_iter().collect(),
+            related: [outsider].into_iter().collect(),
+            version: 5,
+        };
+        let reason = ContentRef {
+            content_id: Uuid::from_u128(6),
+            version: 1,
+        };
+        let question = DomainEvent::TopicKeyQuestionPosed(TopicKeyQuestionPosed {
+            schema_version: 1,
+            topic_id,
+            question_id: Uuid::from_u128(7),
+            question: reason.clone(),
+            posed_by: owner,
+        });
+        let alignment = DomainEvent::AlignmentRecorded(AlignmentRecorded {
+            schema_version: 1,
+            alignment_id: Uuid::from_u128(8),
+            topic_id,
+            member: owner,
+            topic_version: 5,
+            answers: vec![],
+            reason: reason.clone(),
+            outcome: AlignmentOutcome::Held,
+        });
+        for (principal, private, shared) in [
+            (owner, AccessDecision::Allow, AccessDecision::Allow),
+            (
+                peer,
+                AccessDecision::Deny(AccessDenial::PrivateOwner),
+                AccessDecision::Allow,
+            ),
+            (
+                outsider,
+                AccessDecision::Deny(AccessDenial::TopicMembership),
+                AccessDecision::Deny(AccessDenial::TopicMembership),
+            ),
+        ] {
+            for (members_can_read, expected) in [(false, private), (true, shared)] {
+                assert_eq!(
+                    decide_access(
+                        principal,
+                        AccessTarget::PersonalRecord {
+                            topic: &facts,
+                            owner,
+                            members_can_read,
+                        },
+                    ),
+                    expected
+                );
+            }
+            assert_eq!(
+                notification_decision(principal, &alignment, &facts, &[], &[], None),
+                if private == AccessDecision::Allow {
+                    N::Understanding
+                } else {
+                    N::None
+                }
+            );
+            assert_eq!(
+                notification_decision(principal, &question, &facts, &[], &[], None),
+                if shared == AccessDecision::Allow {
+                    N::Topic
+                } else {
+                    N::None
+                }
+            );
+            for audience in [StanceAudience::Holder, StanceAudience::TopicMembers] {
+                let stance = DomainEvent::StanceRecorded(StanceRecorded {
+                    schema_version: 1,
+                    stance_id: Uuid::from_u128(9),
+                    topic_id,
+                    member: owner,
+                    topic_version: 5,
+                    position: StancePosition::Undecided,
+                    reason: reason.clone(),
+                    audience,
+                });
+                let expected = if audience == StanceAudience::Holder {
+                    private
+                } else {
+                    shared
+                };
+                assert_eq!(notification_topic(&stance), Some(topic_id));
+                assert_eq!(
+                    notification_decision(principal, &stance, &facts, &[], &[], None),
+                    if expected == AccessDecision::Allow {
+                        N::Understanding
+                    } else {
+                        N::None
+                    }
+                );
+            }
+        }
+        assert_eq!(notification_topic(&question), Some(topic_id));
+        assert_eq!(notification_topic(&alignment), Some(topic_id));
+        evolve_topic_access(&mut facts, &question, 6);
+        assert_eq!(facts.version, 6);
+        evolve_topic_access(&mut facts, &alignment, 1);
+        assert_eq!(facts.version, 6);
+        facts.members.remove(&owner);
+        assert_eq!(
+            notification_decision(owner, &alignment, &facts, &[], &[], None),
+            N::None
+        );
+        assert_eq!(
+            decide_access(
+                owner,
+                AccessTarget::PersonalRecord {
+                    topic: &facts,
+                    owner,
+                    members_can_read: true,
+                },
+            ),
+            AccessDecision::Deny(AccessDenial::TopicMembership)
         );
     }
 }

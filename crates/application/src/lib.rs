@@ -16,6 +16,10 @@ pub use ideapot_domain::{
         AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, ComposeSummary, OpenAiSession,
         RaiseQuestionLimit, RecordInsight, ResumeAiSession,
     },
+    alignment::{
+        AlignmentError, AlignmentOutcome, AlignmentRecorded, AlignmentState, KeyQuestionAnswer,
+        RecordAlignment,
+    },
     artifact::{
         compute_span_anchors, decide_import, decide_reimport, evolve as artifact_evolve,
         initial_state as initial_artifact_state, ArtifactImported, ArtifactState,
@@ -31,10 +35,13 @@ pub use ideapot_domain::{
         DerivativeInput, ItemShared, ShareItems, ShareState, ShareStopped, SharedItem,
         SharingError as SharingDomainError, StopSharing,
     },
+    stance::{
+        RecordStance, StanceAudience, StanceError, StancePosition, StanceRecorded, StanceState,
+    },
     substrate::AddComment,
     topic::{
-        decide as decide_open_topic, ContentRef, OpenTopic, TopicMemberAdmitted,
-        TopicMemberRelated, TopicMemberRemoved, TopicOpened,
+        decide as decide_open_topic, ContentRef, OpenTopic, PoseKeyQuestion, TopicKeyQuestionPosed,
+        TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved, TopicOpened,
     },
     AnchorComment, AnchorReceiptRecorded, ApprovalPolicy, BreakKind, CommentAdded, CommentAnchored,
     CommentState, CommentVisibility, Constitution, ConstitutionAmended, ConstitutionGenesis,
@@ -134,4 +141,5 @@ pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use services::sharing::{
     handle_share_items, handle_stop_sharing, SharingError, SharingService,
 };
+pub use services::understanding::{handle_understanding, TopicUnderstandingService};
 pub use services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError};

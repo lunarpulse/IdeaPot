@@ -4,6 +4,7 @@ pub mod components;
 pub(crate) mod live_updates;
 pub mod routes;
 pub mod sharing;
+pub mod understanding;
 pub mod workbench;
 
 pub use routes::Route;

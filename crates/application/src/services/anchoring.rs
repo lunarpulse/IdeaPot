@@ -52,6 +52,9 @@ where
             | DomainEvent::ClaimRecorded(_)
             | DomainEvent::ClaimReviewed(_)
             | DomainEvent::ClaimRelated(_)
+            | DomainEvent::TopicKeyQuestionPosed(_)
+            | DomainEvent::AlignmentRecorded(_)
+            | DomainEvent::StanceRecorded(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => None,

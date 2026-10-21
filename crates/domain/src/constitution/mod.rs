@@ -243,6 +243,9 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
             Ok(())
         }
         crate::DomainEvent::AiSession(_)
+        | crate::DomainEvent::AlignmentRecorded(_)
+        | crate::DomainEvent::StanceRecorded(_)
+        | crate::DomainEvent::TopicKeyQuestionPosed(_)
         | crate::DomainEvent::DataProcessingApproved(_)
         | crate::DomainEvent::AnchorReceiptRecorded(_)
         | crate::DomainEvent::ArtifactImported(_)

@@ -108,6 +108,11 @@ path = "tests/pg_sharing.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_understanding"
+path = "tests/pg_understanding.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "sanitizer_two_pole"
 path = "tests/sanitizer_two_pole.rs"
 required-features = ["render"]
