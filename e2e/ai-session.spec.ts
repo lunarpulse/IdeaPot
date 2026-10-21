@@ -61,10 +61,47 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       await owner.getByRole("button", { name: "Open private session" }).click();
       await expect(owner.getByRole("textbox", { name: "Question" })).toBeEnabled();
 
+      let preanswered = 0;
+      if (questionLimit >= 2) {
+        const writer = await ownerContext.newPage();
+        await writer.goto(`/topic/${topicId}`);
+        await expect(writer.getByRole("textbox", { name: "Question" })).toBeEnabled();
+        let releaseResponse!: () => void;
+        let responseCaptured!: () => void;
+        const held = new Promise<void>(resolve => { releaseResponse = resolve; });
+        const captured = new Promise<void>(resolve => { responseCaptured = resolve; });
+        await owner.route("**/*ask_topic_ai*", async route => {
+          const response = await route.fetch();
+          responseCaptured();
+          await held;
+          await route.fulfill({ response });
+        });
+        try {
+          await owner.getByRole("textbox", { name: "Question" }).fill("Private test question 1");
+          await owner.getByRole("button", { name: "Ask privately" }).click();
+          await captured;
+          await expect(writer.getByText("Private test question 1", { exact: true })).toBeVisible();
+          await writer.getByRole("textbox", { name: "Question" }).fill("Private test question 2");
+          await writer.getByRole("button", { name: "Ask privately" }).click();
+          await expect(owner.getByText("Private test question 2", { exact: true })).toBeVisible();
+          releaseResponse();
+          await expect(owner.getByRole("textbox", { name: "Question" })).toHaveValue("");
+          await expect(owner.getByText("Private test question 2", { exact: true })).toBeVisible();
+          await expect(owner.getByText(`Remaining questions: ${questionLimit - 2}`, { exact: true })).toBeVisible();
+          preanswered = 2;
+        } finally {
+          releaseResponse();
+          await owner.unroute("**/*ask_topic_ai*");
+          await writer.close();
+        }
+      }
+
       for (let index = 0; index < questionLimit; index += 1) {
         const question = `Private test question ${index + 1}`;
-        await owner.getByRole("textbox", { name: "Question" }).fill(question);
-        await owner.getByRole("button", { name: "Ask privately" }).click();
+        if (index >= preanswered) {
+          await owner.getByRole("textbox", { name: "Question" }).fill(question);
+          await owner.getByRole("button", { name: "Ask privately" }).click();
+        }
         await expect(owner.getByText(question, { exact: true })).toBeVisible();
         const response = owner.getByRole("article").nth(index);
         await expect(response.getByText(question, { exact: true })).toBeVisible();

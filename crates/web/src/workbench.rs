@@ -175,9 +175,11 @@ pub fn TopicWorkbench(
             ideapot_wire::ChangeKind::Share,
         ],
     );
+    let mut reload_generation = use_signal(|| 0_u64);
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let requested_target = detail_request();
         let _revision = workbench_revision();
+        let reload = reload_generation();
         let minimum = minimum_cursor();
         async move {
             let refreshed = minimum.is_some();
@@ -189,24 +191,27 @@ pub fn TopicWorkbench(
                 if refreshed {
                     live.applied.set(Some(cursor.clone()));
                 }
-                (requested_target, data, cursor)
+                (requested_target, data, cursor, reload)
             })
         }
     }));
     let mut official = use_signal(|| false);
+    let mut detail_scroll_pending = use_signal(|| false);
+    // A rendered detail link is consumed once; live refreshes must not scroll again.
     use_effect(move || {
         if detail_request().is_some() {
             official.set(false);
+            detail_scroll_pending.set(true);
         }
     });
     // Run after the refreshed records render, not when the link first changes the fragment.
     #[cfg(feature = "web")]
     use_effect(move || {
         let response = resource.read();
-        let Some(Ok((Some(target), _, _))) = &*response else {
+        let Some(Ok((Some(target), _, _, _))) = &*response else {
             return;
         };
-        if detail_request.peek().as_ref() != Some(target) {
+        if !*detail_scroll_pending.peek() || detail_request.peek().as_ref() != Some(target) {
             return;
         }
         if let Some(element) = web_sys::window()
@@ -214,12 +219,13 @@ pub fn TopicWorkbench(
             .and_then(|document| document.get_element_by_id(target))
         {
             element.scroll_into_view();
+            detail_scroll_pending.set(false);
         }
     });
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     match &*resource.read_unchecked() {
-        Some(Ok((_, data, cursor))) => rsx! {
+        Some(Ok((_, data, cursor, reload))) => rsx! {
             section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}", "data-reflected-cursor": "{cursor}",
                 header {
                     h1 { class: "mt-4 text-display text-ink", "{data.title}" }
@@ -236,7 +242,7 @@ pub fn TopicWorkbench(
                 div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{official}", onclick: move |_| official.set(true), "Official view" }
-                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| workbench_revision += 1, "Reload workbench" }
+                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| reload_generation += 1, "Reload workbench" }
                 }
                 if official() {
                     section { class: "mt-5 rounded border border-rule p-5",
@@ -269,7 +275,7 @@ pub fn TopicWorkbench(
                                 if let Some(change) = &invariant.latest_change {
                                     p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
                                 }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, reload_generation: *reload, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
                     }
@@ -316,7 +322,7 @@ pub fn TopicWorkbench(
                                         p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
                                     }
                                 }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
                     }
@@ -334,7 +340,7 @@ pub fn TopicWorkbench(
                         }
                     }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
-                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                     }
                 }
             }
@@ -496,6 +502,7 @@ fn WorkbenchForm(
     oncommitted: EventHandler<()>,
     target: Option<Uuid>,
     viewed_version: u64,
+    reload_generation: u64,
     #[props(default)] initial_fields: Fields,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
@@ -503,21 +510,36 @@ fn WorkbenchForm(
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
     let mut dirty = use_signal(|| false);
-    use_effect(use_reactive!(|viewed_version, initial_fields, claims| {
-        let _ = viewed_version;
-        if !dirty() {
-            fields.write().extend(initial_fields);
-            if mode == "Review claim" {
-                evidence.set(initial_evidence(mode, target, &claims));
+    let mut conflicted = use_signal(|| false);
+    let mut applied_reload = use_signal(|| reload_generation);
+    let mut message = use_signal(|| None::<String>);
+    use_effect(use_reactive!(
+        |viewed_version, initial_fields, claims, reload_generation| {
+            let _ = viewed_version;
+            let reloading = *applied_reload.peek() != reload_generation;
+            applied_reload.set(reload_generation);
+            if reloading && *conflicted.peek() {
+                // Only explicit reload discards a rejected draft, never a live refresh.
+                fields.write().clear();
+                retry.set(None);
+                draft_version.set(None);
+                dirty.set(false);
+                conflicted.set(false);
+                message.set(None);
+            }
+            if !dirty() {
+                fields.write().extend(initial_fields);
+                if mode == "Review claim" {
+                    evidence.set(initial_evidence(mode, target, &claims));
+                }
             }
         }
-    }));
+    ));
     let mut pending = use_signal(|| false);
     let mut file_pending = use_signal(|| false);
     let mut file_valid = use_signal(|| false);
     let mut file_generation = use_signal(|| 0_u64);
     let mut file_input_generation = use_signal(|| 0_u64);
-    let mut message = use_signal(|| None::<String>);
     let state_options = [
         "Verified fact",
         "Conditional assumption",
@@ -570,6 +592,7 @@ fn WorkbenchForm(
                             retry.set(None);
                             draft_version.set(None);
                             dirty.set(false);
+                            conflicted.set(false);
                             if mode == "Register material" {
                                 fields.write().insert("Audience".into(), String::new());
                                 fields.write().remove("Markdown");
@@ -582,7 +605,7 @@ fn WorkbenchForm(
                         },
                         Err(error) => {
                             let (text, conflict) = submission_failure(error);
-                            if conflict { draft_version.set(None); }
+                            if conflict { conflicted.set(true); }
                             message.set(Some(text));
                         }
                     }

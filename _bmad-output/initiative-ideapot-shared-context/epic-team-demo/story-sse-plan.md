@@ -334,3 +334,199 @@ Native e2e used a fresh bundle, the test-kit server and a fresh database: 11/11 
 - The legacy `/session/:id` page has no live updates.
 - The open S-04 preview re-reads on topic/material/share/session notifications, so its expected versions follow what is displayed. Shares submitted from a refreshed preview use the refreshed tokens.
 - Notifications are not re-authenticated mid-stream after logout or session revocation (connect-time authentication, per plan).
+
+## Code Review
+
+### 2026-10-20 — Complete story review
+
+**Code review complete.** 0 `decision-needed`, 7 `patch`, 0 `defer`, 5 rejected.
+
+Scope: baseline `3264e3533be6a6ce0eff3b441a249bc6b77723ff` through the
+captured working tree; 68 files, +3490/-2195, 7350 diff lines. Review mode:
+`full`. All four lenses completed: `blind-hunter`, `edge-case-hunter`,
+`verification-gap`, `intent-alignment`. No failed lenses. The blind hunter
+reported six supported findings rather than padding its requested floor of ten.
+Plan status remains unchanged.
+
+#### Patch findings
+
+- [x] [Review][Patch] Reauthorize after obtaining bounded send capacity [crates/server/src/sse/mod.rs:193-218]
+  - **high**; source: `blind-hunter`; normalized finding 1.
+  - Fresh authorization precedes `tx.send`, which can wait five seconds for
+    capacity. Revoking membership during that wait still permits the pending
+    material notification to reveal the topic UUID and kind afterward. The
+    existing regression at `sse/tests.rs:404-451` explicitly accepts that pending
+    notification and only suppresses subsequent candidates.
+  - Runtime proof: an isolated executable compiled the actual SSE module,
+    occupied the one-slot queue with the initial recheck, waited for the fresh
+    authorization read, removed membership, and drained the response body.
+    Observed, in order: `AccessRecheck` with no topic, then `Material` with
+    `00000000-0000-0000-0000-000000000064`.
+  - Correction: obtain send capacity under the deadline before the final
+    authorization read, then enqueue without another capacity wait.
+
+- [x] [Review][Patch] Retain the edited baseline after a conflict [crates/web/src/workbench.rs:538-585]
+  - **high**; source: `blind-hunter`; normalized finding 4.
+  - Background refresh advances `viewed_version` while dirty fields retain
+    their original draft. A rejected submission clears `draft_version` at
+    line 585. A second submission captures the refreshed version at line 544;
+    its changed action also bypasses the old idempotency request at line 565.
+    The stale draft can therefore overwrite the intervening edit without an
+    explicit reload or rebase. Keep the rejected draft's original baseline
+    until explicit reconciliation.
+
+- [x] [Review][Patch] Refresh owned shares on topic membership changes [crates/web/src/sharing.rs:530-531]
+  - **medium**; sources: `blind-hunter` + `edge-case-hunter` + `verification-gap`;
+    normalized findings 2, 7, 10, each independently verified as medium.
+  - Removing a recipient sends an unaffected sharer `Topic`, but the owned
+    shares resource accepts only `Share`; its other dependency,
+    `workbench_revision`, does not advance on background refresh.
+    `own_shares_reflected` filters recipients against current membership at
+    `services/sharing.rs:748-755`, so the displayed recipient list stays stale.
+    Include `Topic` in this consumer's invalidation kinds.
+
+- [x] [Review][Patch] Refresh received shares when a sharer is readmitted [crates/web/src/sharing.rs:798-805]
+  - **medium**; sources: `blind-hunter` + `edge-case-hunter`; normalized
+    findings 3, 8, each independently verified as medium.
+  - Removal leaves shares unstopped but invisible while their sharer is not a
+    member (`domain/src/access.rs:115-120`). Readmission restores visibility
+    and emits `Topic`, which this resource ignores. Previously shared content
+    remains absent until manual reload or another applicable notification.
+    Include `Topic` in this separate consumer's invalidation kinds.
+
+- [x] [Review][Patch] Order AI command responses against live session refreshes [crates/web/src/routes.rs:1410-1412]
+  - **medium**; source: `edge-case-hunter`; normalized finding 9.
+  - Live reads and command completions write the same session signal. A
+    delayed first-command response can overwrite a newer two-turn session
+    obtained through SSE after another tab submits a second question.
+    Command handlers at lines 1509-1511 and 1544-1546 check topic identity but
+    not freshness. `loaded_cursor` already records the latest resource result,
+    preventing that result from restoring the newer session on later renders.
+    Route completion through the guarded reflected refresh rather than
+    replacing an already newer session with an unversioned command snapshot.
+
+- [x] [Review][Patch] Consume detail navigation requests before ordinary refreshes [crates/web/src/workbench.rs:179-217]
+  - **medium**; source: `blind-hunter`; normalized finding 5.
+  - Each background read retains `detail_request` in its result. The web
+    resource effect calls `scroll_into_view` again whenever that result
+    changes, without consuming the successful request. After following a
+    perspective link and scrolling elsewhere, unrelated ordinary refreshes
+    repeatedly jump the viewport to the old target. Tie scrolling to a new
+    explicit navigation request, not each reflected response.
+
+- [x] [Review][Patch] Preserve the authorized view on transient background-read failure [crates/web/src/routes.rs:1366-1379]
+  - **medium**; source: `blind-hunter`; normalized finding 6.
+  - A failed notification-triggered parent read replaces the successful
+    resource value with `Err`. The branch at lines 1608-1613 then unmounts the
+    entire protected topic subtree, destroying workbench drafts and sharing
+    selections without an access recheck. There is no retry control; material
+    and claim notifications do not invalidate this parent resource. Retain the
+    successful view for transient failures and offer retry, while explicit
+    access rechecks and confirmed denial continue to clear protected state.
+
+#### Rejected
+
+- Finding 11, `intent-alignment`, **low**: browser coverage does not isolate
+  notification-driven refresh for every stream family. Implementation and
+  lower-layer tests cover the named families; the observation alone shows no
+  additional failing behavior. Broader browser coverage is not a direct
+  correction, so it is not a separate patch finding.
+- Finding 12, `intent-alignment`, **low**: the browser recovery assertion and
+  auxiliary replay probe do not prove the application's precise resume-header
+  sequence. Both recovery and endpoint replay are exercised; this evidence
+  limitation alone establishes no additional defect and would require more
+  instrumentation rather than a direct correction.
+- Finding 13, `intent-alignment`, **low**: browser assertions do not correlate
+  a specific notification token with a specific reflected request. Production
+  code passes minimum tokens and direct read tests cover pending/ready/error
+  behavior. No additional bad outcome was demonstrated; extra tracing is not
+  a direct correction.
+- Finding 14, `intent-alignment`, **low**: eventual revocation checks do not
+  observe every intermediate teardown state. The epoch-keyed subtree reset
+  implements teardown; missing intermediate browser instrumentation alone is
+  not another demonstrated failure and would add verification complexity.
+- Finding 15, `intent-alignment`, **false as a separate defect**: distinguishing
+  queue acceptance from socket flush is accurate, but the plan specifies no
+  browser acknowledgement or socket-flush guarantee. Resume uses the last
+  client-observed SSE ID, allowing queued-but-unreceived events to replay.
+  The distinct authorization-after-backpressure defect is retained as finding
+  1 rather than conflated with cursor acknowledgement semantics.
+
+#### Verification boundary
+
+The isolated runtime smoke completed successfully and reproduced finding 1
+against the actual production SSE code. Its first dependency resolution attempt
+failed because offline resolution rejected a yanked transitive version; using
+the repository's existing lockfile allowed the smoke to compile and run.
+Other retained findings were verified by tracing current code and its callers,
+not by browser execution. No workspace test suite, browser suite, formatter,
+or linter was rerun. No implementation patches were applied in this review.
+
+### 2026-10-21 — Approved patches applied
+
+User selected **Apply every patch**. All seven action items above are complete.
+No decision-needed or deferred findings were changed. Plan status remains
+`built`; no commit was made.
+
+Implemented:
+- SSE reserves one-slot queue capacity under the existing deadline before its
+  final authorization read, then enqueues synchronously through the permit.
+  Membership-removal and share-stop regressions now suppress the first blocked
+  candidate as well as subsequent unauthorized candidates, using a visible
+  notification on another topic as a deterministic completion fence.
+- Conflicted drafts retain their original baseline. Explicit **Reload
+  workbench** reconciles rejected drafts after fresh data arrives; ordinary
+  drafts survive background refreshes. Completed detail navigation uses a
+  one-shot pending flag, rearmed only by explicit navigation.
+- Both owned and received shares subscribe to membership-related `Topic`
+  notifications.
+- Open/ask/resume/insight/summary completions invalidate the cancellable
+  reflected resource instead of applying unversioned session DTOs.
+- Transient parent-read failures keep the authorized subtree mounted and offer
+  **Retry topic refresh**. Explicit denial mappings still clear protected
+  state; epoch-based access rechecks remain unchanged.
+- README documents these corrected contracts. Existing browser specifications
+  now cover repeated stale submits, interrupted parent refresh and recovery,
+  membership-driven share invalidation, delayed AI response ordering, and
+  one-shot detail navigation.
+
+Observed verification:
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | PASS; includes blocked-delivery membership/share-stop and denial/transient-error regressions |
+| `cargo fmt --check` | PASS after formatting the two edited Rust regions |
+| `cargo clippy --workspace -- -D warnings` | PASS after replacing one redundant closure |
+| `cargo xtask check-license-headers` | PASS |
+| `cargo xtask verify` | PASS, `ALL GUARDS PASSED` |
+| Fresh native web bundle, test-kit server, CLI builds | PASS |
+| All seven native browser specifications | PASS, 11 tests |
+| `live-updates.spec.ts --repeat-each=3` | PASS, 3 tests |
+| PG ledger/access-upgrade/AI-session/sharing/workbench tests | PASS, 14 tests |
+| PG tracer test | FAIL in final test-harness teardown; see below |
+| CLI `seed_rerun --ignored` | PASS, 1 test |
+| `cargo xtask conformance` | PASS, both backends; normalized transcripts identical |
+| Direct managed-browser smoke | Observed preserved stale draft, repeated conflict, and explicit reload reconciliation; form screenshot captured |
+
+The first browser run passed 10 tests and failed an over-specific new scroll
+assertion: normal layout/scroll anchoring moved the position by 24 pixels.
+Removed the pixel-equality assertion rather than repinning it. The regression
+now checks the user-visible behavior: the old detail target remains outside
+the viewport after background refresh and returns into view on an explicit
+link click. The full browser suite then passed.
+
+**Verification limitation:** `pg_tracer` reached `PgHarness::finish` and failed
+at `crates/adapters/tests/pg_tracer.rs:60`, where `DROP DATABASE` was rejected
+with SQLSTATE `55006`: one session still used its throwaway database. A later
+`pg_stat_activity` inspection found zero sessions. This is consistent with a
+connection-close/teardown race, not a failed application assertion; the cause
+was not conclusively established. The unrelated harness was left unchanged,
+and the failed test was not rerun to manufacture a green result. Consequently
+the full additional PostgreSQL command is not reported as passing.
+
+Runtime verification used a fresh isolated database, fresh synthetic account
+passwords, shared cursor key, fixed-answer test model, question limit 10, and
+input budget 1500. The native build printed the existing dx 0.7.10 / Dioxus
+0.7.9 version diagnostic but produced both bundles successfully. Docker-only
+checks were not run. The managed browser was closed, verification server
+stopped, both temporary databases dropped, and temporary runtime files removed.

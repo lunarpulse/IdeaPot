@@ -43,6 +43,9 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", fixturePath, "--json"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
     const topic = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
     if (!topic) throw new Error("Seed CLI omitted sharing topic");
+    const ownerId = seeded.people.find((entry: { handle: string }) => entry.handle === "tracer_owner").account_id as string;
+    const membership = (action: "admit" | "remove", handle: string) =>
+      execFileSync(cli!, ["admin", "topic-member", action, "--topic", topic, "--actor-id", ownerId, "--member-handle", handle], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     const [owner, observer, consultant] = await Promise.all(contexts.map(context => context.newPage()));
     await signIn(owner, "tracer_owner", passwords.tracer_owner!);
     await signIn(observer, "tracer_observer", passwords.tracer_observer!);
@@ -231,6 +234,22 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
     await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoRevision);
     await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText("2026-10-01");
+
+    // Membership notifications invalidate both outgoing recipients and incoming shares.
+    const consultantShares = consultant.getByRole("region", { name: "Your shares", exact: true });
+    const observerGrant = consultantShares.getByRole("article").filter({ hasText: memoBody }).filter({ hasText: "tracer_observer" });
+    await expect(observerGrant).toHaveCount(1);
+    membership("remove", "tracer_observer");
+    await expect(observerGrant).toHaveCount(0);
+    membership("admit", "tracer_observer");
+    await expect(observerGrant).toHaveCount(1);
+    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    membership("remove", "tracer_consultant");
+    const ownerReceived = owner.getByRole("region", { name: "Shared with you", exact: true });
+    await expect(ownerReceived.locator('[data-component="shared-material-metadata"]')).toHaveCount(0);
+    membership("admit", "tracer_consultant");
+    await expect(ownerReceived.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
     await stopShare(consultant, memoBody, "tracer_observer");
     await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
     await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");

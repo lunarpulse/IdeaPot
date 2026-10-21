@@ -505,11 +505,12 @@ pub fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> El
 pub fn SharingWorkspace(
     topic_id: String,
     mut workbench_revision: Signal<u64>,
-    mut session: Signal<Option<AiSessionWire>>,
+    session: Signal<Option<AiSessionWire>>,
     selection: Signal<Vec<ShareSelectionWire>>,
     mut preview_open: Signal<bool>,
     mut focus_return: Signal<String>,
     onfollow: EventHandler<String>,
+    on_session_changed: EventHandler<()>,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
     let Ok(topic) = Uuid::parse_str(&topic_id) else {
@@ -527,8 +528,10 @@ pub fn SharingWorkspace(
             ChangeKind::AiSession,
         ],
     );
-    let own_minimum =
-        crate::live_updates::use_minimum(Some(topic_id.clone()), &[ChangeKind::Share]);
+    let own_minimum = crate::live_updates::use_minimum(
+        Some(topic_id.clone()),
+        &[ChangeKind::Topic, ChangeKind::Share],
+    );
     let material_minimum = crate::live_updates::use_minimum(
         Some(topic_id),
         &[
@@ -616,7 +619,7 @@ pub fn SharingWorkspace(
                     insight_retry.set(Some((body.clone(), command.clone()))); pending.set(true);
                     spawn(async move {
                         match save_private_insight(current.session_id, command, body).await {
-                            Ok(value) => { session.set(Some(value)); insight.set(String::new()); insight_retry.set(None); feedback.set(Some("Insight saved.".into())); },
+                            Ok(_) => { on_session_changed.call(()); insight.set(String::new()); insight_retry.set(None); feedback.set(Some("Insight saved.".into())); },
                             Err(error) => feedback.set(Some(failure(error))),
                         }
                         pending.set(false);
@@ -655,7 +658,7 @@ pub fn SharingWorkspace(
                         summary_retry.set(Some((turns.clone(), attached.clone(), command.clone()))); pending.set(true);
                         spawn(async move {
                             match generate_sharing_summary(current.session_id, command, turns, attached).await {
-                                Ok(value) => { session.set(Some(value)); summary_retry.set(None); feedback.set(Some("Summary generated.".into())); },
+                                Ok(_) => { on_session_changed.call(()); summary_retry.set(None); feedback.set(Some("Summary generated.".into())); },
                                 Err(error) => feedback.set(Some(failure(error))),
                             }
                             pending.set(false);
@@ -798,6 +801,7 @@ pub(crate) fn ReceivedShares(
     let minimum_cursor = crate::live_updates::use_minimum(
         Some(topic_id.to_string()),
         &[
+            ChangeKind::Topic,
             ChangeKind::Share,
             ChangeKind::Material,
             ChangeKind::AiSession,

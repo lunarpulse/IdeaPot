@@ -83,12 +83,26 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     await draft.getByLabel("Purpose", { exact: true }).fill("Preserved draft");
     await draft.getByLabel("Change reason").fill("My change");
     await draft.getByLabel("Purpose", { exact: true }).focus();
+    // A failed background read must not unmount the edited workbench.
+    await observer.route("**/*load_topic_ai_reflected*", route => route.abort("failed"), { times: 1 });
     workbench(directory, topic, { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });
     await expect(observer.locator('[data-component="topic-workbench"] header')).toContainText("New server purpose");
     await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await expect(draft.getByLabel("Purpose", { exact: true })).toBeFocused();
+    await expect(observer.getByRole("button", { name: "Retry topic refresh", exact: true })).toBeVisible();
+    await observer.unroute("**/*load_topic_ai_reflected*");
+    await observer.getByRole("button", { name: "Retry topic refresh", exact: true }).click();
+    await expect(observer.getByRole("button", { name: "Retry topic refresh", exact: true })).toHaveCount(0);
+    await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await draft.getByRole("button", { name: "Revise purpose", exact: true }).click();
     await expect(draft.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
+    const [repeatedSubmission] = await Promise.all([
+      observer.waitForResponse(response => response.url().includes("submit_workbench") && response.request().method() === "POST"),
+      draft.getByRole("button", { name: "Revise purpose", exact: true }).click(),
+    ]);
+    expect(repeatedSubmission.ok()).toBe(false);
+    await expect(draft.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
+    await expect(observer.locator('[data-component="topic-workbench"] header')).toContainText("New server purpose");
 
     // Disconnect the actual app connection, commit in another process, and
     // independently prove the Last-Event-ID response's first and replay frames.

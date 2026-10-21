@@ -400,18 +400,31 @@ async fn stalled_consumer_is_closed_at_the_send_deadline_and_can_replay_unreceiv
     );
 }
 
-#[tokio::test]
-async fn revocation_while_an_earlier_send_is_blocked_suppresses_later_page_candidates() {
+fn blocked_delivery_fixture(private: bool) -> (Arc<SseState>, Arc<NotificationReads>) {
+    let mut sentinel = material(4, false);
+    if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+        material.topic_id = Uuid::from_u128(101);
+    }
+    sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
     let (state, _, reads) = fixture(
-        vec![material(1, false), material(2, false), material(3, false)],
-        3,
+        vec![
+            material(1, private),
+            material(2, private),
+            material(3, private),
+            sentinel,
+        ],
+        4,
     );
-    let response = subscribe(Extension(state), resume(0))
-        .await
-        .unwrap()
-        .into_response();
-    // The initial recheck fills the queue. Wait until the first candidate's
-    // fresh decision has completed and its send is blocked behind that signal.
+    let mut snapshot = reads.topics.lock()[&Uuid::from_u128(100)].clone();
+    snapshot.access.facts.topic_id = Uuid::from_u128(101);
+    reads.topics.lock().insert(Uuid::from_u128(101), snapshot);
+    (state, reads)
+}
+
+async fn wait_for_blocked_delivery(reads: &NotificationReads) {
+    // These tests use Tokio's current-thread runtime and immediately-ready
+    // fixture reads. Once both page snapshots have been read, the producer
+    // runs until it blocks on the full one-slot queue, without a timing sleep.
     tokio::time::timeout(Duration::from_secs(1), async {
         while reads
             .workbench_reads
@@ -423,6 +436,16 @@ async fn revocation_while_an_earlier_send_is_blocked_suppresses_later_page_candi
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn revocation_while_delivery_is_blocked_suppresses_first_and_later_page_candidates() {
+    let (state, reads) = blocked_delivery_fixture(false);
+    let response = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response();
+    wait_for_blocked_delivery(&reads).await;
     reads
         .topics
         .lock()
@@ -437,16 +460,75 @@ async fn revocation_while_an_earlier_send_is_blocked_suppresses_later_page_candi
         next_notification(&mut body).await.kind,
         ChangeKind::AccessRecheck
     );
-    let already_pending = next_notification(&mut body).await;
+    // A still-authorized event on another topic is the deterministic fence:
+    // no protected candidate, including the first blocked one, may precede it.
+    let sentinel = next_notification(&mut body).await;
+    assert_eq!(sentinel.kind, ChangeKind::Material);
+    assert_eq!(sentinel.topic_id, Some(Uuid::from_u128(101)));
     assert_eq!(
         ChaChaCursorToken::new([7; 32])
-            .decode(&already_pending.cursor)
+            .decode(&sentinel.cursor)
             .unwrap(),
-        LedgerPosition(1)
+        LedgerPosition(4)
     );
-    // The other two candidates were allowed by the page snapshot, but the
-    // delivery-time rechecks must suppress their topic identifiers and kinds.
-    assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
+}
+
+#[tokio::test]
+async fn share_stop_while_delivery_is_blocked_suppresses_first_and_later_page_candidates() {
+    use ideapot_application::{ItemShared, ShareStopped, SharedItem};
+
+    let (state, reads) = blocked_delivery_fixture(true);
+    {
+        let mut topics = reads.topics.lock();
+        let snapshot = topics.get_mut(&Uuid::from_u128(100)).unwrap();
+        for position in 1..=3 {
+            let mut grant = material(position, true).recorded;
+            grant.event = DomainEvent::ItemShared(ItemShared {
+                schema_version: 1,
+                share_id: Uuid::from_u128(1000 + u128::from(position)),
+                topic_id: Uuid::from_u128(100),
+                sharer: Uuid::from_u128(2),
+                recipients: vec![Uuid::from_u128(1)],
+                item: SharedItem::Material {
+                    material_id: Uuid::from_u128(position.into()),
+                },
+            });
+            grant.header.payload = canonicalize(&grant.event);
+            snapshot.events.push(grant);
+        }
+    }
+    let response = subscribe(Extension(state), resume(0))
         .await
-        .is_err());
+        .unwrap()
+        .into_response();
+    wait_for_blocked_delivery(&reads).await;
+    {
+        let mut topics = reads.topics.lock();
+        let snapshot = topics.get_mut(&Uuid::from_u128(100)).unwrap();
+        for position in 1..=3 {
+            let mut stop = material(position, true).recorded;
+            stop.event = DomainEvent::ShareStopped(ShareStopped {
+                schema_version: 1,
+                share_id: Uuid::from_u128(1000 + u128::from(position)),
+                topic_id: Uuid::from_u128(100),
+                stopped_by: Uuid::from_u128(2),
+            });
+            stop.header.payload = canonicalize(&stop.event);
+            snapshot.events.push(stop);
+        }
+    }
+    let mut body = response.into_body().into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    let sentinel = next_notification(&mut body).await;
+    assert_eq!(sentinel.kind, ChangeKind::Material);
+    assert_eq!(sentinel.topic_id, Some(Uuid::from_u128(101)));
+    assert_eq!(
+        ChaChaCursorToken::new([7; 32])
+            .decode(&sentinel.cursor)
+            .unwrap(),
+        LedgerPosition(4)
+    );
 }

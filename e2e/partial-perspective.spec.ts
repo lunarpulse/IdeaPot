@@ -161,6 +161,21 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       await expect(owner.locator(`#${anchor}`)).toBeInViewport();
     }
     await expect(owner.locator(`#invariant-${invariant}`)).toContainText(longInvariant);
+    // Background invalidation must not replay a completed detail-navigation request.
+    const main = owner.locator("main");
+    await main.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
+    const commandPath = join(directory, "background-purpose.json");
+    writeFileSync(commandPath, JSON.stringify({
+      command_id: randomUUID(), topic_id: topic,
+      action: { RevisePurpose: { purpose_version: 1, purpose: "Compare refreshed perspectives", reason: "External revision" } },
+    }));
+    execFileSync(cli, ["admin", "workbench", "--as", "tracer_owner", "--command", commandPath], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    await expect(owner.locator('[data-component="topic-workbench"] header')).toContainText("Compare refreshed perspectives");
+    await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
+    await restoredPartial.getByRole("link", { name: "View condition 2", exact: true }).click();
+    await expect(owner.locator(`#invariant-${invariant}`)).toBeInViewport();
     await excludesPrivateContext(owner, privateValues);
   } finally {
     await ownerContext.close();

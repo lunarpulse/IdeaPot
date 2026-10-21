@@ -1352,6 +1352,16 @@ fn TopicHome() -> Element {
     }
 }
 
+/// These are the explicit denial mappings used by `load_topic_ai_snapshot` and
+/// `persistence_failure`; transport and other server failures are refresh errors.
+fn topic_read_denied(error: &ServerFnError) -> bool {
+    matches!(
+        error,
+        ServerFnError::ServerError { message, .. }
+            if matches!(message.as_str(), "unauthenticated" | "not found" | "request denied")
+    )
+}
+
 #[component]
 fn Topic(id: String) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
@@ -1363,7 +1373,7 @@ fn Topic(id: String) -> Element {
             ideapot_wire::ChangeKind::Share,
         ],
     );
-    let resource = use_resource(use_reactive!(|id| {
+    let mut resource = use_resource(use_reactive!(|id| {
         let minimum = minimum_cursor();
         async move {
             let result = crate::live_updates::read_reflected(|| {
@@ -1392,8 +1402,32 @@ fn Topic(id: String) -> Element {
     let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
     let workbench_revision = use_signal(|| 0_u64);
 
-    match &*resource.read_unchecked() {
-        Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) if loaded_id == &id => {
+    let (refresh_failed, access_denied) = {
+        let result = resource.read_unchecked();
+        (
+            matches!(&*result, Some(Err(_))),
+            matches!(&*result, Some(Err(error)) if topic_read_denied(error)),
+        )
+    };
+    if access_denied {
+        if loaded_topic_id().is_some() {
+            loaded_topic_id.set(None);
+            loaded_cursor.set(None);
+            session.set(None);
+            question.set(String::new());
+            ask_retry.set(None);
+            resume_retry.set(None);
+            perspective_target.set(None);
+            sharing_selection.set(Vec::new());
+            sharing_open.set(false);
+            sharing_focus_return.set("review-sharing".into());
+            message.set(None);
+            pending.set(false);
+        }
+    } else if let Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) =
+        &*resource.read_unchecked()
+    {
+        if loaded_id == &id {
             if loaded_topic_id() != Some(id.clone()) {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
@@ -1411,10 +1445,33 @@ fn Topic(id: String) -> Element {
                 loaded_cursor.set(Some(cursor.clone()));
                 session.set(loaded_session.clone());
             }
+        }
+    }
+
+    // Keep the last authorized subtree mounted through ordinary refresh errors,
+    // so workbench drafts, selections and previews survive until an explicit retry.
+    let cursor = if loaded_topic_id() == Some(id.clone()) {
+        loaded_cursor()
+    } else {
+        None
+    };
+    match cursor {
+        Some(cursor) => {
             rsx! {
                 main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink", "data-reflected-cursor": "{cursor}",
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
+                        if refresh_failed {
+                            p { role: "alert", class: "mt-3 text-doc-body text-danger",
+                                "Topic updates could not be loaded. Your current view has been kept."
+                            }
+                            button {
+                                r#type: "button",
+                                class: "mt-2 rounded border border-border-default px-4 py-3 text-ink",
+                                onclick: move |_| resource.restart(),
+                                "Retry topic refresh"
+                            }
+                        }
                         crate::workbench::TopicWorkbench {
                             key: "{id}", topic_id: id.clone(), detail_request: perspective_target,
                             workbench_revision,
@@ -1506,9 +1563,9 @@ fn Topic(id: String) -> Element {
                                                     let result = resume_topic_ai_session(session_id, command_id).await;
                                                     if loaded_topic_id() != Some(topic_id) { return; }
                                                     match result {
-                                                        Ok(updated) => {
+                                                        Ok(_) => {
                                                             resume_retry.set(None);
-                                                            session.set(Some(updated));
+                                                            resource.restart();
                                                         }
                                                         Err(_) => message.set(Some("The session could not be resumed.".to_owned())),
                                                     }
@@ -1541,9 +1598,9 @@ fn Topic(id: String) -> Element {
                                             let result = ask_topic_ai(session_id, command_id, value).await;
                                             if loaded_topic_id() != Some(topic_id) { return; }
                                             match result {
-                                                Ok(updated) => {
+                                                Ok(_) => {
                                                     ask_retry.set(None);
-                                                    session.set(Some(updated));
+                                                    resource.restart();
                                                     question.set(String::new());
                                                 }
                                                 Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
@@ -1583,7 +1640,7 @@ fn Topic(id: String) -> Element {
                                             let result = open_topic_ai_session(topic_id.clone()).await;
                                             if loaded_topic_id() != Some(topic_id) { return; }
                                             match result {
-                                                Ok(opened) => session.set(Some(opened)),
+                                                Ok(_) => resource.restart(),
                                                 Err(_) => message.set(Some("A private session is unavailable. Please check the session settings.".to_owned())),
                                             }
                                             pending.set(false);
@@ -1597,6 +1654,7 @@ fn Topic(id: String) -> Element {
                         crate::sharing::SharingWorkspace {
                             key: "sharing-{id}", topic_id: id.clone(), session,
                             workbench_revision,
+                            on_session_changed: move |_| resource.restart(),
                             selection: sharing_selection, preview_open: sharing_open,
                             focus_return: sharing_focus_return,
                             onfollow: move |target| perspective_target.set(Some(target)),
@@ -1605,14 +1663,22 @@ fn Topic(id: String) -> Element {
                 }
             }
         }
-        Some(Err(_)) => rsx! {
+        None if refresh_failed => rsx! {
             main { class: "flex-1 overflow-auto p-doc-padding",
                 h1 { class: "text-page-title text-ink", "Topic unavailable" }
                 p { class: "mt-3 text-doc-body text-ink-soft", "This topic could not be loaded." }
                 p { class: "mt-2 text-ui text-ink-soft", "If you believe you should have access, ask a workspace admin." }
+                if !access_denied {
+                    button {
+                        r#type: "button",
+                        class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
+                        onclick: move |_| resource.restart(),
+                        "Retry topic refresh"
+                    }
+                }
             }
         },
-        Some(Ok(_)) | None => rsx! {
+        None => rsx! {
             main { class: "flex-1 overflow-auto p-doc-padding",
                 p { role: "status", class: "text-doc-body text-ink-soft", "Loading topic…" }
             }
@@ -1892,5 +1958,32 @@ mod doorbell_tests {
         // before reaching later entries. In production every sequence_number
         // is a positive BIGSERIAL, so all ring.
         assert_eq!(take_recorded(), vec![3]);
+    }
+}
+
+#[cfg(test)]
+mod topic_read_tests {
+    use super::topic_read_denied;
+    use dioxus::prelude::ServerFnError;
+
+    #[test]
+    fn explicit_access_failure_mappings_clear_the_protected_topic() {
+        for message in ["unauthenticated", "not found", "request denied"] {
+            assert!(topic_read_denied(&ServerFnError::new(message)));
+        }
+    }
+
+    #[test]
+    fn transient_refresh_failures_do_not_clear_the_protected_topic() {
+        for error in [
+            ServerFnError::new("topic access unavailable"),
+            ServerFnError::new("session unavailable"),
+            ServerFnError::new("request failed"),
+            ServerFnError::new("reflection pending"),
+            ServerFnError::Deserialization("not found".into()),
+            ServerFnError::Response("request denied".into()),
+        ] {
+            assert!(!topic_read_denied(&error));
+        }
     }
 }

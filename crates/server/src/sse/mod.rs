@@ -86,8 +86,17 @@ impl SseState {
     }
 }
 
-async fn send(
+async fn reserve(
     tx: &mpsc::Sender<Result<Event, Infallible>>,
+) -> Result<mpsc::Permit<'_, Result<Event, Infallible>>, ()> {
+    tokio::time::timeout(SEND_DEADLINE, tx.reserve())
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
+}
+
+fn enqueue(
+    permit: mpsc::Permit<'_, Result<Event, Infallible>>,
     codec: &dyn CursorTokenPort,
     position: LedgerPosition,
     kind: ChangeKind,
@@ -105,10 +114,8 @@ async fn send(
         .event("change")
         .id(&notification.cursor)
         .data(data);
-    tokio::time::timeout(SEND_DEADLINE, tx.send(Ok(event)))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+    permit.send(Ok(event));
+    Ok(())
 }
 
 pub type NotificationPage = (
@@ -171,10 +178,10 @@ pub async fn subscribe(
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     let (tx, rx) = mpsc::channel(1);
     tokio::spawn(async move {
-        if send(&tx, state.codec.as_ref(), start, first, None)
-            .await
-            .is_err()
-        {
+        let Ok(permit) = reserve(&tx).await else {
+            return;
+        };
+        if enqueue(permit, state.codec.as_ref(), start, first, None).is_err() {
             return;
         }
         let mut cursor = start;
@@ -189,10 +196,13 @@ pub async fn subscribe(
                 return;
             };
             let full = page.events.len() == REPLAY_PAGE_LIMIT;
-            for (event, mut decision) in page.events.iter().zip(decisions) {
+            for (event, decision) in page.events.iter().zip(decisions) {
                 if decision.is_some() {
-                    // An earlier send can block while membership or a share is
-                    // revoked. Page-level candidates are not delivery grants.
+                    // Capacity must be available before the final authorization
+                    // read: a full queue can outlive membership or share grants.
+                    let Ok(permit) = reserve(&tx).await else {
+                        return;
+                    };
                     let Ok(mut fresh) = state
                         .access
                         .notifications(principal_id, std::slice::from_ref(event))
@@ -200,9 +210,10 @@ pub async fn subscribe(
                     else {
                         return;
                     };
-                    decision = fresh.pop().flatten();
-                }
-                if let Some((decision, topic_id)) = decision {
+                    let Some((decision, topic_id)) = fresh.pop().flatten() else {
+                        cursor = event.cursor;
+                        continue;
+                    };
                     let kind = match decision {
                         NotificationDecision::AccessRecheck => ChangeKind::AccessRecheck,
                         NotificationDecision::Topic => ChangeKind::Topic,
@@ -213,9 +224,7 @@ pub async fn subscribe(
                         NotificationDecision::None => unreachable!("filtered by AccessService"),
                     };
                     let topic_id = (kind != ChangeKind::AccessRecheck).then_some(topic_id);
-                    if send(&tx, state.codec.as_ref(), event.cursor, kind, topic_id)
-                        .await
-                        .is_err()
+                    if enqueue(permit, state.codec.as_ref(), event.cursor, kind, topic_id).is_err()
                     {
                         return;
                     }

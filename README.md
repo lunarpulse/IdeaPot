@@ -482,10 +482,11 @@ commits after its cursor in ledger order. Invalid, damaged, wrong-key, and
 future cursors receive the same recheck at the head, without historical replay.
 Both starting signals, and all access rechecks, have `topic_id: null`.
 Delivery applies current AD-8 membership, private-material, sharing, and session
-ownership policy, rechecking each candidate immediately before its send rather
-than relying on an earlier page decision. Removed members and affected share
-recipients receive only an identifier-free access recheck; legacy events and
-processing approvals emit no notification.
+ownership policy. It reserves bounded queue capacity before rechecking each
+candidate, then enqueues without another capacity wait. Revocation while the
+queue is full cannot release a stale authorization grant. Removed members and
+affected share recipients receive only an identifier-free access recheck;
+legacy events and processing approvals emit no notification.
 
 Connections read bounded ledger pages (256 events), use a one-slot send queue,
 and disconnect after a five-second blocked send.
@@ -503,6 +504,13 @@ accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.
 Ordinary updates preserve drafts, focus, and the version captured when a form
 was first edited, so a stale submission still reports its existing conflict.
+Repeated stale submissions remain conflicts until an explicit reload reconciles
+the rejected draft. Ordinary refreshes do not repeat completed detail-navigation
+scrolls. Membership changes refresh both outgoing recipients and incoming
+shares. AI command completions trigger reflected reads rather than replacing
+newer session state with an older response. A transient topic-refresh failure
+keeps the authorized view and offers **Retry topic refresh**; confirmed denial
+still removes protected state.
 An access recheck or unknown notification clears protected bodies, session
 state, drafts, selections, and sharing previews before rereading. Reflected
 views expose `data-reflected-cursor`; refresh completion uses a polite
