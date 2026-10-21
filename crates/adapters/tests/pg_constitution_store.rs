@@ -1,22 +1,26 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Real-Postgres integration skeleton for the constitution content-addressed store.
 //!
-//! Tests require Docker (for testcontainers). They are marked `#[ignore]`, matching
-//! `pg_ledger.rs`, so the Docker prerequisite is visible without breaking normal CI.
+//! Tests need PostgreSQL. With `DATABASE_URL` set (credentials may come from
+//! PGUSER, PGPASSWORD and PGDATABASE; the role needs CREATEDB), each test gets
+//! its own throwaway database on that server. Without it they start a
+//! PostgreSQL 18 testcontainer, which needs Docker. They are marked `#[ignore]`,
+//! matching `pg_ledger.rs`, so the prerequisite is visible without breaking normal CI.
 //!
 //! Run with:
 //!   cargo test -p ideapot-adapters --features pg --test pg_constitution_store -- --ignored
+//!   DATABASE_URL=postgres://host:port cargo test -p ideapot-adapters --features pg --test pg_constitution_store -- --ignored
 //!
 //! Guard A: this file depends on `ideapot_adapters::pg` + `ideapot_application`.
 //! It does not import `ideapot-domain` directly.
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::str::FromStr;
 
-use sqlx::postgres::PgPoolOptions;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::runners::AsyncRunner;
+use support::start_pg_and_migrate;
 
 use ideapot_adapters::pg::constitution_store::make_pg_constitution_store;
 use ideapot_application::{
@@ -27,39 +31,10 @@ use ideapot_application::{
 };
 use ideapot_kernel::Decimal;
 
-async fn start_pg_and_migrate() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
-    sqlx::PgPool,
-) {
-    let container = Postgres::default()
-        .start()
-        .await
-        .expect("postgres container failed to start");
-
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port not exposed");
-
-    let url = format!("postgres://postgres:postgres@localhost:{port}/postgres");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("pool connect failed");
-
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations failed");
-
-    (container, pool)
-}
-
 /// Run the ConstitutionStorePort conformance suite against the real Postgres adapter.
-/// Prerequisite: Docker available.
+/// Prerequisite: DATABASE_URL (role with CREATEDB) or Docker.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_constitution_store_conformance_suite() {
     let (_container, pool) = start_pg_and_migrate().await;
     let store = make_pg_constitution_store(pool);
@@ -68,7 +43,7 @@ async fn pg_constitution_store_conformance_suite() {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_constitution_store_rejects_metadata_only_tamper() {
     let (_container, pool) = start_pg_and_migrate().await;
     let store = make_pg_constitution_store(pool.clone());

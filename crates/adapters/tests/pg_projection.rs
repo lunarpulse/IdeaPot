@@ -1,15 +1,19 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Real-Postgres integration tests for the disposable-projection adapter.
 //!
-//! Tests require Docker (for testcontainers). In environments without Docker,
-//! each test is marked `#[ignore]` — they remain visible in test output
-//! (indicating a known prerequisite gap) but do not break the CI build.
+//! Tests need PostgreSQL. With `DATABASE_URL` set (credentials may come from
+//! PGUSER, PGPASSWORD and PGDATABASE; the role needs CREATEDB), each test gets
+//! its own throwaway database on that server. Without it they start a
+//! PostgreSQL 18 testcontainer, which needs Docker. Each test is marked
+//! `#[ignore]` so the prerequisite stays visible in test output without
+//! breaking the CI build.
 //!
 //! Run with:
 //!   cargo test -p ideapot-adapters --features pg
 //!
 //! To actually execute the ignored tests:
 //!   cargo test -p ideapot-adapters --features pg --test pg_projection -- --ignored
+//!   DATABASE_URL=postgres://host:port cargo test -p ideapot-adapters --features pg --test pg_projection -- --ignored
 //!
 //! Guard A: this file depends on `ideapot_adapters::pg::projection` (not domain).
 //! Domain types reach here through `ideapot_application` re-exports.
@@ -17,9 +21,9 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
-use sqlx::postgres::PgPoolOptions;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::runners::AsyncRunner;
+mod support;
+
+use support::start_pg_and_migrate;
 
 use ideapot_adapters::pg::projection::make_pg_projection_store;
 use ideapot_application::{
@@ -34,35 +38,6 @@ use ideapot_kernel::{
 };
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
-
-async fn start_pg_and_migrate() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
-    sqlx::PgPool,
-) {
-    let container = Postgres::default()
-        .start()
-        .await
-        .expect("postgres container failed to start");
-
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port not exposed");
-
-    let url = format!("postgres://postgres:postgres@localhost:{port}/postgres");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("pool connect failed");
-
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations failed");
-
-    (container, pool)
-}
 
 fn comment_event(
     stream_id: Uuid,
@@ -101,7 +76,7 @@ fn comment_event(
 /// losslessly across the tricky columns: a multi-author `TEXT[]`, a nullable
 /// `last_recorded_at`, and the `u64`/`i64` count boundary.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_projection_round_trip_is_lossless() {
     let (_container, pool) = start_pg_and_migrate().await;
     let store = make_pg_projection_store(pool);
@@ -153,7 +128,7 @@ async fn pg_projection_round_trip_is_lossless() {
 /// projection set through the real Postgres adapter (D1/D20). This is the
 /// Postgres counterpart of the in-memory `projection_drop_rebuild` gate.
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_projection_drop_rebuild_is_byte_identical() {
     let (_container, pool) = start_pg_and_migrate().await;
     let store = make_pg_projection_store(pool);

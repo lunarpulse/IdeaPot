@@ -1,6 +1,6 @@
-use sqlx::postgres::PgPoolOptions;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ImageExt};
+mod support;
+
+use support::start_pg_and_migrate;
 
 use ideapot_adapters::changefeed::{parse_doorbell_payload, PgChangeFeed};
 use ideapot_adapters::pg::ledger::make_pg_ledger;
@@ -39,28 +39,9 @@ fn notify_payload_is_exactly_one_bigint_cursor() {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_trigger_notifies_only_the_inserted_sequence_number() {
-    let container = Postgres::default()
-        .with_tag("18-alpine")
-        .start()
-        .await
-        .expect("postgres container");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&format!(
-            "postgres://postgres:postgres@localhost:{port}/postgres"
-        ))
-        .await
-        .expect("pool");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let (_database, pool) = start_pg_and_migrate().await;
 
     let mut feed = PgChangeFeed::connect(&pool).await.expect("LISTEN");
     let (writer, _) = make_pg_ledger(pool);

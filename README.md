@@ -187,12 +187,13 @@ that command needs neither Docker nor a database; the memory suite is always on.
 running a backend test directly (the xtask sets separate files automatically).
 
 PostgreSQL tests that accept `DATABASE_URL` (a role with `CREATEDB`; each creates its own
-throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_ledger`, `seed_rerun`
-and the conformance test. `pg_access_upgrade` creates a schema in the database that
-`PGDATABASE` selects, so point it at a database the role owns. `pg_projection`,
-`pg_constitution_store`, `pg_presence` and `changefeed` always start a testcontainer and need
-Docker (on the host when working in the devcontainer). Unset `DATABASE_URL` to make
-`pg_ledger` and the conformance test use their testcontainer instead.
+throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`,
+`pg_understanding`, `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
+`changefeed`, `seed_rerun` and the conformance test. `pg_access_upgrade` creates a schema in
+the database that `PGDATABASE` selects, so point it at a database the role owns. Unset
+`DATABASE_URL` to make `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
+`changefeed` and the conformance test start a PostgreSQL 18 testcontainer instead, which
+needs Docker (on the host when working in the devcontainer).
 
 ## Tracer Account Setup
 

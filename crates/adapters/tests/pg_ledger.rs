@@ -21,15 +21,12 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
-use std::collections::BTreeSet;
-use std::str::FromStr;
+mod support;
 
-use sqlx::{
-    postgres::{PgConnectOptions, PgConnection, PgPoolOptions},
-    Connection, Row,
-};
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ImageExt};
+use std::collections::BTreeSet;
+
+use sqlx::Row;
+use support::start_pg_and_migrate;
 
 use ideapot_adapters::pg::ledger::{
     make_pg_ledger, PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS,
@@ -49,120 +46,6 @@ use ideapot_kernel::{
 };
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
-
-/// Keeps one test's database alive. Without `DATABASE_URL` that is a throwaway
-/// PostgreSQL 18 testcontainer (needs Docker). With it, the test gets its own
-/// throwaway database on that server, dropped `WITH (FORCE)` when the guard goes
-/// out of scope; the role needs CREATEDB.
-struct PgGuard {
-    _container: Option<testcontainers_modules::testcontainers::ContainerAsync<Postgres>>,
-    throwaway: Option<(PgConnectOptions, String)>,
-}
-
-impl Drop for PgGuard {
-    fn drop(&mut self) {
-        let Some((options, name)) = self.throwaway.take() else {
-            return;
-        };
-        let report_name = name.clone();
-        // Drop cannot await and may run on a Tokio worker, so the cleanup gets its
-        // own thread and runtime. A failure is reported, never a panic: this can
-        // run while a failed test unwinds.
-        let outcome = std::thread::spawn(move || -> Result<(), String> {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())?
-                .block_on(async {
-                    let mut admin = PgConnection::connect_with(&options.database("postgres"))
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    sqlx::query(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-                        .execute(&mut admin)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                })
-        })
-        .join();
-        match outcome {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                eprintln!("pg_ledger: could not drop throwaway database {report_name}: {error}");
-            }
-            Err(_) => eprintln!("pg_ledger: cleanup of throwaway database {report_name} panicked"),
-        }
-    }
-}
-
-async fn start_pg_and_migrate() -> (PgGuard, sqlx::PgPool) {
-    if let Ok(database_url) = std::env::var("DATABASE_URL") {
-        return start_throwaway_database(&database_url).await;
-    }
-
-    let container = Postgres::default()
-        .with_tag("18-alpine")
-        .start()
-        .await
-        .expect("postgres container failed to start");
-
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port not exposed");
-
-    let url = format!("postgres://postgres:postgres@localhost:{port}/postgres");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("pool connect failed");
-
-    // Run migrations.
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations failed");
-
-    (
-        PgGuard {
-            _container: Some(container),
-            throwaway: None,
-        },
-        pool,
-    )
-}
-
-async fn start_throwaway_database(database_url: &str) -> (PgGuard, sqlx::PgPool) {
-    let options = PgConnectOptions::from_str(database_url).expect("valid DATABASE_URL");
-    let admin_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options.clone().database("postgres"))
-        .await
-        .expect("PostgreSQL admin connection");
-    // The identifier is generated exclusively from ASCII hex, never from DATABASE_URL or input.
-    let name = format!("ideapot_ledger_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("create throwaway database");
-    admin_pool.close().await;
-    // The guard exists before the first connection, so a later failure still drops the database.
-    let guard = PgGuard {
-        _container: None,
-        throwaway: Some((options.clone(), name.clone())),
-    };
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(options.database(&name))
-        .await
-        .expect("throwaway database pool");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations failed");
-    (guard, pool)
-}
 
 fn make_test_event(
     stream_id: Uuid,

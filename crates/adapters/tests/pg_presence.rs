@@ -1,35 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 
+mod support;
+
 use ideapot_adapters::presence::PgPresence;
 use ideapot_application::ports::{PresenceEntry, PresencePort};
 use ideapot_wire::{ActorKindWire, ActorWire, PresenceStateWire};
-use sqlx::postgres::PgPoolOptions;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ImageExt};
-
-async fn postgres_pool() -> (testcontainers::ContainerAsync<Postgres>, sqlx::PgPool) {
-    let container = Postgres::default()
-        .with_tag("18-alpine")
-        .start()
-        .await
-        .expect("postgres container");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&format!(
-            "postgres://postgres:postgres@localhost:{port}/postgres"
-        ))
-        .await
-        .expect("pool");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
-    (container, pool)
-}
+use support::start_pg_and_migrate;
 
 fn entry(actor_id: &str, region: &str, heartbeat: i64) -> PresenceEntry {
     PresenceEntry {
@@ -45,9 +21,9 @@ fn entry(actor_id: &str, region: &str, heartbeat: i64) -> PresenceEntry {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_presence_upserts_and_reads_current_region_snapshot() {
-    let (_container, pool) = postgres_pool().await;
+    let (_database, pool) = start_pg_and_migrate().await;
     let presence = PgPresence::new(pool);
     presence
         .upsert_heartbeat(entry("member-1", "region-a", 1_000))
@@ -70,9 +46,9 @@ async fn pg_presence_upserts_and_reads_current_region_snapshot() {
 }
 
 #[tokio::test]
-#[ignore = "requires Docker for testcontainers"]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_presence_expiry_removes_only_old_heartbeats() {
-    let (_container, pool) = postgres_pool().await;
+    let (_database, pool) = start_pg_and_migrate().await;
     let presence = PgPresence::new(pool);
     presence
         .upsert_heartbeat(entry("old", "region-a", 1_000))
