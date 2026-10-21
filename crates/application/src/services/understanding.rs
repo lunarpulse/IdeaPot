@@ -176,7 +176,7 @@ impl TopicUnderstandingService {
 pub async fn handle_understanding(
     commit: &dyn CommitPort,
     reads: Arc<dyn WorkbenchReadPort>,
-    _access: Arc<dyn AccessReadPort>,
+    access: Arc<dyn AccessReadPort>,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -202,6 +202,13 @@ pub async fn handle_understanding(
         key: request.command_id,
     };
     let _guard = commit.acquire_command_guard(&key).await?;
+    let decision = AccessService::new(access)
+        .topic_access(principal_id, request.topic_id)
+        .await?
+        .ok_or(WorkbenchError::NotFound)?;
+    if !decision.allowed {
+        return Err(WorkbenchError::NotFound);
+    }
     if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
         let mut result: WorkbenchResultWire = serde_json::from_slice(&receipt.result_bytes)
             .map_err(|_| WorkbenchError::Unavailable)?;

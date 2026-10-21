@@ -193,3 +193,41 @@ StanceRecorded { stance_id, topic_id, member, topic_version: u64,
 - Material and claim changes do not mark alignments stale yet (entry 11). S-07 only compares topic versions.
 - Every read folds all topic events, including other members' private alignment and stance events, which are filtered before content is read. This is fine at demo scale and was not measured beyond it.
 - Docker is unavailable in this devcontainer, so the compose e2e profile and the testcontainers paths were not run for this story.
+
+## Code Review
+
+### 2026-10-21
+
+**Code review complete.** 0 `decision-needed`, 5 `patch`, 0 `defer`, 3 rejected.
+
+Scope: baseline `d2c3d74a72b5f72caf45e723ef42b75a9bb68e4b` through the working tree; 45 files, 4,711 additions, 16 deletions. Review mode: `full`. Lenses: `blind-hunter`, `edge-case-hunter`, `verification-gap`, `intent-alignment`; no failed lenses. Edge-case hunter reported no findings.
+
+- [x] [Review][Patch] Reauthorize cached understanding-command results after membership removal [crates/application/src/services/understanding.rs:205] — ID 1; `medium`; source: `blind-hunter`. The idempotency-hit branch returned the private record ID and cursor before checking current topic membership. A disposable harness exercised the actual application handler: after removing the submitting member, both a read and a fresh command returned `NotFound`, but replaying the committed private-stance request returned its original ID and cursor. Resolved: current access is checked before receipt recovery, independently of the submitted topic version; removed-member regressions and an actual PostgreSQL/browser replay confirm denial without exposing the ID or cursor.
+- [x] [Review][Patch] Keep a version conflict latched until explicit recovery [crates/web/src/understanding.rs:271] — ID 2; `medium`; source: `blind-hunter`. `conflicted.set(conflict)` cleared an existing conflict on a subsequent non-conflict failure. The reload effect then skipped resetting the stale pinned version. A disposable Dioxus-signal harness observed `conflicted=false` and `draft_version=Some(5)` after conflict, transient error, and explicit reload. Resolved: errors only set the flag when a conflict occurs; success and explicit recovery clear it. Browser coverage and a separate actual-surface smoke confirmed successful submission after conflict, transport failure, and reload.
+- [x] [Review][Patch] Exercise unknown-outcome retries through the actual S-07 form [e2e/alignment-stance.spec.ts:104] — ID 3; `medium`; source: `verification-gap`. The helper test reconstructed request selection and the server test manually resubmitted a saved request, bypassing browser retention. Resolved: the browser now loses a committed response, receives another member's new question, preserves the draft across read failure/recovery, and retries with an identical complete body and command ID. It verifies the recovered result and exactly one added understanding record. The copied request-selection unit test was removed; the answer-normalization boundary test remains.
+- [x] [Review][Patch] Verify successful submission after reloading a conflicted draft [e2e/alignment-stance.spec.ts:181] — ID 4; `medium`; source: `verification-gap`. The prior stale-draft scenario ended after reload and input-retention assertions. Resolved: it now covers conflict, a subsequent aborted submission, explicit reload, and successful commitment at the refreshed topic version, preserving position, visibility, and reason.
+- [x] [Review][Patch] Verify S-07 draft retention when its own reflected read fails [e2e/alignment-stance.spec.ts:146] — ID 5; `medium`; source: `verification-gap`. Existing read-failure coverage targeted another surface. Resolved: the new browser path fails the understanding reflected read and verifies the prior display, answers, unclear flag, reason, and saved uncertain-outcome request through failure and recovery. Reload synchronization matches observed responses to the cursor actually rendered, without assuming the first response wins.
+
+Verification for this review: an offline disposable Cargo harness ran the actual application commands against `MemoryCommitPort`, plus the extracted form error/reload handlers using Dioxus signals. Both reported defects reproduced. No browser run, full test suite, PostgreSQL integration run, or production-code mutation was performed during this review. Verification-gap findings retain their lens's filed test/search evidence; they are not claims that those failures were observed in the browser.
+
+#### Rejected
+
+- ID 6; `false`; source: `intent-alignment` — Semantic or mutually assessed understanding is a broader reading, not a defect against this plan: the intent contract explicitly defines `Aligned` from nonblank answers and no unclear flags, and excludes AI assessment.
+- ID 7; `false`; source: `intent-alignment` — Full-workbench context/dependency pinning is outside this increment: the contract explicitly pins the topic stream head and leaves dependency invalidation to entry 11.
+- ID 8; `false`; source: `intent-alignment` — Separate breadth/depth or partial-topic alignment scope is not missing from the bounded contract: it explicitly makes every topic key question required and excludes partial-topic alignment. The auditor's disclosure and downstream-consumer observations describe implemented or explicitly deferred scope, not additional defects.
+
+#### Approved patch completion — 2026-10-21
+
+All five patch items were applied after the user selected **Apply every patch**. No decision-needed or deferred items were changed. The plan status remains `built`; no commit was made. README now documents current-membership receipt recovery, latched conflicts, transient-read draft retention, and the browser recovery coverage.
+
+Verification:
+- `cargo test -p ideapot-application --test understanding`: 12 passed.
+- `cargo test -p ideapot-web --lib understanding`: 1 passed.
+- `cargo test -p ideapot-server --test topic_understanding_access`: 1 passed.
+- `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo xtask check-license-headers`, `cargo xtask verify`: passed; license headers `PASS`, `ALL GUARDS PASSED`.
+- Fresh hydrated native bundle and CLI-migrated isolated PostgreSQL database: `alignment-stance.spec.ts --repeat-each=3` passed 3/3; the complete configured Playwright suite passed 12/12 with the explicit `test-kit` server.
+- Separate browser smoke: stale Oppose/Only me draft retained its choices and reason after conflict and an aborted request, then committed at Topic v4 after reload. A member's committed private-stance request was captured, membership removed through the CLI, and the exact request replayed with the still-authenticated browser session: `not found`, without the original record ID or cursor; protected topic UI was removed.
+
+Verification-time corrections were limited to harness/test setup: one Rust assertion needed formatting; the new checkbox locator initially matched nothing; the reload helper initially selected a response whose randomized cursor was superseded by another read. The first native bundle executable included web-only hooks and could not serve SSR, so verification used the server-only executable beside its public assets. Rust test compilation subsequently replaced the shared native executable with a non-test-kit build, causing five AI-dependent browser failures; rebuilding the explicit test-kit executable after Rust checks restored the full 12/12 suite. The Dioxus CLI emitted a 0.7.10/0.7.9 version warning, but bundling completed and browser verification passed.
+
+Cleanup: the managed smoke browser and verification server were closed, the isolated database was dropped, and the generated bundle, temporary credentials, browser results, and failed-run fixture directories were removed.

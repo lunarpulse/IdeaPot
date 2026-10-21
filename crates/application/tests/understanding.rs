@@ -741,16 +741,17 @@ async fn missing_denied_and_removed_topics_have_identical_errors_without_content
     let f = Fixture::new().await;
     let question = f.question(f.member, "Member's question").await;
     let version = f.version().await;
-    f.execute(
-        f.member,
-        check(
+    let requests = [
+        f.request(check(
             version,
             vec![answer(question, "Private answer", false)],
             "Private reason",
-        ),
-    )
-    .await
-    .unwrap();
+        )),
+        f.request(stance(version, "Support", "Private stance", "Holder")),
+    ];
+    for request in &requests {
+        f.retry(f.member, request.clone()).await.unwrap();
+    }
     f.membership(f.member, MembershipAction::Remove).await;
     let spy = Arc::new(ContentSpy {
         store: f.store.clone(),
@@ -763,6 +764,13 @@ async fn missing_denied_and_removed_topics_have_identical_errors_without_content
         Arc::new(Clock),
     );
     let before = f.store.event_count();
+    for request in requests {
+        assert_eq!(
+            f.retry(f.member, request).await,
+            Err(WorkbenchError::NotFound)
+        );
+        assert_eq!(f.store.event_count(), before);
+    }
     for who in [f.member, Uuid::from_u128(3)] {
         for topic in [f.topic, Uuid::from_u128(999)] {
             assert_eq!(
@@ -801,16 +809,16 @@ async fn retries_preserve_receipts_and_each_command_appends_only_one_event() {
                 vec![answer(question, "Retryable answer", false)],
                 "Retryable check",
             ),
-            _ => stance(version, "Oppose", "Retryable stance", "TopicMembers"),
+            _ => stance(version, "Oppose", "Retryable stance", "Holder"),
         };
         let request = f.request(action);
         let before = f.store.event_count();
-        let first = f.retry(f.owner, request.clone()).await.unwrap();
+        let first = f.retry(f.member, request.clone()).await.unwrap();
         assert_eq!(f.store.event_count(), before + 1);
         let count = f.store.event_count();
         // A later topic head must not make a committed command's retry stale.
-        f.question(f.member, "Concurrent later question").await;
-        assert_eq!(f.retry(f.owner, request.clone()).await.unwrap(), first);
+        f.question(f.owner, "Concurrent later question").await;
+        assert_eq!(f.retry(f.member, request.clone()).await.unwrap(), first);
         assert_eq!(f.store.event_count(), count + 1);
         let mut changed = request;
         match &mut changed.action {
@@ -819,7 +827,7 @@ async fn retries_preserve_receipts_and_each_command_appends_only_one_event() {
             | UnderstandingActionWire::RecordStance { reason, .. } => reason.push_str(" changed"),
         }
         assert_eq!(
-            f.retry(f.owner, changed).await,
+            f.retry(f.member, changed).await,
             Err(WorkbenchError::Conflict)
         );
         assert_eq!(f.store.event_count(), count + 1);

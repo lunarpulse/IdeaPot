@@ -433,16 +433,22 @@ stance.
 
 Failed submissions preserve inputs. A changed topic version rejects a stale
 check or stance without writing; **Reload understanding** lets you compare
-the new questions while retaining answers. **Outcome unknown** retries reuse
-the same command ID and request. An old check says which topic version it
-recorded and which version is now current; no invalidation is inferred.
+the new questions while retaining answers. A later transport failure does not
+clear an unresolved version conflict. **Outcome unknown** retries reuse the same
+command ID and request, subject to a fresh membership check before receipt
+recovery. Transient understanding-read failures retain the last authorized view
+and drafts. An old check says which topic version it recorded and which version
+is now current; no invalidation is inferred.
 Topic and permission-filtered understanding notifications refresh S-07 through
 the reflected-read cursor contract, without exposing private record activity.
 
 `alignment-stance.spec.ts` is the eighth configured Playwright specification.
 It uses isolated CLI-seeded topics and two browser contexts to cover held and
 aligned checks, unclear meaning, independent shared/private stances, live
-refresh, historical versions, and HTML/accessibility/title/DTO privacy.
+refresh, historical versions, and HTML/accessibility/title/DTO privacy. It also
+covers response-loss retries across live question additions, draft retention
+during failed understanding reads, and successful stale-draft recovery after a
+conflict followed by a transport failure.
 Run it with the same server, CLI, database, cursor key, and tracer passwords
 as the existing browser specifications:
 

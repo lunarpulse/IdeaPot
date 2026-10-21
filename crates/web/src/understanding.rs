@@ -268,7 +268,7 @@ fn UnderstandingForm(
                 spawn(async move {
                     match submit_understanding(request).await {
                         Ok(_) => { retry.set(None); draft_version.set(None); conflicted.set(false); fields.write().clear(); answers.write().clear(); unclear.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); },
-                        Err(error) => { let (text, conflict) = submission_failure(error); conflicted.set(conflict); message.set(Some(text)); }
+                        Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);
                 });
@@ -309,35 +309,6 @@ mod tests {
             posed_by: "member".into(),
             posed_at_micros: 0,
         }
-    }
-
-    #[test]
-    fn alignment_retry_ignores_untouched_questions_added_by_live_refresh() {
-        let first = question(1);
-        let second = question(2);
-        let answers = BTreeMap::from([(first.question_id, " My answer ".into())]);
-        let unclear = BTreeMap::new();
-        let action = UnderstandingActionWire::RecordAlignment {
-            topic_version: 5,
-            answers: alignment_answers(std::slice::from_ref(&first), &answers, &unclear),
-            reason: "My reason".into(),
-        };
-        let saved = UnderstandingCommandWire {
-            command_id: Uuid::from_u128(10),
-            topic_id: Uuid::from_u128(20),
-            action,
-        };
-        let refreshed_action = UnderstandingActionWire::RecordAlignment {
-            topic_version: 5,
-            answers: alignment_answers(&[first, second], &answers, &unclear),
-            reason: "My reason".into(),
-        };
-        assert_eq!(saved.action, refreshed_action);
-        assert_eq!(
-            Some(saved.clone()).filter(|request| request.action == refreshed_action),
-            Some(saved),
-            "an unedited retry retains the original command ID and pinned version"
-        );
     }
 
     #[test]
