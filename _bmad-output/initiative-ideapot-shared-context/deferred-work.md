@@ -51,3 +51,11 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-sse-plan.md`
   summary: Decide presence-library retirement in a new architecture decision.
   evidence: Story SSE removes the legacy presence route, application composition, heartbeat client, and frame protocol only. Presence domain/application ports/services, adapters, testkit, and PresenceChip remain intentionally unchanged; their deletion requires a separate AD.
+
+## Deferred from: review of story-s-08-plan (2026-10-21)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-s-08-plan.md`
+  summary: Link form validation errors to the offending input's accessible description in the shared `TextField`/`Choice` controls (S-02, S-07, S-08).
+  verdict: low.
+  evidence: S-08 reports missing wording, revision reason, position, visibility and statement reason as one message after the fieldset. Only the form's `aria-describedby` references it, announced via `role="status"`. `TextField`/`Choice` (`crates/web/src/workbench.rs:432-460`) have no per-input error or invalid state, and the S-02 (`workbench.rs:563`) and S-07 (`understanding.rs:246`) forms share the pattern. EXPERIENCE input-control asks for errors connected to the input's accessible name or description.
+  reason: Cross-cutting: one change to the shared controls fixes all three surfaces; candidate for entry 13 (refactor sweep).
