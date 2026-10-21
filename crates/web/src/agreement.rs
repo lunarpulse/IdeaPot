@@ -223,7 +223,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         } }
                     } else { p { "No decision wording yet." } }
                     if data.viewer_related {
-                        AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), oncommitted: move |_| resource.restart() }
+                        AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), initial_fields: data.decision.as_ref().map_or_else(BTreeMap::new, |decision| BTreeMap::from([("Decision wording".into(), decision.wording.clone()), ("Conditions (optional)".into(), decision.conditions.clone().unwrap_or_default()), ("Known uncertainty (optional)".into(), decision.uncertainty.clone().unwrap_or_default())])), oncommitted: move |_| resource.restart() }
                     } else { p { "Only related members can propose wording or state on this decision." } }
                     h3 { class: "mt-5 font-semibold", "Related members and participation reasons" }
                     table { caption { "Related members and participation reasons" }
@@ -286,8 +286,10 @@ fn AgreementForm(
     wording_version: u64,
     reload_generation: u64,
     oncommitted: EventHandler<()>,
+    #[props(default)] initial_fields: BTreeMap<String, String>,
 ) -> Element {
-    let mut fields = use_signal(BTreeMap::<String, String>::new);
+    let mut fields = use_signal(|| initial_fields.clone());
+    let mut dirty = use_signal(|| false);
     let mut draft_version = use_signal(|| None::<(u64, u64)>);
     // A live first proposal must not turn an uncertain proposal retry into a revision.
     let mut draft_mode = use_signal(|| None::<&'static str>);
@@ -296,6 +298,11 @@ fn AgreementForm(
     let mut message = use_signal(|| None::<String>);
     let mut conflicted = use_signal(|| false);
     let mut applied_reload = use_signal(|| reload_generation);
+    use_effect(use_reactive!(|initial_fields| {
+        if !dirty() {
+            fields.set(initial_fields);
+        }
+    }));
     use_effect(use_reactive!(|reload_generation| {
         if *applied_reload.peek() != reload_generation && *conflicted.peek() {
             draft_version.set(None);
@@ -310,10 +317,11 @@ fn AgreementForm(
     let feedback_id = format!("agreement-{}", mode.replace(' ', "-"));
     rsx! { details { class: "mt-4 rounded border border-rule p-4", summary { "{mode}" }
         form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
-            oninput: move |_| { if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
-            onchange: move |_| { if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
+            oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
+            onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
             onsubmit: move |event| {
                 event.prevent_default(); if pending() { return; }
+                dirty.set(true);
                 let (topic_version, wording_version) = *draft_version.write().get_or_insert((viewed_version, wording_version));
                 draft_mode.set(Some(mode));
                 let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
@@ -331,7 +339,7 @@ fn AgreementForm(
                 retry.set(Some(request.clone())); pending.set(true); message.set(None);
                 spawn(async move {
                     match submit_agreement(request).await {
-                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
+                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); dirty.set(false); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
                         Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);

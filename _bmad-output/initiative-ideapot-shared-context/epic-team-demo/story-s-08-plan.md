@@ -246,3 +246,40 @@ DecisionStatementRecorded { statement_id, decision_id, topic_id, member, wording
 - "Agree implies Aligned at the time" is a public rule. Agreeing therefore discloses that the author once had an aligned check, though never the check's answers or reason.
 - The derived decision stream allows one decision per topic. A later formalization epic needs a successor-decision design.
 - Docker is unavailable in this devcontainer, so the compose e2e profile and testcontainers paths were not run.
+
+## Code Review
+
+### 2026-10-21
+
+**Code review complete.** 0 `decision-needed`, 3 `patch`, 0 `defer`, 1 rejected.
+
+Four independent lenses completed: blind-hunter, edge-case-hunter, verification-gap, and intent-alignment. The bounded S-08 implementation matches the intent; actual officialization and context-driven staleness remain explicitly out of scope. Edge-case-hunter reported no actionable findings.
+
+- [x] [Review][Patch] Preserve existing decision context in revision drafts [crates/web/src/agreement.rs:290] — **medium**, finding 2, source `blind-hunter`. The revision form starts with an empty field map and receives no current wording, conditions, or uncertainty. Editing wording and entering a revision reason without re-entering optional context submits empty strings (`323–327`); `optional_content` converts them to `None` (`crates/application/src/services/agreement.rs:17–22,433–434`). The new version therefore drops existing conditions and uncertainty. Initialize a fresh revision draft from the displayed decision, preserving dirty drafts during live updates and allowing deliberate clearing.
+- [x] [Review][Patch] Cover draft version pinning and competing-proposal conflict recovery [crates/web/src/agreement.rs:299] — **medium**, finding 3, source `verification-gap`. Application stale-version and concurrent-proposal tests construct requests directly; the committed browser scenario does not exercise a draft overtaken by another proposal. Removing `draft_mode.set(None)` from conflicted reload would strand the retained draft in proposal mode without failing those tests. Add a two-context browser scenario proving original-version submission, retained inputs after Conflict, explicit reload into revision mode, and a successful v2 commit. The earlier disposable smoke is evidence of current behavior, not durable regression coverage.
+- [x] [Review][Patch] Cover browser request identity after an outcome-unknown submission [crates/web/src/agreement.rs:330] — **medium**, finding 4, source `verification-gap`. Application/server retry tests supply the same request themselves and do not exercise the browser's retained command ID. The browser scenario never loses an acknowledgement. Unconditionally generating a new command ID here would leave existing coverage green while an unchanged statement retry can append another statement, or a wording retry can conflict instead of recovering its receipt. Use the existing response-fetch-then-abort pattern in `e2e/alignment-stance.spec.ts:113–177` to prove Outcome unknown, retained fields, identical retry request bodies/command IDs after a live refresh, and a single persisted effect.
+
+### Rejected
+
+- Finding 1 — **low**, source `blind-hunter`, `crates/application/src/services/agreement.rs:476–513`: the latest aligned check is read from a snapshot, but the commit guards only the topic, decision, and new statement streams. A concurrent Held check by the same member writes a separate stream (`crates/application/src/services/understanding.rs:284–311`), so Agree can commit after Held. Real, but restricted to the author's own cross-tab write race; fixing it requires a new atomic guard mechanism rather than a direct correction. Rejected under the low-impact/complexity rule, consistent with the earlier triage.
+
+**Verification in this review:** after sourcing `$HOME/.cargo/env`, `CARGO_TARGET_DIR=/mnt/build/cargo cargo test -p ideapot-application --test agreement` passed all 16 tests. Findings 1–2 were verified by source/data-flow inspection; no new browser reproduction was run. Verification-gap findings use the lens's test/search evidence. No implementation changes were made.
+
+### 2026-10-21 — Approved patches applied
+
+- User selected **Apply every patch**. All three patch items above are complete; the rejected alignment race is unchanged. Plan status remains `built`.
+- `crates/web/src/agreement.rs` reuses the workbench's `initial_fields` convention for current wording, conditions, and uncertainty. Clean forms follow current decision values; a dirty form retains its fields and pinned versions/mode across live refresh, Conflict → Reload, and uncertain retries. Successful commits reset the form to current decision values. Deliberately clearing optional context still removes it.
+- `e2e/consensus.spec.ts` now has three scenarios. The existing scenario proves context prefill, preservation through a wording-only revision, and deliberate optional-field clearing. New two-context coverage proves losing first-proposal recovery into v2 and pinned v2 edits surviving a live v3 update before recovery into v4. Response-fetch-then-abort coverage proves identical proposal and statement request bodies/command IDs, original receipt targets, and no duplicate persisted effects across newer wording versions.
+- `README.md` documents revision-draft initialization, retained edits, explicit clearing, competing-proposal recovery, and the added browser scenarios.
+
+**Verification after patches:**
+- Baseline reproduction: the browser expected the existing wording in the revision textarea and received `""`; after the fix the same regression passed. The initial baseline attempt exposed a test synchronization race between S-07 question reflection and S-08 topic reflection; the scenario now explicitly reloads S-08 before starting its proposal draft.
+- Direct Chromium smoke: opened the existing v1 decision, observed all three populated revision fields, changed only wording plus revision reason, committed v2, and observed both optional fields retained with `Committed.`. Visual and accessibility inspection confirmed the populated controls.
+- `cargo test --workspace --no-fail-fast`: **509 passed, 0 failed, 26 ignored**.
+- `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo xtask check-license-headers`, and `cargo xtask verify`: passed (`license-header-check: PASS`, `ALL GUARDS PASSED`).
+- Explicit PostgreSQL checks: `pg_agreement`, `pg_understanding`, `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_access_upgrade`, and `seed_rerun`: **7 passed**. The role-owned isolated verification database avoids the previously documented schema-ownership limitation.
+- `cargo xtask conformance`: **both backends passed; normalized transcripts identical**.
+- Native browser run with fresh bundles, an explicit test-kit server, CLI-migrated isolated PostgreSQL database, and synthetic credentials: full configured suite **15/15 passed**; all three consensus scenarios repeated three times **9/9 passed**.
+- Runtime setup corrections: PostgreSQL CLI tools require explicit host/port in addition to SQLx's `DATABASE_URL`; the server binary must sit beside its `public/` bundle; the full Playwright suite requires `IDEAPOT_CONTEXT_INPUT_BUDGET=1500` matching the server.
+- `dx bundle` reports a CLI/library version mismatch (`dx` 0.7.10, Dioxus 0.7.9), but both baseline and patched bundles completed successfully. Dependency versions were not changed.
+- Cleanup completed: closed the manual browser tab, stopped both verification servers, dropped `ideapot_review_110_patches`, and removed this patch run's baseline/patched bundles and Playwright result directories. No commit was made.

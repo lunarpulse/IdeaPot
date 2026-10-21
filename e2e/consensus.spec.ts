@@ -4,28 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Response } from "@playwright/test";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 
+const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
+const reasons = ["Maintains implementation", "Checks product meaning", "Represents client context"];
 test("S-08 requires explicit versioned agreement, protects reasons, and previews only consensus", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-consensus-"));
   const unique = randomUUID();
   const contexts = await Promise.all(passwords.map(() => browser.newContext()));
   try {
-    const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
-    const key = `consensus-${unique}`;
-    const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
-    const reasons = ["Maintains implementation", "Checks product meaning", "Represents client context"];
-    fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
-    fixture.topics = [{ key, owner: handles[0], title: `Consensus ${unique}`, purpose: "Review a precise decision", members: handles.slice(1), related: handles.map((handle, index) => ({ handle, reason: reasons[index] })) }];
-    fixture.data_processing.approved_topics = [key];
-    const path = join(directory, "fixture.json");
-    writeFileSync(path, JSON.stringify(fixture));
-    const seeded = JSON.parse(execFileSync(cli, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
-    const topic = seeded.topics.find((value: { key: string }) => value.key === key).topic_id;
+    const topic = seedTopic(directory, unique);
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
@@ -38,11 +30,14 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await add.getByLabel("Key question", { exact: true }).fill(question);
     await commit(owner, add, "Add key question", "understanding");
     for (const page of pages) await expect(page.locator('[data-component="alignment-record"]').getByRole("article").getByText(question, { exact: true })).toBeVisible();
+    await reloadAgreement(owner);
     const wording = `Use a bounded pilot ${unique}`;
     const conditions = "Only reversible operations are included.";
+    const uncertainty = "The pilot duration still needs review.";
     const propose = await form(owner, "consensus-panel", "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
     await propose.getByLabel("Conditions (optional)", { exact: true }).fill(conditions);
+    await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(uncertainty);
     await commit(owner, propose, "Propose decision wording", "agreement");
     for (const page of pages) await expect(panel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     const ownerStatement = await form(owner, "consensus-panel", "Your statement");
@@ -118,10 +113,15 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     for (const handle of handles) await expect(official).toContainText(handle);
     await expect(official).toContainText("This preview does not formalize the decision.");
     const revise = await form(owner, "consensus-panel", "Revise wording");
+    await expect(revise.getByLabel("Decision wording", { exact: true })).toHaveValue(wording);
+    await expect(revise.getByLabel("Conditions (optional)", { exact: true })).toHaveValue(conditions);
+    await expect(revise.getByLabel("Known uncertainty (optional)", { exact: true })).toHaveValue(uncertainty);
     await revise.getByLabel("Decision wording", { exact: true }).fill(`${wording}, with an explicit review`);
     await revise.getByLabel("Reason for revision", { exact: true }).fill("Clarify the review boundary");
     await commit(owner, revise, "Revise wording", "agreement");
     await expect(ownerPanel.getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
+    const revised = await reloadAgreement(owner);
+    expect(revised.decision).toMatchObject({ wording: `${wording}, with an explicit review`, conditions, uncertainty });
     await expect(ownerPanel.getByText("Not consensus — of 3 related members: 3 not stated", { exact: true })).toBeVisible();
     await expect(official).toHaveCount(0);
     await ownerPanel.getByText("Statement history", { exact: true }).click();
@@ -129,11 +129,195 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await expect(ownerPanel.getByText("tracer_consultant: Hold (v1)", { exact: true })).toBeVisible();
     await ownerPanel.getByText("Earlier wording versions", { exact: true }).click();
     await expect(ownerPanel.getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    // Optional context can still be removed deliberately from the next revision.
+    await expect(revise.getByLabel("Decision wording", { exact: true })).toHaveValue(`${wording}, with an explicit review`);
+    await expect(revise.getByLabel("Conditions (optional)", { exact: true })).toHaveValue(conditions);
+    await revise.getByLabel("Conditions (optional)", { exact: true }).fill("");
+    await revise.getByLabel("Known uncertainty (optional)", { exact: true }).fill("");
+    await revise.getByLabel("Reason for revision", { exact: true }).fill("Remove the pilot limitations explicitly");
+    await commit(owner, revise, "Revise wording", "agreement");
+    expect((await reloadAgreement(owner)).decision).toMatchObject({ wording_version: 3, conditions: null, uncertainty: null });
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("S-08 retains competing drafts and recovers pinned versions only after explicit reload", async ({ browser }) => {
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-consensus-conflict-"));
+  const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+  try {
+    const topic = seedTopic(directory, randomUUID());
+    const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
+    for (const [index, page] of [owner, member].entries()) {
+      await signIn(page, handles[index], passwords[index]!);
+      await page.goto(`/topic/${topic}`);
+      await ready(page);
+    }
+    const before = await reloadAgreement(owner);
+    const draft = await form(owner, "consensus-panel", "Propose decision wording");
+    await draft.getByLabel("Decision wording", { exact: true }).fill("Retained competing wording");
+    await draft.getByLabel("Conditions (optional)", { exact: true }).fill("Retained draft condition");
+    const winner = await form(member, "consensus-panel", "Propose decision wording");
+    await winner.getByLabel("Decision wording", { exact: true }).fill("Winning first proposal");
+    await winner.getByLabel("Conditions (optional)", { exact: true }).fill("Winning condition");
+    await winner.getByLabel("Known uncertainty (optional)", { exact: true }).fill("Winning uncertainty");
+    await commit(member, winner, "Propose decision wording", "agreement");
+    await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    await expect(draft.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
+    const rejected = owner.waitForResponse(response => response.url().includes("submit_agreement"));
+    await draft.getByRole("button", { name: "Propose decision wording", exact: true }).click();
+    const losing = (await rejected).request().postDataJSON().request.action.ProposeDecision;
+    expect(losing.topic_version).toBe(before.topic_version);
+    await expect(draft.getByRole("status")).toContainText("Context changed since you loaded it");
+    await reloadAgreement(owner);
+    const recovered = await form(owner, "consensus-panel", "Revise wording");
+    await expect(recovered.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
+    await expect(recovered.getByLabel("Conditions (optional)", { exact: true })).toHaveValue("Retained draft condition");
+    await recovered.getByLabel("Reason for revision", { exact: true }).fill("Use the retained proposal");
+    await commit(owner, recovered, "Revise wording", "agreement");
+    await expect(panel(member).getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
+    const memberDraft = await form(member, "consensus-panel", "Revise wording");
+    await expect(memberDraft.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
+    await memberDraft.getByLabel("Decision wording", { exact: true }).fill("Member edit started on v2");
+    await memberDraft.getByLabel("Reason for revision", { exact: true }).fill("Retain a stale edit");
+    await recovered.getByLabel("Decision wording", { exact: true }).fill("Owner advances to v3");
+    await recovered.getByLabel("Reason for revision", { exact: true }).fill("Advance while member is editing");
+    await commit(owner, recovered, "Revise wording", "agreement");
+    await expect(panel(member).getByRole("heading", { name: /^Decision wording v3/ })).toBeVisible();
+    await expect(memberDraft.getByLabel("Decision wording", { exact: true })).toHaveValue("Member edit started on v2");
+    const stale = member.waitForResponse(response => response.url().includes("submit_agreement"));
+    await memberDraft.getByRole("button", { name: "Revise wording", exact: true }).click();
+    expect((await stale).request().postDataJSON().request.action.ReviseDecision.wording_version).toBe(2);
+    await expect(memberDraft.getByRole("status")).toContainText("Context changed since you loaded it");
+    await expect(memberDraft.getByLabel("Reason for revision", { exact: true })).toHaveValue("Retain a stale edit");
+    await reloadAgreement(member);
+    await commit(member, memberDraft, "Revise wording", "agreement");
+    expect((await reloadAgreement(member)).decision).toMatchObject({ wording_version: 4, wording: "Member edit started on v2", conditions: "Retained draft condition" });
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("S-08 reuses outcome-unknown proposal and statement requests across live wording changes", async ({ browser }) => {
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-consensus-retry-"));
+  const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+  try {
+    const topic = seedTopic(directory, randomUUID());
+    const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
+    for (const [index, page] of [owner, member].entries()) {
+      await signIn(page, handles[index], passwords[index]!);
+      await page.goto(`/topic/${topic}`);
+      await ready(page);
+    }
+    const proposal = await form(owner, "consensus-panel", "Propose decision wording");
+    await proposal.getByLabel("Decision wording", { exact: true }).fill("Proposal with a lost acknowledgement");
+    await proposal.getByLabel("Conditions (optional)", { exact: true }).fill("Keep this condition");
+    const lostProposal = await loseAcknowledgement(owner, proposal, "Propose decision wording");
+    await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    await expect(panel(member).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    const revision = await form(member, "consensus-panel", "Revise wording");
+    await revision.getByLabel("Decision wording", { exact: true }).fill("Newer wording before receipt recovery");
+    await revision.getByLabel("Reason for revision", { exact: true }).fill("Advance while the proposal outcome is unknown");
+    await commit(member, revision, "Revise wording", "agreement");
+    await expect(panel(owner).getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
+    await reloadAgreement(owner);
+    await expect(proposal.getByRole("status")).toContainText("Outcome unknown:");
+    await expect(proposal.getByLabel("Decision wording", { exact: true })).toHaveValue("Proposal with a lost acknowledgement");
+    await expect(proposal.getByLabel("Conditions (optional)", { exact: true })).toHaveValue("Keep this condition");
+    const proposalRetry = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
+    const proposalResult = await commit(owner, proposal, "Propose decision wording", "agreement");
+    expect((await proposalRetry).postData()).toBe(lostProposal.body);
+    expect(proposalResult.target_id).toBe(lostProposal.result.target_id);
+    const afterProposal = await reloadAgreement(owner);
+    expect(afterProposal.decision).toMatchObject({ wording_version: 2, wording: "Newer wording before receipt recovery" });
+    expect(afterProposal.decision!.earlier_versions).toHaveLength(1);
+    const statement = await form(owner, "consensus-panel", "Your statement");
+    const reason = `Hold with a lost acknowledgement ${randomUUID()}`;
+    await fillStatement(statement, "Hold", "Holder", reason);
+    const lostStatement = await loseAcknowledgement(owner, statement, "Submit statement");
+    await expect(panel(member).getByRole("row").filter({ hasText: "tracer_owner" })).toContainText("Hold (v2)");
+    await revision.getByLabel("Decision wording", { exact: true }).fill("Wording v3 before statement recovery");
+    await revision.getByLabel("Reason for revision", { exact: true }).fill("Advance after the statement committed");
+    await commit(member, revision, "Revise wording", "agreement");
+    await expect(panel(owner).getByRole("heading", { name: /^Decision wording v3/ })).toBeVisible();
+    const beforeRetry = await reloadAgreement(owner);
+    await expect(statement.getByRole("status")).toContainText("Outcome unknown:");
+    await expect(statement.getByLabel("Reason", { exact: true })).toHaveValue(reason);
+    await expect(statement.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveValue("Hold");
+    await expect(statement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("Holder");
+    const statementRetry = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
+    const statementResult = await commit(owner, statement, "Submit statement", "agreement");
+    expect((await statementRetry).postData()).toBe(lostStatement.body);
+    expect(statementResult.target_id).toBe(lostStatement.result.target_id);
+    const afterRetry = await reloadAgreement(owner);
+    expect(afterRetry.history).toEqual(beforeRetry.history);
+    expect(afterRetry.history.filter(record => record.reason === reason)).toEqual([
+      expect.objectContaining({ handle: "tracer_owner", position: "Hold", wording_version: 2 }),
+    ]);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function seedTopic(directory: string, unique: string): string {
+  const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+  const key = `consensus-${unique}`;
+  fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
+  fixture.topics = [{ key, owner: handles[0], title: `Consensus ${unique}`, purpose: "Review a precise decision", members: handles.slice(1), related: handles.map((handle, index) => ({ handle, reason: reasons[index] })) }];
+  fixture.data_processing.approved_topics = [key];
+  const path = join(directory, "fixture.json");
+  writeFileSync(path, JSON.stringify(fixture));
+  const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
+  return seeded.topics.find((value: { key: string }) => value.key === key).topic_id;
+}
+
+async function loseAcknowledgement(page: Page, target: Locator, name: string) {
+  let body: string | null = null;
+  let result: { target_id: string } | undefined;
+  await page.route("**/*submit_agreement*", async route => {
+    body = route.request().postData();
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    result = await response.json();
+    await route.abort("failed");
+  }, { times: 1 });
+  await target.getByRole("button", { name, exact: true }).click();
+  await expect(target.getByRole("status")).toContainText("Outcome unknown:");
+  expect(body).not.toBeNull();
+  expect(result).toBeDefined();
+  expect(JSON.parse(body!).request.command_id).toMatch(/^[0-9a-f-]{36}$/);
+  return { body: body!, result: result! };
+}
+
+type AgreementSnapshot = {
+  topic_version: number;
+  decision: { wording_version: number; wording: string; conditions: string | null; uncertainty: string | null; earlier_versions: unknown[] } | null;
+  history: { handle: string; reason: string | null; position: string; wording_version: number }[];
+};
+async function reloadAgreement(page: Page): Promise<AgreementSnapshot> {
+  const snapshots = new Map<string, AgreementSnapshot>();
+  const remember = async (response: Response) => {
+    if (!response.ok() || !response.url().includes("read_topic_agreement_reflected")) return;
+    const dto = await response.json();
+    if (dto.status === "ready") snapshots.set(dto.cursor, dto.value);
+  };
+  page.on("response", remember);
+  try {
+    await panel(page).getByRole("button", { name: "Reload decision", exact: true }).click();
+    let applied: AgreementSnapshot | undefined;
+    await expect.poll(async () => {
+      const cursor = await panel(page).locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      applied = cursor ? snapshots.get(cursor) : undefined;
+      return applied !== undefined;
+    }).toBe(true);
+    return applied!;
+  } finally {
+    page.off("response", remember);
+  }
+}
 
 function panel(page: Page) { return page.locator('[data-component="consensus-panel"]'); }
 async function ready(page: Page) {
@@ -172,9 +356,11 @@ async function commit(page: Page, target: Locator, name: string, kind: "understa
     page.waitForResponse(value => value.request().method() === "POST" && value.url().includes(`submit_${kind}`)),
     target.getByRole("button", { name, exact: true }).click(),
   ]);
-  expect(response.ok()).toBe(true);
+  expect(response.ok(), await response.text()).toBe(true);
+  const result = await response.json() as { target_id: string };
   // A successful proposal replaces its form with the revision form.
   if (name !== "Propose decision wording") await expect(target.getByRole("status")).toHaveText("Committed.");
   await (await refresh).finished();
   await ready(page);
+  return result;
 }

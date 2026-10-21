@@ -481,9 +481,13 @@ accessibly and opens a nonmodal preview only at consensus. The preview includes
 wording, conditions, uncertainty, topic version, and agreeing members; it does
 not formalize anything.
 
-Revisions preserve earlier wording and statement history while starting the
-new wording's tally with no statements. Stale topic or wording versions reject
-writes without discarding drafts; **Reload decision** allows comparison.
+Revision drafts start with the current wording, conditions, and uncertainty;
+untouched drafts follow live updates, while active edits are retained. Clearing
+an optional field explicitly removes it from the next version. Revisions preserve
+earlier wording and statement history while starting the new wording's tally
+with no statements. Stale topic or wording versions reject writes without
+discarding drafts; **Reload decision** allows comparison and turns a losing
+first-proposal draft into a revision without losing its inputs.
 Outcome-unknown retries reuse the same request and command ID. Topic,
 understanding, and agreement notifications refresh the authorized reflected
 read without navigation. This story does not add officialization commands,
@@ -493,7 +497,10 @@ context-change invalidation, conditional consensus, or reconsideration.
 three related accounts with participation reasons and covers rejection of Agree
 without alignment, live mixed statements, private-reason and alignment
 non-disclosure in HTML/accessibility/title/DTO surfaces, blocked preview,
-unanimous agreement, preview contents, and revision history. Set
+unanimous agreement, preview contents, and revision history. It also covers
+revision-context preservation and explicit clearing, competing-proposal and
+stale-revision recovery, and identical-request retries after lost proposal and
+statement acknowledgements across live wording changes. Set
 `TRACER_CONSULTANT_PASSWORD` as well as the owner and observer passwords:
 
 ```bash
