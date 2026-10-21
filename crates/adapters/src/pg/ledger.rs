@@ -1048,6 +1048,21 @@ fn reconstruct_event(
                 .map(DomainEvent::StanceRecorded)
                 .map_err(|error| error.to_string())
         }
+        "DecisionProposed" => {
+            serde_json::from_value::<ideapot_application::DecisionProposed>(event_json.clone())
+                .map(DomainEvent::DecisionProposed)
+                .map_err(|error| error.to_string())
+        }
+        "DecisionRevised" => {
+            serde_json::from_value::<ideapot_application::DecisionRevised>(event_json.clone())
+                .map(DomainEvent::DecisionRevised)
+                .map_err(|error| error.to_string())
+        }
+        "DecisionStatementRecorded" => serde_json::from_value::<
+            ideapot_application::DecisionStatementRecorded,
+        >(event_json.clone())
+        .map(DomainEvent::DecisionStatementRecorded)
+        .map_err(|error| error.to_string()),
         "TopicPurposeRevised" => {
             serde_json::from_value::<ideapot_application::TopicPurposeRevised>(event_json.clone())
                 .map(DomainEvent::TopicPurposeRevised)

@@ -426,6 +426,9 @@ impl CommitPort for PgTopicStore {
                 | DomainEvent::TopicKeyQuestionPosed(_)
                 | DomainEvent::AlignmentRecorded(_)
                 | DomainEvent::StanceRecorded(_)
+                | DomainEvent::DecisionProposed(_)
+                | DomainEvent::DecisionRevised(_)
+                | DomainEvent::DecisionStatementRecorded(_)
                 | DomainEvent::MaterialRegistered(_)
                 | DomainEvent::ItemShared(_)
                 | DomainEvent::ShareStopped(_)
@@ -813,7 +816,8 @@ impl PgTopicStore {
               'TopicPurposeRevised', 'TopicInvariantProposed', 'TopicInvariantRevised', \
               'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated', \
               'ItemShared', 'ShareStopped', 'TopicKeyQuestionPosed', \
-              'AlignmentRecorded', 'StanceRecorded') \
+              'AlignmentRecorded', 'StanceRecorded', 'DecisionProposed', \
+              'DecisionRevised', 'DecisionStatementRecorded') \
              ORDER BY sequence_number",
         )
         .bind(checkpoint)
@@ -935,6 +939,9 @@ impl PgTopicStore {
                 | "TopicKeyQuestionPosed"
                 | "AlignmentRecorded"
                 | "StanceRecorded"
+                | "DecisionProposed"
+                | "DecisionRevised"
+                | "DecisionStatementRecorded"
                 | "MaterialRegistered"
                 | "ClaimRecorded"
                 | "ClaimReviewed"
@@ -1175,6 +1182,9 @@ async fn project_workbench_event(
             DomainEvent::TopicKeyQuestionPosed(event) => event.topic_id,
             DomainEvent::AlignmentRecorded(event) => event.topic_id,
             DomainEvent::StanceRecorded(event) => event.topic_id,
+            DomainEvent::DecisionProposed(event) => event.topic_id,
+            DomainEvent::DecisionRevised(event) => event.topic_id,
+            DomainEvent::DecisionStatementRecorded(event) => event.topic_id,
             DomainEvent::MaterialRegistered(event) => event.topic_id,
             DomainEvent::ItemShared(event) => event.topic_id,
             DomainEvent::ShareStopped(event) => event.topic_id,

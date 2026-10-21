@@ -22,6 +22,8 @@
 //!   only because `Value: !Eq` (floating-point NaN).
 
 pub use ideapot_kernel;
+pub mod agreement;
+pub use agreement::*;
 pub mod workbench;
 pub use workbench::*;
 pub mod sharing;
@@ -440,6 +442,7 @@ pub enum ChangeKind {
     Share,
     AiSession,
     Understanding,
+    Agreement,
     #[serde(other)]
     Unknown,
 }

@@ -28,6 +28,12 @@ pub enum AccessTarget<'a> {
         owner: Uuid,
         members_can_read: bool,
     },
+    /// Statement metadata is topic-visible; its reason has a separate audience.
+    StatementReason {
+        topic: &'a TopicAccessFacts,
+        owner: Uuid,
+        related_can_read: bool,
+    },
     Evidence {
         topic: &'a TopicAccessFacts,
         private_owner: Option<Uuid>,
@@ -63,6 +69,18 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
         } => (
             topic.members.contains(&principal),
             if members_can_read { None } else { Some(owner) },
+        ),
+        AccessTarget::StatementReason {
+            topic,
+            owner,
+            related_can_read,
+        } => (
+            topic.members.contains(&principal),
+            if related_can_read && topic.related.contains(&principal) {
+                None
+            } else {
+                Some(owner)
+            },
         ),
         AccessTarget::Evidence {
             topic,
@@ -187,6 +205,7 @@ pub enum NotificationDecision {
     Share,
     AiSession,
     Understanding,
+    Agreement,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -201,6 +220,9 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         TopicKeyQuestionPosed(e) => Some(e.topic_id),
         AlignmentRecorded(e) => Some(e.topic_id),
         StanceRecorded(e) => Some(e.topic_id),
+        DecisionProposed(e) => Some(e.topic_id),
+        DecisionRevised(e) => Some(e.topic_id),
+        DecisionStatementRecorded(e) => Some(e.topic_id),
         TopicMemberAdmitted(e) => Some(e.topic_id),
         TopicMemberRemoved(e) => Some(e.topic_id),
         TopicMemberRelated(e) => Some(e.topic_id),
@@ -275,6 +297,13 @@ pub fn notification_decision(
         | TopicMemberRelated(_) => {
             if member {
                 N::Topic
+            } else {
+                N::None
+            }
+        }
+        DecisionProposed(_) | DecisionRevised(_) | DecisionStatementRecorded(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Agreement
             } else {
                 N::None
             }
@@ -511,6 +540,15 @@ mod tests {
                         topic: &related_facts,
                         owner,
                         members_can_read,
+                    },
+                    AccessTarget::StatementReason {
+                        owner,
+                        related_can_read,
+                        ..
+                    } => AccessTarget::StatementReason {
+                        topic: &related_facts,
+                        owner,
+                        related_can_read,
                     },
                 };
                 assert_eq!(
@@ -849,5 +887,154 @@ mod tests {
             ),
             AccessDecision::Deny(AccessDenial::TopicMembership)
         );
+    }
+
+    #[test]
+    fn statement_reasons_require_current_membership_and_explicit_related_audience() {
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let ordinary_member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let mut facts = TopicAccessFacts {
+            topic_id: Uuid::from_u128(5),
+            members: [owner, related, ordinary_member].into(),
+            related: [related, outsider].into(),
+            version: 7,
+        };
+        for (principal, private, shared) in [
+            (owner, true, true),
+            (related, false, true),
+            (ordinary_member, false, false),
+            (outsider, false, false),
+        ] {
+            for (related_can_read, expected) in [(false, private), (true, shared)] {
+                assert_eq!(
+                    decide_access(
+                        principal,
+                        AccessTarget::StatementReason {
+                            topic: &facts,
+                            owner,
+                            related_can_read
+                        },
+                    ) == AccessDecision::Allow,
+                    expected
+                );
+            }
+        }
+        facts.related.remove(&related);
+        assert_eq!(
+            decide_access(
+                related,
+                AccessTarget::StatementReason {
+                    topic: &facts,
+                    owner,
+                    related_can_read: true,
+                }
+            ),
+            AccessDecision::Deny(AccessDenial::PrivateOwner)
+        );
+        facts.members.remove(&owner);
+        for related_can_read in [false, true] {
+            assert_eq!(
+                decide_access(
+                    owner,
+                    AccessTarget::StatementReason {
+                        topic: &facts,
+                        owner,
+                        related_can_read,
+                    }
+                ),
+                AccessDecision::Deny(AccessDenial::TopicMembership)
+            );
+        }
+    }
+
+    #[test]
+    fn agreement_notifications_include_members_not_private_reasons_or_topic_versions() {
+        use crate::agreement::{
+            decision_stream_id, DecisionPosition, DecisionProposed, DecisionRevised,
+            DecisionStatementRecorded, StatementAudience,
+        };
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let ordinary_member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let decision_id = decision_stream_id(topic_id);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, ordinary_member].into(),
+            related: [owner, related, outsider].into(),
+            version: 7,
+        };
+        let reason = ContentRef {
+            content_id: Uuid::from_u128(6),
+            version: 1,
+        };
+        let events = [
+            DomainEvent::DecisionProposed(DecisionProposed {
+                schema_version: 1,
+                decision_id,
+                topic_id,
+                topic_version: 7,
+                wording: reason.clone(),
+                conditions: None,
+                uncertainty: None,
+                proposed_by: owner,
+            }),
+            DomainEvent::DecisionRevised(DecisionRevised {
+                schema_version: 1,
+                decision_id,
+                topic_id,
+                topic_version: 7,
+                wording_version: 2,
+                wording: reason.clone(),
+                conditions: None,
+                uncertainty: None,
+                reason: reason.clone(),
+                revised_by: owner,
+            }),
+            DomainEvent::DecisionStatementRecorded(DecisionStatementRecorded {
+                schema_version: 1,
+                statement_id: Uuid::from_u128(8),
+                decision_id,
+                topic_id,
+                member: owner,
+                wording_version: 2,
+                topic_version: 7,
+                position: DecisionPosition::Hold,
+                reason,
+                audience: StatementAudience::Holder,
+            }),
+        ];
+        for event in events {
+            assert_eq!(notification_topic(&event), Some(topic_id));
+            for principal in [owner, related, ordinary_member] {
+                assert_eq!(
+                    notification_decision(principal, &event, &facts, &[], &[], None),
+                    NotificationDecision::Agreement
+                );
+            }
+            assert_eq!(
+                notification_decision(outsider, &event, &facts, &[], &[], None),
+                NotificationDecision::None
+            );
+            let mut unrelated_topic = facts.clone();
+            unrelated_topic.topic_id = Uuid::from_u128(99);
+            assert_eq!(
+                notification_decision(owner, &event, &unrelated_topic, &[], &[], None),
+                NotificationDecision::None
+            );
+            evolve_topic_access(&mut facts, &event, 100);
+            assert_eq!(facts.version, 7);
+            let mut revoked = facts.clone();
+            revoked.members.remove(&owner);
+            assert_eq!(
+                notification_decision(owner, &event, &revoked, &[], &[], None),
+                NotificationDecision::None
+            );
+        }
     }
 }

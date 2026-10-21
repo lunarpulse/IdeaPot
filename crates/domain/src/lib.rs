@@ -11,6 +11,7 @@
 #![deny(clippy::unreachable)]
 
 pub mod access;
+pub mod agreement;
 pub mod ai_session;
 pub mod alignment;
 pub mod artifact;
@@ -151,6 +152,9 @@ pub enum DomainEvent {
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
     DataProcessingApproved(data_processing::DataProcessingApproved),
+    DecisionProposed(agreement::DecisionProposed),
+    DecisionRevised(agreement::DecisionRevised),
+    DecisionStatementRecorded(agreement::DecisionStatementRecorded),
     RoundOpened(RoundOpened),
     TopicOpened(topic::TopicOpened),
     TopicMemberAdmitted(topic::TopicMemberAdmitted),
@@ -222,6 +226,9 @@ impl CanonicalEncode for DomainEvent {
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
             Self::DataProcessingApproved(event) => enc.field("DataProcessingApproved", event),
+            Self::DecisionProposed(event) => enc.field("DecisionProposed", event),
+            Self::DecisionRevised(event) => enc.field("DecisionRevised", event),
+            Self::DecisionStatementRecorded(event) => enc.field("DecisionStatementRecorded", event),
             Self::RoundOpened(event) => enc.field("RoundOpened", event),
             Self::TopicMemberAdmitted(event) => enc.field("TopicMemberAdmitted", event),
             Self::TopicMemberRemoved(event) => enc.field("TopicMemberRemoved", event),

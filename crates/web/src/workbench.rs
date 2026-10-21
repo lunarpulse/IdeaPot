@@ -461,6 +461,21 @@ pub(crate) fn Choice(
     } }
 }
 
+pub(crate) fn restore_focus(element_id: &str) {
+    #[cfg(not(feature = "web"))]
+    let _ = element_id;
+    #[cfg(feature = "web")]
+    if let Some(element) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(element_id))
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(element) = element.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = element.focus();
+        }
+    }
+}
+
 pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
     match error {
         ServerFnError::ServerError { message, .. }

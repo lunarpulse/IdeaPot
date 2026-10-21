@@ -1,0 +1,557 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Versioned decision wording, explicit statements, and access-filtered consensus reads.
+use super::workbench::{content, domain_error, handle, required, Fold, WorkbenchError};
+use crate::{
+    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
+    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    IdempotencyRecord, Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort,
+};
+use ideapot_domain::{agreement, alignment};
+use ideapot_kernel::{
+    hashchain::EventHeader,
+    sha2::{Digest, Sha256},
+};
+use ideapot_wire::{agreement::*, workbench::WorkbenchResultWire};
+use std::{collections::BTreeMap, sync::Arc};
+
+fn optional_content(
+    writes: &mut Vec<crate::ContentWrite>,
+    ids: &dyn IdPort,
+    body: String,
+) -> Option<ContentRef> {
+    (!body.trim().is_empty()).then(|| content(writes, ids, body))
+}
+fn agreement_error(error: agreement::AgreementError) -> WorkbenchError {
+    match error {
+        agreement::AgreementError::Conflict | agreement::AgreementError::DecisionAlreadyExists => {
+            WorkbenchError::Conflict
+        }
+        other => domain_error(other),
+    }
+}
+
+pub struct TopicAgreementService {
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    content: Arc<dyn ContentStorePort>,
+    clock: Arc<dyn ClockPort>,
+}
+impl TopicAgreementService {
+    pub fn new(
+        reads: Arc<dyn WorkbenchReadPort>,
+        access: Arc<dyn AccessReadPort>,
+        content: Arc<dyn ContentStorePort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            reads,
+            access,
+            content,
+            clock,
+        }
+    }
+    async fn body(&self, reference: &ContentRef) -> Result<String, WorkbenchError> {
+        self.content
+            .get(reference)
+            .await?
+            .ok_or(WorkbenchError::Unavailable)
+    }
+    async fn optional_body(
+        &self,
+        reference: Option<&ContentRef>,
+    ) -> Result<Option<String>, WorkbenchError> {
+        match reference {
+            Some(reference) => Ok(Some(self.body(reference).await?)),
+            None => Ok(None),
+        }
+    }
+    async fn wording(
+        &self,
+        version: &agreement::DecisionVersion,
+        snapshot: &crate::WorkbenchSnapshot,
+        recorded_at_micros: i64,
+    ) -> Result<EarlierDecisionWordingWire, WorkbenchError> {
+        Ok(EarlierDecisionWordingWire {
+            wording_version: version.wording_version,
+            topic_version: version.topic_version,
+            wording: self.body(&version.wording).await?,
+            conditions: self.optional_body(version.conditions.as_ref()).await?,
+            uncertainty: self.optional_body(version.uncertainty.as_ref()).await?,
+            recorded_by: handle(snapshot, version.recorded_by),
+            recorded_at_micros,
+            revision_reason: self.optional_body(version.revision_reason.as_ref()).await?,
+        })
+    }
+    async fn statement(
+        &self,
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        event: &agreement::DecisionStatementRecorded,
+        recorded_at_micros: i64,
+    ) -> Result<DecisionStatementWire, WorkbenchError> {
+        let reason = if AccessService::<dyn AccessReadPort>::statement_reason_visible(
+            principal,
+            snapshot,
+            event.member,
+            event.audience == agreement::StatementAudience::RelatedMembers,
+        ) {
+            Some(self.body(&event.reason).await?)
+        } else {
+            None
+        };
+        Ok(DecisionStatementWire {
+            position: match event.position {
+                agreement::DecisionPosition::Agree => "Agree",
+                agreement::DecisionPosition::Dissent => "Dissent",
+                agreement::DecisionPosition::Hold => "Hold",
+            }
+            .into(),
+            wording_version: event.wording_version,
+            topic_version: event.topic_version,
+            reason,
+            recorded_at_micros,
+        })
+    }
+    pub async fn read(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<TopicAgreementWire, WorkbenchError> {
+        self.read_reflected(principal, topic_id)
+            .await
+            .map(|(view, _)| view)
+    }
+    pub async fn read_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(TopicAgreementWire, crate::LedgerPosition), WorkbenchError> {
+        let snapshot = self
+            .reads
+            .workbench_snapshot(topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !AccessService::<dyn AccessReadPort>::topic_decision(principal, &snapshot.access).allowed
+        {
+            return Err(WorkbenchError::NotFound);
+        }
+        let fold = Fold::from_snapshot(&snapshot);
+        let mut state = agreement::DecisionState::default();
+        let mut wording_times = BTreeMap::new();
+        let mut statements = Vec::new();
+        let mut latest_statements = BTreeMap::new();
+        let mut latest_alignment = None;
+        for recorded in &snapshot.events {
+            agreement::evolve(&mut state, &recorded.event);
+            match &recorded.event {
+                DomainEvent::DecisionProposed(_) => {
+                    wording_times.insert(1, recorded.header.recorded_at);
+                }
+                DomainEvent::DecisionRevised(event) => {
+                    wording_times.insert(event.wording_version, recorded.header.recorded_at);
+                }
+                DomainEvent::DecisionStatementRecorded(event) => {
+                    statements.push(event.clone());
+                    latest_statements.insert(
+                        (event.member, event.wording_version),
+                        (event, recorded.header.recorded_at),
+                    );
+                }
+                DomainEvent::AlignmentRecorded(event) if event.member == principal => {
+                    latest_alignment = Some(event);
+                }
+                _ => {}
+            }
+        }
+        let current_version = state
+            .current
+            .as_ref()
+            .map(|current| current.wording_version);
+        let tally =
+            agreement::consensus(&snapshot.access.facts.related, current_version, &statements);
+        let (outcome, block_reason) = match tally.outcome {
+            agreement::ConsensusOutcome::Consensus => ("Consensus", None),
+            agreement::ConsensusOutcome::NotConsensus(reason) => (
+                "NotConsensus",
+                Some(
+                    match reason {
+                        agreement::ConsensusBlockReason::NoDecision => "NoDecision",
+                        agreement::ConsensusBlockReason::TooFewRelatedMembers => {
+                            "TooFewRelatedMembers"
+                        }
+                        agreement::ConsensusBlockReason::AgreementMissing => "AgreementMissing",
+                    }
+                    .into(),
+                ),
+            ),
+        };
+        let decision = match &state.current {
+            None => None,
+            Some(current) => {
+                let current_wire = self
+                    .wording(
+                        current,
+                        &snapshot,
+                        *wording_times
+                            .get(&current.wording_version)
+                            .ok_or(WorkbenchError::Unavailable)?,
+                    )
+                    .await?;
+                let mut earlier_versions = Vec::new();
+                for earlier in state.earlier_versions.iter().rev() {
+                    earlier_versions.push(
+                        self.wording(
+                            earlier,
+                            &snapshot,
+                            *wording_times
+                                .get(&earlier.wording_version)
+                                .ok_or(WorkbenchError::Unavailable)?,
+                        )
+                        .await?,
+                    );
+                }
+                Some(DecisionWordingWire {
+                    wording_version: current_wire.wording_version,
+                    topic_version: current_wire.topic_version,
+                    wording: current_wire.wording,
+                    conditions: current_wire.conditions,
+                    uncertainty: current_wire.uncertainty,
+                    recorded_by: current_wire.recorded_by,
+                    recorded_at_micros: current_wire.recorded_at_micros,
+                    revision_reason: current_wire.revision_reason,
+                    earlier_versions,
+                })
+            }
+        };
+        let mut related_members = Vec::new();
+        for member in &snapshot.access.facts.related {
+            let understanding = if *member != principal {
+                DecisionUnderstandingWire::NotVisible
+            } else {
+                match latest_alignment {
+                    Some(check) => DecisionUnderstandingWire::Own {
+                        outcome: match check.outcome {
+                            alignment::AlignmentOutcome::Aligned => "Aligned",
+                            alignment::AlignmentOutcome::Held => "Held",
+                        }
+                        .into(),
+                        topic_version: check.topic_version,
+                    },
+                    None => DecisionUnderstandingWire::NoneYet,
+                }
+            };
+            let statement = match current_version
+                .and_then(|version| latest_statements.get(&(*member, version)))
+            {
+                Some((event, at)) => Some(self.statement(principal, &snapshot, event, *at).await?),
+                None => None,
+            };
+            related_members.push(RelatedDecisionMemberWire {
+                handle: handle(&snapshot, *member),
+                is_viewer: *member == principal,
+                participation_reason: self
+                    .body(
+                        fold.related
+                            .get(member)
+                            .ok_or(WorkbenchError::Unavailable)?,
+                    )
+                    .await?,
+                understanding,
+                statement,
+            });
+        }
+        let mut history = Vec::new();
+        for recorded in snapshot.events.iter().rev() {
+            if let DomainEvent::DecisionStatementRecorded(event) = &recorded.event {
+                let statement = self
+                    .statement(principal, &snapshot, event, recorded.header.recorded_at)
+                    .await?;
+                history.push(DecisionStatementHistoryWire {
+                    handle: handle(&snapshot, event.member),
+                    position: statement.position,
+                    wording_version: statement.wording_version,
+                    topic_version: statement.topic_version,
+                    reason: statement.reason,
+                    recorded_at_micros: statement.recorded_at_micros,
+                });
+            }
+        }
+        let view = TopicAgreementWire {
+            schema_version: 1,
+            topic_id,
+            topic_version: snapshot.access.facts.version,
+            read_at_micros: self.clock.now_micros(),
+            viewer_related: snapshot.access.facts.related.contains(&principal),
+            decision,
+            related_members,
+            consensus: ConsensusWire {
+                outcome: outcome.into(),
+                block_reason,
+                related: tally.related,
+                agree: tally.agree,
+                dissent: tally.dissent,
+                hold: tally.hold,
+                not_stated: tally.not_stated,
+            },
+            history,
+        };
+        let decision = AccessService::new(self.access.clone())
+            .topic_access(principal, topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !decision.allowed {
+            return Err(WorkbenchError::NotFound);
+        }
+        if decision.topic_version != snapshot.access.facts.version {
+            return Err(WorkbenchError::Conflict);
+        }
+        Ok((view, snapshot.access.authorization_position))
+    }
+}
+
+pub async fn handle_agreement(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: AgreementCommandWire,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    let principal_id = principal
+        .actor
+        .id
+        .parse::<Uuid>()
+        .map_err(|_| WorkbenchError::NotFound)?;
+    let digest: [u8; 32] =
+        Sha256::digest(serde_json::to_vec(&request).map_err(|_| WorkbenchError::Unavailable)?)
+            .into();
+    let command_type = match &request.action {
+        AgreementActionWire::ProposeDecision { .. } => "ProposeDecision",
+        AgreementActionWire::ReviseDecision { .. } => "ReviseDecision",
+        AgreementActionWire::RecordDecisionStatement { .. } => "RecordDecisionStatement",
+    };
+    let key = IdempotencyKey {
+        principal_id,
+        command_type: command_type.into(),
+        scope_marker: request.topic_id.to_string(),
+        key: request.command_id,
+    };
+    let _guard = commit.acquire_command_guard(&key).await?;
+    let decision = AccessService::new(access)
+        .topic_access(principal_id, request.topic_id)
+        .await?
+        .ok_or(WorkbenchError::NotFound)?;
+    if !decision.allowed {
+        return Err(WorkbenchError::NotFound);
+    }
+    if let Some(receipt) = commit.lookup_idempotent(&key, digest).await? {
+        let mut result: WorkbenchResultWire = serde_json::from_slice(&receipt.result_bytes)
+            .map_err(|_| WorkbenchError::Unavailable)?;
+        result.cursor = receipt
+            .cursor_tokens
+            .into_iter()
+            .next()
+            .ok_or(WorkbenchError::Unavailable)?;
+        return Ok(result);
+    }
+    let snapshot = reads
+        .workbench_snapshot(request.topic_id)
+        .await?
+        .ok_or(WorkbenchError::NotFound)?;
+    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
+    {
+        return Err(WorkbenchError::NotFound);
+    }
+    let mut state = agreement::DecisionState::default();
+    for recorded in &snapshot.events {
+        agreement::evolve(&mut state, &recorded.event);
+    }
+    let decision_id = agreement::decision_stream_id(request.topic_id);
+    let mut expected = vec![ExpectedStreamVersion {
+        stream_id: request.topic_id,
+        version: snapshot.access.facts.version,
+    }];
+    let mut writes = Vec::new();
+    let (stream_id, target_id, event) = match request.action {
+        AgreementActionWire::ProposeDecision {
+            topic_version,
+            wording,
+            conditions,
+            uncertainty,
+        } => {
+            if topic_version != snapshot.access.facts.version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&wording, "Decision wording is required")?;
+            let event = agreement::decide_propose_decision(
+                &snapshot.access.facts,
+                &state,
+                agreement::ProposeDecision {
+                    decision_id,
+                    topic_id: request.topic_id,
+                    topic_version,
+                    wording: content(&mut writes, ids, wording),
+                    conditions: optional_content(&mut writes, ids, conditions),
+                    uncertainty: optional_content(&mut writes, ids, uncertainty),
+                    proposed_by: principal_id,
+                },
+            )
+            .map_err(agreement_error)?;
+            expected.push(ExpectedStreamVersion {
+                stream_id: decision_id,
+                version: 0,
+            });
+            (
+                decision_id,
+                decision_id,
+                DomainEvent::DecisionProposed(event),
+            )
+        }
+        AgreementActionWire::ReviseDecision {
+            topic_version,
+            wording_version,
+            wording,
+            conditions,
+            uncertainty,
+            reason,
+        } => {
+            if topic_version != snapshot.access.facts.version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&wording, "Decision wording is required")?;
+            required(&reason, "Reason for revision is required")?;
+            let event = agreement::decide_revise_decision(
+                &snapshot.access.facts,
+                &state,
+                agreement::ReviseDecision {
+                    decision_id,
+                    topic_id: request.topic_id,
+                    topic_version,
+                    wording_version,
+                    wording: content(&mut writes, ids, wording),
+                    conditions: optional_content(&mut writes, ids, conditions),
+                    uncertainty: optional_content(&mut writes, ids, uncertainty),
+                    reason: content(&mut writes, ids, reason),
+                    revised_by: principal_id,
+                },
+            )
+            .map_err(agreement_error)?;
+            expected.push(ExpectedStreamVersion {
+                stream_id: decision_id,
+                version: wording_version,
+            });
+            (
+                decision_id,
+                decision_id,
+                DomainEvent::DecisionRevised(event),
+            )
+        }
+        AgreementActionWire::RecordDecisionStatement {
+            topic_version,
+            wording_version,
+            position,
+            reason,
+            audience,
+        } => {
+            if topic_version != snapshot.access.facts.version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&reason, "Reason is required")?;
+            let position = match position.as_str() {
+                "Agree" => agreement::DecisionPosition::Agree,
+                "Dissent" => agreement::DecisionPosition::Dissent,
+                "Hold" => agreement::DecisionPosition::Hold,
+                _ => return Err(WorkbenchError::Invalid("Choose a position".into())),
+            };
+            let audience = match audience.as_str() {
+                "Holder" => agreement::StatementAudience::Holder,
+                "RelatedMembers" => agreement::StatementAudience::RelatedMembers,
+                _ => {
+                    return Err(WorkbenchError::Invalid(
+                        "Choose who can see your reason".into(),
+                    ))
+                }
+            };
+            let latest_alignment =
+                snapshot
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|recorded| match &recorded.event {
+                        DomainEvent::AlignmentRecorded(event) if event.member == principal_id => {
+                            Some(event)
+                        }
+                        _ => None,
+                    });
+            let statement_id = ids.next_uuid();
+            let event = agreement::decide_record_decision_statement(
+                &snapshot.access.facts,
+                &state,
+                &agreement::StatementState::default(),
+                latest_alignment,
+                agreement::RecordDecisionStatement {
+                    statement_id,
+                    decision_id,
+                    topic_id: request.topic_id,
+                    member: principal_id,
+                    wording_version,
+                    topic_version,
+                    position,
+                    reason: content(&mut writes, ids, reason),
+                    audience,
+                },
+            )
+            .map_err(agreement_error)?;
+            expected.push(ExpectedStreamVersion {
+                stream_id: decision_id,
+                version: wording_version,
+            });
+            expected.push(ExpectedStreamVersion {
+                stream_id: statement_id,
+                version: 0,
+            });
+            (
+                statement_id,
+                statement_id,
+                DomainEvent::DecisionStatementRecorded(event),
+            )
+        }
+    };
+    let result = WorkbenchResultWire {
+        target_id,
+        cursor: String::new(),
+    };
+    let recorded = RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ids.next_event_id(),
+            actor: principal.actor.clone(),
+            recorded_at: clock.now_micros(),
+            stream_id,
+            payload: crate::canonicalize(&event),
+        },
+        event,
+    };
+    let receipt = commit
+        .commit(CommitBatch {
+            expected_versions: expected,
+            events: vec![recorded],
+            content_writes: writes,
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes: serde_json::to_vec(&result)
+                    .map_err(|_| WorkbenchError::Unavailable)?,
+            },
+        })
+        .await?;
+    let mut result: WorkbenchResultWire =
+        serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    result.cursor = receipt
+        .cursor_tokens
+        .into_iter()
+        .next()
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok(result)
+}

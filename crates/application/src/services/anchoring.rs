@@ -55,6 +55,9 @@ where
             | DomainEvent::TopicKeyQuestionPosed(_)
             | DomainEvent::AlignmentRecorded(_)
             | DomainEvent::StanceRecorded(_)
+            | DomainEvent::DecisionProposed(_)
+            | DomainEvent::DecisionRevised(_)
+            | DomainEvent::DecisionStatementRecorded(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => None,

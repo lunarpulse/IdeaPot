@@ -458,6 +458,49 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/alignment-stance.spec.ts --repeat-each=3
 ```
 
+### S-08 decision and consensus
+
+The **Decision and consensus** section follows S-07. Current related members
+can propose one decision per topic, revise its versioned wording with a required
+revision reason, and explicitly state **Agree**, **Dissent**, or **Hold**.
+Wording is required; conditions and known uncertainty are optional. Every
+statement requires a reason and an explicit reason visibility choice:
+**Only me** or **Related members of this decision**. No choice is preselected.
+Only the author sees private reasons; shared reasons are readable only by
+current related members. Other topic members still see statements and versions,
+but see **Reason not shared.** instead of protected reasons. Understanding
+checks remain private and are never inferred to mean agreement.
+
+Agree requires the author's latest understanding check to be **Aligned** at
+the current topic version. Consensus requires at least two related members
+and explicit Agree statements from every current related member on the current
+wording version. Silence, ownership, and historical statements do not count.
+The server supplies the tally and blocking reason; the browser does not decide
+consensus. **Preview official content** exposes its blocking explanation
+accessibly and opens a nonmodal preview only at consensus. The preview includes
+wording, conditions, uncertainty, topic version, and agreeing members; it does
+not formalize anything.
+
+Revisions preserve earlier wording and statement history while starting the
+new wording's tally with no statements. Stale topic or wording versions reject
+writes without discarding drafts; **Reload decision** allows comparison.
+Outcome-unknown retries reuse the same request and command ID. Topic,
+understanding, and agreement notifications refresh the authorized reflected
+read without navigation. This story does not add officialization commands,
+context-change invalidation, conditional consensus, or reconsideration.
+
+`consensus.spec.ts` is the ninth configured Playwright specification. It seeds
+three related accounts with participation reasons and covers rejection of Agree
+without alignment, live mixed statements, private-reason and alignment
+non-disclosure in HTML/accessibility/title/DTO surfaces, blocked preview,
+unanimous agreement, preview contents, and revision history. Set
+`TRACER_CONSULTANT_PASSWORD` as well as the owner and observer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/consensus.spec.ts --repeat-each=3
+```
+
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
 
@@ -545,7 +588,7 @@ commits from other processes and missed notifications. An SSE keepalive is sent
 every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
 the presence library remains available pending a separate architecture decision.
 
-S-01 through S-04 and S-07 requery authorized server reads without navigation. Reads
+S-01 through S-04, S-07, and S-08 requery authorized server reads without navigation. Reads
 accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.
@@ -600,7 +643,7 @@ Unknown accounts, denied or absent topics, and invalid commands fail with a
 nonzero exit status and a generic error. The CLI and server must share the
 database and `CURSOR_KEY`.
 
-`live-updates.spec.ts` is one of eight configured Playwright specifications. It
+`live-updates.spec.ts` is one of nine configured Playwright specifications. It
 uses separate browser contexts and CLI commits to cover automatic refresh,
 private and unrelated-topic suppression, preserved stale drafts, reconnect
 replay, revocation without navigation, and forged opaque cursors:

@@ -437,18 +437,7 @@ fn toggle<T: PartialEq + 'static>(mut signal: Signal<Vec<T>>, value: T, checked:
 }
 fn close_preview(mut open: Signal<bool>, focus_return: String) {
     open.set(false);
-    #[cfg(not(feature = "web"))]
-    let _ = focus_return;
-    #[cfg(feature = "web")]
-    if let Some(element) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(&focus_return))
-    {
-        use wasm_bindgen::JsCast;
-        if let Some(button) = element.dyn_ref::<web_sys::HtmlElement>() {
-            let _ = button.focus();
-        }
-    }
+    crate::workbench::restore_focus(&focus_return);
 }
 
 #[component]

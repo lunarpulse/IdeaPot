@@ -2,6 +2,7 @@
 //! Application-layer services — imperative shell around the pure domain core.
 
 pub mod access;
+pub mod agreement;
 pub mod ai_session;
 pub mod anchoring;
 pub mod artifact_handler;

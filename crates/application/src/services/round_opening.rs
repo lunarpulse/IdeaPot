@@ -182,6 +182,9 @@ pub async fn handle_open_round(
             | DomainEvent::TopicKeyQuestionPosed(_)
             | DomainEvent::AlignmentRecorded(_)
             | DomainEvent::StanceRecorded(_)
+            | DomainEvent::DecisionProposed(_)
+            | DomainEvent::DecisionRevised(_)
+            | DomainEvent::DecisionStatementRecorded(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}
@@ -267,6 +270,9 @@ fn constitution_facts(
             | DomainEvent::TopicKeyQuestionPosed(_)
             | DomainEvent::AlignmentRecorded(_)
             | DomainEvent::StanceRecorded(_)
+            | DomainEvent::DecisionProposed(_)
+            | DomainEvent::DecisionRevised(_)
+            | DomainEvent::DecisionStatementRecorded(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}

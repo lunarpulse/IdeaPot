@@ -128,6 +128,9 @@ fn fold_inner(
             | DomainEvent::TopicKeyQuestionPosed(_)
             | DomainEvent::AlignmentRecorded(_)
             | DomainEvent::StanceRecorded(_)
+            | DomainEvent::DecisionProposed(_)
+            | DomainEvent::DecisionRevised(_)
+            | DomainEvent::DecisionStatementRecorded(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}

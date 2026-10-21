@@ -12,6 +12,12 @@ pub mod testkit;
 // Guard A: adapters NEVER import directly from ideapot-domain.
 pub use ideapot_domain::{
     access::{decide_access, evolve_topic_access, AccessDecision, AccessTarget, TopicAccessFacts},
+    agreement::{
+        self, AgreementError, ConsensusBlockReason, ConsensusOutcome, ConsensusTally,
+        DecisionPosition, DecisionProposed, DecisionRevised, DecisionState,
+        DecisionStatementRecorded, DecisionVersion, ProposeDecision, RecordDecisionStatement,
+        ReviseDecision, StatementAudience, StatementState,
+    },
     ai_session::{
         AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, ComposeSummary, OpenAiSession,
         RaiseQuestionLimit, RecordInsight, ResumeAiSession,
@@ -138,6 +144,7 @@ pub use ideapot_domain::topic::{
     TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
 };
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
+pub use services::agreement::{handle_agreement, TopicAgreementService};
 pub use services::sharing::{
     handle_share_items, handle_stop_sharing, SharingError, SharingService,
 };

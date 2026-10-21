@@ -156,6 +156,23 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         ) == AccessDecision::Allow
     }
 
+    /// Statement reasons are private unless the central policy grants current related readers.
+    pub fn statement_reason_visible(
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        owner: Uuid,
+        related_can_read: bool,
+    ) -> bool {
+        decide_access(
+            principal,
+            AccessTarget::StatementReason {
+                topic: &snapshot.access.facts,
+                owner,
+                related_can_read,
+            },
+        ) == AccessDecision::Allow
+    }
+
     /// Session reads require both current topic membership and session ownership.
     pub async fn session_access(
         &self,

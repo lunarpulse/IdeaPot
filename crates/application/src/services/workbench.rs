@@ -81,7 +81,7 @@ pub(crate) struct Fold {
     pub(crate) materials: BTreeMap<Uuid, (MaterialRegistered, i64)>,
     pub(crate) claims: BTreeMap<Uuid, ClaimRefs>,
     pub(crate) relations: Vec<ClaimRelated>,
-    related: BTreeMap<Uuid, ContentRef>,
+    pub(crate) related: BTreeMap<Uuid, ContentRef>,
     pub(crate) versions: BTreeMap<Uuid, u64>,
 }
 impl Fold {

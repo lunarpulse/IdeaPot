@@ -1,0 +1,357 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-08 records explicit decision statements independently of understanding.
+use crate::workbench::{submission_failure, utc, Choice, TextField};
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::agreement::*;
+use std::collections::BTreeMap;
+
+#[cfg(feature = "server")]
+fn service(
+) -> Result<ideapot_application::services::agreement::TopicAgreementService, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(
+        ideapot_application::services::agreement::TopicAgreementService::new(
+            state
+                .workbench_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state
+                .topic_access
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state
+                .topic_content
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            state.clock_port.clone(),
+        ),
+    )
+}
+#[cfg(feature = "server")]
+pub async fn read_topic_agreement(topic_id: String) -> Result<TopicAgreementWire, ServerFnError> {
+    let actor = crate::workbench::principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    service()?
+        .read(actor_id, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+pub async fn read_topic_agreement_reflected(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<TopicAgreementWire>, ServerFnError> {
+    let actor = crate::workbench::principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (value, position) = service()?
+        .read_reflected(actor_id, topic_id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+#[server]
+pub async fn submit_agreement(
+    request: AgreementCommandWire,
+) -> Result<ideapot_wire::WorkbenchResultWire, ServerFnError> {
+    let actor = crate::workbench::principal().await?;
+    let state = crate::app_state::app_state();
+    ideapot_application::services::agreement::handle_agreement(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &actor,
+        request,
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+fn tally_text(data: &TopicAgreementWire) -> String {
+    let tally = &data.consensus;
+    if tally.outcome == "Consensus" {
+        return format!(
+            "Consensus — all {} related members agree to wording v{}.",
+            tally.related,
+            data.decision
+                .as_ref()
+                .map_or(0, |decision| decision.wording_version)
+        );
+    }
+    let counts = [
+        (tally.agree, "agree"),
+        (tally.dissent, "dissent"),
+        (tally.hold, "hold"),
+        (tally.not_stated, "not stated"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect::<Vec<_>>()
+    .join(", ");
+    if tally.related == 0 {
+        return "Not consensus — this topic has no related members.".into();
+    }
+    let noun = if tally.related == 1 {
+        "member"
+    } else {
+        "members"
+    };
+    format!(
+        "Not consensus — of {} related {noun}: {counts}",
+        tally.related
+    )
+}
+fn understanding_text(value: &DecisionUnderstandingWire, current: u64) -> String {
+    match value {
+        DecisionUnderstandingWire::Own {
+            outcome,
+            topic_version,
+        } => {
+            let label = if outcome == "Aligned" {
+                "Aligned"
+            } else {
+                "Alignment held"
+            };
+            let suffix = if *topic_version == current {
+                String::new()
+            } else {
+                format!("; the topic is now at v{current}")
+            };
+            format!("{label} at Topic v{topic_version}{suffix}")
+        }
+        DecisionUnderstandingWire::NoneYet => "No understanding check yet".into(),
+        DecisionUnderstandingWire::NotVisible => "Cannot be confirmed with your access".into(),
+    }
+}
+
+fn block_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("NoDecision") => "Propose decision wording before collecting agreement.",
+        Some("TooFewRelatedMembers") => "Consensus needs at least two related members; one person's declaration is not consensus.",
+        Some("AgreementMissing") => "Explicit agreement from all related members has not been collected. Silence or a product owner's sole declaration is not consensus.",
+        _ => "All related members have explicitly agreed. This preview does not formalize the decision.",
+    }
+}
+fn wording_mode(has_decision: bool) -> &'static str {
+    if has_decision {
+        "Revise wording"
+    } else {
+        "Propose decision wording"
+    }
+}
+#[component]
+pub fn TopicAgreement(topic_id: String) -> Element {
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let minimum = crate::live_updates::use_minimum(
+        Some(topic_id.clone()),
+        &[
+            ideapot_wire::ChangeKind::Topic,
+            ideapot_wire::ChangeKind::Understanding,
+            ideapot_wire::ChangeKind::Agreement,
+        ],
+    );
+    let mut reload = use_signal(|| 0_u64);
+    let mut snapshot = use_signal(|| None::<(TopicAgreementWire, String)>);
+    let mut hydrated = use_signal(|| false);
+    let mut preview = use_signal(|| None::<(u64, u64)>);
+    use_effect(move || hydrated.set(true));
+    let mut resource = use_resource(use_reactive!(|topic_id| {
+        let _ = reload();
+        let minimum = minimum();
+        async move {
+            let result = crate::live_updates::read_reflected(|| {
+                read_topic_agreement_reflected(topic_id.clone(), minimum.clone())
+            })
+            .await;
+            if let Ok((_, cursor)) = &result {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+            }
+            result
+        }
+    }));
+    let response = resource.read();
+    let denied = matches!(&*response, Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found");
+    if denied {
+        if snapshot.peek().is_some() {
+            snapshot.set(None);
+        }
+    } else if let Some(Ok(value)) = &*response {
+        if snapshot.peek().as_ref() != Some(value) {
+            snapshot.set(Some(value.clone()));
+        }
+    }
+    let failed = matches!(&*response, Some(Err(_)));
+    rsx! {
+        section { "data-component": "consensus-panel", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
+            h2 { class: "text-doc-h3", "Decision and consensus" }
+            if denied { p { role: "alert", "Topic unavailable" } }
+            else if let Some((data, cursor)) = snapshot() {
+                div { "data-reflected-cursor": "{cursor}",
+                    p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
+                    if failed { p { role: "alert", "Agreement updates could not be loaded. Your inputs are retained." } }
+                    button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload decision" }
+                    if let Some(decision) = &data.decision {
+                        h3 { class: "mt-5 font-semibold", "Decision wording v{decision.wording_version} · Topic v{decision.topic_version}" }
+                        p { class: "whitespace-pre-wrap", "{decision.wording}" }
+                        WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                        p { "{decision.recorded_by} · {utc(decision.recorded_at_micros)}" }
+                        if let Some(reason) = &decision.revision_reason { p { "Reason for revision: {reason}" } }
+                        if !decision.earlier_versions.is_empty() { details { summary { "Earlier wording versions" }
+                            for earlier in &decision.earlier_versions { article { key: "{earlier.wording_version}",
+                                h4 { "Decision wording v{earlier.wording_version} · Topic v{earlier.topic_version}" }
+                                p { "{earlier.wording}" }
+                                WordingContext { conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
+                                p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros)}" }
+                                if let Some(reason) = &earlier.revision_reason { p { "Reason for revision: {reason}" } }
+                            } }
+                        } }
+                    } else { p { "No decision wording yet." } }
+                    if data.viewer_related {
+                        AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), oncommitted: move |_| resource.restart() }
+                    } else { p { "Only related members can propose wording or state on this decision." } }
+                    h3 { class: "mt-5 font-semibold", "Related members and participation reasons" }
+                    table { caption { "Related members and participation reasons" }
+                        thead { tr { th { "Member" } th { "Understanding (S-07 record)" } th { "Statement on this decision" } th { "Reason" } } }
+                        tbody { for member in &data.related_members { tr { key: "{member.handle}",
+                            td { "{member.handle}" if member.is_viewer { " (you)" } p { "{member.participation_reason}" } }
+                            td { "{understanding_text(&member.understanding, data.topic_version)}" }
+                            td { if let Some(statement) = &member.statement { "{statement.position} (v{statement.wording_version})" p { "Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" } } else { "Not stated" } }
+                            td { if let Some(statement) = &member.statement { "{statement.reason.as_deref().unwrap_or(\"Reason not shared.\")}" } else { "—" } }
+                        } } }
+                    }
+                    p { role: "status", "{tally_text(&data)}" }
+                    p { "An understanding check records understanding; it does not mean agreement with this decision." }
+                    if data.viewer_related && data.decision.is_some() {
+                        AgreementForm { mode: "Your statement", topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), oncommitted: move |_| resource.restart() }
+                    }
+                    h3 { class: "mt-5 font-semibold", "Officialization" }
+                    p { "Official content can be previewed only after every related member has explicitly agreed." }
+                    button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\"}", "aria-describedby": "agreement-preview-reason",
+                        onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = (data.topic_version, data.decision.as_ref().map_or(0, |decision| decision.wording_version)); move |_| { if allowed { preview.set(Some(versions)); } } }, "Preview official content"
+                    }
+                    p { id: "agreement-preview-reason", "{block_text(data.consensus.block_reason.as_deref())}" }
+                    if data.consensus.outcome == "Consensus" {
+                        if let Some(decision) = &data.decision {
+                            if preview() == Some((data.topic_version, decision.wording_version)) {
+                                section { "aria-label": "Official content preview", tabindex: "-1",
+                                    onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+                                    onkeydown: move |event| { if event.key() == Key::Escape { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); } },
+                                    h3 { "Official content preview" }
+                                    p { "Decision wording v{decision.wording_version} · Topic v{data.topic_version}" }
+                                    p { "{decision.wording}" }
+                                    WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                                    h4 { "Agreed by" } ul { for member in &data.related_members { li { "{member.handle}" } } }
+                                    p { "This preview does not formalize the decision." }
+                                    button { r#type: "button", onclick: move |_| { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); }, "Close preview" }
+                                }
+                            }
+                        }
+                    }
+                    details { summary { "Statement history" }
+                        if data.history.is_empty() { p { "None yet" } }
+                        for (index, record) in data.history.iter().enumerate() { article { key: "{index}", p { "{record.handle}: {record.position} (v{record.wording_version})" } p { "Topic v{record.topic_version} · {utc(record.recorded_at_micros)}" } p { "{record.reason.as_deref().unwrap_or(\"Reason not shared.\")}" } } }
+                    }
+                }
+            } else if failed { p { role: "alert", "Agreement could not be loaded." } button { onclick: move |_| resource.restart(), "Retry decision" } }
+            else { p { role: "status", "Loading decision…" } }
+        }
+    }
+}
+#[component]
+fn WordingContext(conditions: Option<String>, uncertainty: Option<String>) -> Element {
+    rsx! { h4 { "Conditions" } p { "{conditions.as_deref().unwrap_or(\"None stated\")}" } h4 { "Uncertainty" } p { "{uncertainty.as_deref().unwrap_or(\"None stated\")}" } }
+}
+
+#[component]
+fn AgreementForm(
+    mode: &'static str,
+    topic_id: Uuid,
+    viewed_version: u64,
+    wording_version: u64,
+    reload_generation: u64,
+    oncommitted: EventHandler<()>,
+) -> Element {
+    let mut fields = use_signal(BTreeMap::<String, String>::new);
+    let mut draft_version = use_signal(|| None::<(u64, u64)>);
+    // A live first proposal must not turn an uncertain proposal retry into a revision.
+    let mut draft_mode = use_signal(|| None::<&'static str>);
+    let mut retry = use_signal(|| None::<AgreementCommandWire>);
+    let mut pending = use_signal(|| false);
+    let mut message = use_signal(|| None::<String>);
+    let mut conflicted = use_signal(|| false);
+    let mut applied_reload = use_signal(|| reload_generation);
+    use_effect(use_reactive!(|reload_generation| {
+        if *applied_reload.peek() != reload_generation && *conflicted.peek() {
+            draft_version.set(None);
+            draft_mode.set(None);
+            retry.set(None);
+            conflicted.set(false);
+            message.set(None);
+        }
+        applied_reload.set(reload_generation);
+    }));
+    let mode = draft_mode().unwrap_or(mode);
+    let feedback_id = format!("agreement-{}", mode.replace(' ', "-"));
+    rsx! { details { class: "mt-4 rounded border border-rule p-4", summary { "{mode}" }
+        form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
+            oninput: move |_| { if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
+            onchange: move |_| { if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
+            onsubmit: move |event| {
+                event.prevent_default(); if pending() { return; }
+                let (topic_version, wording_version) = *draft_version.write().get_or_insert((viewed_version, wording_version));
+                draft_mode.set(Some(mode));
+                let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
+                let action = if mode == "Your statement" {
+                    let position = get("Statement on this decision"); let audience = get("Reason visibility"); let reason = get("Reason");
+                    if position.is_empty() || audience.is_empty() || reason.trim().is_empty() { message.set(Some("Choose Statement on this decision and Reason visibility explicitly and enter a Reason. Your inputs are retained.".into())); return; }
+                    AgreementActionWire::RecordDecisionStatement { topic_version, wording_version, position, reason, audience }
+                } else {
+                    let wording = get("Decision wording"); let conditions = get("Conditions (optional)"); let uncertainty = get("Known uncertainty (optional)");
+                    if wording.trim().is_empty() { message.set(Some("Enter decision wording. Your inputs are retained.".into())); return; }
+                    if mode == "Revise wording" { let reason = get("Reason for revision"); if reason.trim().is_empty() { message.set(Some("Enter a reason for revision. Your inputs are retained.".into())); return; } AgreementActionWire::ReviseDecision { topic_version, wording_version, wording, conditions, uncertainty, reason } }
+                    else { AgreementActionWire::ProposeDecision { topic_version, wording, conditions, uncertainty } }
+                };
+                let request = retry().filter(|request| request.action == action).unwrap_or_else(|| AgreementCommandWire { command_id: Uuid::now_v7(), topic_id, action });
+                retry.set(Some(request.clone())); pending.set(true); message.set(None);
+                spawn(async move {
+                    match submit_agreement(request).await {
+                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
+                        Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
+                    }
+                    pending.set(false);
+                });
+            },
+            fieldset { disabled: pending(),
+                if mode == "Your statement" {
+                    p { "An understanding check is not agreement. Your statement is not shown as saved until the server confirms it." }
+                    Choice { name: "Statement on this decision", fields, options: vec![("Agree".into(), "Agree".into()), ("Dissent".into(), "Dissent".into()), ("Hold".into(), "Hold".into())] }
+                    TextField { name: "Reason", fields, multiline: true }
+                    Choice { name: "Reason visibility", fields, options: vec![("Holder".into(), "Only me".into()), ("RelatedMembers".into(), "Related members of this decision".into())] }
+                } else {
+                    TextField { name: "Decision wording", fields, multiline: true }
+                    TextField { name: "Conditions (optional)", fields, multiline: true }
+                    TextField { name: "Known uncertainty (optional)", fields, multiline: true }
+                    if mode == "Revise wording" { TextField { name: "Reason for revision", fields, multiline: true } }
+                }
+                button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else if mode == "Your statement" { "Submit statement" } else { "{mode}" } }
+            }
+            if let Some(text) = message() { p { id: "{feedback_id}", role: "status", "{text}" } }
+        }
+    } }
+}
