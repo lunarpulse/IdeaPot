@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "accounts": [
     { "handle": "tracer_owner", "password_env": "TRACER_OWNER_PASSWORD" },
     { "handle": "tracer_observer", "password_env": "TRACER_OBSERVER_PASSWORD" },

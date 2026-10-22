@@ -1,0 +1,35 @@
+{
+  "schema_version": 4,
+  "accounts": [
+    { "handle": "jimin", "password_env": "DEMO_JIMIN_PASSWORD" },
+    { "handle": "junho", "password_env": "DEMO_JUNHO_PASSWORD" },
+    { "handle": "minseo", "password_env": "DEMO_MINSEO_PASSWORD" }
+  ],
+  "topics": [
+    {
+      "key": "demo-pilot-onboarding-v1",
+      "owner": "jimin",
+      "title": "Pilot onboarding scope",
+      "purpose": "Agree on a reversible, guided onboarding pilot and the evidence needed before expanding to self-service. Synthetic public demo only.",
+      "members": ["junho", "minseo"],
+      "related": [
+        { "handle": "jimin", "reason": "Product owner responsible for pilot scope and the expansion decision." },
+        { "handle": "junho", "reason": "Delivery lead responsible for the guided setup and reversible rollout." },
+        { "handle": "minseo", "reason": "Research lead responsible for interview evidence and changes in client needs." }
+      ],
+      "materials": [
+        { "key": "pilot-onboarding-plan", "registrant": "jimin", "title": "Pilot onboarding plan", "audience": "Topic members", "body_file": "materials/pilot-onboarding-plan.md" },
+        { "key": "client-interview-notes", "registrant": "minseo", "title": "Client interview notes", "audience": "Topic members", "body_file": "materials/client-interview-notes.md" }
+      ]
+    }
+  ],
+  "data_processing": {
+    "provider": "openai",
+    "model_id": "gpt-6-luna",
+    "purpose": "demo",
+    "store_responses": false,
+    "hosted_tools": [],
+    "approver": "jimin",
+    "approved_topics": ["demo-pilot-onboarding-v1"]
+  }
+}

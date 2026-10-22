@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-ideapot}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -42,6 +42,28 @@ services:
         condition: service_healthy
     command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
 
+  demo-seed:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
+      DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
+      DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
+    volumes:
+      - ./demo:/demo:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json"]
+
   app-e2e:
     profiles: ["e2e"]
     build:
@@ -74,7 +96,7 @@ services:
       context: .
       dockerfile: Dockerfile
     entrypoint: ["/bin/sh", "-ec"]
-    command: ["/app/cli migrate && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\""]
+    command: ["/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\""]
     environment:
       DATABASE_URL: postgres://postgres:5432
       PGUSER: ${POSTGRES_USER:-ideapot}
@@ -83,8 +105,12 @@ services:
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+      DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
+      DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
+      DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
     volumes:
       - ./e2e:/e2e:ro
+      - ./demo:/demo:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,9 +136,11 @@ services:
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
+      DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
     command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
     volumes:
       - ./e2e:/e2e
+      - ./demo:/demo:ro
     depends_on:
       app-e2e:
         condition: service_started

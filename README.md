@@ -96,6 +96,67 @@ If you only need to run the backend and serve the static HTML without interactiv
 cargo run -p ideapot-server
 ```
 
+## Demo deployment (private network, HTTP)
+
+On the private-network Docker host, copy `.env.example` to the uncommitted `.env`.
+Set `POSTGRES_PASSWORD`, a 32-byte hex `CURSOR_KEY` (`openssl rand -hex 32`),
+and unique demo-only values for `DEMO_JIMIN_PASSWORD`, `DEMO_JUNHO_PASSWORD`,
+and `DEMO_MINSEO_PASSWORD`. Leave `COOKIE_SECURE=false`. Set `OPENAI_API_KEY`
+for the live AI presentation; the configured model is `gpt-6-luna`.
+
+```bash
+docker compose up -d --build app
+docker compose --profile demo run --rm demo-seed
+```
+
+Open `http://<host-LAN-IP>:8080` (for example, `http://192.168.1.20:8080`).
+The production app is published on all interfaces at port 8080; PostgreSQL is
+published only at `127.0.0.1:5432`. Sign in as `jimin`, `junho`, or `minseo`
+with the corresponding `DEMO_*` password. The seed mounts `demo/` read-only;
+the fixture and presentation documents are not bundled into the runtime image.
+It creates **Pilot onboarding scope**, three related members with participation
+reasons, and **Pilot onboarding plan** plus **Client interview notes**.
+
+From a LAN machine with a checkout and Node.js, run the browser-only smoke
+against the production server (no CLI or database access is needed):
+
+```bash
+cd e2e
+npm ci
+npx playwright install chromium
+read -r -s -p 'jimin demo password: ' DEMO_JIMIN_PASSWORD; printf '\n'
+export DEMO_JIMIN_PASSWORD
+PLAYWRIGHT_BASE_URL=http://192.168.1.20:8080 npx playwright test e2e/smoke.spec.ts
+```
+
+Replace the example IP with the host's non-loopback LAN address. This runs one
+test: sign in, open the seeded topic, and check all seeded material titles.
+The smoke reads `demo/fixture.json`; an unset `DEMO_JIMIN_PASSWORD` fails at
+module load before any browser action. Only that password is needed for smoke,
+not the tracer passwords. For the full presentation, follow
+[the KF-2 run order](docs/demo-presentation.md).
+
+This is plain HTTP: passwords and session cookies cross the network in plaintext.
+Use a trusted private network and demo-only passwords, never reused credentials.
+D60 authorizes only the synthetic, public, non-PII content in the committed demo
+fixture and this demo topic: OpenAI `gpt-6-luna`, purpose `demo`, approver `jimin`,
+`store_responses: false`, and no hosted tools. It is not approval to send real
+team content or personal data. Disabling response storage does not mean zero
+provider retention; the demo does not use Zero Data Retention.
+
+Seeding twice with the unchanged fixture replays receipts and returns identical
+schema-4 JSON; it does not undo presentation actions or restore material v1.
+To reset this disposable stack, **the following destroys all database data in
+its Compose volume**, including any tracer or other topics:
+
+```bash
+docker compose --profile demo --profile e2e down -v
+docker compose up -d --build app
+docker compose --profile demo run --rm demo-seed
+```
+
+Sign in again in each browser profile after resetting.
+
 ---
 
 ## 🖥️ Desktop Mode (Native WebView)
@@ -279,8 +340,11 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. Run all e2e specifications, including
-`ai-session.spec.ts`, `partial-perspective.spec.ts`, and `sharing.spec.ts`, with:
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 11 spec files, including
+the browser-only `smoke.spec.ts`. Set all three `TRACER_*_PASSWORD` and all three
+`DEMO_*_PASSWORD` values in `.env`; seed uses all demo passwords and Playwright
+needs `DEMO_JIMIN_PASSWORD`. The e2e seed loads demo before tracer so the latest
+processing approval still covers tracer. Run all e2e specifications with:
 
 ```bash
 docker compose --profile e2e run --rm --build playwright
@@ -290,23 +354,30 @@ For native browser checks, run a hydrated `test-kit` server with
 `AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`,
 `IDEAPOT_QUESTION_LIMIT=10`, and `IDEAPOT_CONTEXT_INPUT_BUDGET=1500` exported.
 Export that same input budget for Playwright. The server and CLI must share the
-database, `CURSOR_KEY`, and tracer account passwords. The AI specifications create
-uniquely named topics and processing approvals through the CLI on each run; they
-do not reuse an exhausted session or require a database reset.
+database, `CURSOR_KEY`, and account passwords. Before the full native suite,
+export all three `DEMO_*_PASSWORD` and `TRACER_*_PASSWORD` values and seed the
+committed demo fixture first, then tracer. The AI specifications create uniquely
+named topics and processing approvals through the CLI on each run; they do not
+reuse an exhausted session or require a database reset.
 
 ```bash
 cargo build -p ideapot-cli
+cargo run --quiet -p ideapot-cli -- seed --fixture demo/fixture.json --json
+cargo run --quiet -p ideapot-cli -- seed --fixture e2e/fixtures/tracer.json --json
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   IDEAPOT_CONTEXT_INPUT_BUDGET=1500 \
   IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
   TRACER_CONSULTANT_PASSWORD="$TRACER_CONSULTANT_PASSWORD" \
+  DEMO_JIMIN_PASSWORD="$DEMO_JIMIN_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
 
-The fixture's seed result uses schema version 3 and includes account, topic,
-member, related-member, session-test, and processing-approval identifiers.
+The fixture's seed result uses schema version 4 and includes account, topic,
+member, related-member, material (`key`, `material_id`, `cursor`), session-test,
+and processing-approval identifiers. Topics without materials return an empty
+`materials` array.
 
 ### Selective sharing
 
@@ -548,6 +619,21 @@ test "$first_seed" = "$second_seed"
 printf '%s\n' "$second_seed"
 ```
 
+For a native presentation without Compose, export the three `DEMO_*_PASSWORD`
+values, the database environment and `CURSOR_KEY`, then run:
+
+```bash
+cargo run -p ideapot-cli -- migrate
+cargo run --quiet -p ideapot-cli -- seed --fixture demo/fixture.json --json
+dx serve --package ideapot-server
+```
+
+Use a dedicated disposable demo database, not the full e2e suite's database:
+later seed/test approvals replace the effective topic allowlist. Seeding the
+same demo fixture again replays its approval receipt rather than replacing a
+later approval. Production AI also needs `OPENAI_API_KEY` and the AI session
+settings described above.
+
 To exercise the private-topic and membership boundary locally, keep the server
 running and install Playwright 1.64.1 plus Chromium from the fixture package:
 
@@ -558,6 +644,8 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   IDEAPOT_CLI="$PWD/target/debug/ideapot-cli" \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  TRACER_CONSULTANT_PASSWORD="$TRACER_CONSULTANT_PASSWORD" \
+  DEMO_JIMIN_PASSWORD="$DEMO_JIMIN_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
 
@@ -568,8 +656,8 @@ only by the `test-kit` model's `fixed-answer` scenario.
 Authorization reads catch up topic projections before selecting candidates, so
 the first list or detail request after projection recovery needs no warm-up.
 Targeted regressions also cover removal during an in-flight detail read,
-upgrading populated pre-0010 topic/session data, and rerunning a schema-v3 seed
-with members and relatedness:
+upgrading populated pre-0010 topic/session data, and rerunning a schema-v4 seed
+with members, relatedness and materials:
 
 ```bash
 cargo test -p ideapot-server --test topic_detail_access
@@ -589,8 +677,8 @@ the stack and remove its database volume afterward with:
 ```bash
 docker compose --profile e2e down -v
 ```
-The demo fixture creates `tracer_owner` and `tracer_observer`; accounts that
-already exist are left unchanged.
+The tracer fixture creates `tracer_owner` and `tracer_observer`; the demo fixture
+creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
 
 ## Live updates
 

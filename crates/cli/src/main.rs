@@ -300,6 +300,18 @@ struct SeedTopic {
     purpose: String,
     members: Vec<String>,
     related: Vec<SeedRelatedMember>,
+    #[serde(default)]
+    materials: Vec<SeedMaterial>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedMaterial {
+    key: String,
+    registrant: String,
+    title: String,
+    audience: String,
+    body_file: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -344,6 +356,14 @@ struct SeedTopicResult {
     cursor: String,
     members: Vec<Uuid>,
     related: Vec<Uuid>,
+    materials: Vec<SeedMaterialResult>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeedMaterialResult {
+    key: String,
+    material_id: Uuid,
+    cursor: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -363,9 +383,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("seed requires --json".into());
     }
     let fixture: SeedFixture = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    if fixture.schema_version != 3 {
+    if fixture.schema_version != 4 {
         return Err(format!(
-            "unsupported fixture schema_version {} (expected 3)",
+            "unsupported fixture schema_version {} (expected 4)",
             fixture.schema_version
         )
         .into());
@@ -375,6 +395,48 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if fixture.data_processing.store_responses || !fixture.data_processing.hosted_tools.is_empty() {
         return Err("fixture approval must disable response storage and hosted tools".into());
+    }
+    let fixture_directory = std::path::Path::new(path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let account_handles: std::collections::HashSet<&str> = fixture
+        .accounts
+        .iter()
+        .map(|account| account.handle.as_str())
+        .collect();
+    let mut material_bodies = Vec::with_capacity(fixture.topics.len());
+    for topic in &fixture.topics {
+        let mut keys = std::collections::HashSet::new();
+        let mut bodies = Vec::with_capacity(topic.materials.len());
+        for material in &topic.materials {
+            let context = format!("topic '{}' material '{}'", topic.key, material.key);
+            if material.key.is_empty() || !keys.insert(material.key.as_str()) {
+                return Err(format!("{context}: empty or duplicate material key").into());
+            }
+            if !account_handles.contains(material.registrant.as_str()) {
+                return Err(
+                    format!("{context}: unknown registrant '{}'", material.registrant).into(),
+                );
+            }
+            if material.registrant != topic.owner && !topic.members.contains(&material.registrant) {
+                return Err(format!(
+                    "{context}: registrant '{}' must be the topic owner or a listed member",
+                    material.registrant
+                )
+                .into());
+            }
+            let body_path = fixture_directory.join(&material.body_file);
+            let filename = body_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| format!("{context}: body_file has no UTF-8 filename"))?
+                .to_owned();
+            let body = tokio::fs::read_to_string(&body_path)
+                .await
+                .map_err(|error| format!("{context}: cannot read body_file: {error}"))?;
+            bodies.push((filename, body));
+        }
+        material_bodies.push(bodies);
     }
 
     let pool = database_pool().await?;
@@ -418,7 +480,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let clock = ideapot_adapters::determinism::SystemClock::default();
     let mut topics = Vec::with_capacity(fixture.topics.len());
     let mut command_keys = std::collections::HashSet::new();
-    for topic in &fixture.topics {
+    for (topic, bodies) in fixture.topics.iter().zip(material_bodies) {
         if topic.key.is_empty() || !command_keys.insert(topic.key.as_str()) {
             return Err(format!("empty or duplicate fixture topic key '{}'", topic.key).into());
         }
@@ -525,6 +587,43 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             related_ids.push(member_id);
         }
+        let mut materials = Vec::with_capacity(topic.materials.len());
+        for (material, (filename, body)) in topic.materials.iter().zip(bodies) {
+            let registrant_id = account_ids[&material.registrant];
+            let registered = ideapot_application::services::workbench::handle_workbench(
+                store.as_ref(),
+                store.clone(),
+                store.clone(),
+                &ids,
+                &clock,
+                &admin_principal(registrant_id),
+                ideapot_wire::WorkbenchCommandWire {
+                    command_id: stable_command_id(&format!(
+                        "{}:material:{}",
+                        topic.key, material.key
+                    )),
+                    topic_id: result.topic_id,
+                    action: ideapot_wire::WorkbenchActionWire::RegisterMaterial {
+                        filename,
+                        title: material.title.clone(),
+                        body,
+                        audience: material.audience.clone(),
+                        original_location: None,
+                        source_revision: None,
+                        authored_at_micros: None,
+                    },
+                },
+            )
+            .await
+            .map_err(|error| {
+                format!("topic '{}' material '{}': {error}", topic.key, material.key)
+            })?;
+            materials.push(SeedMaterialResult {
+                key: material.key.clone(),
+                material_id: registered.target_id,
+                cursor: registered.cursor,
+            });
+        }
         topics.push(SeedTopicResult {
             key: topic.key.clone(),
             topic_id: result.topic_id,
@@ -534,6 +633,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             cursor: result.cursor,
             members: topic_members,
             related: related_ids,
+            materials,
         });
     }
     let approver_id = *account_ids
@@ -592,7 +692,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}",
         serde_json::to_string_pretty(&SeedOutput {
-            schema_version: 3,
+            schema_version: 4,
             people,
             topics,
             data_processing,

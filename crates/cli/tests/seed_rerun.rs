@@ -32,6 +32,17 @@ struct SeedTopic {
     purpose: String,
     members: Vec<String>,
     related: Vec<SeedRelatedMember>,
+    #[serde(default)]
+    materials: Vec<SeedMaterial>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SeedMaterial {
+    key: String,
+    registrant: String,
+    title: String,
+    audience: String,
+    body_file: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +81,14 @@ struct SeedTopicResult {
     topic_id: ideapot_kernel::Uuid,
     members: Vec<ideapot_kernel::Uuid>,
     related: Vec<ideapot_kernel::Uuid>,
+    materials: Vec<SeedMaterialResult>,
+}
+
+#[derive(Deserialize)]
+struct SeedMaterialResult {
+    key: String,
+    material_id: ideapot_kernel::Uuid,
+    cursor: String,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +149,18 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         handle: "tracer_observer".to_owned(),
         reason: reason.to_owned(),
     }];
+    let body_name = format!("ideapot-seed-material-{nonce}.md");
+    let body_path = std::env::temp_dir().join(&body_name);
+    tokio::fs::write(&body_path, b"# Seed material\nOriginal body")
+        .await
+        .expect("write material body");
+    fixture_json.topics[0].materials = vec![SeedMaterial {
+        key: "seed-plan".to_owned(),
+        registrant: "tracer_observer".to_owned(),
+        title: "Seed plan".to_owned(),
+        audience: "Topic members".to_owned(),
+        body_file: body_name,
+    }];
     let fixture = std::env::temp_dir().join(format!("ideapot-seed-populated-{nonce}.json"));
     tokio::fs::write(
         &fixture,
@@ -137,9 +168,99 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     )
     .await
     .expect("write populated fixture");
+    let invalid_body_name = format!("ideapot-seed-invalid-{nonce}.md");
+    let invalid_body_path = std::env::temp_dir().join(&invalid_body_name);
+    tokio::fs::write(&invalid_body_path, [0xff, 0xfe])
+        .await
+        .expect("write non-UTF-8 body");
+    for case in [
+        "v3",
+        "missing",
+        "non-utf8",
+        "duplicate",
+        "unknown",
+        "nonmember",
+    ] {
+        let mut invalid = serde_json::to_value(&fixture_json).unwrap();
+        match case {
+            "v3" => invalid["schema_version"] = serde_json::json!(3),
+            "missing" => {
+                invalid["topics"][0]["materials"][0]["body_file"] =
+                    serde_json::json!(format!("missing-{nonce}.md"));
+            }
+            "non-utf8" => {
+                invalid["topics"][0]["materials"][0]["body_file"] =
+                    serde_json::json!(invalid_body_name);
+            }
+            "duplicate" => {
+                let duplicate = invalid["topics"][0]["materials"][0].clone();
+                invalid["topics"][0]["materials"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(duplicate);
+            }
+            "unknown" => {
+                invalid["topics"][0]["materials"][0]["registrant"] =
+                    serde_json::json!("unknown-registrant");
+            }
+            "nonmember" => {
+                invalid["accounts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "handle": "outside-registrant",
+                        "password_env": "TRACER_OBSERVER_PASSWORD"
+                    }));
+                invalid["topics"][0]["materials"][0]["registrant"] =
+                    serde_json::json!("outside-registrant");
+            }
+            _ => unreachable!(),
+        }
+        tokio::fs::write(&fixture, serde_json::to_vec(&invalid).unwrap())
+            .await
+            .unwrap();
+        let failure = seed_command(&database_url, &fixture);
+        assert!(!failure.status.success(), "{case} must fail");
+        assert!(
+            failure.stdout.is_empty(),
+            "{case} must not emit success JSON"
+        );
+        let message = String::from_utf8_lossy(&failure.stderr);
+        if case == "v3" {
+            assert!(
+                message.contains("unsupported fixture schema_version 3 (expected 4)"),
+                "{message}"
+            );
+        } else {
+            assert!(
+                message.contains(&fixture_json.topics[0].key),
+                "{case}: {message}"
+            );
+            assert!(message.contains("seed-plan"), "{case}: {message}");
+            let expected = match case {
+                "missing" | "non-utf8" => "cannot read body_file",
+                "duplicate" => "duplicate material key",
+                "unknown" => "unknown registrant",
+                "nonmember" => "must be the topic owner or a listed member",
+                _ => unreachable!(),
+            };
+            assert!(message.contains(expected), "{case}: {message}");
+        }
+        for table in ["accounts", "events"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0, "{case} must not write {table}");
+        }
+    }
+    tokio::fs::remove_file(&invalid_body_path).await.unwrap();
+    tokio::fs::write(&fixture, serde_json::to_vec(&fixture_json).unwrap())
+        .await
+        .unwrap();
     let first = run_seed(&database_url, &fixture);
     let output: SeedOutput = serde_json::from_slice(&first).expect("seed JSON");
-    assert_eq!(output.schema_version, 3);
+    assert_eq!(output.schema_version, 4);
     let owner_id = output
         .people
         .iter()
@@ -164,6 +285,42 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         first, second,
         "rerunning the fixture must produce identical JSON"
     );
+    let replay: SeedOutput = serde_json::from_slice(&second).unwrap();
+    assert_eq!(output.topics[0].materials.len(), 1);
+    let material = &output.topics[0].materials[0];
+    assert_eq!(material.key, "seed-plan");
+    assert!(!material.cursor.is_empty());
+    assert_eq!(
+        material.material_id,
+        replay.topics[0].materials[0].material_id
+    );
+    tokio::fs::write(&body_path, b"# Seed material\nEdited body")
+        .await
+        .unwrap();
+    let conflict = seed_command(&database_url, &fixture);
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+    let message = String::from_utf8_lossy(&conflict.stderr);
+    assert!(message.contains("seed-plan"), "{message}");
+    let registered: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE event_type = 'MaterialRegistered'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        registered, 1,
+        "replay and conflict must not register another material"
+    );
+    let material_events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE stream_id = $1")
+            .bind(material.material_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(material_events, 1, "edited replay must not add a version");
+    tokio::fs::write(&body_path, b"# Seed material\nOriginal body")
+        .await
+        .unwrap();
     let topic_id = output.topics[0].topic_id;
     assert_eq!(output.topics[0].members, vec![owner_id, observer_id]);
     assert_eq!(output.topics[0].related, vec![observer_id]);
@@ -234,6 +391,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     tokio::fs::remove_file(&fixture)
         .await
         .expect("remove populated fixture");
+    tokio::fs::remove_file(&body_path).await.unwrap();
     let next: SeedOutput = serde_json::from_slice(&next).expect("next seed JSON");
     let next_topic_id = next.topics[0].topic_id;
     assert_ne!(topic_id, next_topic_id);
@@ -375,8 +533,137 @@ fn with_database(database_url: &str, database_name: &str) -> String {
     format!("{}/{}{}", &base[..authority_end], database_name, query)
 }
 
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn committed_demo_seed_reruns_with_materials_and_topic_scoped_approval() {
+    let mut _container = None;
+    let base_url = if let Ok(url) = std::env::var("DATABASE_URL") {
+        url
+    } else {
+        let started = Postgres::default().start().await.expect("start PostgreSQL");
+        let port = started
+            .get_host_port_ipv4(5432)
+            .await
+            .expect("PostgreSQL port");
+        _container = Some(started);
+        format!("postgres://postgres:postgres@localhost:{port}/postgres")
+    };
+    let options = PgConnectOptions::from_str(&base_url).expect("valid PostgreSQL URL");
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.clone().database("postgres"))
+        .await
+        .expect("PostgreSQL admin connection");
+    let database_name = format!(
+        "ideapot_demo_{}_{}",
+        std::process::id(),
+        ideapot_kernel::Uuid::now_v7().simple()
+    );
+    sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("create demo scratch database");
+    let database_url = with_database(&base_url, &database_name);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.database(&database_name))
+        .await
+        .expect("demo scratch pool");
+    ideapot_adapters::pg::migrate::migrate(&pool)
+        .await
+        .expect("migrate");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/fixture.json");
+    let source: SeedFixture = serde_json::from_slice(
+        &tokio::fs::read(&fixture)
+            .await
+            .expect("read committed demo"),
+    )
+    .expect("committed demo JSON");
+    assert_eq!(source.schema_version, 4);
+    assert_eq!(source.topics.len(), 1);
+    assert_eq!(source.topics[0].key, "demo-pilot-onboarding-v1");
+    assert_eq!(source.topics[0].title, "Pilot onboarding scope");
+    let first = run_seed(&database_url, &fixture);
+    let second = run_seed(&database_url, &fixture);
+    assert_eq!(first, second, "committed demo rerun must be byte-identical");
+    let output: SeedOutput = serde_json::from_slice(&first).expect("demo seed output");
+    assert_eq!(output.schema_version, 4);
+    let mut handles: Vec<_> = output
+        .people
+        .iter()
+        .map(|person| person.handle.as_str())
+        .collect();
+    handles.sort();
+    assert_eq!(handles, vec!["jimin", "junho", "minseo"]);
+    assert_eq!(output.topics.len(), 1);
+    let topic = &output.topics[0];
+    let mut people: Vec<_> = output
+        .people
+        .iter()
+        .map(|person| person.account_id)
+        .collect();
+    people.sort();
+    let mut members = topic.members.clone();
+    members.sort();
+    assert_eq!(members, people);
+    let mut related = topic.related.clone();
+    related.sort();
+    assert_eq!(related, people);
+    assert_eq!(topic.materials.len(), 2);
+    assert_ne!(
+        topic.materials[0].material_id,
+        topic.materials[1].material_id
+    );
+    assert!(topic
+        .materials
+        .iter()
+        .all(|material| !material.cursor.is_empty()));
+    assert_eq!(
+        output.data_processing.approved_topic_ids,
+        vec![topic.topic_id]
+    );
+    for (table, expected) in [
+        ("accounts", 3),
+        ("topic_list_projection", 1),
+        ("topic_member_projection", 3),
+        ("topic_related_projection", 3),
+    ] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, expected, "{table}");
+    }
+    let registered: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE event_type = 'MaterialRegistered'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(registered, 2);
+    let approved: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar(
+        "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
+    ).fetch_one(&pool).await.expect("persisted demo approval");
+    assert_eq!(approved, vec![topic.topic_id]);
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE \"{database_name}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("drop demo scratch database");
+    admin_pool.close().await;
+}
+
 fn run_seed(database_url: &str, fixture: &std::path::Path) -> Vec<u8> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
+    let output = seed_command(database_url, fixture);
+    assert!(
+        output.status.success(),
+        "seed failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn seed_command(database_url: &str, fixture: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
         .args([
             "seed",
             "--fixture",
@@ -387,14 +674,11 @@ fn run_seed(database_url: &str, fixture: &std::path::Path) -> Vec<u8> {
         .env("CURSOR_KEY", CURSOR_KEY)
         .env("TRACER_OWNER_PASSWORD", OWNER_PASSWORD)
         .env("TRACER_OBSERVER_PASSWORD", OBSERVER_PASSWORD)
+        .env("DEMO_JIMIN_PASSWORD", "seed-demo-jimin-password")
+        .env("DEMO_JUNHO_PASSWORD", "seed-demo-junho-password")
+        .env("DEMO_MINSEO_PASSWORD", "seed-demo-minseo-password")
         .output()
-        .expect("run ideapot-cli seed");
-    assert!(
-        output.status.success(),
-        "seed failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
+        .expect("run ideapot-cli seed")
 }
 
 fn run_approval(
