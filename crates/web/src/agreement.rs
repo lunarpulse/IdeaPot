@@ -156,6 +156,13 @@ fn wording_mode(has_decision: bool) -> &'static str {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum PreviewInvalidation {
+    ContextChanged,
+    WordingChanged,
+    ConsensusLost,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Preview {
     Open {
         topic_version: u64,
@@ -164,6 +171,7 @@ enum Preview {
     Invalidated {
         topic_version: u64,
         wording_version: u64,
+        cause: PreviewInvalidation,
     },
 }
 #[component]
@@ -214,19 +222,28 @@ pub fn TopicAgreement(topic_id: String) -> Element {
             }) = opened_preview
             {
                 let data = &value.0;
-                if data.topic_version != topic_version
-                    || data.decision.as_ref().map(|d| d.wording_version) != Some(wording_version)
-                    || data.consensus.outcome != "Consensus"
+                let cause = if data.topic_version != topic_version {
+                    Some(PreviewInvalidation::ContextChanged)
+                } else if data.decision.as_ref().map(|d| d.wording_version) != Some(wording_version)
                 {
+                    Some(PreviewInvalidation::WordingChanged)
+                } else if data.consensus.outcome != "Consensus" {
+                    Some(PreviewInvalidation::ConsensusLost)
+                } else {
+                    None
+                };
+                if let Some(cause) = cause {
                     preview.set(Some(Preview::Invalidated {
                         topic_version: data.topic_version,
                         wording_version,
+                        cause,
                     }));
                 }
             }
         }
     }
     let failed = matches!(&*response, Some(Err(_)));
+    let preview_invalidated = matches!(preview(), Some(Preview::Invalidated { .. }));
     rsx! {
         section { "data-component": "consensus-panel", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
             h2 { class: "text-doc-h3", "Decision and consensus" }
@@ -285,18 +302,23 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     }
                     h3 { class: "mt-5 font-semibold", "Officialization" }
                     p { "Official content can be previewed only after every related member has explicitly agreed." }
-                    button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\"}", "aria-describedby": "agreement-preview-reason",
+                    button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\" || preview_invalidated}", "aria-describedby": "agreement-preview-reason",
                         onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) }; move |_| { if allowed && !matches!(*preview.peek(), Some(Preview::Invalidated { .. })) { preview.set(Some(versions)); } } }, "Preview official content"
                     }
                     p { id: "agreement-preview-reason",
+                        if preview_invalidated { "Close the invalidated preview before opening a new preview. " }
                         if data.consensus.block_reason.as_deref() == Some("StatementsNotCurrent") { "The topic context changed after statements were recorded; statements at earlier topic versions do not count. Every related member must state again at Topic v{data.topic_version}." }
                         else { "{block_text(data.consensus.block_reason.as_deref())}" }
                     }
-                    if let Some(Preview::Invalidated { topic_version, wording_version }) = preview() {
+                    if let Some(Preview::Invalidated { topic_version, wording_version, cause }) = preview() {
                         section { role: "alert", tabindex: "-1",
                             onmounted: move |event| { if crate::workbench::focus_was_lost() { spawn(async move { let _ = event.set_focus(true).await; }); } },
                             onkeydown: move |event| { if event.key() == Key::Escape { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); } },
-                            p { "This preview is no longer valid: the topic context changed to Topic v{topic_version}. Decision wording v{wording_version} cannot be formalized at this version." }
+                            match cause {
+                                PreviewInvalidation::ContextChanged => rsx! { p { "This preview is no longer valid: the topic context changed to Topic v{topic_version}. Decision wording v{wording_version} cannot be formalized at this version." } },
+                                PreviewInvalidation::WordingChanged => rsx! { p { "This preview is no longer valid: the decision wording changed. Decision wording v{wording_version} cannot be formalized." } },
+                                PreviewInvalidation::ConsensusLost => rsx! { p { "This preview is no longer valid: consensus was lost for decision wording v{wording_version} at Topic v{topic_version}." } },
+                            }
                             button { r#type: "button", onclick: move |_| { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); }, "Close" }
                         }
                     }

@@ -404,7 +404,10 @@ fn MaterialRecord(
                     return;
                 }
                 match result {
-                    Ok((value, _)) => detail.set(Some(value)),
+                    Ok((value, _)) => {
+                        error.set(false);
+                        detail.set(Some(value));
+                    }
                     Err(_) => {
                         detail.set(None);
                         error.set(true);
@@ -414,7 +417,16 @@ fn MaterialRecord(
             });
         }
     }));
-    let shown_version = selected().flatten().unwrap_or(current_version);
+    let (shown_version, latest_version) =
+        detail
+            .read()
+            .as_ref()
+            .map_or((current_version, current_version), |value| {
+                (
+                    selected().flatten().unwrap_or(value.material.version),
+                    current_version.max(value.material.version),
+                )
+            });
     rsx! {
         article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
             h3 { class: "font-semibold", "{material.title}" }
@@ -439,10 +451,10 @@ fn MaterialRecord(
             if pending() { p { role: "status", "Loading material…" } }
             if error() { p { role: "alert", "Material unavailable" } }
             if let Some(value) = detail() {
-                if shown_version == current_version {
+                if shown_version == latest_version {
                     p { "Showing version {shown_version} (current)." }
                 } else {
-                    p { "Showing version {shown_version}; the current version is {current_version}." }
+                    p { "Showing version {shown_version}; the current version is {latest_version}." }
                 }
                 pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
             }
@@ -789,15 +801,24 @@ fn WorkbenchForm(
                             }
                             if materials.is_empty() { p { "None yet" } }
                             for material in &materials {
-                                label { class: "block",
-                                    input { r#type: "checkbox", checked: evidence.read().iter().any(|e| e.material_id == material.material_id), onchange: {
-                                        let material_id = material.material_id; let version = material.version;
-                                        move |event: Event<FormData>| {
-                                            evidence.write().retain(|e| e.material_id != material_id);
-                                            if event.checked() { evidence.write().push(MaterialCitationWire { material_id, version }); }
+                                {
+                                    let selected_version = evidence.read().iter()
+                                        .find(|citation| citation.material_id == material.material_id)
+                                        .map(|citation| citation.version);
+                                    rsx! { label { class: "block",
+                                        input { r#type: "checkbox", checked: selected_version.is_some(), onchange: {
+                                            let material_id = material.material_id; let version = material.version;
+                                            move |event: Event<FormData>| {
+                                                evidence.write().retain(|e| e.material_id != material_id);
+                                                if event.checked() { evidence.write().push(MaterialCitationWire { material_id, version }); }
+                                            }
+                                        } }
+                                        if let Some(version) = selected_version.filter(|version| *version != material.version) {
+                                            "{material.title} v{version} (now v{material.version})"
+                                        } else {
+                                            "{material.title} v{material.version}"
                                         }
                                     } }
-                                    "{material.title} v{material.version}"
                                 }
                             }
                         }

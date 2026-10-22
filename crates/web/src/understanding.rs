@@ -147,7 +147,7 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
                         CheckRecord { check: check.clone() }
                         if let Some(cause) = &check.invalidation {
                             p { role: "alert", "No longer current: “{cause.material_title}” changed from v{cause.previous_version} to v{cause.version} at Topic v{cause.topic_version}. Reason: {cause.reason}." }
-                            p { "Check your understanding again at Topic v{cause.topic_version}; only this topic's key questions need re-checking." }
+                            p { "Check your understanding again at Topic v{data.topic_version}; only this topic's key questions need re-checking." }
                         }
                         if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
                     } else { p { "None yet" } }

@@ -450,10 +450,14 @@ clear an unresolved version conflict. **Outcome unknown** retries reuse the same
 command ID and request, subject to a fresh membership check before receipt
 recovery. Transient understanding-read failures retain the last authorized view
 and drafts. An old check says which topic version it recorded and which version
-is now current. A material revision invalidates checks recorded at the immediately
-preceding topic version, preserving their private answers and reasons. Only the
-check's author sees the authorized material title, version transition, revision
-reason and targeted re-check instruction. Other topics and stances are unchanged.
+is now current. A material revision makes earlier-version checks non-current,
+preserving their private answers and reasons. Checks recorded at the immediately
+preceding topic version and visible in the revision's snapshot also receive an
+explicit invalidation cause. A concurrent check committed after that snapshot
+can be non-current without a cause event; it still cannot authorize current-version
+agreement. Only the check's author sees the authorized material title, version
+transition, revision reason and instruction to re-check at the current topic
+version. Other topics and stances are unchanged.
 Topic and permission-filtered understanding notifications refresh S-07 through
 the reflected-read cursor contract, without exposing private record activity.
 

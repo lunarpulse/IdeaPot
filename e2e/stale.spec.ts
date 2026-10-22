@@ -16,6 +16,91 @@ const panel = (page: Page) => page.locator('[data-component="consensus-panel"]')
 const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 const expect = baseExpect.configure({ timeout: 15_000 });
 
+test("open material bodies track returned versions, retain historical pins and recover automatically", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-stale-detail-"));
+  const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+  let releaseParent = () => {};
+  let releaseDetail = () => {};
+  try {
+    const unique = randomUUID();
+    const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+    fixture.topics = [{ key: `detail-${unique}`, owner: handles[0], title: `Material detail ${unique}`, purpose: "Review material versions", members: [handles[1]], related: [{ handle: handles[0], reason: "Maintains the memo" }] }];
+    fixture.data_processing.approved_topics = [fixture.topics[0].key];
+    const path = join(directory, "fixture.json");
+    writeFileSync(path, JSON.stringify(fixture));
+    const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
+    const topic = seeded.topics[0].topic_id;
+    const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Versioned memo", body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    for (const [index, page] of pages.entries()) {
+      await page.goto("/login");
+      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
+      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.waitForURL("**/");
+      await page.goto(`/topic/${topic}`);
+      await expect(page.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-hydrated", "true");
+    }
+    const [currentPage, pinnedPage] = pages;
+    const current = currentPage.locator(`#material-${material}`);
+    const pinned = pinnedPage.locator(`#material-${material}`);
+    const header = (version: number) => current.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
+    await current.getByRole("button", { name: "Open material", exact: true }).click();
+    await pinned.getByText("Version history", { exact: true }).click();
+    await pinned.getByRole("button", { name: "Open version 1", exact: true }).click();
+    for (const record of [current, pinned]) {
+      await expect(record.locator(":scope > pre")).toHaveText("# Body v1");
+      await expect(record.getByText("Showing version 1 (current).", { exact: true })).toBeVisible();
+    }
+    const parentGate = new Promise<void>(resolve => { releaseParent = resolve; });
+    const detailGate = new Promise<void>(resolve => { releaseDetail = resolve; });
+    let capturedDetail = () => {};
+    const detailCaptured = new Promise<void>(resolve => { capturedDetail = resolve; });
+    await currentPage.route("**/*read_topic_workbench*", async route => {
+      await parentGate;
+      await route.continue();
+    });
+    await currentPage.route("**/*read_workbench_material_reflected*", async route => {
+      const response = await route.fetch();
+      capturedDetail();
+      await detailGate;
+      await route.fulfill({ response });
+    });
+    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Body v2", reason: "Second body" } });
+    await detailCaptured;
+    await expect(header(1)).toBeVisible();
+    releaseDetail();
+    // The detail response is newer than the deliberately held parent snapshot.
+    await expect(current.locator(":scope > pre")).toHaveText("# Body v2");
+    await expect(current.getByText("Showing version 2 (current).", { exact: true })).toBeVisible();
+    await expect(header(1)).toBeVisible();
+    await expect(pinned.locator(":scope > pre")).toHaveText("# Body v1");
+    await expect(pinned.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
+    releaseParent();
+    await currentPage.unroute("**/*read_topic_workbench*");
+    await currentPage.unroute("**/*read_workbench_material_reflected*");
+    await expect(header(2)).toBeVisible();
+    await currentPage.route("**/*read_workbench_material_reflected*", route => route.abort("failed"));
+    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 2, filename: "memo.md", body: "# Body v3", reason: "Third body" } });
+    await expect(header(3)).toBeVisible();
+    await expect(current.getByRole("alert")).toHaveText("Material unavailable");
+    await currentPage.unroute("**/*read_workbench_material_reflected*");
+    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Body v4", reason: "Fourth body" } });
+    await expect(header(4)).toBeVisible();
+    await expect(current.locator(":scope > pre")).toHaveText("# Body v4");
+    await expect(current.getByText("Showing version 4 (current).", { exact: true })).toBeVisible();
+    await expect(current.getByRole("alert")).toHaveCount(0);
+    await expect(pinned.locator(":scope > pre")).toHaveText("# Body v1");
+    await expect(pinned.getByText("Showing version 1; the current version is 4.", { exact: true })).toBeVisible();
+  } finally {
+    releaseParent();
+    releaseDetail();
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("material revisions invalidate only this topic's evidence, understanding and open consensus preview", async ({ browser }) => {
   test.setTimeout(180_000);
   const directory = mkdtempSync(join(tmpdir(), "ideapot-stale-"));
@@ -98,8 +183,6 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const independent = member.getByRole("article").filter({ has: member.getByRole("heading", { name: "Independent pilot claim", exact: true }) });
     await expect(independent).not.toContainText("Not current:");
     expect(await member.evaluate(() => window.staleMarker)).toBe("retained");
-    await panel(member).getByRole("alert").press("Escape");
-    await expect(panel(member).getByRole("button", { name: "Preview official content", exact: true })).toBeFocused();
     await align(member, question, privateAnswer, privateReason);
     await agree(member);
     await expect(panel(member).getByRole("status").filter({ hasText: /^Not consensus —/ })).toContainText("1 agree, 2 not stated");
@@ -115,12 +198,58 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     await expect(panel(member).getByRole("heading", { name: /^Not current —/ })).toHaveCount(0);
     await expect(member.getByRole("region", { name: "Official content preview" })).toHaveCount(0);
+    const invalidation = panel(member).getByRole("alert");
+    const previewOpener = panel(member).getByRole("button", { name: "Preview official content", exact: true });
+    await expect(invalidation).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
+    await expect(previewOpener).toHaveAttribute("aria-disabled", "true");
+    await expect(previewOpener).toHaveAccessibleDescription(/Close the invalidated preview before opening a new preview\./);
+    await previewOpener.click({ force: true });
+    await expect(invalidation).toBeVisible();
+    await expect(member.getByRole("region", { name: "Official content preview" })).toHaveCount(0);
+    await invalidation.press("Escape");
+    await expect(invalidation).toHaveCount(0);
+    await expect(previewOpener).toBeFocused();
+    await expect(previewOpener).toHaveAttribute("aria-disabled", "false");
+    await previewOpener.click();
+    await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
+    const statement = await form(owner, "consensus-panel", "Your statement");
+    await statement.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Dissent");
+    await statement.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
+    await statement.getByLabel("Reason", { exact: true }).fill("Reconsidering the pilot");
+    await submit(statement, "Submit statement");
+    await expect(invalidation).toContainText("consensus was lost");
+    await expect(invalidation).not.toContainText("the topic context changed");
+    await agree(owner);
+    await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+    await expect(invalidation).toContainText("consensus was lost");
+    await expect(previewOpener).toHaveAttribute("aria-disabled", "true");
+    await invalidation.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(previewOpener).toBeFocused();
+    await previewOpener.click();
+    await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
+    const wording = await form(owner, "consensus-panel", "Revise wording");
+    await wording.getByLabel("Decision wording", { exact: true }).fill("Run only the reversible bounded pilot");
+    await wording.getByLabel("Reason for revision", { exact: true }).fill("Clarify the approved boundary");
+    await submit(wording, "Revise wording");
+    await expect(invalidation).toContainText("the decision wording changed");
+    await expect(invalidation).not.toContainText("the topic context changed");
+    await invalidation.press("Escape");
+    await expect(previewOpener).toBeFocused();
     for (const page of [owner, consultant]) for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) for (const secret of [privateAnswer, privateReason]) expect(surface).not.toContain(secret);
     const history = member.locator(`#material-${material}`);
     await history.getByText("Version history", { exact: true }).click();
     await history.getByRole("button", { name: "Open version 3", exact: true }).click();
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 4.", { exact: true })).toBeVisible();
+    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 4, filename: "memo.md", body: "# Memo version five", reason: "Second scope revision" } });
+    await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current + 1}; only this topic's key questions need re-checking.`);
+    await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
+    await expect(understanding(owner)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
+    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 5, filename: "memo.md", body: "# Memo version six", reason: "Third scope revision" } });
+    await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current + 2}; only this topic's key questions need re-checking.`);
+    await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
+    await expect(history.locator("pre")).toHaveText("# Memo version 3");
+    await expect(history.getByText("Showing version 3; the current version is 6.", { exact: true })).toBeVisible();
     await member.goto(`/topic/${other}`);
     await expect(understanding(member).getByText(otherAligned, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current:");
@@ -188,8 +317,17 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await claim.getByRole("checkbox", { name: "Pilot prep meeting memo v3", exact: true }).check();
     workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Current version four", reason: "New evidence after draft" } });
     await expect(header(4)).toBeVisible();
+    const pinnedEvidence = claim.getByRole("checkbox", { name: "Pilot prep meeting memo v3 (now v4)", exact: true });
+    await expect(pinnedEvidence).toBeChecked();
+    await expect(claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true })).toHaveCount(0);
+    let submittedClaim: unknown;
+    await page.route("**/*submit_workbench*", async route => {
+      submittedClaim = route.request().postDataJSON();
+      await route.continue();
+    }, { times: 1 });
     await claim.getByRole("button", { name: "Record claim", exact: true }).click();
     await expect(claim.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
+    expect(submittedClaim).toMatchObject({ request: { action: { RecordClaim: { evidence: [{ material_id: material, version: 3 }] } } } });
     await page.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(claim.getByLabel("Claim body", { exact: true })).toHaveValue("");
     await expect(claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true })).not.toBeChecked();

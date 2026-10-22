@@ -716,6 +716,44 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
 {
     let (store, reader, ids) =
         summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    ideapot_application::services::workbench::handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(Uuid::from_u128(31)),
+        ideapot_wire::workbench::WorkbenchCommandWire {
+            command_id: ids.next_uuid(),
+            topic_id: reader.topic,
+            action: ideapot_wire::workbench::WorkbenchActionWire::ReviseMaterial {
+                material_id: Uuid::from_u128(90),
+                version: 1,
+                filename: "selected.md".into(),
+                body: "Revised selected source body".into(),
+                reason: "Update selected evidence".into(),
+            },
+        },
+    )
+    .await
+    .expect("commit selected material revision before composing summary");
+    let revised = store
+        .events()
+        .into_iter()
+        .find_map(|record| match record.event {
+            DomainEvent::MaterialRevised(revised) if revised.material_id == Uuid::from_u128(90) => {
+                Some(revised)
+            }
+            _ => None,
+        })
+        .expect("real material revision persisted");
+    assert_eq!(revised.version, 2);
+    assert_ne!(revised.body, content_ref(92));
+    assert_eq!(
+        store.content(&content_ref(92)).as_deref(),
+        Some("Selected source body"),
+        "registration body remains historical"
+    );
     let (content, _entered, _release) = summary_content(store.clone(), None);
     let model = SummaryModel {
         inner: Model {
@@ -747,12 +785,14 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
     assert_eq!(model.inner.calls.load(Ordering::SeqCst), 1);
     let prompts = model.prompts.lock();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("Material: Selected source title\nSelected source body"));
+    assert!(prompts[0].contains("Material: Selected source title\nRevised selected source body"));
+    assert!(!prompts[0].contains("Selected source body"));
     assert!(!prompts[0].contains("Unselected source title"));
     assert!(!prompts[0].contains("Unselected source body"));
     let reads = content.reads.lock();
     assert!(reads.contains(&content_ref(91)));
-    assert!(reads.contains(&content_ref(92)));
+    assert!(reads.contains(&revised.body));
+    assert!(!reads.contains(&content_ref(92)));
     assert!(!reads.contains(&content_ref(101)));
     assert!(!reads.contains(&content_ref(102)));
     let events = store.events();
@@ -770,7 +810,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         materials,
         &vec![ideapot_application::MaterialCitation {
             material_id: Uuid::from_u128(90),
-            version: 1,
+            version: 2,
         }]
     );
     assert!(store.content(output).is_some());
@@ -784,7 +824,8 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         })
         .expect("material lineage persisted");
     assert!(used.contains(&content_ref(91)));
-    assert!(used.contains(&content_ref(92)));
+    assert!(used.contains(&revised.body));
+    assert!(!used.contains(&content_ref(92)));
     assert!(!used.contains(&content_ref(101)));
     assert!(!used.contains(&content_ref(102)));
     assert_eq!(
