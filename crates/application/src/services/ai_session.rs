@@ -776,13 +776,15 @@ pub async fn compose_summary(
     let fold = super::workbench::Fold::from_snapshot(&snapshot);
     let mut materials = Vec::new();
     for id in material_ids {
-        let (material, _) = fold
+        let material = fold
             .materials
             .get(&id)
             .ok_or(AiSessionCommandError::NotFound)?;
         if !super::access::AccessService::<dyn AccessReadPort>::material_visible(
-            owner, &snapshot, material,
-        ) || !approval.permits("openai", model_id, "demo", material.topic_id)
+            owner,
+            &snapshot,
+            &material.registration,
+        ) || !approval.permits("openai", model_id, "demo", material.registration.topic_id)
         {
             return Err(AiSessionCommandError::NotFound);
         }
@@ -812,7 +814,7 @@ pub async fn compose_summary(
     let mut citations = Vec::new();
     for material in &materials {
         let title = content
-            .get(&material.title)
+            .get(&material.registration.title)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::NotFound)?;
@@ -822,13 +824,10 @@ pub async fn compose_summary(
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::NotFound)?;
         fixed_text.push_str(&format!("\nMaterial: {title}\n{body}\n"));
-        fixed.extend([material.title.clone(), material.body.clone()]);
+        fixed.extend([material.registration.title.clone(), material.body.clone()]);
         citations.push(crate::MaterialCitation {
-            material_id: material.material_id,
-            version: *fold
-                .versions
-                .get(&material.material_id)
-                .ok_or(AiSessionCommandError::Storage)?,
+            material_id: material.registration.material_id,
+            version: material.version,
         });
     }
     let mut perspectives = Vec::new();
@@ -911,7 +910,9 @@ pub async fn compose_summary(
         .allowed
         || materials.iter().any(|material| {
             !super::access::AccessService::<dyn AccessReadPort>::material_visible(
-                owner, &refreshed, material,
+                owner,
+                &refreshed,
+                &material.registration,
             )
         })
     {

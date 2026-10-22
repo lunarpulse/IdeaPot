@@ -45,6 +45,22 @@ pub struct TopicAgreementWire {
     pub consensus: ConsensusWire,
     /// Authorized statements, newest first, without internal stream identifiers.
     pub history: Vec<DecisionStatementHistoryWire>,
+    pub context_change: Option<DecisionContextChangeWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionContextChangeWire {
+    pub since_topic_version: u64,
+    pub changes: Vec<ContextChangeWire>,
+    pub other_topic_changes: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextChangeWire {
+    pub material_id: Uuid,
+    pub material_title: String,
+    pub previous_version: u64,
+    pub version: u64,
+    pub topic_version: u64,
+    pub reason: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionWordingWire {

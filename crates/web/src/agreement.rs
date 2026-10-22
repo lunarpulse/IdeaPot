@@ -142,6 +142,7 @@ fn block_text(reason: Option<&str>) -> &'static str {
     match reason {
         Some("NoDecision") => "Propose decision wording before collecting agreement.",
         Some("TooFewRelatedMembers") => "Consensus needs at least two related members; one person's declaration is not consensus.",
+        Some("StatementsNotCurrent") => "The topic context changed after statements were recorded; statements at earlier topic versions do not count.",
         Some("AgreementMissing") => "Explicit agreement from all related members has not been collected. Silence or a product owner's sole declaration is not consensus.",
         _ => "All related members have explicitly agreed. This preview does not formalize the decision.",
     }
@@ -152,6 +153,18 @@ fn wording_mode(has_decision: bool) -> &'static str {
     } else {
         "Propose decision wording"
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Preview {
+    Open {
+        topic_version: u64,
+        wording_version: u64,
+    },
+    Invalidated {
+        topic_version: u64,
+        wording_version: u64,
+    },
 }
 #[component]
 pub fn TopicAgreement(topic_id: String) -> Element {
@@ -167,7 +180,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     let mut reload = use_signal(|| 0_u64);
     let mut snapshot = use_signal(|| None::<(TopicAgreementWire, String)>);
     let mut hydrated = use_signal(|| false);
-    let mut preview = use_signal(|| None::<(u64, u64)>);
+    let mut preview = use_signal(|| None::<Preview>);
     use_effect(move || hydrated.set(true));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
@@ -194,6 +207,23 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     } else if let Some(Ok(value)) = &*response {
         if snapshot.peek().as_ref() != Some(value) {
             snapshot.set(Some(value.clone()));
+            let opened_preview = *preview.peek();
+            if let Some(Preview::Open {
+                topic_version,
+                wording_version,
+            }) = opened_preview
+            {
+                let data = &value.0;
+                if data.topic_version != topic_version
+                    || data.decision.as_ref().map(|d| d.wording_version) != Some(wording_version)
+                    || data.consensus.outcome != "Consensus"
+                {
+                    preview.set(Some(Preview::Invalidated {
+                        topic_version: data.topic_version,
+                        wording_version,
+                    }));
+                }
+            }
         }
     }
     let failed = matches!(&*response, Some(Err(_)));
@@ -204,6 +234,15 @@ pub fn TopicAgreement(topic_id: String) -> Element {
             else if let Some((data, cursor)) = snapshot() {
                 div { "data-reflected-cursor": "{cursor}",
                     p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
+                    if let Some(change) = &data.context_change {
+                        section { "data-component": "feedback-message",
+                            h3 { "Not current — the topic context changed to Topic v{data.topic_version}" }
+                            ul { for item in &change.changes { li { "{item.material_title} v{item.previous_version} → v{item.version} · Topic v{item.topic_version}. Reason: {item.reason}" } } }
+                            if change.other_topic_changes { p { "The topic itself also changed (purpose, invariants, key questions or members)." } }
+                            p { "Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{data.topic_version}." }
+                            p { "Re-check only what changed: confirm your understanding at Topic v{data.topic_version} and state again on this decision." }
+                        }
+                    }
                     if failed { p { role: "alert", "Agreement updates could not be loaded. Your inputs are retained." } }
                     button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload decision" }
                     if let Some(decision) = &data.decision {
@@ -231,7 +270,11 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         tbody { for member in &data.related_members { tr { key: "{member.handle}",
                             td { "{member.handle}" if member.is_viewer { " (you)" } p { "{member.participation_reason}" } }
                             td { "{understanding_text(&member.understanding, data.topic_version)}" }
-                            td { if let Some(statement) = &member.statement { "{statement.position} (v{statement.wording_version})" p { "Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" } } else { "Not stated" } }
+                            td { if let Some(statement) = &member.statement {
+                                if statement.topic_version == data.topic_version { "{statement.position} (v{statement.wording_version})" }
+                                else { "Not stated at Topic v{data.topic_version} (earlier: {statement.position} (v{statement.wording_version}) at Topic v{statement.topic_version})" }
+                                p { "Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" }
+                            } else { "Not stated" } }
                             td { if let Some(statement) = &member.statement { "{statement.reason.as_deref().unwrap_or(\"Reason not shared.\")}" } else { "—" } }
                         } } }
                     }
@@ -243,12 +286,23 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     h3 { class: "mt-5 font-semibold", "Officialization" }
                     p { "Official content can be previewed only after every related member has explicitly agreed." }
                     button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\"}", "aria-describedby": "agreement-preview-reason",
-                        onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = (data.topic_version, data.decision.as_ref().map_or(0, |decision| decision.wording_version)); move |_| { if allowed { preview.set(Some(versions)); } } }, "Preview official content"
+                        onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) }; move |_| { if allowed && !matches!(*preview.peek(), Some(Preview::Invalidated { .. })) { preview.set(Some(versions)); } } }, "Preview official content"
                     }
-                    p { id: "agreement-preview-reason", "{block_text(data.consensus.block_reason.as_deref())}" }
+                    p { id: "agreement-preview-reason",
+                        if data.consensus.block_reason.as_deref() == Some("StatementsNotCurrent") { "The topic context changed after statements were recorded; statements at earlier topic versions do not count. Every related member must state again at Topic v{data.topic_version}." }
+                        else { "{block_text(data.consensus.block_reason.as_deref())}" }
+                    }
+                    if let Some(Preview::Invalidated { topic_version, wording_version }) = preview() {
+                        section { role: "alert", tabindex: "-1",
+                            onmounted: move |event| { if crate::workbench::focus_was_lost() { spawn(async move { let _ = event.set_focus(true).await; }); } },
+                            onkeydown: move |event| { if event.key() == Key::Escape { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); } },
+                            p { "This preview is no longer valid: the topic context changed to Topic v{topic_version}. Decision wording v{wording_version} cannot be formalized at this version." }
+                            button { r#type: "button", onclick: move |_| { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); }, "Close" }
+                        }
+                    }
                     if data.consensus.outcome == "Consensus" {
                         if let Some(decision) = &data.decision {
-                            if preview() == Some((data.topic_version, decision.wording_version)) {
+                            if preview() == Some(Preview::Open { topic_version: data.topic_version, wording_version: decision.wording_version }) {
                                 section { "aria-label": "Official content preview", tabindex: "-1",
                                     onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
                                     onkeydown: move |event| { if event.key() == Key::Escape { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); } },

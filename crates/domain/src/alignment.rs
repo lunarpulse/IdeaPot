@@ -78,6 +78,7 @@ impl CanonicalEncode for AlignmentRecorded {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AlignmentState {
     pub alignment: Option<AlignmentRecorded>,
+    pub invalidated: Option<AlignmentInvalidated>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,10 @@ pub enum AlignmentError {
     DuplicateAnswer,
     AlreadyRecorded,
     InvalidContentReference,
+    NotRecorded,
+    TargetMismatch,
+    AlreadyInvalidated,
+    InvalidVersion,
 }
 
 impl core::fmt::Display for AlignmentError {
@@ -96,6 +101,12 @@ impl core::fmt::Display for AlignmentError {
             Self::UnknownQuestion => "answer refers to an unknown key question",
             Self::DuplicateAnswer => "key question answered more than once",
             Self::AlreadyRecorded => "alignment already recorded",
+            Self::NotRecorded => "alignment not recorded",
+            Self::TargetMismatch => "alignment target does not match",
+            Self::AlreadyInvalidated => "alignment already invalidated",
+            Self::InvalidVersion => {
+                "invalidation requires the next topic version and a revised material"
+            }
             Self::InvalidContentReference => {
                 "answer and reason references require a positive version"
             }
@@ -165,9 +176,87 @@ pub fn decide_record_alignment(
 }
 
 pub fn evolve(state: &mut AlignmentState, event: &crate::DomainEvent) {
-    if let crate::DomainEvent::AlignmentRecorded(alignment) = event {
-        state.alignment = Some(alignment.clone());
+    match event {
+        crate::DomainEvent::AlignmentRecorded(alignment) => {
+            state.alignment = Some(alignment.clone());
+        }
+        crate::DomainEvent::AlignmentInvalidated(invalidation)
+            if state.alignment.as_ref().is_some_and(|a| {
+                a.alignment_id == invalidation.alignment_id && a.topic_id == invalidation.topic_id
+            }) =>
+        {
+            state.invalidated = Some(invalidation.clone());
+        }
+        _ => {}
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlignmentInvalidated {
+    pub schema_version: u32,
+    pub alignment_id: Uuid,
+    pub topic_id: Uuid,
+    pub member: Uuid,
+    pub topic_version: u64,
+    pub material_id: Uuid,
+    pub material_version: u64,
+}
+
+impl CanonicalEncode for AlignmentInvalidated {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("alignment_id", &self.alignment_id);
+        enc.field("material_id", &self.material_id);
+        enc.field("material_version", &self.material_version);
+        enc.field("member", &self.member);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidateAlignment {
+    pub alignment_id: Uuid,
+    pub topic_id: Uuid,
+    pub member: Uuid,
+    pub topic_version: u64,
+    pub material_id: Uuid,
+    pub material_version: u64,
+}
+
+pub fn decide_invalidate_alignment(
+    state: &AlignmentState,
+    command: InvalidateAlignment,
+) -> Result<AlignmentInvalidated, AlignmentError> {
+    let alignment = state
+        .alignment
+        .as_ref()
+        .ok_or(AlignmentError::NotRecorded)?;
+    if alignment.alignment_id != command.alignment_id
+        || alignment.topic_id != command.topic_id
+        || alignment.member != command.member
+    {
+        return Err(AlignmentError::TargetMismatch);
+    }
+    if state.invalidated.is_some() {
+        return Err(AlignmentError::AlreadyInvalidated);
+    }
+    if alignment.topic_version.checked_add(1) != Some(command.topic_version)
+        || command.material_version < 2
+    {
+        return Err(AlignmentError::InvalidVersion);
+    }
+    Ok(AlignmentInvalidated {
+        schema_version: 1,
+        alignment_id: command.alignment_id,
+        topic_id: command.topic_id,
+        member: command.member,
+        topic_version: command.topic_version,
+        material_id: command.material_id,
+        material_version: command.material_version,
+    })
 }
 
 #[cfg(test)]

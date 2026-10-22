@@ -38,6 +38,13 @@ pub enum WorkbenchActionWire {
         source_revision: Option<String>,
         authored_at_micros: Option<i64>,
     },
+    ReviseMaterial {
+        material_id: Uuid,
+        version: u64,
+        filename: String,
+        body: String,
+        reason: String,
+    },
     RecordClaim {
         body: String,
         form: String,
@@ -120,9 +127,18 @@ pub struct MaterialWire {
     pub audience: String,
     #[serde(default)]
     pub can_share: bool,
+    pub can_revise: bool,
+    pub versions: Vec<MaterialVersionWire>,
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialVersionWire {
+    pub version: u64,
+    pub recorded_by: String,
+    pub recorded_at_micros: i64,
+    pub reason: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialDetailWire {

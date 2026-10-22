@@ -367,6 +367,17 @@ assumptions require a confirmation condition. If-premises are not adopted as
 true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
 
+
+Registrants can use **Register new version** on their **Topic members**
+materials with a non-empty UTF-8 `.md` file and **Reason for new version**.
+Titles and original source metadata remain unchanged. **Version history**
+retains each version's contributor, time and reason; **Open version k** reads
+that authorized historical body. Open current bodies follow material updates.
+Conflicts retain the file and reason; **Reload material** enables comparison
+before resubmitting. Outcome-unknown retries reuse the original request.
+Claims retain their cited versions and show **Not current** when readable
+evidence changes. Reviewing a claim starts its readable citations at the current
+material versions; its verification state is not automatically changed.
 The default **Exploration view** shows the authorized records. **Official
 view** is explicitly empty until S-08 decision consent and officialization
 exist; switching views does not write or publish anything. Material bodies are
@@ -439,7 +450,10 @@ clear an unresolved version conflict. **Outcome unknown** retries reuse the same
 command ID and request, subject to a fresh membership check before receipt
 recovery. Transient understanding-read failures retain the last authorized view
 and drafts. An old check says which topic version it recorded and which version
-is now current; no invalidation is inferred.
+is now current. A material revision invalidates checks recorded at the immediately
+preceding topic version, preserving their private answers and reasons. Only the
+check's author sees the authorized material title, version transition, revision
+reason and targeted re-check instruction. Other topics and stances are unchanged.
 Topic and permission-filtered understanding notifications refresh S-07 through
 the reflected-read cursor contract, without exposing private record activity.
 
@@ -474,7 +488,7 @@ checks remain private and are never inferred to mean agreement.
 Agree requires the author's latest understanding check to be **Aligned** at
 the current topic version. Consensus requires at least two related members
 and explicit Agree statements from every current related member on the current
-wording version. Silence, ownership, and historical statements do not count.
+wording and topic versions. Silence, ownership, and historical statements do not count.
 The server supplies the tally and blocking reason; the browser does not decide
 consensus. **Preview official content** exposes its blocking explanation
 accessibly and opens a nonmodal preview only at consensus. The preview includes
@@ -490,8 +504,20 @@ discarding drafts; **Reload decision** allows comparison and turns a losing
 first-proposal draft into a revision without losing its inputs.
 Outcome-unknown retries reuse the same request and command ID. Topic,
 understanding, and agreement notifications refresh the authorized reflected
-read without navigation. This story does not add officialization commands,
-context-change invalidation, conditional consensus, or reconsideration.
+read without navigation. A material revision advances topic context and displays
+**Not current**, its authorized change reasons, and the scope to re-check.
+Earlier statements remain in history but do not count until members align and
+state again at the current topic version. An open preview becomes an immediate
+invalid alert, remains invalid until explicitly closed, and never reopens itself.
+Closing returns focus to **Preview official content**. This story does not add
+officialization commands, conditional consensus, or reconsideration.
+
+`stale.spec.ts` is the tenth configured Playwright specification. It covers
+v3→v4 material registration, live preview invalidation without navigation,
+historical statements and bodies, stale claim citations, targeted private
+understanding invalidation, partial re-agreement, and unaffected other topics.
+Run `npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/stale.spec.ts --repeat-each=3`
+with the same server, database, CLI, cursor key and three tracer passwords.
 
 `consensus.spec.ts` is the ninth configured Playwright specification. It seeds
 three related accounts with participation reasons and covers rejection of Agree
@@ -650,7 +676,7 @@ Unknown accounts, denied or absent topics, and invalid commands fail with a
 nonzero exit status and a generic error. The CLI and server must share the
 database and `CURSOR_KEY`.
 
-`live-updates.spec.ts` is one of nine configured Playwright specifications. It
+`live-updates.spec.ts` is one of ten configured Playwright specifications. It
 uses separate browser contexts and CLI commits to cover automatic refresh,
 private and unrelated-topic suppression, preserved stale drafts, reconnect
 replay, revocation without navigation, and forged opaque cursors:

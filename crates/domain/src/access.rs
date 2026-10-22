@@ -186,7 +186,7 @@ pub fn derivative_inputs_visible(
             } => materials.iter().any(|material| {
                 material.material_id == *material_id
                     && material.topic_id == topic.topic_id
-                    && material.body.version == *version
+                    && *version > 0
                     && material_visible(sharer, topic, material, shares)
                     && (material.registered_by == sharer
                         || material_visible(principal, topic, material, shares))
@@ -218,7 +218,9 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         TopicInvariantProposed(e) => Some(e.topic_id),
         TopicInvariantRevised(e) => Some(e.topic_id),
         TopicKeyQuestionPosed(e) => Some(e.topic_id),
+        TopicContextAdvanced(e) => Some(e.topic_id),
         AlignmentRecorded(e) => Some(e.topic_id),
+        AlignmentInvalidated(e) => Some(e.topic_id),
         StanceRecorded(e) => Some(e.topic_id),
         DecisionProposed(e) => Some(e.topic_id),
         DecisionRevised(e) => Some(e.topic_id),
@@ -227,6 +229,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         TopicMemberRemoved(e) => Some(e.topic_id),
         TopicMemberRelated(e) => Some(e.topic_id),
         MaterialRegistered(e) => Some(e.topic_id),
+        MaterialRevised(e) => Some(e.topic_id),
         ClaimRecorded(e) => Some(e.topic_id),
         ClaimReviewed(e) => Some(e.topic_id),
         ClaimRelated(e) => Some(e.topic_id),
@@ -293,6 +296,7 @@ pub fn notification_decision(
         | TopicInvariantProposed(_)
         | TopicInvariantRevised(_)
         | TopicKeyQuestionPosed(_)
+        | TopicContextAdvanced(_)
         | TopicMemberAdmitted(_)
         | TopicMemberRelated(_) => {
             if member {
@@ -324,6 +328,13 @@ pub fn notification_decision(
                 N::None
             }
         }
+        AlignmentInvalidated(e) => {
+            if e.topic_id == topic.topic_id && member && principal == e.member {
+                N::Understanding
+            } else {
+                N::None
+            }
+        }
         StanceRecorded(e) => {
             if e.topic_id == topic.topic_id
                 && decide_access(
@@ -342,6 +353,17 @@ pub fn notification_decision(
         }
         MaterialRegistered(material) => {
             if material_visible(principal, topic, material, shares) {
+                N::Material
+            } else {
+                N::None
+            }
+        }
+        MaterialRevised(e) => {
+            if materials.iter().any(|material| {
+                material.material_id == e.material_id
+                    && material.topic_id == e.topic_id
+                    && material_visible(principal, topic, material, shares)
+            }) {
                 N::Material
             } else {
                 N::None
@@ -426,6 +448,9 @@ pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEv
             facts.version = version;
         }
         crate::DomainEvent::TopicInvariantRevised(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
+        crate::DomainEvent::TopicContextAdvanced(e) if e.topic_id == facts.topic_id => {
             facts.version = version;
         }
         crate::DomainEvent::TopicKeyQuestionPosed(e) if e.topic_id == facts.topic_id => {

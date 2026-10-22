@@ -1043,6 +1043,21 @@ fn reconstruct_event(
                 .map(DomainEvent::AlignmentRecorded)
                 .map_err(|error| error.to_string())
         }
+        "AlignmentInvalidated" => {
+            serde_json::from_value::<ideapot_application::AlignmentInvalidated>(event_json.clone())
+                .map(DomainEvent::AlignmentInvalidated)
+                .map_err(|error| error.to_string())
+        }
+        "TopicContextAdvanced" => {
+            serde_json::from_value::<ideapot_application::TopicContextAdvanced>(event_json.clone())
+                .map(DomainEvent::TopicContextAdvanced)
+                .map_err(|error| error.to_string())
+        }
+        "MaterialRevised" => {
+            serde_json::from_value::<ideapot_application::MaterialRevised>(event_json.clone())
+                .map(DomainEvent::MaterialRevised)
+                .map_err(|error| error.to_string())
+        }
         "StanceRecorded" => {
             serde_json::from_value::<ideapot_application::StanceRecorded>(event_json.clone())
                 .map(DomainEvent::StanceRecorded)

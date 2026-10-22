@@ -167,8 +167,78 @@ impl TopicAgreementService {
             .current
             .as_ref()
             .map(|current| current.wording_version);
-        let tally =
-            agreement::consensus(&snapshot.access.facts.related, current_version, &statements);
+        let tally = agreement::consensus(
+            &snapshot.access.facts.related,
+            current_version,
+            snapshot.access.facts.version,
+            &statements,
+        );
+        let since_topic_version = snapshot
+            .access
+            .facts
+            .related
+            .iter()
+            .filter_map(|member| {
+                let version = current_version?;
+                let (statement, _) = latest_statements.get(&(*member, version))?;
+                (statement.topic_version < snapshot.access.facts.version)
+                    .then_some(statement.topic_version)
+            })
+            .min();
+        let context_change = if let Some(since_topic_version) = since_topic_version {
+            let mut changes = Vec::new();
+            let mut other_topic_changes = false;
+            let mut topic_version = 0;
+            for recorded in &snapshot.events {
+                if recorded.header.stream_id != topic_id {
+                    continue;
+                }
+                topic_version += 1;
+                if topic_version <= since_topic_version
+                    || topic_version > snapshot.access.facts.version
+                {
+                    continue;
+                }
+                if let DomainEvent::TopicContextAdvanced(event) = &recorded.event {
+                    let Some(material) = fold.materials.get(&event.material_id) else {
+                        continue;
+                    };
+                    if !AccessService::<dyn AccessReadPort>::material_visible(
+                        principal,
+                        &snapshot,
+                        &material.registration,
+                    ) {
+                        continue;
+                    }
+                    let revision = material
+                        .history
+                        .iter()
+                        .find(|revision| revision.version == event.material_version)
+                        .ok_or(WorkbenchError::Unavailable)?;
+                    let reason = revision
+                        .reason
+                        .as_ref()
+                        .ok_or(WorkbenchError::Unavailable)?;
+                    changes.push(ContextChangeWire {
+                        material_id: event.material_id,
+                        material_title: self.body(&material.registration.title).await?,
+                        previous_version: event.material_version - 1,
+                        version: event.material_version,
+                        topic_version,
+                        reason: self.body(reason).await?,
+                    });
+                } else {
+                    other_topic_changes = true;
+                }
+            }
+            Some(DecisionContextChangeWire {
+                since_topic_version,
+                changes,
+                other_topic_changes,
+            })
+        } else {
+            None
+        };
         let (outcome, block_reason) = match tally.outcome {
             agreement::ConsensusOutcome::Consensus => ("Consensus", None),
             agreement::ConsensusOutcome::NotConsensus(reason) => (
@@ -180,6 +250,9 @@ impl TopicAgreementService {
                             "TooFewRelatedMembers"
                         }
                         agreement::ConsensusBlockReason::AgreementMissing => "AgreementMissing",
+                        agreement::ConsensusBlockReason::StatementsNotCurrent => {
+                            "StatementsNotCurrent"
+                        }
                     }
                     .into(),
                 ),
@@ -294,6 +367,7 @@ impl TopicAgreementService {
                 not_stated: tally.not_stated,
             },
             history,
+            context_change,
         };
         let decision = AccessService::new(self.access.clone())
             .topic_access(principal, topic_id)

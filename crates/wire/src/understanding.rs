@@ -58,6 +58,16 @@ pub struct AlignmentCheckWire {
     pub reason: String,
     pub outcome: String,
     pub recorded_at_micros: i64,
+    pub invalidation: Option<AlignmentInvalidationWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlignmentInvalidationWire {
+    pub topic_version: u64,
+    pub material_id: Uuid,
+    pub material_title: String,
+    pub previous_version: u64,
+    pub version: u64,
+    pub reason: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyQuestionAnswerWire {

@@ -425,6 +425,9 @@ impl CommitPort for PgTopicStore {
                 | DomainEvent::TopicInvariantRevised(_)
                 | DomainEvent::TopicKeyQuestionPosed(_)
                 | DomainEvent::AlignmentRecorded(_)
+                | DomainEvent::AlignmentInvalidated(_)
+                | DomainEvent::TopicContextAdvanced(_)
+                | DomainEvent::MaterialRevised(_)
                 | DomainEvent::StanceRecorded(_)
                 | DomainEvent::DecisionProposed(_)
                 | DomainEvent::DecisionRevised(_)
@@ -454,6 +457,7 @@ impl CommitPort for PgTopicStore {
                     | DomainEvent::TopicInvariantProposed(_)
                     | DomainEvent::TopicInvariantRevised(_)
                     | DomainEvent::TopicKeyQuestionPosed(_)
+                    | DomainEvent::TopicContextAdvanced(_)
             ) {
                 sqlx::query(
                     "INSERT INTO topic_access_version_projection \
@@ -817,6 +821,7 @@ impl PgTopicStore {
               'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated', \
               'ItemShared', 'ShareStopped', 'TopicKeyQuestionPosed', \
               'AlignmentRecorded', 'StanceRecorded', 'DecisionProposed', \
+              'AlignmentInvalidated', 'TopicContextAdvanced', 'MaterialRevised', \
               'DecisionRevised', 'DecisionStatementRecorded') \
              ORDER BY sequence_number",
         )
@@ -938,6 +943,9 @@ impl PgTopicStore {
                 | "TopicInvariantRevised"
                 | "TopicKeyQuestionPosed"
                 | "AlignmentRecorded"
+                | "AlignmentInvalidated"
+                | "TopicContextAdvanced"
+                | "MaterialRevised"
                 | "StanceRecorded"
                 | "DecisionProposed"
                 | "DecisionRevised"
@@ -964,6 +972,7 @@ impl PgTopicStore {
                     | "TopicInvariantProposed"
                     | "TopicInvariantRevised"
                     | "TopicKeyQuestionPosed"
+                    | "TopicContextAdvanced"
             ) {
                 sqlx::query(
                     "INSERT INTO topic_access_version_projection \
@@ -1181,6 +1190,9 @@ async fn project_workbench_event(
             DomainEvent::TopicInvariantRevised(event) => event.topic_id,
             DomainEvent::TopicKeyQuestionPosed(event) => event.topic_id,
             DomainEvent::AlignmentRecorded(event) => event.topic_id,
+            DomainEvent::AlignmentInvalidated(event) => event.topic_id,
+            DomainEvent::TopicContextAdvanced(event) => event.topic_id,
+            DomainEvent::MaterialRevised(event) => event.topic_id,
             DomainEvent::StanceRecorded(event) => event.topic_id,
             DomainEvent::DecisionProposed(event) => event.topic_id,
             DomainEvent::DecisionRevised(event) => event.topic_id,

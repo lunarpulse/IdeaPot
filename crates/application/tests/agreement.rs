@@ -221,6 +221,50 @@ impl Fixture {
             .await
             .unwrap();
     }
+    async fn workbench(&self, action: ideapot_wire::workbench::WorkbenchActionWire) -> Uuid {
+        ideapot_application::services::workbench::handle_workbench(
+            self.store.as_ref(),
+            self.store.clone(),
+            self.store.clone(),
+            self.ids.as_ref(),
+            &Clock,
+            &principal(self.owner),
+            ideapot_wire::workbench::WorkbenchCommandWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                action,
+            },
+        )
+        .await
+        .unwrap()
+        .target_id
+    }
+    async fn material(&self) -> Uuid {
+        self.workbench(
+            ideapot_wire::workbench::WorkbenchActionWire::RegisterMaterial {
+                filename: "memo.md".into(),
+                title: "Pilot memo".into(),
+                body: "Original".into(),
+                audience: "Topic members".into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+            },
+        )
+        .await
+    }
+    async fn revise_material(&self, material_id: Uuid, version: u64) {
+        self.workbench(
+            ideapot_wire::workbench::WorkbenchActionWire::ReviseMaterial {
+                material_id,
+                version,
+                filename: "memo.md".into(),
+                body: "Revised".into(),
+                reason: format!("Evidence revision {}", version + 1),
+            },
+        )
+        .await;
+    }
 }
 fn propose(topic_version: u64) -> AgreementActionWire {
     AgreementActionWire::ProposeDecision {
@@ -1012,4 +1056,149 @@ async fn reflected_reads_include_agreement_commits_and_event_payloads_hold_only_
             assert!(!String::from_utf8_lossy(recorded.header.payload.as_bytes()).contains(&body));
         }
     }
+}
+
+#[tokio::test]
+async fn context_changes_preserve_rows_and_history_but_only_current_statements_count() {
+    let f = Fixture::new().await;
+    let question = f.question().await;
+    let material = f.material().await;
+    f.revise_material(material, 1).await;
+    f.propose().await;
+    let since = f.version().await;
+    for member in [f.owner, f.member] {
+        f.align(member, question, false).await;
+        f.execute(
+            member,
+            statement(since, 1, "Agree", "Original agreement", "Holder"),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(f.view().await.consensus.outcome, "Consensus");
+    f.revise_material(material, 2).await;
+    let first_advance = f.version().await;
+    f.align(f.owner, question, false).await;
+    f.execute(
+        f.owner,
+        statement(first_advance, 1, "Agree", "Reconfirmed", "Holder"),
+    )
+    .await
+    .unwrap();
+    f.workbench(
+        ideapot_wire::workbench::WorkbenchActionWire::RevisePurpose {
+            purpose_version: 1,
+            purpose: "Review the changed evidence".into(),
+            reason: "Clarify scope".into(),
+        },
+    )
+    .await;
+    f.revise_material(material, 3).await;
+    let view = f.view().await;
+    assert_eq!(
+        view.consensus.block_reason.as_deref(),
+        Some("StatementsNotCurrent")
+    );
+    assert_eq!(view.consensus.agree, 0);
+    assert_eq!(view.consensus.not_stated, 2);
+    assert_eq!(view.history.len(), 3);
+    assert!(view
+        .related_members
+        .iter()
+        .all(|row| row.statement.is_some()));
+    let context = view.context_change.unwrap();
+    assert_eq!(context.since_topic_version, since);
+    assert!(context.other_topic_changes);
+    assert_eq!(context.changes.len(), 2);
+    assert_eq!(context.changes[0].previous_version, 2);
+    assert_eq!(context.changes[0].version, 3);
+    assert_eq!(context.changes[0].topic_version, first_advance);
+    assert_eq!(context.changes[1].version, 4);
+    assert_eq!(context.changes[1].topic_version, view.topic_version);
+    assert_eq!(context.changes[1].material_title, "Pilot memo");
+    assert_eq!(context.changes[1].reason, "Evidence revision 4");
+    f.align(f.member, question, false).await;
+    f.execute(
+        f.member,
+        statement(view.topic_version, 1, "Agree", "Current", "Holder"),
+    )
+    .await
+    .unwrap();
+    let partial = f.view().await;
+    assert_eq!(partial.consensus.agree, 1);
+    assert_eq!(partial.consensus.not_stated, 1);
+    assert_eq!(
+        partial.context_change.unwrap().since_topic_version,
+        first_advance
+    );
+    f.align(f.owner, question, false).await;
+    f.execute(
+        f.owner,
+        statement(view.topic_version, 1, "Agree", "Current", "Holder"),
+    )
+    .await
+    .unwrap();
+    let current = f.view().await;
+    assert_eq!(current.consensus.outcome, "Consensus");
+    assert!(current.context_change.is_none());
+    assert_eq!(current.history.len(), 5);
+}
+
+struct AgreementSnapshot(WorkbenchSnapshot);
+#[async_trait]
+impl WorkbenchReadPort for AgreementSnapshot {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        Ok((topic_id == self.0.access.facts.topic_id).then(|| self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn hidden_context_material_metadata_and_reason_are_not_read_or_serialized() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.propose().await;
+    let since = f.version().await;
+    f.execute(f.member, statement(since, 1, "Hold", "Review", "Holder"))
+        .await
+        .unwrap();
+    f.revise_material(material, 1).await;
+    let mut snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let mut denied = Vec::new();
+    for recorded in &mut snapshot.events {
+        match &mut recorded.event {
+            DomainEvent::MaterialRegistered(event) => {
+                event.audience = ideapot_domain::source::MaterialAudience::Registrant;
+                denied.extend([event.title.content_id, event.body.content_id]);
+            }
+            DomainEvent::MaterialRevised(event) => {
+                denied.extend([event.body.content_id, event.reason.content_id]);
+            }
+            _ => {}
+        }
+    }
+    let spy = Arc::new(ContentSpy {
+        store: f.store.clone(),
+        reads: Mutex::new(vec![]),
+    });
+    let view = TopicAgreementService::new(
+        Arc::new(AgreementSnapshot(snapshot)),
+        f.store.clone(),
+        spy.clone(),
+        Arc::new(Clock),
+    )
+    .read(f.member, f.topic)
+    .await
+    .unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    let context = view.context_change.unwrap();
+    assert_eq!(context.since_topic_version, since);
+    assert!(context.changes.is_empty());
+    assert!(!context.other_topic_changes);
+    assert!(!json.contains("Pilot memo"));
+    assert!(!json.contains("Evidence revision"));
+    assert!(!json.contains(&material.to_string()));
+    assert!(spy.reads.lock().iter().all(|id| !denied.contains(id)));
 }

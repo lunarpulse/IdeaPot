@@ -50,13 +50,14 @@ pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire
 pub async fn read_workbench_material(
     topic_id: String,
     material_id: String,
+    version: Option<u64>,
 ) -> Result<MaterialDetailWire, ServerFnError> {
     let actor = principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
     let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
     service()?
-        .material(actor_id, topic_id, material_id)
+        .material(actor_id, topic_id, material_id, version)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -80,6 +81,7 @@ pub async fn read_topic_workbench_reflected(
 pub async fn read_workbench_material_reflected(
     topic_id: String,
     material_id: String,
+    version: Option<u64>,
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<MaterialDetailWire>, ServerFnError> {
     let actor = principal().await?;
@@ -87,7 +89,7 @@ pub async fn read_workbench_material_reflected(
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
     let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
     let (value, position) = service()?
-        .material_reflected(actor_id, topic_id, material_id)
+        .material_reflected(actor_id, topic_id, material_id, version)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     crate::live_updates::reflected(value, position, minimum)
@@ -283,7 +285,7 @@ pub fn TopicWorkbench(
                         h2 { class: "text-doc-h3", "Materials" }
                         if data.materials.is_empty() { p { "None yet" } }
                         for material in &data.materials {
-                            MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone() }
+                            MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1 }
                             if material.can_share {
                                 button { id: "share-material-{material.material_id}", r#type: "button", onclick: {
                                     let material_id = material.material_id;
@@ -309,8 +311,11 @@ pub fn TopicWorkbench(
                                 p { "Valid scope: {claim.scope.as_deref().unwrap_or(\"Unknown\")}" }
                                 for citation in &claim.evidence {
                                     if let Some(material) = data.materials.iter().find(|m| m.material_id == citation.material_id) {
-                                        a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" }
+                                        a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" if citation.version != material.version { " (now v{material.version})" } }
                                     }
+                                }
+                                if claim.evidence.iter().any(|citation| data.materials.iter().any(|m| m.material_id == citation.material_id && m.version != citation.version)) {
+                                    p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
                                 }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
                                 details {
@@ -355,7 +360,12 @@ pub fn TopicWorkbench(
 }
 
 #[component]
-fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
+fn MaterialRecord(
+    topic_id: Uuid,
+    material: MaterialWire,
+    reload_generation: u64,
+    oncommitted: EventHandler<()>,
+) -> Element {
     let minimum_cursor = crate::live_updates::use_minimum(
         Some(topic_id.to_string()),
         &[
@@ -366,28 +376,76 @@ fn MaterialRecord(topic_id: Uuid, material: MaterialWire) -> Element {
     let mut detail = use_signal(|| None::<MaterialDetailWire>);
     let mut pending = use_signal(|| false);
     let mut error = use_signal(|| false);
+    let mut selected = use_signal(|| None::<Option<u64>>);
+    let current_version = material.version;
+    let material_id = material.material_id;
+    let mut material_reload = use_signal(|| 0_u64);
+    let mut detail_generation = use_signal(|| 0_u64);
+    use_effect(use_reactive!(|current_version| {
+        let _ = current_version;
+        let generation = *detail_generation.peek() + 1;
+        detail_generation.set(generation);
+        pending.set(false);
+        let minimum = minimum_cursor();
+        if let Some(version) = selected() {
+            detail.set(None);
+            pending.set(true);
+            spawn(async move {
+                let result = crate::live_updates::read_reflected(|| {
+                    read_workbench_material_reflected(
+                        topic_id.to_string(),
+                        material_id.to_string(),
+                        version,
+                        minimum.clone(),
+                    )
+                })
+                .await;
+                if *detail_generation.peek() != generation {
+                    return;
+                }
+                match result {
+                    Ok((value, _)) => detail.set(Some(value)),
+                    Err(_) => {
+                        detail.set(None);
+                        error.set(true);
+                    }
+                }
+                pending.set(false);
+            });
+        }
+    }));
+    let shown_version = selected().flatten().unwrap_or(current_version);
     rsx! {
         article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
             h3 { class: "font-semibold", "{material.title}" }
-            p { "{material.contributor} · v{material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
+            p { "{material.contributor} · Version {material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
             p { "Original location: {material.original_location}" }
             p { "Original version: {material.source_revision}" }
             p { "Authored on: {material.authored_at_micros.map(utc_date).unwrap_or_else(|| \"Unknown\".into())}" }
             button { r#type: "button", disabled: pending(), onclick: move |_| {
-                if detail().is_some() { detail.set(None); return; }
-                pending.set(true); error.set(false);
-                let minimum = minimum_cursor();
-                spawn(async move {
-                    match crate::live_updates::read_reflected(|| read_workbench_material_reflected(topic_id.to_string(), material.material_id.to_string(), minimum.clone())).await {
-                        Ok((value, _)) => detail.set(Some(value)),
-                        Err(_) => { detail.set(None); error.set(true); }
-                    }
-                    pending.set(false);
-                });
-            }, if detail().is_some() { "Close material" } else { "Open material" } }
+                if selected().is_some() { selected.set(None); detail.set(None); }
+                else { error.set(false); selected.set(Some(None)); }
+            }, if selected().is_some() { "Close material" } else { "Open material" } }
+            details { summary { "Version history" }
+                for record in &material.versions {
+                    p { "Version {record.version} · {record.recorded_by} · {utc(record.recorded_at_micros)}" }
+                    if let Some(reason) = &record.reason { p { "Reason: {reason}" } }
+                    button { r#type: "button", onclick: { let version = record.version; move |_| { error.set(false); selected.set(Some(Some(version))); } }, "Open version {record.version}" }
+                }
+            }
+            if material.can_revise {
+                WorkbenchForm { topic_id, mode: "Register new version", target: Some(material.material_id), viewed_version: material.version, reload_generation: reload_generation + material_reload(), materials: vec![], claims: vec![], oncommitted: move |_| { material_reload += 1; oncommitted.call(()); } }
+            }
             if pending() { p { role: "status", "Loading material…" } }
             if error() { p { role: "alert", "Material unavailable" } }
-            if let Some(value) = detail() { pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" } }
+            if let Some(value) = detail() {
+                if shown_version == current_version {
+                    p { "Showing version {shown_version} (current)." }
+                } else {
+                    p { "Showing version {shown_version}; the current version is {current_version}." }
+                }
+                pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+            }
         }
     }
 }
@@ -476,6 +534,23 @@ pub(crate) fn restore_focus(element_id: &str) {
     }
 }
 
+pub(crate) fn focus_was_lost() -> bool {
+    #[cfg(not(feature = "web"))]
+    {
+        false
+    }
+    #[cfg(feature = "web")]
+    {
+        web_sys::window()
+            .and_then(|window| window.document())
+            .is_some_and(|document| {
+                document
+                    .active_element()
+                    .is_none_or(|element| element.tag_name() == "BODY")
+            })
+    }
+}
+
 pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
     match error {
         ServerFnError::ServerError { message, .. }
@@ -500,12 +575,25 @@ fn initial_evidence(
     mode: &str,
     target: Option<Uuid>,
     claims: &[ClaimWire],
+    materials: &[MaterialWire],
 ) -> Vec<MaterialCitationWire> {
     if mode == "Review claim" {
         claims
             .iter()
             .find(|claim| Some(claim.claim_id) == target)
-            .map(|claim| claim.evidence.clone())
+            .map(|claim| {
+                claim
+                    .evidence
+                    .iter()
+                    .map(|citation| MaterialCitationWire {
+                        material_id: citation.material_id,
+                        version: materials
+                            .iter()
+                            .find(|m| m.material_id == citation.material_id)
+                            .map_or(citation.version, |m| m.version),
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -525,7 +613,7 @@ fn WorkbenchForm(
     #[props(default)] initial_fields: Fields,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
-    let mut evidence = use_signal(|| initial_evidence(mode, target, &claims));
+    let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
     let mut dirty = use_signal(|| false);
@@ -533,23 +621,27 @@ fn WorkbenchForm(
     let mut applied_reload = use_signal(|| reload_generation);
     let mut message = use_signal(|| None::<String>);
     use_effect(use_reactive!(
-        |viewed_version, initial_fields, claims, reload_generation| {
+        |viewed_version, initial_fields, claims, materials, reload_generation| {
             let _ = viewed_version;
             let reloading = *applied_reload.peek() != reload_generation;
             applied_reload.set(reload_generation);
             if reloading && *conflicted.peek() {
                 // Only explicit reload discards a rejected draft, never a live refresh.
-                fields.write().clear();
+                if mode != "Register new version" {
+                    fields.write().clear();
+                }
                 retry.set(None);
                 draft_version.set(None);
-                dirty.set(false);
+                if mode != "Register new version" {
+                    dirty.set(false);
+                }
                 conflicted.set(false);
                 message.set(None);
             }
             if !dirty() {
                 fields.write().extend(initial_fields);
-                if mode == "Review claim" {
-                    evidence.set(initial_evidence(mode, target, &claims));
+                if mode == "Review claim" || mode == "Record claim" {
+                    evidence.set(initial_evidence(mode, target, &claims, &materials));
                 }
             }
         }
@@ -575,13 +667,15 @@ fn WorkbenchForm(
     rsx! {
         details { class: "mt-5 rounded border border-rule p-4",
             summary { "{mode}" }
+            if mode == "Register new version" { button { r#type: "button", onclick: move |_| oncommitted.call(()), "Reload material" } }
             form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
                 oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
                 onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
                 onsubmit: move |event| {
                 event.prevent_default();
-                if pending() || file_pending() { return; }
-                if mode == "Register material" && !file_valid() { message.set(Some("Choose a non-empty UTF-8 .md file.".into())); return; }
+                if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
+                if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some("Choose a non-empty UTF-8 .md file.".into())); return; }
+                if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
                 let get = |name| value(&f, name);
@@ -589,6 +683,7 @@ fn WorkbenchForm(
                     "Revise purpose" => WorkbenchActionWire::RevisePurpose { purpose_version: version, purpose: get("Purpose"), reason: get("Change reason") },
                     "Propose invariant" => WorkbenchActionWire::ProposeInvariant { statement: get("Statement"), source: get("Source"), applicability: get("Applicability") },
                     "Revise invariant" => { let Some(invariant_id) = target else { return; }; WorkbenchActionWire::ReviseInvariant { invariant_id, version, statement: get("Statement"), source: get("Source"), applicability: get("Applicability"), reason: get("Change reason") } },
+                    "Register new version" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReviseMaterial { material_id, version, filename: get("Filename"), body: get("Markdown"), reason: get("Reason for new version") } },
                     "Register material" => {
                         let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
                             Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
@@ -612,12 +707,13 @@ fn WorkbenchForm(
                             draft_version.set(None);
                             dirty.set(false);
                             conflicted.set(false);
-                            if mode == "Register material" {
+                            if mode == "Register material" || mode == "Register new version" {
                                 fields.write().insert("Audience".into(), String::new());
                                 fields.write().remove("Markdown");
                                 fields.write().remove("Filename");
                                 file_input_generation += 1;
                                 file_valid.set(false);
+                                fields.write().remove("Reason for new version");
                             }
                             message.set(Some("Committed.".into()));
                             oncommitted.call(());
@@ -640,8 +736,9 @@ fn WorkbenchForm(
                         TextField { name: "Applicability", fields }
                     }
                     if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, multiline: true } }
-                    if mode == "Register material" {
-                        TextField { name: "Material title", fields }
+                    if mode == "Register new version" { TextField { name: "Reason for new version", fields, multiline: true } }
+                    if mode == "Register material" || mode == "Register new version" {
+                        if mode == "Register material" { TextField { name: "Material title", fields } }
                         label { class: "mt-3 block", "Markdown file"
                             input { key: "markdown-{file_input_generation}", r#type: "file", accept: ".md", onchange: move |event| {
                                 let generation = file_generation() + 1;
@@ -668,11 +765,13 @@ fn WorkbenchForm(
                         if file_pending() { p { role: "status", "Reading Markdown…" } }
                         h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
                         pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
+                        if mode == "Register material" {
                         Choice { name: "Audience", fields, options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
                         TextField { name: "Original location", fields }
                         TextField { name: "Original version", fields }
                         label { class: "mt-3 flex flex-col gap-1", "{AUTHORED_ON}"
                             input { r#type: "date", class: "rounded border border-border-default bg-surface-base p-3", value: "{value(&fields.read(), AUTHORED_ON)}", oninput: move |event| { fields.write().insert(AUTHORED_ON.into(), event.value()); } }
+                        }
                         }
                     }
                     if mode == "Record claim" || mode == "Review claim" {
@@ -773,13 +872,13 @@ mod tests {
         };
         let claims = [claim];
         assert_eq!(
-            initial_evidence("Review claim", Some(claim_id), &claims),
+            initial_evidence("Review claim", Some(claim_id), &claims, &[]),
             vec![citation]
         );
-        assert!(initial_evidence("Record claim", Some(claim_id), &claims).is_empty());
-        assert!(initial_evidence("Review claim", None, &claims).is_empty());
+        assert!(initial_evidence("Record claim", Some(claim_id), &claims, &[]).is_empty());
+        assert!(initial_evidence("Review claim", None, &claims, &[]).is_empty());
         let missing_claim_id = Uuid::now_v7();
-        assert!(initial_evidence("Review claim", Some(missing_claim_id), &claims).is_empty());
+        assert!(initial_evidence("Review claim", Some(missing_claim_id), &claims, &[]).is_empty());
     }
 
     #[test]

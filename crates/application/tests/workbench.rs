@@ -264,18 +264,18 @@ async fn shared_material_metadata_and_private_citations_are_filtered_before_cont
     .unwrap();
     assert!(spy.reads.lock().iter().all(|id| !private_refs.contains(id)));
     assert_eq!(
-        f.service().material(f.member, f.topic, private).await,
+        f.service().material(f.member, f.topic, private, None).await,
         Err(WorkbenchError::NotFound)
     );
     assert_eq!(
         f.service()
-            .material(f.member, f.topic, Uuid::from_u128(999))
+            .material(f.member, f.topic, Uuid::from_u128(999), None)
             .await,
         Err(WorkbenchError::NotFound)
     );
     let detail = f
         .service()
-        .material(f.owner, f.topic, private)
+        .material(f.owner, f.topic, private, None)
         .await
         .unwrap();
     assert!(detail.body.contains("SECRET_PRIVATE_MATERIAL"));

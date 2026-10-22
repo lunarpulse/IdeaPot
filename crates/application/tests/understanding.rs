@@ -12,7 +12,10 @@ use ideapot_application::{
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
-use ideapot_wire::{understanding::*, workbench::WorkbenchResultWire};
+use ideapot_wire::{
+    understanding::*,
+    workbench::{WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire},
+};
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -161,6 +164,46 @@ impl Fixture {
             .await
             .unwrap()
             .topic_version
+    }
+    async fn workbench(&self, action: WorkbenchActionWire) -> WorkbenchResultWire {
+        ideapot_application::services::workbench::handle_workbench(
+            self.store.as_ref(),
+            self.store.clone(),
+            self.store.clone(),
+            self.ids.as_ref(),
+            &Clock,
+            &principal(self.owner),
+            WorkbenchCommandWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                action,
+            },
+        )
+        .await
+        .unwrap()
+    }
+    async fn material(&self) -> Uuid {
+        self.workbench(WorkbenchActionWire::RegisterMaterial {
+            filename: "memo.md".into(),
+            title: "Pilot prep meeting memo".into(),
+            body: "Original evidence".into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+        })
+        .await
+        .target_id
+    }
+    async fn revise(&self, material_id: Uuid, version: u64, reason: &str) {
+        self.workbench(WorkbenchActionWire::ReviseMaterial {
+            material_id,
+            version,
+            filename: "memo.md".into(),
+            body: format!("Evidence version {}", version + 1),
+            reason: reason.into(),
+        })
+        .await;
     }
 }
 fn answer(question_id: Uuid, text: &str, meaning_unclear: bool) -> KeyQuestionAnswerInputWire {
@@ -1036,4 +1079,320 @@ async fn concurrent_identical_commands_share_the_receipt_and_append_once() {
         assert_eq!(second.await.unwrap().unwrap(), receipt);
         assert_eq!(f.store.event_count(), before + 1);
     }
+}
+
+#[tokio::test]
+async fn invalidations_attach_to_own_records_and_preserve_history_after_rechecking() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    let question = f.question(f.owner, "What needs checking?").await;
+    let old_version = f.version().await;
+    let old = f
+        .execute(
+            f.member,
+            check(
+                old_version,
+                vec![answer(question, "Original", false)],
+                "Original reason",
+            ),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    f.question(f.owner, "A later question").await;
+    let version = f.version().await;
+    let affected = f
+        .execute(
+            f.member,
+            check(
+                version,
+                vec![answer(question, "Still understood", false)],
+                "Affected reason",
+            ),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    f.execute(
+        f.member,
+        stance(version, "Oppose", "Independent stance", "Holder"),
+    )
+    .await
+    .unwrap();
+    f.revise(material, 1, "The meeting evidence was corrected")
+        .await;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(view.topic_version, version + 1);
+    assert_eq!(view.my_checks.len(), 2);
+    assert_eq!(view.my_checks[0].alignment_id, affected);
+    assert_eq!(view.my_checks[0].reason, "Affected reason");
+    assert_eq!(
+        view.my_checks[0].answers[0].answer.as_deref(),
+        Some("Still understood")
+    );
+    assert_eq!(view.my_checks[0].topic_version, version);
+    let invalidation = view.my_checks[0].invalidation.clone().unwrap();
+    assert_eq!(invalidation.topic_version, version + 1);
+    assert_eq!(invalidation.material_id, material);
+    assert_eq!(invalidation.material_title, "Pilot prep meeting memo");
+    assert_eq!(
+        (invalidation.previous_version, invalidation.version),
+        (1, 2)
+    );
+    assert_eq!(invalidation.reason, "The meeting evidence was corrected");
+    assert_eq!(view.my_checks[1].alignment_id, old);
+    assert_eq!(view.my_checks[1].topic_version, old_version);
+    assert!(view.my_checks[1].invalidation.is_none());
+    assert_eq!(view.my_stances[0].reason, "Independent stance");
+    assert_eq!(view.my_stances[0].topic_version, version);
+
+    // A later revision must not replace the original invalidation's cause.
+    f.revise(material, 2, "A second correction").await;
+    let current = f.version().await;
+    let rechecked = f
+        .execute(f.member, check(current, vec![], "Checked again"))
+        .await
+        .unwrap()
+        .target_id;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(
+        view.my_checks
+            .iter()
+            .map(|check| check.alignment_id)
+            .collect::<Vec<_>>(),
+        vec![rechecked, affected, old]
+    );
+    assert_eq!(view.my_checks[0].topic_version, current);
+    assert!(view.my_checks[0].invalidation.is_none());
+    assert_eq!(view.my_checks[1].invalidation.as_ref(), Some(&invalidation));
+    assert!(view.my_checks[2].invalidation.is_none());
+}
+
+#[tokio::test]
+async fn invalidation_causes_are_private_even_when_the_material_is_shared() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    let question = f.question(f.owner, "Shared question").await;
+    let alignment = f
+        .execute(
+            f.member,
+            check(
+                f.version().await,
+                vec![answer(question, "PRIVATE_ANSWER", false)],
+                "PRIVATE_REASON",
+            ),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    f.revise(material, 1, "PRIVATE_INVALIDATION_CAUSE").await;
+    let spy = Arc::new(ContentSpy {
+        store: f.store.clone(),
+        reads: Mutex::new(vec![]),
+    });
+    let service = TopicUnderstandingService::new(
+        f.store.clone(),
+        f.store.clone(),
+        spy.clone(),
+        Arc::new(Clock),
+    );
+    let owner = service.read(f.owner, f.topic).await.unwrap();
+    assert!(owner.my_checks.is_empty());
+    let serialized = serde_json::to_string(&owner).unwrap();
+    for value in [
+        alignment.to_string(),
+        material.to_string(),
+        "Pilot prep meeting memo".into(),
+        "PRIVATE_ANSWER".into(),
+        "PRIVATE_REASON".into(),
+        "PRIVATE_INVALIDATION_CAUSE".into(),
+    ] {
+        assert!(!serialized.contains(&value), "private value {value} leaked");
+    }
+    let protected_refs: Vec<_> = f
+        .store
+        .events()
+        .iter()
+        .flat_map(|recorded| match &recorded.event {
+            DomainEvent::MaterialRegistered(event) => {
+                vec![event.title.content_id, event.body.content_id]
+            }
+            DomainEvent::MaterialRevised(event) => {
+                vec![event.reason.content_id, event.body.content_id]
+            }
+            DomainEvent::AlignmentRecorded(event) => {
+                let mut refs = vec![event.reason.content_id];
+                refs.extend(
+                    event
+                        .answers
+                        .iter()
+                        .filter_map(|a| a.answer.as_ref().map(|r| r.content_id)),
+                );
+                refs
+            }
+            _ => vec![],
+        })
+        .collect();
+    assert!(!spy.reads.lock().is_empty());
+    assert!(spy
+        .reads
+        .lock()
+        .iter()
+        .all(|id| !protected_refs.contains(id)));
+    let member = service.read(f.member, f.topic).await.unwrap();
+    assert_eq!(member.my_checks[0].alignment_id, alignment);
+    assert_eq!(
+        member.my_checks[0].invalidation.as_ref().unwrap().reason,
+        "PRIVATE_INVALIDATION_CAUSE"
+    );
+}
+
+struct SnapshotReads(WorkbenchSnapshot);
+#[async_trait]
+impl WorkbenchReadPort for SnapshotReads {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        Ok((self.0.access.facts.topic_id == topic_id).then(|| self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn invisible_material_causes_are_filtered_before_title_and_reason_reads() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.question(f.owner, "Visible question").await;
+    f.execute(f.member, check(f.version().await, vec![], "My check"))
+        .await
+        .unwrap();
+    f.revise(material, 1, "HIDDEN_REVISION_REASON").await;
+    let mut snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let mut protected_refs = Vec::new();
+    // Exercise the read boundary with inaccessible evidence; the write API
+    // intentionally does not permit revising registrant-only materials.
+    for recorded in &mut snapshot.events {
+        match &mut recorded.event {
+            DomainEvent::MaterialRegistered(event) => {
+                event.audience = ideapot_domain::source::MaterialAudience::Registrant;
+                protected_refs.push(event.title.content_id);
+                protected_refs.push(event.body.content_id);
+            }
+            DomainEvent::MaterialRevised(event) => {
+                protected_refs.push(event.reason.content_id);
+                protected_refs.push(event.body.content_id);
+            }
+            _ => {}
+        }
+    }
+    let spy = Arc::new(ContentSpy {
+        store: f.store.clone(),
+        reads: Mutex::new(vec![]),
+    });
+    let view = TopicUnderstandingService::new(
+        Arc::new(SnapshotReads(snapshot)),
+        f.store.clone(),
+        spy.clone(),
+        Arc::new(Clock),
+    )
+    .read(f.member, f.topic)
+    .await
+    .unwrap();
+    assert_eq!(view.my_checks.len(), 1);
+    assert!(view.my_checks[0].invalidation.is_none());
+    let serialized = serde_json::to_string(&view).unwrap();
+    for value in [
+        material.to_string(),
+        "Pilot prep meeting memo".into(),
+        "HIDDEN_REVISION_REASON".into(),
+    ] {
+        assert!(!serialized.contains(&value));
+    }
+    assert!(!spy.reads.lock().is_empty());
+    assert!(spy
+        .reads
+        .lock()
+        .iter()
+        .all(|id| !protected_refs.contains(id)));
+}
+
+#[tokio::test]
+async fn material_revision_leaves_the_same_members_other_topic_alignment_untouched() {
+    let f = Fixture::new().await;
+    let other = handle_open_topic(
+        f.store.as_ref(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Other topic".into(),
+            purpose: "Separate context".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    let mut request = f.request(UnderstandingActionWire::PoseKeyQuestion {
+        question: "Other question".into(),
+    });
+    request.topic_id = other;
+    f.retry(f.owner, request).await.unwrap();
+    let other_version = f
+        .service()
+        .read(f.owner, other)
+        .await
+        .unwrap()
+        .topic_version;
+    let mut request = f.request(check(other_version, vec![], "Other alignment"));
+    request.topic_id = other;
+    f.retry(f.owner, request).await.unwrap();
+    let before = f.service().read(f.owner, other).await.unwrap();
+    let material = f.material().await;
+    f.question(f.owner, "Affected topic question").await;
+    f.execute(
+        f.owner,
+        check(f.version().await, vec![], "Affected alignment"),
+    )
+    .await
+    .unwrap();
+    f.revise(material, 1, "Only the first topic changed").await;
+    assert_eq!(f.service().read(f.owner, other).await.unwrap(), before);
+    assert!(before.my_checks[0].invalidation.is_none());
+    assert!(
+        f.service().read(f.owner, f.topic).await.unwrap().my_checks[0]
+            .invalidation
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn invalidation_reads_reauthorize_membership_and_topic_version_before_returning() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.question(f.owner, "A question").await;
+    f.execute(
+        f.member,
+        check(f.version().await, vec![], "My understanding"),
+    )
+    .await
+    .unwrap();
+    f.revise(material, 1, "New evidence").await;
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let service = TopicUnderstandingService::new(
+        Arc::new(SnapshotReads(snapshot)),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(Clock),
+    );
+    f.revise(material, 2, "Even newer evidence").await;
+    assert_eq!(
+        service.read(f.member, f.topic).await,
+        Err(WorkbenchError::Conflict)
+    );
+    f.membership(f.member, MembershipAction::Remove).await;
+    assert_eq!(
+        service.read(f.member, f.topic).await,
+        Err(WorkbenchError::NotFound)
+    );
 }

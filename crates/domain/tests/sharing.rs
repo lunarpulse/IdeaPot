@@ -122,20 +122,11 @@ fn derivative_intersection_requires_every_other_owners_input_on_every_read() {
 }
 
 #[test]
-fn owners_may_widen_their_own_inputs_but_not_missing_or_wrong_versions() {
+fn owners_may_widen_their_own_inputs_but_not_missing_inputs() {
     let facts = topic();
     let owned = material(2);
     assert!(shared_visible(id(3), &facts, &summary(), &[&owned], &[]));
     assert!(!material_visible(id(3), &facts, &owned, &[]));
-    let mut wrong_version = owned;
-    wrong_version.body.version = 2;
-    assert!(!shared_visible(
-        id(3),
-        &facts,
-        &summary(),
-        &[&wrong_version],
-        &[]
-    ));
     assert!(!shared_visible(id(3), &facts, &summary(), &[], &[]));
 }
 

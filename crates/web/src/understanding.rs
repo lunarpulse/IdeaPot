@@ -145,6 +145,10 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
                     UnderstandingForm { mode: "Check understanding", topic_id: data.topic_id, viewed_version: data.topic_version, questions: data.key_questions.clone(), reload_generation: reload(), oncommitted: move |_| resource.restart() }
                     if let Some(check) = data.my_checks.first() {
                         CheckRecord { check: check.clone() }
+                        if let Some(cause) = &check.invalidation {
+                            p { role: "alert", "No longer current: “{cause.material_title}” changed from v{cause.previous_version} to v{cause.version} at Topic v{cause.topic_version}. Reason: {cause.reason}." }
+                            p { "Check your understanding again at Topic v{cause.topic_version}; only this topic's key questions need re-checking." }
+                        }
                         if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
                     } else { p { "None yet" } }
                     if data.my_checks.len() > 1 { details { summary { "Understanding history" } for check in data.my_checks.iter().skip(1) { CheckRecord { key: "{check.alignment_id}", check: check.clone() } } } }
@@ -178,6 +182,7 @@ fn CheckRecord(check: AlignmentCheckWire) -> Element {
     rsx! { article { class: "mt-4 rounded border border-rule p-4",
         if check.outcome == "Aligned" { p { "Aligned at Topic v{check.topic_version}." } }
         else { p { "Alignment held at Topic v{check.topic_version}: {unresolved} key question(s) unanswered or unclear." } }
+        if let Some(cause) = &check.invalidation { p { "Invalidated at Topic v{cause.topic_version}" } }
         p { "{check.reason}" } p { "{utc(check.recorded_at_micros)}" }
         for answer in &check.answers { div { p { "{answer.question}" } p { "{answer.answer.as_deref().unwrap_or(\"Unanswered\")}" } if answer.meaning_unclear { p { "Meaning still unclear" } } } }
     } }

@@ -289,7 +289,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     }
     let shared_detail = with_request_principal(
         Some(actor(member)),
-        read_workbench_material(topic.to_string(), shared.to_string()),
+        read_workbench_material(topic.to_string(), shared.to_string(), None),
     )
     .await
     .expect("shared detail");
@@ -297,7 +297,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     assert_eq!(shared_detail.material.source_revision, "Unknown");
     let missing_material = with_request_principal(
         Some(actor(member)),
-        read_workbench_material(topic.to_string(), Uuid::now_v7().to_string()),
+        read_workbench_material(topic.to_string(), Uuid::now_v7().to_string(), None),
     )
     .await
     .expect_err("missing detail")
@@ -305,7 +305,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     for target in [private, unrelated] {
         let denied = with_request_principal(
             Some(actor(member)),
-            read_workbench_material(topic.to_string(), target.to_string()),
+            read_workbench_material(topic.to_string(), target.to_string(), None),
         )
         .await
         .expect_err("denied detail");
@@ -529,7 +529,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     content.pause.store(true, Ordering::SeqCst);
     let task = tokio::spawn(with_request_principal(
         Some(actor(member)),
-        read_workbench_material(topic.to_string(), shared.to_string()),
+        read_workbench_material(topic.to_string(), shared.to_string(), None),
     ));
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         content.entered.notified().await;

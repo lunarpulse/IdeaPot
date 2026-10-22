@@ -316,6 +316,54 @@ impl CanonicalEncode for TopicKeyQuestionPosed {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicContextAdvanced {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub material_id: Uuid,
+    pub material_version: u64,
+    pub advanced_by: Uuid,
+}
+
+impl CanonicalEncode for TopicContextAdvanced {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("advanced_by", &self.advanced_by);
+        enc.field("material_id", &self.material_id);
+        enc.field("material_version", &self.material_version);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvanceTopicContext {
+    pub topic_id: Uuid,
+    pub material_id: Uuid,
+    pub material_version: u64,
+    pub advanced_by: Uuid,
+}
+
+pub fn decide_advance_context(
+    state: &TopicWorkbenchState,
+    command: AdvanceTopicContext,
+) -> Result<TopicContextAdvanced, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    if command.material_version < 2 {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    Ok(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        material_id: command.material_id,
+        material_version: command.material_version,
+        advanced_by: command.advanced_by,
+    })
+}
+
 impl CanonicalEncode for TopicPurposeRevised {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();

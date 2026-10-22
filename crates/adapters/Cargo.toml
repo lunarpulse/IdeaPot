@@ -118,6 +118,11 @@ path = "tests/pg_agreement.rs"
 required-features = ["pg"]
 
 [[test]]
+name = "pg_context_change"
+path = "tests/pg_context_change.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "sanitizer_two_pole"
 path = "tests/sanitizer_two_pole.rs"
 required-features = ["render"]

@@ -23,8 +23,8 @@ pub use ideapot_domain::{
         RaiseQuestionLimit, RecordInsight, ResumeAiSession,
     },
     alignment::{
-        AlignmentError, AlignmentOutcome, AlignmentRecorded, AlignmentState, KeyQuestionAnswer,
-        RecordAlignment,
+        AlignmentError, AlignmentInvalidated, AlignmentOutcome, AlignmentRecorded, AlignmentState,
+        InvalidateAlignment, KeyQuestionAnswer, RecordAlignment,
     },
     artifact::{
         compute_span_anchors, decide_import, decide_reimport, evolve as artifact_evolve,
@@ -139,9 +139,9 @@ pub use ideapot_domain::claim::{
     ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
     RelationKind,
 };
-pub use ideapot_domain::source::{MaterialAudience, MaterialRegistered};
+pub use ideapot_domain::source::{MaterialAudience, MaterialRegistered, MaterialRevised};
 pub use ideapot_domain::topic::{
-    TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
+    TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
 };
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use services::agreement::{handle_agreement, TopicAgreementService};

@@ -59,3 +59,19 @@
   verdict: low.
   evidence: S-08 reports missing wording, revision reason, position, visibility and statement reason as one message after the fieldset. Only the form's `aria-describedby` references it, announced via `role="status"`. `TextField`/`Choice` (`crates/web/src/workbench.rs:432-460`) have no per-input error or invalid state, and the S-02 (`workbench.rs:563`) and S-07 (`understanding.rs:246`) forms share the pattern. EXPERIENCE input-control asks for errors connected to the input's accessible name or description.
   reason: Cross-cutting: one change to the shared controls fixes all three surfaces; candidate for entry 13 (refactor sweep).
+
+## Deferred from: story-untitled-11-plan
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
+  summary: Mark AI outputs, shared summaries and insights stale when their evidence material versions change (AD-5/AD-10).
+  evidence: Story 11 implements material, claim citation, private understanding and decision context currentness only; AI-derived content retains lineage but does not yet expose evidence-version stale status.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
+  summary: Support new versions of Only me materials.
+  evidence: Story 11 permits revision only by the registrant of Topic members materials; private material revision and its private derivative impact require a separate access-safe workflow.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
+  summary: Close the snapshot-to-commit write skew between material revisions and concurrent alignment records, so every superseded alignment carries its invalidation cause.
+  verdict: residual risk accepted (user decision A, 2026-10-22).
+  evidence: The revision reads its snapshot at Topic vN. A vN alignment that commits after that read but before the revision's commit is not invalidated. Alignment recording only guards the topic stream and writes a new UUID stream, so both commit. That alignment is non-current at vN+1 by the version rule and cannot back Agree. It has no `AlignmentInvalidated` event, so S-07 shows only "Recorded for Topic vN; the topic is now at vN+1." without the material and reason. The behavior is asserted by `racing_alignment_revision_preserves_topic_version_safety_in_both_orders` (`crates/application/tests/context_change.rs`).
+  reason: Two follow-ups. (1) Small: S-07 derives the cause from `TopicContextAdvanced` events between the check's version and the current one, so the screen always names the change. (2) Architectural: a topic-scoped commit guard ("no event for topic T after snapshot position P") in `CommitBatch`, implemented by PG, memory and the future Turso adapter and covered by the conformance suite. It needs an AD-2 addendum. It would also close the story 1.10 Agree-vs-Held race and serve epic 5 officialization (AD-6: fail if any included item changed). Schedule (2) before epic 5.

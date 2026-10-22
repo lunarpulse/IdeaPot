@@ -444,6 +444,7 @@ pub fn evolve_statement(state: &mut StatementState, event: &crate::DomainEvent) 
 pub enum ConsensusBlockReason {
     NoDecision,
     TooFewRelatedMembers,
+    StatementsNotCurrent,
     AgreementMissing,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -466,6 +467,7 @@ pub struct ConsensusTally {
 pub fn consensus(
     related: &BTreeSet<Uuid>,
     current_wording_version: Option<u64>,
+    current_topic_version: u64,
     statements_in_ledger_order: &[DecisionStatementRecorded],
 ) -> ConsensusTally {
     let mut latest = BTreeMap::new();
@@ -473,7 +475,7 @@ pub fn consensus(
         if related.contains(&statement.member)
             && Some(statement.wording_version) == current_wording_version
         {
-            latest.insert(statement.member, statement.position);
+            latest.insert(statement.member, statement);
         }
     }
     let mut tally = ConsensusTally {
@@ -481,11 +483,18 @@ pub fn consensus(
         agree: 0,
         dissent: 0,
         hold: 0,
-        not_stated: related.len() - latest.len(),
+        not_stated: related.len()
+            - latest
+                .values()
+                .filter(|s| s.topic_version == current_topic_version)
+                .count(),
         outcome: ConsensusOutcome::NotConsensus(ConsensusBlockReason::AgreementMissing),
     };
-    for position in latest.values() {
-        match position {
+    for statement in latest
+        .values()
+        .filter(|s| s.topic_version == current_topic_version)
+    {
+        match statement.position {
             DecisionPosition::Agree => tally.agree += 1,
             DecisionPosition::Dissent => tally.dissent += 1,
             DecisionPosition::Hold => tally.hold += 1,
@@ -495,6 +504,11 @@ pub fn consensus(
         ConsensusOutcome::NotConsensus(ConsensusBlockReason::NoDecision)
     } else if related.len() < 2 {
         ConsensusOutcome::NotConsensus(ConsensusBlockReason::TooFewRelatedMembers)
+    } else if latest
+        .values()
+        .any(|s| s.topic_version < current_topic_version)
+    {
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::StatementsNotCurrent)
     } else if tally.agree == related.len() {
         ConsensusOutcome::Consensus
     } else {
@@ -900,7 +914,7 @@ mod tests {
     #[test]
     fn consensus_needs_a_decision_two_members_and_every_explicit_agreement() {
         let related = facts().related;
-        let none = consensus(&related, None, &[]);
+        let none = consensus(&related, None, facts().version, &[]);
         assert_eq!(
             none.outcome,
             ConsensusOutcome::NotConsensus(ConsensusBlockReason::NoDecision)
@@ -910,6 +924,7 @@ mod tests {
             let tally = consensus(
                 &members,
                 Some(1),
+                facts().version,
                 &[recorded(2, 1, DecisionPosition::Agree)],
             );
             assert_eq!(
@@ -920,6 +935,7 @@ mod tests {
         let only_owner = consensus(
             &related,
             Some(1),
+            facts().version,
             &[recorded(2, 1, DecisionPosition::Agree)],
         );
         assert_eq!(only_owner.agree, 1);
@@ -931,6 +947,7 @@ mod tests {
         let all = consensus(
             &related,
             Some(1),
+            facts().version,
             &[
                 recorded(2, 1, DecisionPosition::Agree),
                 recorded(3, 1, DecisionPosition::Agree),
@@ -951,7 +968,7 @@ mod tests {
             recorded(4, 2, DecisionPosition::Agree),
             recorded(99, 1, DecisionPosition::Agree),
         ];
-        let tally = consensus(&related, Some(1), &statements);
+        let tally = consensus(&related, Some(1), facts().version, &statements);
         assert_eq!(
             (
                 tally.related,
@@ -966,7 +983,7 @@ mod tests {
             tally.outcome,
             ConsensusOutcome::NotConsensus(ConsensusBlockReason::AgreementMissing)
         );
-        let revised = consensus(&related, Some(2), &statements[..3]);
+        let revised = consensus(&related, Some(2), facts().version, &statements[..3]);
         assert_eq!(
             (
                 revised.agree,
@@ -976,11 +993,12 @@ mod tests {
             ),
             (0, 0, 0, 3)
         );
-        let dissent = consensus(&related, Some(1), &statements[..2]);
+        let dissent = consensus(&related, Some(1), facts().version, &statements[..2]);
         assert_eq!(dissent.dissent, 1);
         let removed = consensus(
             &[Uuid::from_u128(2), Uuid::from_u128(4)].into(),
             Some(1),
+            facts().version,
             &statements,
         );
         assert_eq!(

@@ -1,5 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Version-pinned understanding checks and independently recorded personal stances.
+//! Version-pinned private understanding checks, authorized invalidation causes, and personal stances.
 use super::workbench::{content, domain_error, handle, required, WorkbenchError};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
@@ -74,27 +74,51 @@ impl TopicUnderstandingService {
             shared_stances: Vec::new(),
         };
         let mut questions = BTreeMap::new();
+        let mut materials = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
+        let mut invalidations = BTreeMap::new();
         for recorded in &snapshot.events {
-            if let DomainEvent::TopicKeyQuestionPosed(event) = &recorded.event {
-                let question = self.body(&event.question).await?;
-                questions.insert(event.question_id, question.clone());
-                view.key_questions.push(KeyQuestionWire {
-                    question_id: event.question_id,
-                    question,
-                    posed_by: handle(&snapshot, event.posed_by),
-                    posed_at_micros: recorded.header.recorded_at,
-                });
+            match &recorded.event {
+                DomainEvent::TopicKeyQuestionPosed(event) if event.topic_id == topic_id => {
+                    let question = self.body(&event.question).await?;
+                    questions.insert(event.question_id, question.clone());
+                    view.key_questions.push(KeyQuestionWire {
+                        question_id: event.question_id,
+                        question,
+                        posed_by: handle(&snapshot, event.posed_by),
+                        posed_at_micros: recorded.header.recorded_at,
+                    });
+                }
+                DomainEvent::MaterialRegistered(event) if event.topic_id == topic_id => {
+                    materials.insert(event.material_id, event);
+                }
+                DomainEvent::MaterialRevised(event) if event.topic_id == topic_id => {
+                    revisions.insert((event.material_id, event.version), &event.reason);
+                }
+                DomainEvent::AlignmentInvalidated(event)
+                    if event.topic_id == topic_id
+                        && AccessService::<dyn AccessReadPort>::personal_record_visible(
+                            principal,
+                            &snapshot,
+                            event.member,
+                            false,
+                        ) =>
+                {
+                    invalidations.insert(event.alignment_id, event);
+                }
+                _ => {}
             }
         }
         for recorded in snapshot.events.iter().rev() {
             match &recorded.event {
                 DomainEvent::AlignmentRecorded(event)
-                    if AccessService::<dyn AccessReadPort>::personal_record_visible(
-                        principal,
-                        &snapshot,
-                        event.member,
-                        false,
-                    ) =>
+                    if event.topic_id == topic_id
+                        && AccessService::<dyn AccessReadPort>::personal_record_visible(
+                            principal,
+                            &snapshot,
+                            event.member,
+                            false,
+                        ) =>
                 {
                     let mut answers = Vec::with_capacity(event.answers.len());
                     for answer in &event.answers {
@@ -111,6 +135,32 @@ impl TopicUnderstandingService {
                             meaning_unclear: answer.meaning_unclear,
                         });
                     }
+                    let invalidation =
+                        if let Some(invalidated) = invalidations.get(&event.alignment_id) {
+                            if let Some(material) =
+                                materials.get(&invalidated.material_id).filter(|material| {
+                                    AccessService::<dyn AccessReadPort>::material_visible(
+                                        principal, &snapshot, material,
+                                    )
+                                })
+                            {
+                                let reason = revisions
+                                    .get(&(invalidated.material_id, invalidated.material_version))
+                                    .ok_or(WorkbenchError::Unavailable)?;
+                                Some(AlignmentInvalidationWire {
+                                    topic_version: invalidated.topic_version,
+                                    material_id: invalidated.material_id,
+                                    material_title: self.body(&material.title).await?,
+                                    previous_version: invalidated.material_version - 1,
+                                    version: invalidated.material_version,
+                                    reason: self.body(reason).await?,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
                     view.my_checks.push(AlignmentCheckWire {
                         alignment_id: event.alignment_id,
                         topic_version: event.topic_version,
@@ -122,15 +172,17 @@ impl TopicUnderstandingService {
                         }
                         .into(),
                         recorded_at_micros: recorded.header.recorded_at,
+                        invalidation,
                     });
                 }
                 DomainEvent::StanceRecorded(event)
-                    if AccessService::<dyn AccessReadPort>::personal_record_visible(
-                        principal,
-                        &snapshot,
-                        event.member,
-                        event.audience == stance::StanceAudience::TopicMembers,
-                    ) =>
+                    if event.topic_id == topic_id
+                        && AccessService::<dyn AccessReadPort>::personal_record_visible(
+                            principal,
+                            &snapshot,
+                            event.member,
+                            event.audience == stance::StanceAudience::TopicMembers,
+                        ) =>
                 {
                     let stance = StanceWire {
                         stance_id: event.stance_id,

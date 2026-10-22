@@ -1,0 +1,359 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use ideapot_domain::{access::*, agreement::*, alignment::*, source::*, topic::*, DomainEvent};
+use ideapot_kernel::Uuid;
+use std::collections::BTreeSet;
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+fn r(n: u128) -> ContentRef {
+    ContentRef {
+        content_id: id(n),
+        version: 1,
+    }
+}
+fn material() -> MaterialRegistered {
+    MaterialRegistered {
+        schema_version: 1,
+        material_id: id(2),
+        topic_id: id(1),
+        title: r(3),
+        body: r(4),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(5),
+    }
+}
+fn revision() -> ReviseMaterial {
+    ReviseMaterial {
+        material_id: id(2),
+        topic_id: id(1),
+        version: 1,
+        body: r(6),
+        reason: r(7),
+        revised_by: id(5),
+    }
+}
+#[test]
+fn revisions_preserve_registration_and_enforce_actor_audience_version_and_reason(
+) -> Result<(), SourceError> {
+    let mut state = MaterialState::default();
+    assert_eq!(
+        decide_revise_material(&state, revision()),
+        Err(SourceError::NotRegistered)
+    );
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(material()));
+    for (command, expected) in [
+        (
+            ReviseMaterial {
+                revised_by: id(99),
+                ..revision()
+            },
+            SourceError::RevisionDenied,
+        ),
+        (
+            ReviseMaterial {
+                version: 0,
+                ..revision()
+            },
+            SourceError::VersionMismatch,
+        ),
+        (
+            ReviseMaterial {
+                version: 2,
+                ..revision()
+            },
+            SourceError::VersionMismatch,
+        ),
+        (
+            ReviseMaterial {
+                reason: ContentRef { version: 0, ..r(7) },
+                ..revision()
+            },
+            SourceError::InvalidContentReference,
+        ),
+        (
+            ReviseMaterial {
+                body: ContentRef { version: 0, ..r(6) },
+                ..revision()
+            },
+            SourceError::InvalidContentReference,
+        ),
+        (
+            ReviseMaterial {
+                topic_id: id(99),
+                ..revision()
+            },
+            SourceError::NotRegistered,
+        ),
+    ] {
+        assert_eq!(decide_revise_material(&state, command), Err(expected));
+    }
+    let event = decide_revise_material(&state, revision())?;
+    assert_eq!(event.version, 2);
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRevised(event));
+    assert_eq!(state.material, Some(material()));
+    assert_eq!(state.body, Some(r(6)));
+    assert_eq!(state.version, 2);
+    let mut private = material();
+    private.audience = MaterialAudience::Registrant;
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(private));
+    assert_eq!(
+        decide_revise_material(&state, revision()),
+        Err(SourceError::RevisionDenied)
+    );
+    Ok(())
+}
+fn alignment() -> AlignmentRecorded {
+    AlignmentRecorded {
+        schema_version: 1,
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(5),
+        topic_version: 7,
+        answers: vec![],
+        reason: r(9),
+        outcome: AlignmentOutcome::Aligned,
+    }
+}
+fn invalidation() -> InvalidateAlignment {
+    InvalidateAlignment {
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(5),
+        topic_version: 8,
+        material_id: id(2),
+        material_version: 2,
+    }
+}
+#[test]
+fn invalidation_is_scoped_once_and_preserves_alignment() -> Result<(), AlignmentError> {
+    let mut state = AlignmentState::default();
+    assert_eq!(
+        decide_invalidate_alignment(&state, invalidation()),
+        Err(AlignmentError::NotRecorded)
+    );
+    ideapot_domain::alignment::evolve(&mut state, &DomainEvent::AlignmentRecorded(alignment()));
+    for command in [
+        InvalidateAlignment {
+            topic_id: id(99),
+            ..invalidation()
+        },
+        InvalidateAlignment {
+            member: id(99),
+            ..invalidation()
+        },
+        InvalidateAlignment {
+            alignment_id: id(99),
+            ..invalidation()
+        },
+    ] {
+        assert_eq!(
+            decide_invalidate_alignment(&state, command),
+            Err(AlignmentError::TargetMismatch)
+        );
+    }
+    for command in [
+        InvalidateAlignment {
+            topic_version: 9,
+            ..invalidation()
+        },
+        InvalidateAlignment {
+            material_version: 1,
+            ..invalidation()
+        },
+    ] {
+        assert_eq!(
+            decide_invalidate_alignment(&state, command),
+            Err(AlignmentError::InvalidVersion)
+        );
+    }
+    let event = decide_invalidate_alignment(&state, invalidation())?;
+    ideapot_domain::alignment::evolve(
+        &mut state,
+        &DomainEvent::AlignmentInvalidated(event.clone()),
+    );
+    assert_eq!(state.alignment, Some(alignment()));
+    assert_eq!(state.invalidated, Some(event));
+    assert_eq!(
+        decide_invalidate_alignment(&state, invalidation()),
+        Err(AlignmentError::AlreadyInvalidated)
+    );
+    Ok(())
+}
+fn statement(member: u128, topic_version: u64) -> DecisionStatementRecorded {
+    DecisionStatementRecorded {
+        schema_version: 1,
+        statement_id: id(10),
+        decision_id: id(11),
+        topic_id: id(1),
+        member: id(member),
+        wording_version: 1,
+        topic_version,
+        position: DecisionPosition::Agree,
+        reason: r(12),
+        audience: StatementAudience::Holder,
+    }
+}
+#[test]
+fn consensus_requires_current_context_and_respects_reason_priority() {
+    let related: BTreeSet<_> = [id(5), id(6)].into();
+    let old = [statement(5, 7), statement(6, 7)];
+    let tally = consensus(&related, Some(1), 8, &old);
+    assert_eq!((tally.agree, tally.not_stated), (0, 2));
+    assert_eq!(
+        tally.outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::StatementsNotCurrent)
+    );
+    assert_eq!(
+        consensus(&related, None, 8, &old).outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::NoDecision)
+    );
+    assert_eq!(
+        consensus(&[id(5)].into(), Some(1), 8, &old).outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::TooFewRelatedMembers)
+    );
+    let mut statements = old.to_vec();
+    statements.push(statement(5, 8));
+    let tally = consensus(&related, Some(1), 8, &statements);
+    assert_eq!((tally.agree, tally.not_stated), (1, 1));
+    statements.push(statement(6, 8));
+    assert_eq!(
+        consensus(&related, Some(1), 8, &statements).outcome,
+        ConsensusOutcome::Consensus
+    );
+    assert_eq!(
+        consensus(&related, Some(1), 8, &[]).outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::AgreementMissing)
+    );
+}
+#[test]
+fn context_notification_and_access_version_are_scoped_and_private() {
+    let mut facts = TopicAccessFacts {
+        topic_id: id(1),
+        version: 7,
+        members: [id(5), id(6)].into(),
+        related: BTreeSet::new(),
+    };
+    let context = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(2),
+        material_version: 2,
+        advanced_by: id(5),
+    });
+    evolve_topic_access(&mut facts, &context, 8);
+    assert_eq!(facts.version, 8);
+    let invalidated = DomainEvent::AlignmentInvalidated(AlignmentInvalidated {
+        schema_version: 1,
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(5),
+        topic_version: 8,
+        material_id: id(2),
+        material_version: 2,
+    });
+    for (principal, expected) in [
+        (id(5), NotificationDecision::Understanding),
+        (id(6), NotificationDecision::None),
+        (id(99), NotificationDecision::None),
+    ] {
+        assert_eq!(
+            notification_decision(principal, &invalidated, &facts, &[], &[], None),
+            expected
+        );
+    }
+    assert_eq!(
+        notification_decision(id(6), &context, &facts, &[], &[], None),
+        NotificationDecision::Topic
+    );
+    let revised = DomainEvent::MaterialRevised(MaterialRevised {
+        schema_version: 1,
+        material_id: id(2),
+        topic_id: id(1),
+        version: 2,
+        body: r(6),
+        reason: r(7),
+        revised_by: id(5),
+    });
+    assert_eq!(
+        notification_decision(id(6), &revised, &facts, &[&material()], &[], None),
+        NotificationDecision::Material
+    );
+    assert_eq!(
+        notification_decision(id(99), &revised, &facts, &[&material()], &[], None),
+        NotificationDecision::None
+    );
+}
+
+#[test]
+fn advance_context_rejects_missing_topics_and_unrevised_materials(
+) -> Result<(), TopicWorkbenchError> {
+    let command = AdvanceTopicContext {
+        topic_id: id(1),
+        material_id: id(2),
+        material_version: 2,
+        advanced_by: id(5),
+    };
+    assert_eq!(
+        decide_advance_context(&TopicWorkbenchState::default(), command.clone()),
+        Err(TopicWorkbenchError::TopicMismatch)
+    );
+    let state = TopicWorkbenchState {
+        topic_id: Some(id(1)),
+        ..TopicWorkbenchState::default()
+    };
+    assert_eq!(
+        decide_advance_context(
+            &state,
+            AdvanceTopicContext {
+                material_version: 1,
+                ..command.clone()
+            }
+        ),
+        Err(TopicWorkbenchError::InvalidContentReference)
+    );
+    let event = decide_advance_context(&state, command)?;
+    assert_eq!(
+        (event.topic_id, event.material_version, event.schema_version),
+        (id(1), 2, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn material_lineage_visibility_is_independent_of_content_and_material_versions() {
+    let facts = TopicAccessFacts {
+        topic_id: id(1),
+        version: 8,
+        members: [id(5), id(6)].into(),
+        related: BTreeSet::new(),
+    };
+    let mut material = material();
+    material.body.version = 9;
+    let input = ideapot_domain::sharing::DerivativeInput::Material {
+        material_id: id(2),
+        version: 3,
+    };
+    assert!(derivative_inputs_visible(
+        id(6),
+        &facts,
+        id(5),
+        &[input],
+        &[&material],
+        &[]
+    ));
+    let invalid = ideapot_domain::sharing::DerivativeInput::Material {
+        material_id: id(2),
+        version: 0,
+    };
+    assert!(!derivative_inputs_visible(
+        id(6),
+        &facts,
+        id(5),
+        &[invalid],
+        &[&material],
+        &[]
+    ));
+}

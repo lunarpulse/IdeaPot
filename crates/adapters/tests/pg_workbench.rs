@@ -440,7 +440,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         assert!(!json.contains(&secret));
     }
     assert!(service
-        .material(member, topic.topic_id, material.target_id)
+        .material(member, topic.topic_id, material.target_id, None)
         .await
         .is_err());
     assert!(service.read(newcomer, topic.topic_id).await.is_err());
