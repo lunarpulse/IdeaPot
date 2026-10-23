@@ -346,11 +346,12 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 11 spec files, including
-the browser-only `smoke.spec.ts`. Set all three `TRACER_*_PASSWORD` and all three
-`DEMO_*_PASSWORD` values in `.env`; seed uses all demo passwords and Playwright
-needs `DEMO_JIMIN_PASSWORD`. The e2e seed loads demo before tracer so the latest
-processing approval still covers tracer. Run all e2e specifications with:
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 12 spec files, including
+the browser-only `smoke.spec.ts` and the continuous `kf2-demo.spec.ts` journey.
+Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
+both seed and Playwright need all three demo passwords. The e2e seed loads demo
+before tracer so the latest processing approval still covers tracer.
+Run all e2e specifications with:
 
 ```bash
 docker compose --profile e2e run --rm --build playwright
@@ -377,8 +378,21 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
   TRACER_CONSULTANT_PASSWORD="$TRACER_CONSULTANT_PASSWORD" \
   DEMO_JIMIN_PASSWORD="$DEMO_JIMIN_PASSWORD" \
+  DEMO_JUNHO_PASSWORD="$DEMO_JUNHO_PASSWORD" \
+  DEMO_MINSEO_PASSWORD="$DEMO_MINSEO_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
+
+`kf2-demo.spec.ts` follows jimin, junho and minseo in separate browser contexts
+from the S-01 topic link through materials and conditional claims, private AI with
+a missing-perspectives notice, selected insight sharing, understanding and an
+independent stance, explicit three-person decision consent and preview, then a
+live evidence revision and **Not current**. It seeds only a unique topic's
+identity, membership/relatedness and processing approval; all journey records
+are created through the UI. Repeated runs use fresh topic keys, while private
+questions, answers and understanding checks remain isolated from other accounts.
+Append `e2e/kf2-demo.spec.ts --repeat-each=2` to the native command to exercise it
+twice on the same database.
 
 The fixture's seed result uses schema version 4 and includes account, topic,
 member, related-member, material (`key`, `material_id`, `cursor`), session-test,
