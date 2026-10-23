@@ -6,6 +6,7 @@ covers: [I7, I1, CAP-4, CAP-5, CAP-7, I3, CAP-10, CAP-11, CAP-12, CAP-13, CAP-14
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 2주 팀 데모: 비공개 AI 세션에서 결정 표명까지
@@ -69,3 +70,7 @@ UI 경로는 S-01, S-02, S-03, S-04, 최소 S-07, S-08이다. 범위 밖: Turso 
 - Decision: tracer bullet은 entry 1이다. 가장 불확실한 AI 세션(entry 2)을 바로 뒤에 둔다. entry 4는 entry 2와, entry 8은 entry 5–7과 나란히 진행할 수 있다.
 - Assumption: 발표는 사람마다 브라우저 탭 하나로 진행한다. HTTP(HTTP/1.1)에서 브라우저는 origin당 연결 수를 제한하고 탭마다 SSE 연결을 하나 쓴다.
 - Assumption: HTTP 데모에서는 비밀번호와 세션이 사설망 안에서 평문으로 오간다. 데모 fixture와 데모 전용 비밀번호만 쓴다 (D62).
+- Decision: 클로저 검사(2026-10-23)를 받아 에픽을 닫는다. Done when 1의 사설망 호스트 시연은 실제 팀 데모 발표로 진행하고, 네이티브 다중 계정 연출(story 12)과 Compose e2e KF-2 20/20 통과(story 14 재검증 포함)를 완료 증거로 받는다 (사용자 결정, 2026-10-23).
+- Decision: I7(CAP-1)의 요구·제약·원하는 산출물·제품 오너 갱신 잔여 조각은 이후 입력·변경 계열 epic으로 넘긴다. `deferred-work.md`가 추적한다 (사용자 결정, 2026-10-23).
+- Decision: CI Compose e2e 잡과 의존성 라이선스 게이트/NOTICE 정리는 이후 신규 스토리로 만들어 처리한다. `deferred-work.md`가 추적한다 (사용자 결정, 2026-10-23).
+- Decision: 나머지 기록된 이월 항목(AI 파생 최신성 표시, 동시 무효화 사유 누락, AD-7 이벤트 식별, ProjectionStorePort 통합, SQLx 0.9 등)은 기존 사용자 결정대로 이월을 유지한다 (사용자 결정 확인, 2026-10-23).

@@ -3,7 +3,7 @@ title: 'AI 세션 thin path: 비공개 질문에서 근거 사용 기록까지'
 type: 'feature'
 ticket: '2'
 created: '2026-10-15'
-status: 'built'
+status: done
 baseline_revision: '34f60cb05dd4792647973c2d9ee86b8768489654'
 route: 'full'
 route_source: 'auto'

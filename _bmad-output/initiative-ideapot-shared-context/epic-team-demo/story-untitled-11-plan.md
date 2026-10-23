@@ -3,7 +3,7 @@ title: '최신 아님과 재정렬: 자료 새 버전이 의존 주장·이해 �
 type: 'feature'
 ticket: '11'
 created: '2026-10-22'
-status: 'built'
+status: done
 baseline_revision: '9ed9876143ad39a88c69904c740d97a11a4d99bf'
 route: 'full'
 route_source: 'auto'

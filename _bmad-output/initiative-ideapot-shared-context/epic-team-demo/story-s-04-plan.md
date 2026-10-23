@@ -3,7 +3,7 @@ title: 'S-04 공유 미리보기와 파생 경계: 선택 공유, 수신자 권�
 type: 'feature'
 ticket: '7'
 created: '2026-10-20'
-status: 'built'
+status: done
 baseline_revision: 'cd8c40e945a086fd031a9d776e322a4499e2014f'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '맥락 조립과 일부 관점이 빠짐: 입력 예산 안의 이견·�
 type: 'feature'
 ticket: '6'
 created: '2026-10-19'
-status: 'built'
+status: done
 baseline_revision: '6c1d450e379869a0696704fa3ffb14a84f941e3a'
 route: 'full'
 route_source: 'auto'

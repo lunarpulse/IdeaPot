@@ -3,7 +3,7 @@ title: '플랫폼 tracer: 로그인에서 사안 생성까지'
 type: 'feature'
 ticket: '1'
 created: '2026-10-14'
-status: 'built'
+status: done
 baseline_revision: 'dc347574aa96cf5a53cd552cb77b467404145e50'
 route: 'full'
 route_source: 'auto'

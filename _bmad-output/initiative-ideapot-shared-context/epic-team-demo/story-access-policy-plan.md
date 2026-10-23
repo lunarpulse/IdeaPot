@@ -3,7 +3,7 @@ title: '권한 판정과 비공개 기본: 사안 구성원 범위와 무누설 
 type: 'feature'
 ticket: '3'
 created: '2026-10-15'
-status: 'built'
+status: done
 baseline_revision: '51584390a316aa87b00d4fe8cc9a27438598f554'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '데모 배포와 데모 자료: compose HTTP 배포, 자료가 든 데�
 type: 'feature'
 ticket: '12'
 created: '2026-10-22'
-status: 'built'
+status: done
 baseline_revision: '2a5993ce42503fbb6c8c93b6395a2c4823d1d051'
 route: 'full'
 route_source: 'auto'

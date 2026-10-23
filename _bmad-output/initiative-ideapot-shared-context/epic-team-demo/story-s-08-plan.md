@@ -3,7 +3,7 @@ title: 'S-08 결정 표명과 합의 상태: 버전 있는 결정 문구, 관련
 type: 'feature'
 ticket: '10'
 created: '2026-10-21'
-status: 'built'
+status: done
 baseline_revision: 'c2456df552e05d0a52a0b2b203baaa3988e367fd'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '이해 확인과 입장: 핵심 질문, 버전 고정 이해 정렬과 �
 type: 'feature'
 ticket: '9'
 created: '2026-10-21'
-status: 'built'
+status: done
 baseline_revision: 'd2c3d74a72b5f72caf45e723ef42b75a9bb68e4b'
 route: 'full'
 route_source: 'auto'

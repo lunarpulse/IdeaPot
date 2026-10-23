@@ -3,7 +3,7 @@ title: 'SSE 변경 알림: 연결별 ledger cursor, 수신자별 AD-8 판정, �
 type: 'feature'
 ticket: '8'
 created: '2026-10-20'
-status: 'built'
+status: done
 baseline_revision: '3264e3533be6a6ce0eff3b441a249bc6b77723ff'
 route: 'full'
 route_source: 'auto'
