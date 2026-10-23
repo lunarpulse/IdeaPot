@@ -3,7 +3,7 @@ title: '1.14 KF-2 shortened end-to-end suite'
 type: 'feature'
 ticket: 14
 created: '2026-10-23'
-status: in-review
+status: done
 baseline_revision: '5b86090a540605750aec2b315e75520c481f71cb'
 route: 'full'
 route_source: 'auto'
