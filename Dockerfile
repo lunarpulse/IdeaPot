@@ -1,4 +1,4 @@
-FROM rust:1.96-bookworm AS builder
+FROM rust:1.99-bookworm AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -6,7 +6,7 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install dioxus-cli --version 0.7.10 --locked
 WORKDIR /src
 COPY . .
-RUN dx bundle --platform web --package ideapot-server --out-dir /app/dist \
+RUN dx bundle --release --platform web --package ideapot-server --out-dir /app/dist \
     && cargo build --release -p ideapot-server -p ideapot-daemon -p ideapot-cli
 
 FROM builder AS test-kit-builder

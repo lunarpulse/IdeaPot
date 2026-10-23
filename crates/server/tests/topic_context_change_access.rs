@@ -104,6 +104,8 @@ fn revision(material_id: Uuid) -> WorkbenchActionWire {
         reason: "Public revision reason".into(),
     }
 }
+// Inspect the raw JSON shape before decoding the notification DTO.
+#[allow(clippy::disallowed_types)]
 async fn notification(body: &mut axum::body::BodyDataStream) -> ChangeNotificationWire {
     let bytes = tokio::time::timeout(Duration::from_secs(1), body.next())
         .await

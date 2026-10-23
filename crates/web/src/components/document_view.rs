@@ -164,9 +164,7 @@ fn capture_selection_info() -> Option<SelectionInfo> {
     }
 
     let anchor = start_anchor;
-    if anchor.closest("article").ok().flatten().is_none() {
-        return None;
-    }
+    anchor.closest("article").ok().flatten()?;
 
     let anchor_id = anchor.get_attribute("data-anchor-id")?;
     let full_text = anchor.text_content().unwrap_or_default();

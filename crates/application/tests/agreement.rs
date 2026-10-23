@@ -951,10 +951,8 @@ async fn agreement_notifications_reach_all_current_members_without_exposing_priv
     assert_eq!(page.len(), 4);
     let reads =
         Arc::new(ideapot_application::testkit::notification_reads::NotificationReads::default());
-    reads.topics.lock().insert(
-        f.topic,
-        f.store.workbench_snapshot(f.topic).await.unwrap().unwrap(),
-    );
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    reads.topics.lock().insert(f.topic, snapshot);
     let access = AccessService::new(reads.clone());
     for reader in [f.owner, f.member, f.observer] {
         assert_eq!(
@@ -970,10 +968,8 @@ async fn agreement_notifications_reach_all_current_members_without_exposing_priv
         vec![None; 4]
     );
     f.membership(f.member, MembershipAction::Remove).await;
-    reads.topics.lock().insert(
-        f.topic,
-        f.store.workbench_snapshot(f.topic).await.unwrap().unwrap(),
-    );
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    reads.topics.lock().insert(f.topic, snapshot);
     assert_eq!(
         access.notifications(f.member, &page).await.unwrap(),
         vec![None; 4]

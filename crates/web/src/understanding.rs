@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-07 keeps private understanding and independently disclosed stance separate.
-use crate::workbench::{submission_failure, utc, Choice, TextField};
+use crate::workbench::{submission_failure, utc, Choice, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::understanding::*;
@@ -218,6 +218,28 @@ fn alignment_answers(
         .collect()
 }
 
+fn understanding_field_errors(mode: &str, fields: &Fields) -> Fields {
+    let required: &[(&str, &str)] = match mode {
+        "Add key question" => &[("Key question", "Enter a key question.")],
+        "Check understanding" => &[("Reason", "Enter a reason.")],
+        "Record stance" => &[
+            ("Position", "Choose a position explicitly."),
+            ("Visibility", "Choose visibility explicitly."),
+            ("Reason", "Enter a reason."),
+        ],
+        _ => &[],
+    };
+    required
+        .iter()
+        .filter(|(field, _)| {
+            fields
+                .get(*field)
+                .is_none_or(|value| value.trim().is_empty())
+        })
+        .map(|(field, message)| ((*field).into(), (*message).into()))
+        .collect()
+}
+
 #[component]
 fn UnderstandingForm(
     mode: &'static str,
@@ -228,6 +250,7 @@ fn UnderstandingForm(
     oncommitted: EventHandler<()>,
 ) -> Element {
     let mut fields = use_signal(BTreeMap::<String, String>::new);
+    let mut field_errors = use_signal(Fields::new);
     let mut answers = use_signal(BTreeMap::<Uuid, String>::new);
     let mut unclear = use_signal(BTreeMap::<Uuid, bool>::new);
     let mut draft_version = use_signal(|| None::<u64>);
@@ -243,6 +266,7 @@ fn UnderstandingForm(
             retry.set(None);
             conflicted.set(false);
             message.set(None);
+            field_errors.write().clear();
         }
         applied_reload.set(reload_generation);
     }));
@@ -255,6 +279,7 @@ fn UnderstandingForm(
                 event.prevent_default(); if pending() { return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
+                field_errors.set(understanding_field_errors(mode, &f));
                 let action = match mode {
                     "Add key question" => { let question = get("Key question"); if question.trim().is_empty() { message.set(Some("Enter a key question. Your inputs are retained.".into())); return; } UnderstandingActionWire::PoseKeyQuestion { question } },
                     "Check understanding" => {
@@ -272,29 +297,29 @@ fn UnderstandingForm(
                 retry.set(Some(request.clone())); pending.set(true); message.set(None);
                 spawn(async move {
                     match submit_understanding(request).await {
-                        Ok(_) => { retry.set(None); draft_version.set(None); conflicted.set(false); fields.write().clear(); answers.write().clear(); unclear.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); },
+                        Ok(_) => { retry.set(None); draft_version.set(None); conflicted.set(false); field_errors.write().clear(); fields.write().clear(); answers.write().clear(); unclear.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); },
                         Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);
                 });
             },
             fieldset { disabled: pending(),
-                if mode == "Add key question" { p { "Visible to all topic members. Every key question must be answered for alignment." } TextField { name: "Key question", fields, multiline: true } }
+                if mode == "Add key question" { p { "Visible to all topic members. Every key question must be answered for alignment." } TextField { name: "Key question", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                 if mode == "Check understanding" {
                     for question in &questions {
                         { let id = question.question_id; let answer = answers.read().get(&id).cloned().unwrap_or_default(); let checked = unclear.read().get(&id).copied().unwrap_or(false);
                             rsx! { div { key: "{id}", class: "mt-3",
                                 label { class: "flex flex-col", "{question.question}" textarea { value: "{answer}", oninput: move |event| { answers.write().insert(id, event.value()); } } }
-                                label { input { r#type: "checkbox", checked, onchange: move |event| { unclear.write().insert(id, event.checked()); } } "Meaning still unclear" }
+                                label { input { r#type: "checkbox", "aria-label": "Meaning still unclear: {question.question}", checked, onchange: move |event| { unclear.write().insert(id, event.checked()); } } "Meaning still unclear" }
                             } }
                         }
                     }
-                    TextField { name: "Reason", fields, multiline: true }
+                    TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                 }
                 if mode == "Record stance" {
-                    Choice { name: "Position", fields, options: vec![("Support".into(), "Support".into()), ("Oppose".into(), "Oppose".into()), ("Undecided".into(), "Undecided".into())] }
-                    TextField { name: "Reason", fields, multiline: true }
-                    Choice { name: "Visibility", fields, options: vec![("Holder".into(), "Only me".into()), ("TopicMembers".into(), "Topic members".into())] }
+                    Choice { name: "Position", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Support".into(), "Support".into()), ("Oppose".into(), "Oppose".into()), ("Undecided".into(), "Undecided".into())] }
+                    TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    Choice { name: "Visibility", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Holder".into(), "Only me".into()), ("TopicMembers".into(), "Topic members".into())] }
                 }
                 button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else { "{mode}" } }
             }
@@ -306,6 +331,40 @@ fn UnderstandingForm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_errors_cover_each_required_field_and_recompute_after_correction() {
+        let empty = Fields::new();
+        assert_eq!(
+            understanding_field_errors("Record stance", &empty),
+            Fields::from([
+                ("Position".into(), "Choose a position explicitly.".into()),
+                ("Visibility".into(), "Choose visibility explicitly.".into()),
+                ("Reason".into(), "Enter a reason.".into()),
+            ])
+        );
+        let mut fields = Fields::from([("Position".into(), "Support".into())]);
+        let errors = understanding_field_errors("Record stance", &fields);
+        assert!(!errors.contains_key("Position"));
+        assert_eq!(errors.len(), 2);
+        fields.insert("Visibility".into(), "Holder".into());
+        fields.insert("Reason".into(), " A reason ".into());
+        assert!(understanding_field_errors("Record stance", &fields).is_empty());
+        for (mode, field, message) in [
+            ("Add key question", "Key question", "Enter a key question."),
+            ("Check understanding", "Reason", "Enter a reason."),
+        ] {
+            assert_eq!(
+                understanding_field_errors(mode, &empty),
+                Fields::from([(field.into(), message.into())])
+            );
+            assert!(understanding_field_errors(
+                mode,
+                &Fields::from([(field.into(), "Answer".into())])
+            )
+            .is_empty());
+        }
+    }
 
     fn question(id: u128) -> KeyQuestionWire {
         KeyQuestionWire {

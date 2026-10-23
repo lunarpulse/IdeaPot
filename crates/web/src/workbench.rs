@@ -498,21 +498,57 @@ fn utc_date(micros: i64) -> String {
     }
 }
 
+pub(crate) fn field_error_id(scope: &str, name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{scope}-{slug}-error")
+}
+
+#[component]
+pub(crate) fn FieldError(name: &'static str, errors: Signal<Fields>, scope: String) -> Element {
+    let error = errors.read().get(name).cloned();
+    let id = field_error_id(&scope, name);
+    rsx! { if let Some(text) = error { p { id, "{text}" } } }
+}
+
 #[component]
 pub(crate) fn TextField(
     name: &'static str,
     fields: Signal<Fields>,
+    errors: Signal<Fields>,
+    scope: String,
     #[props(default)] multiline: bool,
 ) -> Element {
     let current = value(&fields.read(), name);
+    let error = errors.read().get(name).cloned();
+    let error_id = field_error_id(&scope, name);
     rsx! {
         label { class: "mt-3 flex flex-col gap-1", "{name}"
             if multiline {
-                textarea { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", oninput: move |event| { fields.write().insert(name.into(), event.value()); } }
+                textarea {
+                    class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
+                    "aria-invalid": error.as_ref().map(|_| "true"),
+                    "aria-describedby": error.as_ref().map(|_| error_id.clone()),
+                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); }
+                }
             } else {
-                input { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", oninput: move |event| { fields.write().insert(name.into(), event.value()); } }
+                input {
+                    class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
+                    "aria-invalid": error.as_ref().map(|_| "true"),
+                    "aria-describedby": error.as_ref().map(|_| error_id.clone()),
+                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); }
+                }
             }
         }
+        FieldError { name, errors, scope }
     }
 }
 
@@ -521,14 +557,25 @@ pub(crate) fn Choice(
     name: &'static str,
     options: Vec<(String, String)>,
     fields: Signal<Fields>,
+    errors: Signal<Fields>,
+    scope: String,
 ) -> Element {
     let current = value(&fields.read(), name);
-    rsx! { label { class: "mt-3 flex flex-col gap-1", "{name}"
-        select { class: "rounded border border-border-default bg-surface-base p-3", value: "{current}", onchange: move |event| { fields.write().insert(name.into(), event.value()); },
-            option { value: "", "Choose explicitly" }
-            for (key, label) in options { option { value: "{key}", "{label}" } }
+    let error = errors.read().get(name).cloned();
+    let error_id = field_error_id(&scope, name);
+    rsx! {
+        label { class: "mt-3 flex flex-col gap-1", "{name}"
+            select {
+                class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
+                "aria-invalid": error.as_ref().map(|_| "true"),
+                "aria-describedby": error.as_ref().map(|_| error_id.clone()),
+                onchange: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); },
+                option { value: "", "Choose explicitly" }
+                for (key, label) in options { option { value: "{key}", "{label}" } }
+            }
         }
-    } }
+        FieldError { name, errors, scope }
+    }
 }
 
 pub(crate) fn restore_focus(element_id: &str) {
@@ -612,6 +659,120 @@ fn initial_evidence(
     }
 }
 
+const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
+    ("Purpose is required", "Purpose"),
+    ("A change reason is required", "Change reason"),
+    ("Invariant statement is required", "Statement"),
+    ("Invariant source is required", "Source"),
+    ("Invariant applicability is required", "Applicability"),
+    ("Choose a .md file", "Markdown file"),
+    ("The Markdown file must not be empty", "Markdown file"),
+    ("Material title is required", "Material title"),
+    ("Choose who can access this material", "Audience"),
+    (
+        "Reason for new version is required",
+        "Reason for new version",
+    ),
+    ("Claim body is required", "Claim body"),
+    ("Choose a contribution form", "Contribution form"),
+    ("Choose a verification state", "Verification state"),
+    (
+        "A confirmation condition is required for a conditional assumption",
+        "Confirmation condition",
+    ),
+    (
+        "conditional assumptions require a confirmation condition",
+        "Confirmation condition",
+    ),
+    (
+        "A review result is required for a verified fact",
+        "Review result",
+    ),
+    ("A review result is required", "Review result"),
+    (
+        "A verified fact requires readable evidence",
+        "Readable evidence",
+    ),
+    (
+        "verified facts require at least one readable evidence item",
+        "Readable evidence",
+    ),
+    ("Choose a relation kind", "Relation kind"),
+];
+
+fn renders_field(mode: &str, field: &str) -> bool {
+    match mode {
+        "Revise purpose" => matches!(field, "Purpose" | "Change reason"),
+        "Propose invariant" => matches!(field, "Statement" | "Source" | "Applicability"),
+        "Revise invariant" => matches!(
+            field,
+            "Statement" | "Source" | "Applicability" | "Change reason"
+        ),
+        "Register material" => matches!(field, "Markdown file" | "Material title" | "Audience"),
+        "Register new version" => matches!(field, "Markdown file" | "Reason for new version"),
+        "Record claim" => matches!(
+            field,
+            "Claim body"
+                | "Contribution form"
+                | "Verification state"
+                | "Confirmation condition"
+                | "Review result"
+                | "Readable evidence"
+        ),
+        "Review claim" => matches!(
+            field,
+            "Verification state" | "Confirmation condition" | "Review result" | "Readable evidence"
+        ),
+        "Relate claims" => field == "Relation kind",
+        _ => false,
+    }
+}
+
+fn server_field_errors(mode: &str, error: &ServerFnError) -> Fields {
+    let mut errors = Fields::new();
+    if let ServerFnError::ServerError { message, .. } = error {
+        if let Some((text, field)) = SERVER_FIELD_ERRORS
+            .iter()
+            .find(|(text, field)| *text == message.as_str() && renders_field(mode, field))
+        {
+            errors.insert((*field).into(), (*text).into());
+        }
+    }
+    errors
+}
+
+fn workbench_field_errors(mode: &str, fields: &Fields, file_valid: bool) -> Fields {
+    let mut errors = Fields::new();
+    if matches!(mode, "Register material" | "Register new version") && !file_valid {
+        errors.insert(
+            "Markdown file".into(),
+            "Choose a non-empty UTF-8 .md file.".into(),
+        );
+    }
+    if mode == "Register new version" && value(fields, "Reason for new version").trim().is_empty() {
+        errors.insert(
+            "Reason for new version".into(),
+            "Reason for new version is required.".into(),
+        );
+    }
+    if mode == "Register material"
+        && optional(fields, AUTHORED_ON).is_some_and(|date| date_micros(&date).is_none())
+    {
+        errors.insert(
+            AUTHORED_ON.into(),
+            "Authored on must be a calendar date, or blank for Unknown.".into(),
+        );
+    }
+    if mode == "Relate claims" {
+        for field in ["From claim", "To claim"] {
+            if Uuid::parse_str(&value(fields, field)).is_err() {
+                errors.insert(field.into(), "Choose a claim.".into());
+            }
+        }
+    }
+    errors
+}
+
 #[component]
 fn WorkbenchForm(
     topic_id: Uuid,
@@ -625,6 +786,7 @@ fn WorkbenchForm(
     #[props(default)] initial_fields: Fields,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
+    let mut field_errors = use_signal(Fields::new);
     let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
@@ -649,6 +811,7 @@ fn WorkbenchForm(
                 }
                 conflicted.set(false);
                 message.set(None);
+                field_errors.write().clear();
             }
             if !dirty() {
                 fields.write().extend(initial_fields);
@@ -676,6 +839,9 @@ fn WorkbenchForm(
         mode.replace(' ', "-"),
         target.unwrap_or(topic_id)
     );
+    let file_error = field_errors.read().get("Markdown file").cloned();
+    let date_error = field_errors.read().get(AUTHORED_ON).cloned();
+    let evidence_error = field_errors.read().get("Readable evidence").cloned();
     rsx! {
         details { class: "mt-5 rounded border border-rule p-4",
             summary { "{mode}" }
@@ -686,6 +852,7 @@ fn WorkbenchForm(
                 onsubmit: move |event| {
                 event.prevent_default();
                 if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
+                field_errors.set(workbench_field_errors(mode, &fields.read(), file_valid()));
                 if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some("Choose a non-empty UTF-8 .md file.".into())); return; }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
@@ -719,6 +886,7 @@ fn WorkbenchForm(
                             draft_version.set(None);
                             dirty.set(false);
                             conflicted.set(false);
+                            field_errors.write().clear();
                             if mode == "Register material" || mode == "Register new version" {
                                 fields.write().insert("Audience".into(), String::new());
                                 fields.write().remove("Markdown");
@@ -731,6 +899,7 @@ fn WorkbenchForm(
                             oncommitted.call(());
                         },
                         Err(error) => {
+                            field_errors.set(server_field_errors(mode, &error));
                             let (text, conflict) = submission_failure(error);
                             if conflict { conflicted.set(true); }
                             message.set(Some(text));
@@ -741,18 +910,22 @@ fn WorkbenchForm(
             },
                 fieldset { disabled: pending(),
                     p { class: "mt-3", "Contributions are visible to all topic members. Material visibility follows your explicit Audience selection." }
-                    if mode == "Revise purpose" { TextField { name: "Purpose", fields, multiline: true } }
+                    if mode == "Revise purpose" { TextField { name: "Purpose", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Propose invariant" || mode == "Revise invariant" {
-                        TextField { name: "Statement", fields, multiline: true }
-                        TextField { name: "Source", fields }
-                        TextField { name: "Applicability", fields }
+                        TextField { name: "Statement", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                        TextField { name: "Source", fields, errors: field_errors, scope: feedback_id.clone() }
+                        TextField { name: "Applicability", fields, errors: field_errors, scope: feedback_id.clone() }
                     }
-                    if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, multiline: true } }
-                    if mode == "Register new version" { TextField { name: "Reason for new version", fields, multiline: true } }
+                    if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
+                    if mode == "Register new version" { TextField { name: "Reason for new version", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Register material" || mode == "Register new version" {
-                        if mode == "Register material" { TextField { name: "Material title", fields } }
+                        if mode == "Register material" { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
                         label { class: "mt-3 block", "Markdown file"
-                            input { key: "markdown-{file_input_generation}", r#type: "file", accept: ".md", onchange: move |event| {
+                            input { key: "markdown-{file_input_generation}", r#type: "file", accept: ".md",
+                                "aria-invalid": file_error.as_ref().map(|_| "true"),
+                                "aria-describedby": file_error.as_ref().map(|_| field_error_id(&feedback_id, "Markdown file")),
+                                onchange: move |event| {
+                                field_errors.write().remove("Markdown file");
                                 let generation = file_generation() + 1;
                                 file_generation.set(generation); file_valid.set(false); file_pending.set(true); message.set(None);
                                 let selected = event.files().into_iter().next();
@@ -768,34 +941,41 @@ fn WorkbenchForm(
                                     if file_generation() != generation { return; }
                                     match result {
                                         Ok((name, body)) => { fields.write().insert("Filename".into(), name); fields.write().insert("Markdown".into(), body); file_valid.set(true); },
-                                        Err(reason) => message.set(Some(reason.into())),
+                                        Err(reason) => { field_errors.write().insert("Markdown file".into(), reason.into()); message.set(Some(reason.into())); },
                                     }
                                     file_pending.set(false);
                                 });
                             } }
                         }
+                        FieldError { name: "Markdown file", errors: field_errors, scope: feedback_id.clone() }
                         if file_pending() { p { role: "status", "Reading Markdown…" } }
                         h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
                         pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
                         if mode == "Register material" {
-                        Choice { name: "Audience", fields, options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
-                        TextField { name: "Original location", fields }
-                        TextField { name: "Original version", fields }
+                        Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
+                        TextField { name: "Original location", fields, errors: field_errors, scope: feedback_id.clone() }
+                        TextField { name: "Original version", fields, errors: field_errors, scope: feedback_id.clone() }
                         label { class: "mt-3 flex flex-col gap-1", "{AUTHORED_ON}"
-                            input { r#type: "date", class: "rounded border border-border-default bg-surface-base p-3", value: "{value(&fields.read(), AUTHORED_ON)}", oninput: move |event| { fields.write().insert(AUTHORED_ON.into(), event.value()); } }
+                            input { r#type: "date", class: "rounded border border-border-default bg-surface-base p-3",
+                                value: "{value(&fields.read(), AUTHORED_ON)}",
+                                "aria-invalid": date_error.as_ref().map(|_| "true"),
+                                "aria-describedby": date_error.as_ref().map(|_| field_error_id(&feedback_id, AUTHORED_ON)),
+                                oninput: move |event| { fields.write().insert(AUTHORED_ON.into(), event.value()); field_errors.write().remove(AUTHORED_ON); }
+                            }
                         }
+                        FieldError { name: AUTHORED_ON, errors: field_errors, scope: feedback_id.clone() }
                         }
                     }
                     if mode == "Record claim" || mode == "Review claim" {
                         if mode == "Record claim" {
-                            TextField { name: "Claim body", fields, multiline: true }
-                            Choice { name: "Contribution form", fields, options: ["Claim", "Opinion", "Insight"].map(|s| (s.into(), s.into())).to_vec() }
-                            TextField { name: "Valid scope", fields }
+                            TextField { name: "Claim body", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                            Choice { name: "Contribution form", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Claim", "Opinion", "Insight"].map(|s| (s.into(), s.into())).to_vec() }
+                            TextField { name: "Valid scope", fields, errors: field_errors, scope: feedback_id.clone() }
                         }
-                        TextField { name: "Confirmation condition", fields, multiline: true }
-                        Choice { name: "Verification state", fields, options: state_options }
-                        TextField { name: "Review result", fields, multiline: true }
-                        fieldset { class: "mt-3", legend { "Readable evidence" }
+                        TextField { name: "Confirmation condition", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                        Choice { name: "Verification state", fields, errors: field_errors, scope: feedback_id.clone(), options: state_options }
+                        TextField { name: "Review result", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                        fieldset { class: "mt-3", "aria-describedby": evidence_error.as_ref().map(|_| field_error_id(&feedback_id, "Readable evidence")), legend { "Readable evidence" }
                             if mode == "Review claim" {
                                 p { "Current readable citations start selected. Unchecking removes those citations; existing citations you cannot access are retained by the server." }
                             }
@@ -809,6 +989,7 @@ fn WorkbenchForm(
                                         input { r#type: "checkbox", checked: selected_version.is_some(), onchange: {
                                             let material_id = material.material_id; let version = material.version;
                                             move |event: Event<FormData>| {
+                                                field_errors.write().remove("Readable evidence");
                                                 evidence.write().retain(|e| e.material_id != material_id);
                                                 if event.checked() { evidence.write().push(MaterialCitationWire { material_id, version }); }
                                             }
@@ -822,11 +1003,12 @@ fn WorkbenchForm(
                                 }
                             }
                         }
+                        FieldError { name: "Readable evidence", errors: field_errors, scope: feedback_id.clone() }
                     }
                     if mode == "Relate claims" {
-                        Choice { name: "From claim", fields, options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
-                        Choice { name: "Relation kind", fields, options: ["Depends on", "Disputes"].map(|s| (s.into(), s.into())).to_vec() }
-                        Choice { name: "To claim", fields, options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
+                        Choice { name: "From claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
+                        Choice { name: "Relation kind", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Depends on", "Disputes"].map(|s| (s.into(), s.into())).to_vec() }
+                        Choice { name: "To claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
                         p { "Direction: From claim depends on or disputes To claim. All disputes remain unresolved." }
                     }
                     button { r#type: "submit", disabled: pending() || file_pending(), class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", if pending() { "Committing…" } else { "{mode}" } }
@@ -842,6 +1024,194 @@ fn WorkbenchForm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_errors_link_only_exact_messages_to_rendered_fields() {
+        let modes = [
+            "Revise purpose",
+            "Propose invariant",
+            "Revise invariant",
+            "Register material",
+            "Register new version",
+            "Record claim",
+            "Review claim",
+            "Relate claims",
+        ];
+        for (message, field) in SERVER_FIELD_ERRORS {
+            let mut rendered = false;
+            for mode in modes {
+                let errors = server_field_errors(mode, &ServerFnError::new(*message));
+                if renders_field(mode, field) {
+                    rendered = true;
+                    assert_eq!(errors, Fields::from([((*field).into(), (*message).into())]));
+                } else {
+                    assert!(errors.is_empty());
+                }
+            }
+            assert!(rendered, "unreachable field mapping: {message}");
+        }
+        assert_eq!(
+            server_field_errors("Revise purpose", &ServerFnError::new("Purpose is required")),
+            Fields::from([("Purpose".into(), "Purpose is required".into())])
+        );
+        for message in [
+            "Purpose is required.",
+            "not found",
+            "Topic workbench unavailable",
+            "Context changed since you loaded it; reload to compare",
+            "Unmapped validation",
+        ] {
+            assert!(server_field_errors("Revise purpose", &ServerFnError::new(message)).is_empty());
+        }
+        assert!(server_field_errors(
+            "Revise purpose",
+            &ServerFnError::StreamError("Purpose is required".into())
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn client_errors_cover_file_reason_date_and_each_claim_choice() {
+        let errors = workbench_field_errors("Register new version", &Fields::new(), false);
+        assert_eq!(
+            errors,
+            Fields::from([
+                (
+                    "Markdown file".into(),
+                    "Choose a non-empty UTF-8 .md file.".into()
+                ),
+                (
+                    "Reason for new version".into(),
+                    "Reason for new version is required.".into()
+                ),
+            ])
+        );
+        let fields = Fields::from([("Reason for new version".into(), "A revision".into())]);
+        assert!(workbench_field_errors("Register new version", &fields, true).is_empty());
+        let fields = Fields::from([(AUTHORED_ON.into(), "not a date".into())]);
+        assert_eq!(
+            workbench_field_errors("Register material", &fields, true),
+            Fields::from([(
+                AUTHORED_ON.into(),
+                "Authored on must be a calendar date, or blank for Unknown.".into()
+            )])
+        );
+        assert!(workbench_field_errors("Register material", &Fields::new(), true).is_empty());
+        let mut fields = Fields::new();
+        assert_eq!(
+            workbench_field_errors("Relate claims", &fields, true),
+            Fields::from([
+                ("From claim".into(), "Choose a claim.".into()),
+                ("To claim".into(), "Choose a claim.".into()),
+            ])
+        );
+        fields.insert("From claim".into(), Uuid::from_u128(1).to_string());
+        assert_eq!(
+            workbench_field_errors("Relate claims", &fields, true).len(),
+            1
+        );
+        fields.insert("To claim".into(), Uuid::from_u128(2).to_string());
+        assert!(workbench_field_errors("Relate claims", &fields, true).is_empty());
+    }
+
+    #[test]
+    fn field_error_ids_use_scoped_lowercase_slugs() {
+        assert_eq!(
+            field_error_id("review-one", "Review result"),
+            "review-one-review-result-error"
+        );
+        assert_eq!(
+            field_error_id("material", AUTHORED_ON),
+            "material-authored-on--utc-date--error"
+        );
+        assert_ne!(
+            field_error_id("review-one", "Review result"),
+            field_error_id("review-two", "Review result")
+        );
+    }
+
+    #[component]
+    fn ControlsHarness(with_errors: bool) -> Element {
+        let fields = use_signal(Fields::new);
+        let errors = use_signal(move || {
+            if with_errors {
+                Fields::from([
+                    ("Reason".into(), "Enter a reason.".into()),
+                    ("Position".into(), "Choose a position explicitly.".into()),
+                ])
+            } else {
+                Fields::new()
+            }
+        });
+        rsx! {
+            TextField { name: "Reason", fields, errors, scope: "text", multiline: true }
+            TextField { name: "Reason", fields, errors, scope: "input" }
+            Choice { name: "Position", fields, errors, scope: "choice", options: vec![("Support".into(), "Support".into())] }
+        }
+    }
+
+    #[test]
+    fn controls_render_linked_roleless_errors_outside_labels_only_when_invalid() {
+        for with_errors in [false, true] {
+            let mut vdom =
+                VirtualDom::new_with_props(ControlsHarness, ControlsHarnessProps { with_errors });
+            vdom.rebuild_in_place();
+            let html = dioxus_ssr::render(&vdom);
+            assert!(
+                !html.contains("role="),
+                "inline errors must not add live regions"
+            );
+            if with_errors {
+                assert_eq!(html.matches("aria-invalid=\"true\"").count(), 3);
+                for id in [
+                    "text-reason-error",
+                    "input-reason-error",
+                    "choice-position-error",
+                ] {
+                    assert!(html.contains(&format!("aria-describedby=\"{id}\"")));
+                    assert!(html.contains(&format!("</label><p id=\"{id}\">")));
+                }
+                assert!(html.contains("Enter a reason."));
+                assert!(html.contains("Choose a position explicitly."));
+            } else {
+                assert!(!html.contains("aria-invalid"));
+                assert!(!html.contains("aria-describedby"));
+                assert!(!html.contains("<p"));
+            }
+        }
+    }
+
+    #[test]
+    fn two_review_forms_have_distinct_error_ids() {
+        let one = format!("workbench-Review-claim-{}", Uuid::from_u128(1));
+        let two = format!("workbench-Review-claim-{}", Uuid::from_u128(2));
+        let render = |scope: String| {
+            let mut vdom =
+                VirtualDom::new_with_props(ReviewErrorHarness, ReviewErrorHarnessProps { scope });
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        let html = format!("{}{}", render(one.clone()), render(two.clone()));
+        for scope in [one, two] {
+            assert_eq!(
+                html.matches(&format!(
+                    "id=\"{}\"",
+                    field_error_id(&scope, "Review result")
+                ))
+                .count(),
+                1
+            );
+        }
+    }
+
+    #[component]
+    fn ReviewErrorHarness(scope: String) -> Element {
+        let fields = use_signal(Fields::new);
+        let errors = use_signal(|| {
+            Fields::from([("Review result".into(), "A review result is required".into())])
+        });
+        rsx! { TextField { name: "Review result", fields, errors, scope, multiline: true } }
+    }
 
     #[test]
     fn submission_failures_distinguish_rejection_from_unknown_outcomes() {

@@ -397,6 +397,8 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     assert!(service.own_shares(owner, topic).await.unwrap().is_empty());
 }
 
+// Inspect the raw JSON shape to ensure dependency identities stay opaque.
+#[allow(clippy::disallowed_types)]
 #[tokio::test]
 async fn derivative_requires_each_input_grant_and_disappears_when_source_stops() {
     let store = Arc::new(MemoryCommitPort::default());

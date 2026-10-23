@@ -35,6 +35,10 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const conditions = "Only reversible operations are included.";
     const uncertainty = "The pilot duration still needs review.";
     const propose = await form(owner, "consensus-panel", "Propose decision wording");
+    await propose.getByRole("button", { name: "Propose decision wording", exact: true }).click();
+    await expect(propose.getByRole("status")).toHaveText("Enter decision wording. Your inputs are retained.");
+    await expect(propose.getByLabel("Decision wording", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(propose.getByLabel("Decision wording", { exact: true })).toHaveAccessibleDescription("Enter decision wording.");
     await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
     await propose.getByLabel("Conditions (optional)", { exact: true }).fill(conditions);
     await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(uncertainty);
@@ -43,6 +47,16 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const ownerStatement = await form(owner, "consensus-panel", "Your statement");
     await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveValue("");
     await expect(ownerStatement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("");
+    await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
+    await expect(ownerStatement.getByRole("status")).toHaveText("Choose Statement on this decision and Reason visibility explicitly and enter a Reason. Your inputs are retained.");
+    for (const [role, name, description] of [
+      ["combobox", "Statement on this decision", "Choose a statement explicitly."],
+      ["combobox", "Reason visibility", "Choose reason visibility explicitly."],
+      ["textbox", "Reason", "Enter a reason."],
+    ] as const) {
+      await expect(ownerStatement.getByRole(role, { name, exact: true })).toHaveAttribute("aria-invalid", "true");
+      await expect(ownerStatement.getByRole(role, { name, exact: true })).toHaveAccessibleDescription(description);
+    }
     await fillStatement(ownerStatement, "Agree", "Holder", "I agree before checking understanding");
     const rejected = owner.waitForResponse(response => response.url().includes("submit_agreement"));
     await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
@@ -93,6 +107,8 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await align(owner, question, "I understand the implementation scope", "Scope checked");
     await fillStatement(ownerStatement, "Agree", "RelatedMembers", "Implementation scope is explicit");
     await commit(owner, ownerStatement, "Submit statement", "agreement");
+    await expect(ownerStatement.locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).not.toHaveAttribute("aria-describedby");
     await expect(ownerPanel.getByText("Consensus — all 3 related members agree to wording v1.", { exact: true })).toBeVisible();
     await expect(preview).toHaveAttribute("aria-disabled", "false");
     await preview.click();
@@ -117,6 +133,10 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await expect(revise.getByLabel("Conditions (optional)", { exact: true })).toHaveValue(conditions);
     await expect(revise.getByLabel("Known uncertainty (optional)", { exact: true })).toHaveValue(uncertainty);
     await revise.getByLabel("Decision wording", { exact: true }).fill(`${wording}, with an explicit review`);
+    await revise.getByRole("button", { name: "Revise wording", exact: true }).click();
+    await expect(revise.getByRole("status")).toHaveText("Enter a reason for revision. Your inputs are retained.");
+    await expect(revise.getByLabel("Reason for revision", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(revise.getByLabel("Reason for revision", { exact: true })).toHaveAccessibleDescription("Enter a reason for revision.");
     await revise.getByLabel("Reason for revision", { exact: true }).fill("Clarify the review boundary");
     await commit(owner, revise, "Revise wording", "agreement");
     await expect(ownerPanel.getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
@@ -191,7 +211,13 @@ test("S-08 retains competing drafts and recovers pinned versions only after expl
     expect((await stale).request().postDataJSON().request.action.ReviseDecision.wording_version).toBe(2);
     await expect(memberDraft.getByRole("status")).toContainText("Context changed since you loaded it");
     await expect(memberDraft.getByLabel("Reason for revision", { exact: true })).toHaveValue("Retain a stale edit");
+    await memberDraft.getByLabel("Reason for revision", { exact: true }).fill("");
+    await memberDraft.getByRole("button", { name: "Revise wording", exact: true }).click();
+    await expect(memberDraft.getByLabel("Reason for revision", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await reloadAgreement(member);
+    await expect(memberDraft.locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(memberDraft.getByLabel("Reason for revision", { exact: true })).not.toHaveAttribute("aria-describedby");
+    await memberDraft.getByLabel("Reason for revision", { exact: true }).fill("Retain a stale edit");
     await commit(member, memberDraft, "Revise wording", "agreement");
     expect((await reloadAgreement(member)).decision).toMatchObject({ wording_version: 4, wording: "Member edit started on v2", conditions: "Retained draft condition" });
   } finally {

@@ -43,10 +43,16 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const revisePurpose = await form(owner, "Revise purpose");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill(purpose);
     await revisePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
-    await expect(revisePurpose.getByRole("alert")).toBeVisible();
+    await expect(revisePurpose.getByRole("alert")).toHaveText("Not committed: A change reason is required. Your inputs are retained.");
+    await expect(revisePurpose.getByLabel("Change reason")).toHaveAttribute("aria-invalid", "true");
+    await expect(revisePurpose.getByLabel("Change reason")).toHaveAccessibleDescription("A change reason is required");
+    await expect(revisePurpose.getByLabel("Purpose", { exact: true })).not.toHaveAttribute("aria-invalid");
     await expect(revisePurpose.getByLabel("Purpose", { exact: true })).toHaveValue(purpose);
     await revisePurpose.getByLabel("Change reason").fill("Clarify the target");
+    await expect(revisePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-invalid");
+    await expect(revisePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-describedby");
     await commit(owner, revisePurpose, "Revise purpose");
+    await expect(revisePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByText("Purpose v2", { exact: false })).toBeVisible();
     await expect(owner.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
 
@@ -76,17 +82,23 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     ] as const) {
       await registration.getByLabel("Markdown file").setInputFiles({ name, mimeType: "text/markdown", buffer: bytes });
       await expect(registration.getByRole("alert")).toHaveText(reason);
+      await expect(registration.getByLabel("Markdown file")).toHaveAttribute("aria-invalid", "true");
+      await expect(registration.getByLabel("Markdown file")).toHaveAccessibleDescription(reason);
       await expect(registration.getByLabel("Material title")).toHaveValue("Shared source");
       await expect(owner.getByRole("region", { name: "Materials", exact: true }).getByRole("article")).toHaveCount(0);
     }
     await registration.getByLabel("Markdown file").setInputFiles({ name: "shared.md", mimeType: "text/markdown", buffer: Buffer.from("# Shared original") });
     await expect(registration.getByText("# Shared original", { exact: true })).toBeVisible();
+    await expect(registration.getByLabel("Markdown file")).not.toHaveAttribute("aria-invalid");
     await expect(registration.getByLabel("Audience")).toHaveValue("");
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
     await expect(registration.getByRole("alert")).toBeVisible();
+    await expect(registration.getByLabel("Audience")).toHaveAttribute("aria-invalid", "true");
+    await expect(registration.getByLabel("Audience")).toHaveAccessibleDescription("Choose who can access this material");
     await expect(registration.getByLabel("Material title")).toHaveValue("Shared source");
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await commit(owner, registration, "Register material");
+    await expect(registration.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByRole("region", { name: "Materials", exact: true }).getByText("Original location: Unknown", { exact: true })).toBeVisible();
     await registration.getByLabel("Material title").fill(secretTitle);
     await registration.getByLabel("Markdown file").setInputFiles({ name: "private.md", mimeType: "text/markdown", buffer: Buffer.from(secretBody) });
@@ -107,9 +119,14 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await record.getByLabel("Verification state").selectOption({ label: "Verified fact" });
     await record.getByRole("button", { name: "Record claim", exact: true }).click();
     await expect(record.getByRole("alert")).toBeVisible();
+    await expect(record.getByLabel("Review result")).toHaveAttribute("aria-invalid", "true");
+    await expect(record.getByLabel("Review result")).toHaveAccessibleDescription("A review result is required for a verified fact");
     await expect(record.getByLabel("Claim body")).toHaveValue("The pilot is ready");
-    await record.getByLabel("Shared source v1", { exact: true }).check();
     await record.getByLabel("Review result").fill("Checked against shared source");
+    await record.getByRole("button", { name: "Record claim", exact: true }).click();
+    await expect(record.getByRole("alert")).toHaveText("Not committed: verified facts require at least one readable evidence item. Your inputs are retained.");
+    await expect(record.getByRole("group", { name: "Readable evidence", exact: true })).toHaveAccessibleDescription("verified facts require at least one readable evidence item");
+    await record.getByLabel("Shared source v1", { exact: true }).check();
     const fact = (await commit(owner, record, "Record claim")).target_id as string;
     await record.getByLabel("Shared source v1", { exact: true }).uncheck();
     await record.getByLabel("Review result").fill("");
@@ -131,11 +148,18 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await record.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     const uncertainty = (await commit(owner, record, "Record claim")).target_id as string;
     const relations = await form(owner, "Relate claims");
+    await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
+    await expect(relations.getByRole("alert")).toHaveText("Choose both claims.");
+    for (const name of ["From claim", "To claim"]) {
+      await expect(relations.getByLabel(name)).toHaveAttribute("aria-invalid", "true");
+      await expect(relations.getByLabel(name)).toHaveAccessibleDescription("Choose a claim.");
+    }
     for (const [from, kind, to] of [[fact, "Depends on", conditional], [fact, "Depends on", premise], [uncertainty, "Disputes", fact]]) {
       await relations.getByLabel("From claim").selectOption(from);
       await relations.getByLabel("Relation kind").selectOption({ label: kind });
       await relations.getByLabel("To claim").selectOption(to);
       await commit(owner, relations, "Relate claims");
+      await expect(relations.locator('[aria-invalid="true"]')).toHaveCount(0);
     }
     // Duplicate/self-directed relations must not be shown as committed.
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
@@ -239,6 +263,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await conditionReview.getByLabel("Review result").fill("Needs a cost measurement");
     await conditionReview.getByRole("button", { name: "Review claim", exact: true }).click();
     await expect(conditionReview.getByRole("alert")).toBeVisible();
+    await expect(conditionReview.getByLabel("Confirmation condition")).toHaveAttribute("aria-invalid", "true");
+    await expect(conditionReview.getByLabel("Confirmation condition")).toHaveAccessibleDescription("conditional assumptions require a confirmation condition");
     await expect(conditionReview.getByLabel("Review result")).toHaveValue("Needs a cost measurement");
     await conditionReview.getByLabel("Confirmation condition").fill("Measure monthly operating cost");
     await commit(owner, conditionReview, "Review claim");
@@ -280,6 +306,15 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
     await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
     await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    // A field rejection while conflicted is cleared by explicit reload, too.
+    await stalePurpose.getByLabel("Change reason").fill("");
+    await stalePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
+    await expect(stalePurpose.getByLabel("Change reason")).toHaveAttribute("aria-invalid", "true");
+    const reloaded = member.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
+    await member.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloaded;
+    await expect(stalePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(stalePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-describedby");
 
     const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" }).getAttribute("id");
     const memberOriginalInvariant = member.locator(`#${originalInvariantId}`);

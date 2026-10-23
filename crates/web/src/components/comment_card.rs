@@ -78,7 +78,7 @@ fn scroll_to_anchor(anchor_id: &str) {
     let selector = format!("[data-anchor-id=\"{anchor_id}\"]");
     if let Ok(Some(el)) = document.query_selector(&selector) {
         if let Ok(el) = el.dyn_into::<web_sys::Element>() {
-            let _ = el.scroll_into_view();
+            el.scroll_into_view();
         }
     }
 }

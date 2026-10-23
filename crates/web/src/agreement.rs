@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-08 records explicit decision statements independently of understanding.
-use crate::workbench::{submission_failure, utc, Choice, TextField};
+use crate::workbench::{submission_failure, utc, Choice, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
@@ -354,6 +354,34 @@ fn WordingContext(conditions: Option<String>, uncertainty: Option<String>) -> El
     rsx! { h4 { "Conditions" } p { "{conditions.as_deref().unwrap_or(\"None stated\")}" } h4 { "Uncertainty" } p { "{uncertainty.as_deref().unwrap_or(\"None stated\")}" } }
 }
 
+fn agreement_field_errors(mode: &str, fields: &Fields) -> Fields {
+    let required: &[(&str, &str)] = match mode {
+        "Your statement" => &[
+            (
+                "Statement on this decision",
+                "Choose a statement explicitly.",
+            ),
+            ("Reason visibility", "Choose reason visibility explicitly."),
+            ("Reason", "Enter a reason."),
+        ],
+        "Propose decision wording" => &[("Decision wording", "Enter decision wording.")],
+        "Revise wording" => &[
+            ("Decision wording", "Enter decision wording."),
+            ("Reason for revision", "Enter a reason for revision."),
+        ],
+        _ => &[],
+    };
+    required
+        .iter()
+        .filter(|(field, _)| {
+            fields
+                .get(*field)
+                .is_none_or(|value| value.trim().is_empty())
+        })
+        .map(|(field, message)| ((*field).into(), (*message).into()))
+        .collect()
+}
+
 #[component]
 fn AgreementForm(
     mode: &'static str,
@@ -365,6 +393,7 @@ fn AgreementForm(
     #[props(default)] initial_fields: BTreeMap<String, String>,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
+    let mut field_errors = use_signal(Fields::new);
     let mut dirty = use_signal(|| false);
     let mut draft_version = use_signal(|| None::<(u64, u64)>);
     // A live first proposal must not turn an uncertain proposal retry into a revision.
@@ -386,6 +415,7 @@ fn AgreementForm(
             retry.set(None);
             conflicted.set(false);
             message.set(None);
+            field_errors.write().clear();
         }
         applied_reload.set(reload_generation);
     }));
@@ -401,6 +431,7 @@ fn AgreementForm(
                 let (topic_version, wording_version) = *draft_version.write().get_or_insert((viewed_version, wording_version));
                 draft_mode.set(Some(mode));
                 let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
+                field_errors.set(agreement_field_errors(mode, &f));
                 let action = if mode == "Your statement" {
                     let position = get("Statement on this decision"); let audience = get("Reason visibility"); let reason = get("Reason");
                     if position.is_empty() || audience.is_empty() || reason.trim().is_empty() { message.set(Some("Choose Statement on this decision and Reason visibility explicitly and enter a Reason. Your inputs are retained.".into())); return; }
@@ -415,7 +446,7 @@ fn AgreementForm(
                 retry.set(Some(request.clone())); pending.set(true); message.set(None);
                 spawn(async move {
                     match submit_agreement(request).await {
-                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); dirty.set(false); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
+                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); dirty.set(false); field_errors.write().clear(); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
                         Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);
@@ -424,18 +455,67 @@ fn AgreementForm(
             fieldset { disabled: pending(),
                 if mode == "Your statement" {
                     p { "An understanding check is not agreement. Your statement is not shown as saved until the server confirms it." }
-                    Choice { name: "Statement on this decision", fields, options: vec![("Agree".into(), "Agree".into()), ("Dissent".into(), "Dissent".into()), ("Hold".into(), "Hold".into())] }
-                    TextField { name: "Reason", fields, multiline: true }
-                    Choice { name: "Reason visibility", fields, options: vec![("Holder".into(), "Only me".into()), ("RelatedMembers".into(), "Related members of this decision".into())] }
+                    Choice { name: "Statement on this decision", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Agree".into(), "Agree".into()), ("Dissent".into(), "Dissent".into()), ("Hold".into(), "Hold".into())] }
+                    TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    Choice { name: "Reason visibility", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Holder".into(), "Only me".into()), ("RelatedMembers".into(), "Related members of this decision".into())] }
                 } else {
-                    TextField { name: "Decision wording", fields, multiline: true }
-                    TextField { name: "Conditions (optional)", fields, multiline: true }
-                    TextField { name: "Known uncertainty (optional)", fields, multiline: true }
-                    if mode == "Revise wording" { TextField { name: "Reason for revision", fields, multiline: true } }
+                    TextField { name: "Decision wording", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    TextField { name: "Conditions (optional)", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    TextField { name: "Known uncertainty (optional)", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    if mode == "Revise wording" { TextField { name: "Reason for revision", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                 }
                 button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else if mode == "Your statement" { "Submit statement" } else { "{mode}" } }
             }
             if let Some(text) = message() { p { id: "{feedback_id}", role: "status", "{text}" } }
         }
     } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_errors_cover_statements_proposals_and_revisions() {
+        let mut fields = Fields::new();
+        assert_eq!(
+            agreement_field_errors("Your statement", &fields),
+            Fields::from([
+                (
+                    "Statement on this decision".into(),
+                    "Choose a statement explicitly.".into()
+                ),
+                (
+                    "Reason visibility".into(),
+                    "Choose reason visibility explicitly.".into()
+                ),
+                ("Reason".into(), "Enter a reason.".into()),
+            ])
+        );
+        fields.insert("Statement on this decision".into(), "Agree".into());
+        let errors = agreement_field_errors("Your statement", &fields);
+        assert!(!errors.contains_key("Statement on this decision"));
+        assert_eq!(errors.len(), 2);
+        fields.insert("Reason visibility".into(), "Holder".into());
+        fields.insert("Reason".into(), " A reason ".into());
+        assert!(agreement_field_errors("Your statement", &fields).is_empty());
+        assert_eq!(
+            agreement_field_errors("Propose decision wording", &Fields::new()),
+            Fields::from([("Decision wording".into(), "Enter decision wording.".into())])
+        );
+        assert_eq!(
+            agreement_field_errors("Revise wording", &Fields::new()),
+            Fields::from([
+                ("Decision wording".into(), "Enter decision wording.".into()),
+                (
+                    "Reason for revision".into(),
+                    "Enter a reason for revision.".into()
+                ),
+            ])
+        );
+        fields.insert("Decision wording".into(), "A decision".into());
+        assert_eq!(agreement_field_errors("Revise wording", &fields).len(), 1);
+        fields.insert("Reason for revision".into(), "A revision reason".into());
+        assert!(agreement_field_errors("Revise wording", &fields).is_empty());
+    }
 }

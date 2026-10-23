@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - name: Check adapters does not depend on domain
         run: |
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Check web wasm32 build excludes adapters and application
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-deny and cargo-about
         run: |
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -105,7 +105,7 @@ jobs:
   golden-replay:
     name: "Golden replay (canonical vectors, ${{ matrix.os }})"
     # Exercised axis: OS platform (ubuntu + macOS for NFC/NFD drift). Policy-fixed axes:
-    # Rust release = pinned 1.96.0; serde version = Cargo.lock.
+    # Rust release = pinned 1.99.0; serde version = Cargo.lock.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - name: Replay checked-in canonical golden vectors
         run: cargo test -p ideapot-domain --test canonical_golden
@@ -133,7 +133,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - name: Registry correctness tests
         run: cargo test -p xtask

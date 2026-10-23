@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p ideapot-server
 
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p ideapot-daemon
 
@@ -40,10 +40,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
+          components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p ideapot-web --features web --target wasm32-unknown-unknown
+      - run: cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings
 
   build-cli:
     name: "Build cli"
@@ -52,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p ideapot-cli
 
@@ -63,10 +65,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features ideapot-adapters/pg -- -D warnings
 
   test:
     name: "Tests (workspace)"
@@ -75,7 +77,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
@@ -86,7 +88,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask conformance
 
@@ -97,6 +99,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.99.0"
           components: rustfmt
       - run: cargo fmt --check

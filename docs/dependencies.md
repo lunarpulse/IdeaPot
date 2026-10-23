@@ -75,6 +75,6 @@ sudo pacman -S \
 
 To build and verify the project, the following tools must be installed in your active environment:
 
-- **Rust Version:** `1.96.0` (compiled with the `wasm32-unknown-unknown` target for web hydration).
+- **Rust Version:** `1.99.0` (compiled with the `wasm32-unknown-unknown` target for web hydration).
 - **Dioxus CLI (`dx`):** Replaces `cargo-leptos` for building fullstack and desktop assets. Install via `cargo binstall dioxus-cli`.
 - **Docker & Docker Compose:** Runs the local PostgreSQL 18 service for development and testing.

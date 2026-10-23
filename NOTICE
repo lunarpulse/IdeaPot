@@ -21,7 +21,7 @@ regenerate on every dependency change and commit; CI asserts this is current):
 - arrayvec 0.7.7 — MIT OR Apache-2.0
 - async-lock 3.4.2 — Apache-2.0 OR MIT
 - async-once-cell 0.5.4 — MIT OR Apache-2.0
-- async-trait 0.1.89 — MIT OR Apache-2.0
+- async-trait 0.1.92 — MIT OR Apache-2.0
 - atomic-waker 1.1.2 — Apache-2.0 OR MIT
 - attribute-derive 0.10.5 — MIT OR Apache-2.0
 - attribute-derive-macro 0.10.5 — MIT
@@ -207,6 +207,7 @@ regenerate on every dependency change and commit; CI asserts this is current):
 - spin 0.9.8 — MIT
 - stable_deref_trait 1.2.1 — MIT OR Apache-2.0
 - syn 2.0.118 — MIT OR Apache-2.0
+- syn 3.0.9 — MIT OR Apache-2.0
 - syn_derive 0.2.0 — MIT OR Apache-2.0
 - sync_wrapper 1.0.2 — Apache-2.0
 - synstructure 0.13.2 — MIT

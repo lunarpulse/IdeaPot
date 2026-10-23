@@ -1,13 +1,6 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-tracer-plan.md`
   summary: Make ledger event identifiers durable across processes (UUIDv7) instead of the process-local `IdPort::next_event_id` counter.
-  evidence: `UuidV7Id::next_event_id` starts at 0 per process, so the seed CLI and the server both persist `metadata.event_id = 0` for their first event and every restart repeats values; no DB constraint depends on it today (the baseline `FakeId::new(1,1)` behaved the same). Entry 1.4's persistence suite does not depend on event identity: it identifies events by stream/version and ledger position. Durable identity and the AD-7 causation/correlation envelope require a separate ticket before entry 11, without changing existing event bytes in entry 1.4.
-
-## Deferred from: code review of story-tracer-plan (2026-10-15)
-
-- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-tracer-plan.md`
-  summary: Establish exact image/Compose tracer acceptance evidence.
-  verdict: maybe-false; medium if the packaged flow is broken.
-  evidence: Native server/browser execution does not exercise the image and Compose acceptance boundary; Docker is unavailable in this container. A clean image build and `docker compose --profile e2e run --rm --build playwright` in a Docker-capable environment must establish migration, stable seed reruns, assets, app readiness, and the owner-only browser flow. This review does not claim the unexecuted packaged flow passes or fails.
+  evidence: `UuidV7Id::next_event_id` starts at 0 per process, so the seed CLI and the server both persist `metadata.event_id = 0` for their first event and every restart repeats values; no DB constraint depends on it today (the baseline `FakeId::new(1,1)` behaved the same). Entry 1.4's persistence suite identifies events by stream/version and ledger position. Durable identity and the AD-7 causation/correlation envelope need a separate migration story; the previously intended "before entry 11" ticket was never created.
 
 ## Deferred from: code review of story-ai-thin-path-plan (2026-10-15)
 
@@ -31,11 +24,11 @@
   evidence: Backend parity requires canonical lowercase hyphenated UUID text; existing PostgreSQL UUID storage is intentionally unchanged by entry 1.4.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Integrate existing topic/access/AI projections with ProjectionStorePort in entry 13.
-  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Projection integration remains separate. Entry 8's bounded replay work is closed by story-sse: PG, memory, and stub reads cap each page, page watermark and stream heads stop at its last event, and persistence conformance covers ordered gap-free replay across page boundaries.
+  summary: Integrate existing topic/access/AI projections with ProjectionStorePort in a new story, not the refactor sweep.
+  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Projection integration remains separate by user decision Q1 = C (2026-10-23).
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new ticket before entry 11.
+  summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new story.
   evidence: UUIDv7 identity changes event hash inputs and goldens, so it must be a deliberate migration separate from the persistence conformance clean cutover.
 
 ## Deferred from: code review of story-untitled-6-plan (2026-10-19)
@@ -51,14 +44,6 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-sse-plan.md`
   summary: Decide presence-library retirement in a new architecture decision.
   evidence: Story SSE removes the legacy presence route, application composition, heartbeat client, and frame protocol only. Presence domain/application ports/services, adapters, testkit, and PresenceChip remain intentionally unchanged; their deletion requires a separate AD.
-
-## Deferred from: review of story-s-08-plan (2026-10-21)
-
-- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-s-08-plan.md`
-  summary: Link form validation errors to the offending input's accessible description in the shared `TextField`/`Choice` controls (S-02, S-07, S-08).
-  verdict: low.
-  evidence: S-08 reports missing wording, revision reason, position, visibility and statement reason as one message after the fieldset. Only the form's `aria-describedby` references it, announced via `role="status"`. `TextField`/`Choice` (`crates/web/src/workbench.rs:432-460`) have no per-input error or invalid state, and the S-02 (`workbench.rs:563`) and S-07 (`understanding.rs:246`) forms share the pattern. EXPERIENCE input-control asks for errors connected to the input's accessible name or description.
-  reason: Cross-cutting: one change to the shared controls fixes all three surfaces; candidate for entry 13 (refactor sweep).
 
 ## Deferred from: story-untitled-11-plan
 
@@ -83,3 +68,19 @@
   verdict: medium; pre-existing.
   evidence: The unchanged `Some(Err(_))` branch at `crates/web/src/workbench.rs:353-357` replaces the workbench subtree, destroying form-local signals. In this review's hydrated browser smoke, an unsubmitted revision reason disappeared after one aborted workbench refresh and a successful Retry workbench.
   reason: Existing workbench-wide failure handling, inherited by the new revision form. Retain the last authorized view and drafts on transient read failures, following S-07/S-08, while clearing protected state on confirmed denial or an access recheck.
+
+## New story candidates (refactor sweep 1.13, 2026-10-23)
+
+- Integrate topic/access/AI projections with `ProjectionStorePort` (Q1 = C); source: `epic-team-demo/story-port-conformance-suite-plan.md`, existing projection integration entry above.
+- Migrate SQLx to 0.9 (Q2 = C); source: `epic-team-demo/story-tracer-plan.md:157`.
+- Introduce durable event identity and the AD-7 causation/correlation envelope with deliberate byte/golden migration; sources: existing entries above from `epic-team-demo/story-tracer-plan.md` and `epic-team-demo/story-port-conformance-suite-plan.md` (the planned "before entry 11" ticket was never created).
+- Split model-prompt application instructions from contributed data; source: story 1.6 review, `epic-team-demo/story-untitled-6-plan.md`.
+- Mark AI-derived outputs, shared summaries and insights stale when evidence versions change; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
+- Support new versions of Only me materials with access-safe derivative impact; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
+- Add a topic-scoped commit guard and expose the S-07 invalidation cause, with an AD-2 addendum and conformance coverage before epic 5; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
+- Retain S-02 drafts and outcome-unknown retry state across transient read failures; source: story 1.11 review, `epic-team-demo/story-untitled-11-plan.md`.
+- Reproduce delayed AI responses across A→B→A navigation before changing the completion guard; source: story 1.2 review, `epic-team-demo/story-ai-thin-path-plan.md`.
+- Decide presence-library retirement in a separate AD; source: `epic-team-demo/story-sse-plan.md`.
+- Implement I7 updates to requirements, constraints, desired outputs and product owner; source: `epic-team-demo/story-tracer-plan.md:159` (no existing entry covers these).
+- Add a CI compose e2e job; sources: architecture Consistency Conventions, UI e2e ("CI runs the compose e2e profile"), and `.github/workflows/ci.yml` (no e2e job).
+- Repair the license gate: `cargo about generate --workspace about.hbs` fails on `webpki-roots` 1.0.8 (`CDLA-Permissive-2.0` is not in `about.toml` `accepted`), and `NOTICE` predates the Dioxus migration (it still lists Leptos and no Dioxus crates). Accepting a new license is a policy decision. Found by the refactor sweep (1.13) and present at its baseline `309ba3bf4d63b6706638b0be2f09ee660019f78f`; the sweep only updated the `async-trait` and `syn` lines for its lockfile bump.

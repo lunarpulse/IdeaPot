@@ -46,6 +46,8 @@ impl PersistenceHarness for MemoryHarness {
     }
 }
 
+// The harness writes a transcript for cross-backend conformance comparison.
+#[allow(clippy::disallowed_methods)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn persistence_conformance() {
     let transcript = persistence::run(&MemoryHarness::default()).await;

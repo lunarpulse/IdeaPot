@@ -101,6 +101,9 @@ pub fn open_round(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+    #![allow(clippy::panic)]
+
     use super::*;
     use crate::constitution::{
         default_constitution_0, interpret, Constitution, ConstitutionGenesis, GroundingFormula,

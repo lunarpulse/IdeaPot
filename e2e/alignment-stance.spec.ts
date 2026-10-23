@@ -43,14 +43,21 @@ test("S-07 records versioned private understanding and independent explicitly di
     await add.getByLabel("Key question", { exact: true }).fill(" ");
     await add.getByRole("button", { name: "Add key question", exact: true }).click();
     await expect(add.getByRole("status")).toContainText("Enter a key question");
+    await expect(add.getByLabel("Key question", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(add.getByLabel("Key question", { exact: true })).toHaveAccessibleDescription("Enter a key question.");
     const first = `What is the scope ${unique}?`;
     const second = `What must stay unchanged ${unique}?`;
     for (const question of [first, second]) {
       await add.getByLabel("Key question", { exact: true }).fill(question);
       await commit(owner, add, "Add key question");
+      await expect(add.locator('[aria-invalid="true"]')).toHaveCount(0);
       await expect(memberSurface.getByRole("article").getByText(question, { exact: true })).toBeVisible();
     }
     const check = await form(owner, "Check understanding");
+    await check.getByRole("button", { name: "Check understanding", exact: true }).click();
+    await expect(check.getByRole("status")).toHaveText("Enter a reason. Your inputs are retained.");
+    await expect(check.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(check.getByLabel("Reason", { exact: true })).toHaveAccessibleDescription("Enter a reason.");
     const privateAnswer = `Private answer ${unique}`;
     const heldReason = `Private held reason ${unique}`;
     const alignedReason = `Private aligned reason ${unique}`;
@@ -61,7 +68,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     await expect(ownerSurface.getByText(/^Aligned at Topic/)).toHaveCount(0);
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
-    await check.getByLabel("Meaning still unclear", { exact: true }).first().check();
+    await check.getByLabel(`Meaning still unclear: ${first}`, { exact: true }).check();
     await check.getByLabel("Reason", { exact: true }).fill("Meaning needs clarification");
     await commit(owner, check, "Check understanding");
     // The newest check renders first; the earlier held check stays in the collapsed history.
@@ -74,14 +81,27 @@ test("S-07 records versioned private understanding and independent explicitly di
     const stance = await form(owner, "Record stance");
     await expect(stance.getByLabel("Position")).toHaveValue("");
     await expect(stance.getByLabel("Visibility")).toHaveValue("");
-    await stance.getByLabel("Reason", { exact: true }).fill("Need explicit choices");
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
     await expect(stance.getByRole("status")).toContainText("Choose Position and Visibility explicitly");
+    for (const [role, name, description] of [
+      ["combobox", "Position", "Choose a position explicitly."],
+      ["combobox", "Visibility", "Choose visibility explicitly."],
+      ["textbox", "Reason", "Enter a reason."],
+    ] as const) {
+      await expect(stance.getByRole(role, { name, exact: true })).toHaveAttribute("aria-invalid", "true");
+      await expect(stance.getByRole(role, { name, exact: true })).toHaveAccessibleDescription(description);
+    }
     const sharedReason = `Shared opposition ${unique}`;
     await stance.getByLabel("Position").selectOption("Oppose");
+    await expect(stance.getByLabel("Position")).not.toHaveAttribute("aria-invalid");
+    await expect(stance.getByLabel("Position")).not.toHaveAttribute("aria-describedby");
+    await expect(stance.getByLabel("Visibility")).toHaveAttribute("aria-invalid", "true");
+    await expect(stance.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await stance.getByLabel("Visibility").selectOption({ label: "Topic members" });
     await stance.getByLabel("Reason", { exact: true }).fill(sharedReason);
     await commit(owner, stance, "Record stance");
+    await expect(stance.locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(stance.getByLabel("Reason", { exact: true })).not.toHaveAttribute("aria-describedby");
     await expect(memberSurface.getByText("tracer_owner: Oppose", { exact: true })).toBeVisible();
     await expect(memberSurface.getByText(sharedReason, { exact: true })).toBeVisible();
     const privateReason = `Private undecided ${unique}`;
@@ -107,7 +127,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     const uncertainReason = `Uncertain private understanding ${unique}`;
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Retained answer ${unique}`);
-    const firstUnclear = check.getByLabel("Meaning still unclear", { exact: true }).first();
+    const firstUnclear = check.getByLabel(`Meaning still unclear: ${first}`, { exact: true });
     await firstUnclear.check();
     await check.getByLabel("Reason", { exact: true }).fill(uncertainReason);
     let lostBody: string | null = null;
@@ -198,8 +218,14 @@ test("S-07 records versioned private understanding and independent explicitly di
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
     await expect(stance.getByRole("status")).toContainText("Outcome unknown:");
     expect(abortedStanceBody).not.toBeNull();
+    await stance.getByLabel("Reason", { exact: true }).fill("");
+    await stance.getByRole("button", { name: "Record stance", exact: true }).click();
+    await expect(stance.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
     const newContext = await reloadUnderstanding(owner, ownerSurface);
     await expect(stance.getByRole("status")).toHaveCount(0);
+    await expect(stance.locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(stance.getByLabel("Reason", { exact: true })).not.toHaveAttribute("aria-describedby");
+    await stance.getByLabel("Reason", { exact: true }).fill("Preserve this stale draft");
     await expect(stance.getByLabel("Position")).toHaveValue("Support");
     await expect(stance.getByLabel("Visibility")).toHaveValue("Holder");
     await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("Preserve this stale draft");

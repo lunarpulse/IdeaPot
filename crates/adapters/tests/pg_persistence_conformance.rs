@@ -652,6 +652,8 @@ async fn pg_permission_denials(harness: &PgHarness) {
     );
 }
 
+// The harness writes a transcript for cross-backend conformance comparison.
+#[allow(clippy::disallowed_methods)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
 async fn pg_persistence_conformance() {

@@ -904,7 +904,7 @@ async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: 
         .expect("global_monotonicity final");
     observed.extend(final_read.events);
     assert_eq!(observed.len(), 24, "global_monotonicity: missing events");
-    for chunk in observed.chunks_exact(3) {
+    for chunk in observed.as_chunks::<3>().0 {
         assert!(
             chunk
                 .iter()

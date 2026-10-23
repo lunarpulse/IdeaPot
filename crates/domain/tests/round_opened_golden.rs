@@ -170,7 +170,7 @@ fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
         return Err(format!("hex length must be even, got {}", input.len()));
     }
     let mut out = Vec::with_capacity(input.len() / 2);
-    for pair in input.as_bytes().chunks_exact(2) {
+    for pair in input.as_bytes().as_chunks::<2>().0 {
         let high = hex_value(pair[0])?;
         let low = hex_value(pair[1])?;
         out.push((high << 4) | low);

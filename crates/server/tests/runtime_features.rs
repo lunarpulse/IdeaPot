@@ -18,6 +18,8 @@ fn server_runtime_supports_sse_coordination_primitives() {
     });
 }
 
+// The router needs a real temporary public directory in this integration test.
+#[allow(clippy::disallowed_methods)]
 #[test]
 fn server_owns_the_extensible_axum_router() {
     use std::sync::Arc;

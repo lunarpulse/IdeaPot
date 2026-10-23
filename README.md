@@ -211,6 +211,12 @@ Verify your workspace compilation, purity, and CI gates:
 # Run all workspace test suites
 cargo test --workspace
 
+# Lint every native target, including PostgreSQL adapters and test harnesses
+cargo clippy --workspace --all-targets --features ideapot-adapters/pg -- -D warnings
+
+# Lint the browser-only web build separately
+cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings
+
 # Run all quality guards and positive controls
 cargo xtask verify
 
@@ -437,6 +443,7 @@ Verified facts require readable evidence and a review result; conditional
 assumptions require a confirmation condition. If-premises are not adopted as
 true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
+Validation errors appear inline and are linked to the offending controls' accessible descriptions; editing a field clears its error.
 
 
 Registrants can use **Register new version** on their **Topic members**
@@ -513,6 +520,7 @@ default visibility. Current personal stance and collapsed history preserve old
 records; other members see only shared stances, with author handle, UTC time,
 reason, and topic version, never a claim that these are that author's current
 stance.
+Required-field errors appear inline with accessible descriptions on the offending controls and clear as those fields are edited.
 
 Failed submissions preserve inputs. A changed topic version rejects a stale
 check or stance without writing; **Reload understanding** lets you compare
@@ -559,6 +567,7 @@ Only the author sees private reasons; shared reasons are readable only by
 current related members. Other topic members still see statements and versions,
 but see **Reason not shared.** instead of protected reasons. Understanding
 checks remain private and are never inferred to mean agreement.
+Incomplete wording and statements show inline, accessibly linked field errors that clear on editing or a successful commit.
 
 Agree requires the author's latest understanding check to be **Aligned** at
 the current topic version. Consensus requires at least two related members
