@@ -2,7 +2,7 @@
 type: epic
 title: "모든 입력 채널, 변경 추적과 이의"
 parent: initiative-ideapot-shared-context
-covers: [I2, CAP-3, I8, CAP-6]
+covers: [I2, CAP-3, I8, CAP-6, CAP-15]
 after: []
 assignee: ""
 risk: high
@@ -41,3 +41,4 @@ S-05 입력·근거, S-06 관계의 변경 표시, 근거 이의다. 영향 재�
 - Waits on epic-team-demo because: source·claim 모듈과 `ContentStorePort` 계약을 이어 쓴다.
 - Open question: OQ-5 입력별 접근·지원 제약과 크기·처리 시간 예산. 각 입력 스토리 승인 전.
 - Open question: DF-8 사용자 네트워크 RustFS의 endpoint와 버전. RustFS adapter 스토리 전.
+- Decision: CAP-15의 기본값 점검·관리 잔여(첫 마일스톤은 비공개 기본 강제만 구현)를 이 에픽이 소유한다. 회고 액션 12, 사용자 지시로 2026-10-24 기록.

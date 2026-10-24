@@ -144,6 +144,13 @@ Compose e2e 2회(19/20→20/20)로 전 여정 실제 구동·관찰(Behavior ver
 3. CAP-11·CAP-7의 스펙 문구를 구현에 맞추나, 이후 에픽으로 이관하나? (액션 13)
 4. `partial-perspective.spec.ts:167` 플래키의 소유자? (액션 11)
 
+### 해결 (2026-10-24, 사용자 지시로 회고 권고 적용)
+
+1. CAP-15 기본값 관리 → **epic-inputs-and-change 소유** (covers·Notes Decision 기록, spec CAP-15 범위 note).
+2. 영수증 토큰 first/last → **의미 차이 없음 확인**: understanding/agreement는 단일 이벤트(`vec![recorded]`)를 커밋해 first==last; workbench만 다중 이벤트 배치에서 의도적으로 `.last()` 사용. 통합 시 스트림-명시 커서 권장(액션 8 유지).
+3. CAP-11·CAP-7 → **이관**: AI 평가는 epic-facilitation-depth, 전제→의존 합의 발견은 epic-officialization-and-impact (각 에픽 covers·Notes 기록, spec 범위 note). CAP-4도 첫 마일스톤 미리보기 한정을 spec에 명시.
+4. `partial-perspective.spec.ts:167` 플래키 → **다음 sweep/platform 스토리 소유** (deferred-work 기록). 회고 remediation 액션 1–6, 10–11도 deferred-work에 항목화.
+
 ## Assumptions
 
 (대화형 실행 — 생략)

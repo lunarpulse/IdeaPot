@@ -2,7 +2,7 @@
 type: epic
 title: "공식화, 영향 공유·재논의와 부분 실행"
 parent: initiative-ideapot-shared-context
-covers: [CAP-22, CAP-23, CAP-24, I6]
+covers: [CAP-22, CAP-23, CAP-24, I6, CAP-7]
 after: []
 assignee: ""
 risk: high
@@ -41,3 +41,4 @@ S-08 공식화, S-09 영향·재논의, 부분 실행 기록이다. 고객 중�
 - Waits on epic-team-demo because: alignment·agreement 모듈과 S-08을 이어 쓴다.
 - Waits on epic-inputs-and-change because: 입력 변경 영향 사실이 재논의의 원인이다.
 - Open question: OQ-2 사안별 실행 유지·중단·재개 조건, OQ-11 참여 범위 이의의 해결 절차. 첫 해당 판단 전.
+- Decision: CAP-7의 "전제가 바뀌면 의존하는 합의를 찾기" 잔여를 이 에픽이 소유한다. 회고 액션 13, 사용자 지시로 2026-10-24 기록.

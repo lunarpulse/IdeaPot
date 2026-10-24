@@ -2,7 +2,7 @@
 type: epic
 title: "퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제"
 parent: initiative-ideapot-shared-context
-covers: [CAP-8, I4, CAP-18, CAP-19]
+covers: [CAP-8, I4, CAP-18, CAP-19, CAP-11]
 after: []
 assignee: ""
 risk: medium
@@ -38,4 +38,4 @@ S-03 확장, attention-list 알림, 전문가 대상 질문이다. 질문 한도
 ## Notes
 
 - Waits on epic-team-demo because: facilitation 모듈·`ContextAssembler`와 SSE 변경 알림을 이어 쓴다.
-- Open question: OQ-4 전문가 대상 질문을 질문 한도에 넣을지. 이 epic의 인셉션 전.
+- Decision: CAP-11의 AI 폭·깊이 점검·개별화 질문 잔여를 이 에픽이 소유한다(첫 마일스톤은 사람 제출 질문 기반 정렬만 구현). 회고 액션 13, 사용자 지시로 2026-10-24 기록.
