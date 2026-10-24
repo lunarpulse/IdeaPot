@@ -1,0 +1,80 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use tokio::sync::Mutex;
+use ideapot_application::{ports::{LedgerReaderPort, PortError, realtime::{EventScope, ReplayBatch, SequencedEvent, REPLAY_PAGE_LIMIT}}, RecordedDomainEvent};
+use ideapot_kernel::{Uuid, LedgerPosition, canonical::CanonicalBytes, hashchain::{Actor, ActorKind, EventHeader}};
+use super::commit::{query, storage_error, Row, Cell, I, T};
+
+#[derive(Clone)]
+pub struct TursoLedger { database: Arc<::turso::Database>, barrier: Arc<Mutex<()>> }
+impl TursoLedger {
+    pub fn new(commit: &super::TursoCommit) -> Self { Self { database: commit.database.clone(), barrier: commit.barrier.clone() } }
+}
+const COLUMNS: &str = "sequence_number,stream_id,stream_version,schema_version,event_type,actor_kind,actor_id,payload,metadata,recorded_at";
+fn decode(row: &Row) -> Result<RecordedDomainEvent, PortError> {
+    let event_type = row.text(4)?;
+    let metadata = serde_json::from_str(&row.text(8)?).map_err(storage_error)?;
+    let event = crate::ledger_codec::reconstruct_event(&event_type, &metadata).map_err(storage_error)?;
+    let payload = CanonicalBytes::from_storage(row.blob(7)?);
+    crate::ledger_codec::verify_reconstructed_event_payload(&event_type, &event, &payload).map_err(storage_error)?;
+    let event_id = metadata.get("event_id").and_then(serde_json::Value::as_u64).ok_or_else(|| storage_error("invalid event id"))?;
+    let kind = match row.text(5)?.as_str() { "Human" => ActorKind::Human, "Agent" => ActorKind::Agent, "System" => ActorKind::System, _ => return Err(storage_error("invalid actor kind")) };
+    Ok(RecordedDomainEvent { header: EventHeader { schema_version: u32::try_from(row.integer(3)?).map_err(storage_error)?, event_id, actor: Actor { kind, id: row.text(6)? }, recorded_at: row.integer(9)?, stream_id: row.text(1)?.parse().map_err(storage_error)?, payload }, event })
+}
+fn scope_clause(scope: &EventScope, params: &mut Vec<Cell>) -> String {
+    match scope {
+        EventScope::All => String::new(),
+        EventScope::Streams(ids) => {
+            params.extend(ids.iter().map(|id| T(id.to_string())));
+            format!(" AND stream_id IN ({})", vec!["?"; ids.len()].join(","))
+        }
+    }
+}
+#[async_trait::async_trait]
+impl LedgerReaderPort for TursoLedger {
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError> { self.load_events_from(stream_id, 0).await }
+    async fn load_events_from(&self, stream_id: Uuid, after_version: u64) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        let connection = super::connect(&self.database)?;
+        let rows = query(&connection, &format!("SELECT {COLUMNS} FROM events WHERE stream_id=? AND stream_version>? ORDER BY stream_version"), vec![T(stream_id.to_string()), I(i64::try_from(after_version).map_err(storage_error)?)]).await?;
+        rows.iter().map(decode).collect()
+    }
+    async fn load_events_after_global(&self, after_cursor: LedgerPosition, scope: &EventScope) -> Result<ReplayBatch, PortError> {
+        // Every adapter writer shares this barrier. Keep it until watermark,
+        // page, and stream heads are read; no later commit can leak into one
+        // component of the replay snapshot. This is not a multiprocess lock.
+        let _barrier = self.barrier.lock().await;
+        let connection = super::connect(&self.database)?;
+        let after = i64::try_from(after_cursor).map_err(storage_error)?;
+        let mut watermark = query(&connection, "SELECT COALESCE(MAX(sequence_number),0) FROM events", vec![]).await?[0].integer(0)?;
+        // Like the PG reader, an empty scope needs no event/head query.
+        if matches!(scope, EventScope::Streams(ids) if ids.is_empty()) {
+            return Ok(ReplayBatch {
+                after_cursor,
+                watermark: LedgerPosition::try_from(watermark).map_err(storage_error)?,
+                events: Vec::new(),
+                stream_versions_before: BTreeMap::new(),
+                stream_versions_at_watermark: BTreeMap::new(),
+            });
+        }
+        let mut params = vec![I(after), I(watermark)];
+        let filter = scope_clause(scope, &mut params);
+        params.push(I(REPLAY_PAGE_LIMIT as i64));
+        let rows = query(&connection, &format!("SELECT {COLUMNS} FROM events WHERE sequence_number>? AND sequence_number<=?{filter} ORDER BY sequence_number LIMIT ?"), params).await?;
+        if rows.len() == REPLAY_PAGE_LIMIT { watermark = rows.last().expect("full page").integer(0)?; }
+        let events = rows.iter().map(|row| Ok(SequencedEvent { cursor: LedgerPosition::try_from(row.integer(0)?).map_err(storage_error)?, stream_version: u64::try_from(row.integer(2)?).map_err(storage_error)?, recorded: decode(row)? })).collect::<Result<Vec<_>, PortError>>()?;
+        let changed: BTreeSet<_> = events.iter().map(|event| event.recorded.header.stream_id).collect();
+        let mut params = vec![I(after), I(watermark)];
+        let filter = scope_clause(scope, &mut params);
+        let heads = query(&connection, &format!("SELECT stream_id,MAX(CASE WHEN sequence_number<=? THEN stream_version ELSE 0 END),MAX(stream_version) FROM events WHERE sequence_number<=?{filter} GROUP BY stream_id"), params).await?;
+        let mut before = BTreeMap::new();
+        let mut at = BTreeMap::new();
+        for row in heads {
+            let stream = row.text(0)?.parse().map_err(storage_error)?;
+            if matches!(scope, EventScope::All) && !changed.contains(&stream) { continue; }
+            let prior = u64::try_from(row.integer(1)?).map_err(storage_error)?;
+            if prior > 0 { before.insert(stream, prior); }
+            at.insert(stream, u64::try_from(row.integer(2)?).map_err(storage_error)?);
+        }
+        Ok(ReplayBatch { after_cursor, watermark: LedgerPosition::try_from(watermark).map_err(storage_error)?, events, stream_versions_before: before, stream_versions_at_watermark: at })
+    }
+}

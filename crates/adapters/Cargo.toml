@@ -8,6 +8,7 @@ license.workspace = true
 llm = ["dep:reqwest"]
 sandbox = []
 pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
+turso = ["dep:turso", "dep:tokio", "dep:tracing"]
 acquisition = []
 anchoring = []
 signing_key = ["dep:ed25519-dalek"]
@@ -26,6 +27,7 @@ serde_json = { workspace = true }
 ed25519-dalek = { workspace = true, optional = true }
 # pg-gated
 sqlx = { workspace = true, optional = true }
+turso = { workspace = true, optional = true }
 argon2 = "0.5"
 rand = "0.8"
 hex = "0.4"
@@ -140,3 +142,8 @@ required-features = ["render"]
 name = "llm_mock"
 path = "tests/llm_mock.rs"
 required-features = ["llm"]
+
+[[test]]
+name = "turso_tracer"
+path = "tests/turso_tracer.rs"
+required-features = ["turso"]

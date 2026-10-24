@@ -1,0 +1,446 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Backend-neutral reconstruction of hash-bound ledger payloads.
+use ideapot_application::{AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded, CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent, FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicySlice, RoundOpened, TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved, TopicOpened, VoteBudgetPolicy, WeightFormula};
+use ideapot_kernel::{canonical::CanonicalBytes, Decimal, Uuid};
+use std::str::FromStr;
+const MAX_ANCHOR_RECEIPT_HEX_CHARS: usize = 16 * 1024;
+fn anchor_receipt_recorded_from_json(
+    value: &serde_json::Value,
+) -> Result<AnchorReceiptRecorded, String> {
+    Ok(AnchorReceiptRecorded {
+        anchor_kind: parse_string_field(value, "anchor_kind")?,
+        receipt: parse_bounded_bytes_field(value, "receipt", MAX_ANCHOR_RECEIPT_HEX_CHARS)?,
+        target_hash: parse_hash_field(value, "target_hash")?,
+    })
+}
+
+fn constitution_genesis_from_json(
+    value: &serde_json::Value,
+) -> Result<ConstitutionGenesis, String> {
+    Ok(ConstitutionGenesis {
+        constitution_hash: parse_hash_field(value, "constitution_hash")?,
+        min_reducer_version: parse_u32_field(value, "min_reducer_version")?,
+        public_key: parse_fixed_bytes_field(value, "public_key")?,
+        signature: parse_fixed_bytes_field(value, "signature")?,
+    })
+}
+
+fn constitution_amended_from_json(
+    value: &serde_json::Value,
+) -> Result<ConstitutionAmended, String> {
+    Ok(ConstitutionAmended {
+        constitution: constitution_from_json(required_field(value, "constitution")?)?,
+        min_reducer_version: parse_u32_field(value, "min_reducer_version")?,
+        new_constitution_hash: parse_hash_field(value, "new_constitution_hash")?,
+        parent_constitution_hash: parse_hash_field(value, "parent_constitution_hash")?,
+    })
+}
+
+fn round_opened_from_json(value: &serde_json::Value) -> Result<RoundOpened, String> {
+    Ok(RoundOpened {
+        constitution_version: parse_hash_field(value, "constitution_version")?,
+        frozen_inputs: frozen_policy_inputs_from_json(required_field(value, "frozen_inputs")?)?,
+        policy_slice: policy_slice_from_json(required_field(value, "policy_slice")?)?,
+        round_id: parse_uuid_field(value, "round_id")?,
+    })
+}
+
+fn policy_slice_from_json(value: &serde_json::Value) -> Result<PolicySlice, String> {
+    Ok(PolicySlice {
+        constitution: constitution_from_json(required_field(value, "constitution")?)?,
+        interpreter_version: parse_u32_field(value, "interpreter_version")?,
+    })
+}
+
+fn frozen_policy_inputs_from_json(value: &serde_json::Value) -> Result<FrozenPolicyInputs, String> {
+    Ok(FrozenPolicyInputs {
+        blast_radius: parse_decimal_field(value, "blast_radius")?,
+    })
+}
+
+fn constitution_from_json(value: &serde_json::Value) -> Result<Constitution, String> {
+    Ok(Constitution {
+        approval_policy: approval_policy_from_json(required_field(value, "approval_policy")?)?,
+        grounding_formula: grounding_formula_from_json(required_field(
+            value,
+            "grounding_formula",
+        )?)?,
+        lazy_consensus_policy: lazy_consensus_policy_from_json(required_field(
+            value,
+            "lazy_consensus_policy",
+        )?)?,
+        vote_budget_policy: vote_budget_policy_from_json(required_field(
+            value,
+            "vote_budget_policy",
+        )?)?,
+        weight_formula: weight_formula_from_json(required_field(value, "weight_formula")?)?,
+    })
+}
+
+fn weight_formula_from_json(value: &serde_json::Value) -> Result<WeightFormula, String> {
+    let fields = required_field(value, "LinearV1")?;
+    Ok(WeightFormula::LinearV1 {
+        w_evidence: parse_decimal_field(fields, "w_evidence")?,
+        w_expertise: parse_decimal_field(fields, "w_expertise")?,
+        w_intensity: parse_decimal_field(fields, "w_intensity")?,
+        w_relevance: parse_decimal_field(fields, "w_relevance")?,
+    })
+}
+
+fn grounding_formula_from_json(value: &serde_json::Value) -> Result<GroundingFormula, String> {
+    let fields = required_field(value, "StepV1")?;
+    Ok(GroundingFormula::StepV1 {
+        required_strength: parse_decimal_field(fields, "required_strength")?,
+    })
+}
+
+fn approval_policy_from_json(value: &serde_json::Value) -> Result<ApprovalPolicy, String> {
+    let fields = required_field(value, "ConsentV1")?;
+    Ok(ApprovalPolicy::ConsentV1 {
+        quorum: parse_decimal_field(fields, "quorum")?,
+        supermajority_fallback: parse_decimal_field(fields, "supermajority_fallback")?,
+        threshold: parse_decimal_field(fields, "threshold")?,
+    })
+}
+
+fn lazy_consensus_policy_from_json(
+    value: &serde_json::Value,
+) -> Result<LazyConsensusPolicy, String> {
+    let fields = required_field(value, "OpportunityBasedV1")?;
+    Ok(LazyConsensusPolicy::OpportunityBasedV1 {
+        active_window_ms: parse_decimal_field(fields, "active_window_ms")?,
+        backstop_window_ms: parse_decimal_field(fields, "backstop_window_ms")?,
+    })
+}
+
+fn vote_budget_policy_from_json(value: &serde_json::Value) -> Result<VoteBudgetPolicy, String> {
+    let fields = required_field(value, "FixedPerRoundV1")?;
+    Ok(VoteBudgetPolicy::FixedPerRoundV1 {
+        budget: parse_decimal_field(fields, "budget")?,
+    })
+}
+
+fn required_field<'a>(
+    value: &'a serde_json::Value,
+    field: &str,
+) -> Result<&'a serde_json::Value, String> {
+    value
+        .get(field)
+        .ok_or_else(|| format!("metadata missing '{field}' field"))
+}
+
+fn parse_string_field(value: &serde_json::Value, field: &str) -> Result<String, String> {
+    required_field(value, field)?
+        .as_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| format!("{field} must be string"))
+}
+
+fn parse_bounded_bytes_field(
+    value: &serde_json::Value,
+    field: &str,
+    max_hex_chars: usize,
+) -> Result<Vec<u8>, String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be hex string"))?;
+    bytes_from_hex(raw, max_hex_chars)
+}
+
+fn parse_hash_field(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<ideapot_kernel::canonical::Hash, String> {
+    serde_json::from_value(required_field(value, field)?.clone())
+        .map_err(|e| format!("{field} hash deserialize: {e}"))
+}
+
+fn parse_uuid_field(value: &serde_json::Value, field: &str) -> Result<Uuid, String> {
+    serde_json::from_value(required_field(value, field)?.clone())
+        .map_err(|e| format!("{field} uuid deserialize: {e}"))
+}
+
+fn parse_u32_field(value: &serde_json::Value, field: &str) -> Result<u32, String> {
+    let raw = required_field(value, field)?
+        .as_u64()
+        .ok_or_else(|| format!("{field} must be u32"))?;
+    u32::try_from(raw).map_err(|_| format!("{field} exceeds u32"))
+}
+
+fn parse_decimal_field(value: &serde_json::Value, field: &str) -> Result<Decimal, String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be decimal string"))?;
+    Decimal::from_str(raw).map_err(|e| format!("{field} decimal parse: {e}"))
+}
+
+fn parse_fixed_bytes_field<const N: usize>(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<[u8; N], String> {
+    let raw = required_field(value, field)?
+        .as_str()
+        .ok_or_else(|| format!("{field} must be hex string"))?;
+    fixed_bytes_from_hex(raw)
+}
+
+fn bytes_from_hex(raw: &str, max_hex_chars: usize) -> Result<Vec<u8>, String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() > max_hex_chars {
+        return Err(format!(
+            "hex string too long: got {} chars, max {max_hex_chars}",
+            bytes.len()
+        ));
+    }
+    if !bytes.len().is_multiple_of(2) {
+        return Err(format!("expected even hex chars, got {}", bytes.len()));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let high = hex_nibble(pair[0])?;
+        let low = hex_nibble(pair[1])?;
+        out.push((high << 4) | low);
+    }
+    Ok(out)
+}
+
+fn fixed_bytes_from_hex<const N: usize>(raw: &str) -> Result<[u8; N], String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != N * 2 {
+        return Err(format!("expected {} hex chars, got {}", N * 2, bytes.len()));
+    }
+    let mut out = [0_u8; N];
+    for index in 0..N {
+        let high = hex_nibble(bytes[index * 2])?;
+        let low = hex_nibble(bytes[index * 2 + 1])?;
+        out[index] = (high << 4) | low;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(format!("invalid hex byte: {byte}")),
+    }
+}
+/// Reconstruct a `DomainEvent` from the stored event_type and metadata JSON.
+pub fn reconstruct_event(
+    event_type: &str,
+    metadata: &serde_json::Value,
+) -> Result<DomainEvent, String> {
+    let event_json = metadata
+        .get("event")
+        .ok_or("metadata missing 'event' field")?;
+    match event_type {
+        "AiSession" => {
+            let event: ideapot_application::AiSessionEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("AiSession deserialize: {e}"))?;
+            Ok(DomainEvent::AiSession(event))
+        }
+        "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
+            anchor_receipt_recorded_from_json(event_json)?,
+        )),
+        "CommentAdded" => {
+            let ca: CommentAdded = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("CommentAdded deserialize: {e}"))?;
+            Ok(DomainEvent::CommentAdded(ca))
+        }
+        "ArtifactImported" => {
+            let ai: ArtifactImported = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("ArtifactImported deserialize: {e}"))?;
+            Ok(DomainEvent::ArtifactImported(ai))
+        }
+        "ArtifactVersionCreated" => {
+            let av: ArtifactVersionCreated = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("ArtifactVersionCreated deserialize: {e}"))?;
+            Ok(DomainEvent::ArtifactVersionCreated(av))
+        }
+        "CommentAnchored" => {
+            let ca: CommentAnchored = serde_json::from_value(event_json.clone())
+                .map_err(|e| format!("CommentAnchored deserialize: {e}"))?;
+            Ok(DomainEvent::CommentAnchored(ca))
+        }
+        "ConstitutionAmended" => Ok(DomainEvent::ConstitutionAmended(
+            constitution_amended_from_json(event_json)?,
+        )),
+        "ConstitutionGenesis" => Ok(DomainEvent::ConstitutionGenesis(
+            constitution_genesis_from_json(event_json)?,
+        )),
+        "DataProcessingApproved" => {
+            let approval: ideapot_application::DataProcessingApproved =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("DataProcessingApproved deserialize: {e}"))?;
+            Ok(DomainEvent::DataProcessingApproved(approval))
+        }
+        "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
+            event_json,
+        )?)),
+        "TopicOpened" => serde_json::from_value::<TopicOpened>(event_json.clone())
+            .map(DomainEvent::TopicOpened)
+            .map_err(|error| format!("TopicOpened deserialize: {error}")),
+        "TopicMemberAdmitted" => serde_json::from_value::<TopicMemberAdmitted>(event_json.clone())
+            .map(DomainEvent::TopicMemberAdmitted)
+            .map_err(|error| format!("TopicMemberAdmitted deserialize: {error}")),
+        "TopicMemberRemoved" => serde_json::from_value::<TopicMemberRemoved>(event_json.clone())
+            .map(DomainEvent::TopicMemberRemoved)
+            .map_err(|error| format!("TopicMemberRemoved deserialize: {error}")),
+        "TopicMemberRelated" => serde_json::from_value::<TopicMemberRelated>(event_json.clone())
+            .map(DomainEvent::TopicMemberRelated)
+            .map_err(|error| format!("TopicMemberRelated deserialize: {error}")),
+        "TopicKeyQuestionPosed" => {
+            serde_json::from_value::<ideapot_application::TopicKeyQuestionPosed>(event_json.clone())
+                .map(DomainEvent::TopicKeyQuestionPosed)
+                .map_err(|error| error.to_string())
+        }
+        "AlignmentRecorded" => {
+            serde_json::from_value::<ideapot_application::AlignmentRecorded>(event_json.clone())
+                .map(DomainEvent::AlignmentRecorded)
+                .map_err(|error| error.to_string())
+        }
+        "AlignmentInvalidated" => {
+            serde_json::from_value::<ideapot_application::AlignmentInvalidated>(event_json.clone())
+                .map(DomainEvent::AlignmentInvalidated)
+                .map_err(|error| error.to_string())
+        }
+        "TopicContextAdvanced" => {
+            serde_json::from_value::<ideapot_application::TopicContextAdvanced>(event_json.clone())
+                .map(DomainEvent::TopicContextAdvanced)
+                .map_err(|error| error.to_string())
+        }
+        "MaterialRevised" => {
+            serde_json::from_value::<ideapot_application::MaterialRevised>(event_json.clone())
+                .map(DomainEvent::MaterialRevised)
+                .map_err(|error| error.to_string())
+        }
+        "StanceRecorded" => {
+            serde_json::from_value::<ideapot_application::StanceRecorded>(event_json.clone())
+                .map(DomainEvent::StanceRecorded)
+                .map_err(|error| error.to_string())
+        }
+        "DecisionProposed" => {
+            serde_json::from_value::<ideapot_application::DecisionProposed>(event_json.clone())
+                .map(DomainEvent::DecisionProposed)
+                .map_err(|error| error.to_string())
+        }
+        "DecisionRevised" => {
+            serde_json::from_value::<ideapot_application::DecisionRevised>(event_json.clone())
+                .map(DomainEvent::DecisionRevised)
+                .map_err(|error| error.to_string())
+        }
+        "DecisionStatementRecorded" => serde_json::from_value::<
+            ideapot_application::DecisionStatementRecorded,
+        >(event_json.clone())
+        .map(DomainEvent::DecisionStatementRecorded)
+        .map_err(|error| error.to_string()),
+        "TopicPurposeRevised" => {
+            serde_json::from_value::<ideapot_application::TopicPurposeRevised>(event_json.clone())
+                .map(DomainEvent::TopicPurposeRevised)
+                .map_err(|error| error.to_string())
+        }
+        "TopicInvariantProposed" => serde_json::from_value::<
+            ideapot_application::TopicInvariantProposed,
+        >(event_json.clone())
+        .map(DomainEvent::TopicInvariantProposed)
+        .map_err(|error| error.to_string()),
+        "TopicInvariantRevised" => {
+            serde_json::from_value::<ideapot_application::TopicInvariantRevised>(event_json.clone())
+                .map(DomainEvent::TopicInvariantRevised)
+                .map_err(|error| error.to_string())
+        }
+        "MaterialRegistered" => {
+            serde_json::from_value::<ideapot_application::MaterialRegistered>(event_json.clone())
+                .map(DomainEvent::MaterialRegistered)
+                .map_err(|error| error.to_string())
+        }
+        "ItemShared" => {
+            serde_json::from_value::<ideapot_application::ItemShared>(event_json.clone())
+                .map(DomainEvent::ItemShared)
+                .map_err(|error| error.to_string())
+        }
+        "ShareStopped" => {
+            serde_json::from_value::<ideapot_application::ShareStopped>(event_json.clone())
+                .map(DomainEvent::ShareStopped)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimRecorded" => {
+            serde_json::from_value::<ideapot_application::ClaimRecorded>(event_json.clone())
+                .map(DomainEvent::ClaimRecorded)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimReviewed" => {
+            serde_json::from_value::<ideapot_application::ClaimReviewed>(event_json.clone())
+                .map(DomainEvent::ClaimReviewed)
+                .map_err(|error| error.to_string())
+        }
+        "ClaimRelated" => {
+            serde_json::from_value::<ideapot_application::ClaimRelated>(event_json.clone())
+                .map(DomainEvent::ClaimRelated)
+                .map_err(|error| error.to_string())
+        }
+        other => Err(format!("unknown event_type: {other}")),
+    }
+}
+
+pub fn verify_reconstructed_event_payload(
+    event_type: &str,
+    event: &DomainEvent,
+    payload: &CanonicalBytes,
+) -> Result<(), String> {
+    let reconstructed_payload = ideapot_application::canonicalize(event);
+    if reconstructed_payload.as_bytes() == payload.as_bytes() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{event_type} metadata diverges from stored canonical payload"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_receipt_hex_decode_is_bounded() {
+        let too_long_receipt = "00".repeat((MAX_ANCHOR_RECEIPT_HEX_CHARS / 2) + 1);
+        let metadata = serde_json::json!({
+            "event": {
+                "anchor_kind": "rekor",
+                "receipt": too_long_receipt,
+                "target_hash": ideapot_kernel::canonical::Hash::from_bytes([0x11; 32]),
+            }
+        });
+
+        let error = reconstruct_event("AnchorReceiptRecorded", &metadata)
+            .expect_err("oversized anchor receipt hex must be rejected before allocation");
+        assert!(
+            error.contains("hex string too long"),
+            "unexpected oversized receipt error: {error}"
+        );
+    }
+
+    #[test]
+    fn reconstructed_event_must_match_stored_payload() {
+        let event = DomainEvent::AnchorReceiptRecorded(AnchorReceiptRecorded {
+            anchor_kind: "rekor".to_owned(),
+            receipt: vec![0x01, 0x02],
+            target_hash: ideapot_kernel::canonical::Hash::from_bytes([0x22; 32]),
+        });
+        let mismatched_payload = CanonicalBytes::from_storage(vec![0x00]);
+
+        let error = verify_reconstructed_event_payload(
+            "AnchorReceiptRecorded",
+            &event,
+            &mismatched_payload,
+        )
+        .expect_err("metadata-derived event must not diverge from stored payload");
+        assert!(
+            error.contains("metadata diverges from stored canonical payload"),
+            "unexpected payload mismatch error: {error}"
+        );
+    }
+}

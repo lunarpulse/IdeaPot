@@ -6,6 +6,10 @@
 
 pub mod determinism;
 pub mod event_wire;
+pub mod ledger_codec;
+
+#[cfg(feature = "turso")]
+pub mod turso;
 
 #[cfg(feature = "pg")]
 pub mod changefeed;
