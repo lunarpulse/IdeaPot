@@ -1,9 +1,7 @@
 ---
 title: "Turso 트레이서 스파이크: 0.8.3 검증과 최소 commit·읽기 경로"
 ticket: 1
-status: blocked
-blocked_at: "2026-10-24"
-blocked_reason: "branch mismatch: current branch feat/1.14 is epic 1 (epic-team-demo) story lane; ticket 2.1 belongs to epic-backend-parity (epic 2). Tree is clean at a68677d; create the epic-2 story branch (e.g. feat/2.1 at current HEAD, which already carries the epic-2 inception commit) and re-dispatch."
+status: draft
 ---
 
 ## Auto Run Result
