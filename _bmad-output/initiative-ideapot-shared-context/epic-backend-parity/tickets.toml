@@ -1,0 +1,127 @@
+# tickets.toml — epic-backend-parity의 합의된 엔트리 (사용자 승인 2026-10-24)
+
+[[entry]]
+id = 1
+type = "spike"
+title = "Turso 트레이서 스파이크: 0.8.3 검증과 최소 commit·읽기 경로"
+description = "turso feature로 TursoCommit·TursoLedger의 1-stream commit·읽기·idempotency 재생 최소 경로를 세우고, turso 0.8.3의 동시 commit·expected-version 충돌·snapshot 읽기·cursor semantics를 그 경로 위에서 검증해 go/no-go와 제약을 에픽 Notes에 기록한다."
+verify = "conformance harness의 최소 조각(commit 1건·stream 읽기·재생)이 로컬 Turso 파일 DB로 통과하고 go/no-go Decision이 에픽 Notes에 기록된다."
+covers = []
+after = ["1.4"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-12"]
+[[entry]]
+id = 2
+type = "story"
+title = "durable event identity와 AD-7 인과 봉투"
+description = "프로세스-로컬 event id를 UUIDv7로 바꾸고 AD-7 causation/correlation 봉투를 넣는다. PG와 메모리 fake의 golden·hash 이전을 함께 수행한다(Turso는 entry 5가 이 계약을 상속받아 구현한다)."
+verify = "conformance의 PG·메모리 fake 리포트가 동일 결과로 통과하고 golden 재생성이 완료된다."
+covers = []
+after = []
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["forge-ideapot-shared-context/decisions.md#ad-7", "epic-team-demo/story-tracer-plan.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "PG adapter 마이그레이션: SQLx 0.9와 UUID 정규 text"
+description = "pg adapter를 SQLx 0.9로 올리고 UUID 저장을 정규 소문자 하이픈 text 표현으로 바꾼다."
+verify = "pg suite와 conformance가 계약 결과의 무변화로 통과하고 저장값이 정규 UUID text로 확인된다."
+covers = []
+after = [2]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 4
+type = "story"
+title = "topic-scoped commit guard (AD-2 추가)"
+description = "CommitBatch에 '사안 T의 스냅샷 위치 P 이후 커밋된 이벤트 없음' guard를 PG·메모리 fake·conformance 계약으로 넣는다(Turso 구현은 entry 5가 상속). AD-2 부록을 기록하고 epic 5의 전제를 충족한다."
+verify = "동시 이력에서 두 backend가 같은 순서·충돌 결과를 내는 conformance 시나리오가 통과한다."
+covers = []
+after = [3]
+hitl = false
+risk = "high"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-2"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Turso CommitPort·LedgerReaderPort conformance"
+description = "Turso adapter가 commit·ledger 계약 suite 전부(동시성·충돌·snapshot·cursor·durable identity 봉투·topic-scoped guard 포함)를 통과한다. 비교 기준은 메모리 fake 리포트다."
+verify = "xtask conformance의 Turso 리포트가 메모리 fake와 동일하다."
+covers = []
+after = [1, 2, 4]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 6
+type = "story"
+title = "Turso ContentStorePort conformance"
+description = "이미 계약으로 존재하는 버전 있는 저장·조회·삭제 범위만 Turso에서 통과한다. 첨부 업로드 예약 계약(epic 3 소유)과 삭제 완료 의미(epic 8 소유)는 만들지 않는다."
+verify = "ContentStorePort suite의 Turso 리포트가 메모리 fake와 동일하다."
+covers = []
+after = [5]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 7
+type = "story"
+title = "ProjectionStorePort 통합(PG)과 투영 리플레이 무결성"
+description = "기존 topic·access·AI 투영을 ProjectionStorePort로 옮기고(Q1=C), 리플레이를 해시-검증된 recorded row 기반으로 재구성해 metadata/payload 불일치·변조 row를 거부한다(회고 액션 3)."
+verify = "투영 삭제 후 재구성이 개정 목적·프라이버시를 보존하는 기존 재구성 시나리오와 변조 row 거부 시나리오가 통과한다."
+covers = []
+after = [4]
+hitl = false
+risk = "medium"
+references = ["epic-team-demo/epic-team-demo-retrospective.md"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Turso ProjectionStorePort conformance"
+description = "투영 상태·checkpoint 계약을 entry 7이 정립한 통합 형태로 Turso에서 통과한다."
+verify = "ProjectionStorePort suite의 Turso 리포트가 메모리 fake와 동일하다."
+covers = []
+after = [5, 7]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 9
+type = "story"
+title = "CI 양 backend conformance와 pg_workbench 실행"
+description = "xtask가 고정 버전 PG·Turso·메모리 fake를 모두 돌려 리포트 동일성을 비교하고, ignored된 pg_workbench 재구성 시나리오를 실행에 포함한다(회고 액션 4). CI service·pin 구성 변경을 이 스토리가 소유한다."
+verify = "CI conformance job이 세 backend로 통과하고 pg_workbench 재구성 시나리오가 CI 로그에서 실행됨이 확인된다."
+covers = []
+after = [5, 6, 7, 8]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 10
+type = "story"
+title = "Turso 개발 실행 데모 e2e"
+description = "Turso backend로의 native 개발 실행이 등록된 e2e suite 전부를 통과한다. runtime 구성·backend 선택·migration·시드·테스트 DB 격리를 이 스토리가 소유한다."
+verify = "등록된 Playwright suite(작성 시점 20 테스트·12 spec)가 Turso DB에서 통과한다."
+covers = []
+after = [5, 6, 8]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 11
+type = "story"
+title = "Refactor sweep"
+description = "이 에픽의 플랜·리뷰에서 이월된 정리 항목과 deferred-work의 epic 2 배정 항목만 정리한다. scope는 착수 시 사용자 승인으로 확정한다."
+verify = "전체 suite 통과와 승인된 정리 항목의 완료."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+hitl = false
+risk = "low"

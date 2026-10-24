@@ -7,6 +7,13 @@ title = "2주 팀 데모: 비공개 AI 세션에서 결정 표명까지"
 covers = ["I7", "I1", "CAP-4", "CAP-5", "CAP-7", "I3", "CAP-10", "CAP-11", "CAP-12", "CAP-13", "CAP-14", "CAP-15", "CAP-16", "CAP-17", "I5", "CAP-21"]
 
 [[epic]]
+id = 9
+slug = "epic-platform-hardening"
+title = "플랫폼 보안 경화: 세션 수명과 권한 재판정"
+covers = []
+after = [{ epic = 1, needs = "SSE·권한·AI 세션 구현" }]
+
+[[epic]]
 id = 2
 slug = "epic-backend-parity"
 title = "Turso와 PostgreSQL backend 동등성"
@@ -32,7 +39,7 @@ id = 5
 slug = "epic-officialization-and-impact"
 title = "공식화, 영향 공유·재논의와 부분 실행"
 covers = ["CAP-22", "CAP-23", "CAP-24", "I6"]
-after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 영향 사실" }]
+after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 영향 사실" }, { epic = 2, needs = "topic-scoped commit guard(AD-2 추가)" }]
 
 [[epic]]
 id = 6

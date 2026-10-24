@@ -39,3 +39,8 @@ risk: medium
 
 - Waits on epic-team-demo because: PostgreSQL adapter와 메모리 fake로 통과한 port 계약과 suite가 기준이다.
 - Unknown: Turso 0.8.x는 1.0 전이며 일부 기능이 실험 단계다. 동시 commit과 snapshot 동작이 suite를 통과하는지는 이 epic의 첫 스토리에서 확인한다.
+- Decision: 첫 엔트리는 스파이크형 트레이서다 — turso feature·TursoCommit·TursoLedger의 1-stream commit+읽기+idempotency 재생이라는 가장 얇은 실행 경로가 0.8.3 동시성·snapshot 검증을 겸한다. no-go면 이탈 사유와 재분할을 사용자와 정한다 (사용자 결정, 2026-10-24).
+- Decision: 이월 5항목(UUID 정규 text·SQLx 0.9·durable event identity+AD-7·topic-scoped commit guard·ProjectionStorePort 통합)을 이 에픽이 흡수한다. S-07 무효화 사유 표시는 이월 유지 (사용자 결정, 2026-10-24).
+- Decision: 회고 액션 3(투영 리플레이 무결성)은 ProjectionStorePort 통합 스토리에, 액션 4(CI pg_workbench 실행)는 CI 스토리에 편성한다. 액션 1–2(세션·승인)는 별도 epic-platform-hardening으로 분리하고 액션 5–6은 deferred-work에 유지한다 (사용자 결정, 2026-10-24).
+- Decision: 무인 빌드(bmad-build-auto)로 진행하고 plan_checkpoint는 트레이서와 durable-identity 스토리에 둔다 (사용자 결정, 2026-10-24).
+- Decision: PG 레인(identity→SQLx/UUID→commit guard→투영 통합)은 엄격 직렬, Turso 레인은 트레이서→commit/ledger→content→projection 순서다. 플랫폼 baseline은 epic 1이 이미 열었으므로 이 트리의 열림 에픽 규칙에 대한 역사적 예외로 둔다(D52, 2026-10-14) (기록, 2026-10-24).

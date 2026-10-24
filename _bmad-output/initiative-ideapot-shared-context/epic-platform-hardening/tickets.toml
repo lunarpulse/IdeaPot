@@ -1,0 +1,13 @@
+# tickets.toml — epic-platform-hardening의 합의된 엔트리 (사용자 승인 2026-10-24)
+
+[[entry]]
+id = 1
+type = "story"
+title = "플랫폼 보안 경화: SSE 세션 수명, 401 처리, 권한 재판정"
+description = "SSE 전달 태스크에 철회 가능한 인증 컨텍스트를 전달해 만료·철회된 세션의 연결을 끊고, HTTP 401을 일시적 새로고침 실패와 구분해 렌더된 보호 UI를 정리하며, provider 호출 직전 처리 승인 재판정과 추론 전 claim-스트림 재확인을 넣는다."
+verify = "만료·철회 세션의 SSE 종료, 401 후 비공개 UI 정리, 승인 철회 후 외부 전송 차단, 추론 전 주장 상태 재확인이 Rust·e2e 테스트로 통과한다."
+covers = []
+after = ["1.8", "1.3", "1.2"]
+hitl = false
+risk = "high"
+references = ["epic-team-demo/epic-team-demo-retrospective.md"]
