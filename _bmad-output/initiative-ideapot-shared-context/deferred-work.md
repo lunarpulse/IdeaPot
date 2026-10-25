@@ -92,3 +92,7 @@
 - Integrity/CI story (retro actions 3–4): rebuild authorization projections from hash-verified recorded rows instead of unverified metadata (`crates/adapters/src/pg/topic_store.rs:790-999`, `pg/ledger.rs:514-523`); make CI execute the ignored `pg_workbench` rebuild scenario (`pg_workbench.rs:85-86`, `xtask/src/main.rs:90`, `.github/workflows/ci.yml:82-93`).
 - Error-contract and resource fixes (retro actions 5–6): replace string-equality error classification at the web boundary with typed translation (`web/src/workbench.rs:616-624`, `understanding.rs:117`, `agreement.rs:210`); keep advisory-lock guard connections under bounded pool ownership (`pg/topic_store.rs:824-846`).
 - Notification-policy snapshot for SSE authorization instead of per-event full-history workbench reads (retro action 10, platform epic). Source: `services/access.rs` notifications.
+
+## Deferred from: story 10.1 build (2026-10-25)
+
+- Fix the workspace clippy gate broken since story 2.1's commit `f003219`: `crates/adapters/src/ledger_codec.rs` uses `serde_json::Value` in 22 places that `clippy.toml`'s `disallowed_types` rejects, so `cargo clippy --workspace --all-targets --features ideapot-adapters/pg -- -D warnings` fails at baseline `d3423bb` (verified by stashing 10.1's changes). Replace with typed wire structs; owner: story 2.2 or the 2.1 walkthrough continuation.

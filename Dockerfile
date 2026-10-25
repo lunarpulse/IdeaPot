@@ -7,7 +7,8 @@ RUN rustup target add wasm32-unknown-unknown \
 WORKDIR /src
 COPY . .
 RUN dx bundle --release --platform web --package ideapot-server --out-dir /app/dist \
-    && cargo build --release -p ideapot-server -p ideapot-daemon -p ideapot-cli
+    && cargo build --release -p ideapot-server --features otel \
+    && cargo build --release -p ideapot-daemon -p ideapot-cli
 
 FROM builder AS test-kit-builder
 RUN CARGO_TARGET_DIR=/src/target-test-kit cargo build --release -p ideapot-server --features "test-kit"

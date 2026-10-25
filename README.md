@@ -159,6 +159,29 @@ Sign in again in each browser profile after resetting.
 
 ---
 
+## Observability (traces, logs, metrics)
+
+The server always serves unauthenticated `GET /health`. `GET /metrics`
+(Prometheus text) and OTLP export need the `otel` feature, which the Docker
+images enable; a plain `cargo run -p ideapot-server` needs `--features otel`
+for metrics/export. OTLP export of traces, logs and metrics is off unless
+`OTEL_EXPORTER_OTLP_ENDPOINT` is non-empty; stdout logs follow `RUST_LOG`
+(default `info`).
+
+```bash
+# Compose: set OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env, then
+docker compose --profile observability up -d --build app lgtm
+
+# Native server: start an LGTM stack, then point the server at it
+docker run -d --name lgtm -p 3000:3000 -p 127.0.0.1:4318:4318 grafana/otel-lgtm:0.38.0
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 cargo run -p ideapot-server --features otel
+```
+
+Open Grafana at <http://localhost:3000> and use Explore with the Tempo, Loki
+and Prometheus data sources (`service.name` = `ideapot-server`). Inside the
+devcontainer, the MagicPot compose `lgtm` service is reachable at
+`http://lgtm:4318`.
+
 ## 🖥️ Desktop Mode (Native WebView)
 
 Desktop mode runs the Dioxus application inside a native OS window via a WebView.

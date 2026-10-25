@@ -10,6 +10,9 @@ pub mod realtime_truth;
 #[cfg(feature = "server")]
 pub mod sse;
 
+#[cfg(feature = "otel")]
+pub mod otel;
+
 #[cfg(feature = "server")]
 use dioxus::server::{DioxusRouterExt, ServeConfig};
 #[cfg(feature = "server")]
@@ -25,6 +28,25 @@ use axum::{
     Router,
 };
 
+/// Liveness probe path; unauthenticated.
+pub const HEALTH_PATH: &str = "/health";
+/// Prometheus scrape path (`otel` feature); unauthenticated.
+pub const METRICS_PATH: &str = "/metrics";
+
+#[cfg(feature = "server")]
+async fn health() -> &'static str {
+    "ok"
+}
+
+/// Operational routes that bypass the auth/Origin layers.
+#[cfg(feature = "server")]
+fn operational_routes() -> Router {
+    let router = Router::new().route(HEALTH_PATH, get(health));
+    #[cfg(feature = "otel")]
+    let router = router.route(METRICS_PATH, get(otel::metrics));
+    router
+}
+
 /// Build the server [`Router`] over an explicitly-injected [`sse::SseState`].
 ///
 /// There is deliberately no zero-argument router helper: the production
@@ -36,15 +58,17 @@ pub fn app_router_with_state(state: Arc<sse::SseState>) -> Router {
         .route(sse::SSE_PATH, get(sse::subscribe))
         .layer(Extension(state))
         .serve_dioxus_application(ServeConfig::new(), App)
+        .merge(operational_routes())
 }
 
 /// Production router with cookie-session authentication and Origin checks.
+/// `/health` and `/metrics` are merged after the auth layer so they bypass it.
 #[cfg(feature = "server")]
 pub fn app_router_with_auth_state(
     state: Arc<sse::SseState>,
     auth_state: auth::AuthState,
 ) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(sse::SSE_PATH, get(sse::subscribe))
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
@@ -54,5 +78,9 @@ pub fn app_router_with_auth_state(
             auth_state,
             auth::authenticate_request,
         ))
-        .layer(Extension(state))
+        .merge(operational_routes())
+        .layer(Extension(state));
+    #[cfg(feature = "otel")]
+    let router = router.layer(middleware::from_fn(otel::observe_request));
+    router
 }

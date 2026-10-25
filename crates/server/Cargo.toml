@@ -25,6 +25,15 @@ tokio-stream = { version = "0.1", optional = true }
 sqlx = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-appender-tracing = { workspace = true, optional = true }
+opentelemetry-prometheus = { workspace = true, optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+prometheus = { workspace = true, optional = true }
 
 [features]
 default = ["server"]
@@ -43,7 +52,22 @@ server = [
     "dep:tokio-stream",
     "dep:sqlx",
 ]
-test-kit = ["server"]
+test-kit = ["server", "otel"]
+# Observability pipeline (architecture D28): tracing subscriber, OTLP exporter
+# (enabled at runtime only when OTEL_EXPORTER_OTLP_ENDPOINT is non-empty), and
+# the Prometheus reader behind `/metrics`. Server-only; never in web/wasm builds.
+otel = [
+    "server",
+    "dep:tracing",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-appender-tracing",
+    "dep:opentelemetry-prometheus",
+    "dep:tracing-opentelemetry",
+    "dep:tracing-subscriber",
+    "dep:prometheus",
+]
 
 web = ["dioxus/web", "ideapot-web/web"]
 

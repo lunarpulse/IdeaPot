@@ -51,6 +51,10 @@ fn main() {
         // SQLx's pool-maintenance and connection-cleanup tasks keep running.
         let database_url = std::env::var("DATABASE_URL")
             .expect("DATABASE_URL must be set to a PostgreSQL connection string");
+        // Process-wide tracing subscriber + meter provider, installed before
+        // any runtime (and before dioxus' default logger, which then yields).
+        #[cfg(feature = "otel")]
+        let _observability = ideapot_server::otel::init_observability();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)

@@ -33,6 +33,9 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # Empty/unset = OTLP export off. With `--profile observability`, set
+      # OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       IP: 0.0.0.0
       PORT: 8080
     ports:
@@ -148,6 +151,15 @@ services:
         condition: service_started
       seed:
         condition: service_completed_successfully
+
+  # Grafana LGTM all-in-one; Grafana on http://localhost:3000, OTLP/HTTP :4318.
+  # Not a dependency of `app` — start it explicitly with the profile.
+  lgtm:
+    profiles: ["observability"]
+    image: grafana/otel-lgtm:0.38.0
+    ports:
+      - "3000:3000"
+      - "127.0.0.1:4318:4318"
 
 volumes:
   pgdata:

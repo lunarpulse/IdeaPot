@@ -182,6 +182,9 @@ flowchart BT
 | object_store (`BlobStorePort` S3 adapter) | 0.14.2 |
 | Playwright Test (UI e2e) | 1.64.1 |
 | OpenAI 모델 (데모 `ModelPort`) | gpt-6-luna |
+| OpenTelemetry (`opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp` http-proto, `opentelemetry-appender-tracing`, `opentelemetry-prometheus`; server `otel` feature) | 0.33.1 |
+| tracing-opentelemetry / tracing-subscriber / prometheus | 0.34.0 / 0.3.23 / 0.14.0 |
+| Grafana LGTM (`grafana/otel-lgtm`, compose `observability` 프로필) | 0.38.0 |
 
 ## Structural Seed
 
