@@ -1,46 +1,94 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-use std::{collections::{HashMap, HashSet}, sync::{Arc, Weak}};
+use ideapot_application::{
+    ports::{CommandExecutionGuard, CommitPort, ContentStorePort, PortError},
+    CommitBatch, CommitReceipt, ContentRef, IdempotencyKey,
+};
+use ideapot_kernel::{
+    canonical::Hash,
+    hashchain::{event_hash, genesis_prev_hash, ActorKind},
+    LedgerPosition,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+};
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use ideapot_application::{ports::{CommandExecutionGuard, CommitPort, ContentStorePort, PortError}, CommitBatch, CommitReceipt, ContentRef, IdempotencyKey};
-use ideapot_kernel::{LedgerPosition, canonical::Hash, hashchain::{event_hash, genesis_prev_hash, ActorKind}};
 
 pub(crate) fn storage_error(error: impl std::fmt::Display) -> PortError {
     PortError::Unavailable(error.to_string())
 }
 
 // The engine's dynamic value representation is confined to this boundary.
-pub(crate) enum Cell { Integer(i64), Text(String), Blob(Vec<u8>) }
-pub(crate) use Cell::{Integer as I, Text as T, Blob as B};
+pub(crate) enum Cell {
+    Integer(i64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+pub(crate) use Cell::{Blob as B, Integer as I, Text as T};
 impl Cell {
     fn into_value(self) -> ::turso::Value {
-        match self { Self::Integer(v) => ::turso::Value::Integer(v), Self::Text(v) => ::turso::Value::Text(v), Self::Blob(v) => ::turso::Value::Blob(v) }
+        match self {
+            Self::Integer(v) => ::turso::Value::Integer(v),
+            Self::Text(v) => ::turso::Value::Text(v),
+            Self::Blob(v) => ::turso::Value::Blob(v),
+        }
     }
 }
 pub(crate) struct Row(::turso::Row);
 impl Row {
     pub(crate) fn integer(&self, index: usize) -> Result<i64, PortError> {
-        match self.0.get_value(index).map_err(storage_error)? { ::turso::Value::Integer(v) => Ok(v), _ => Err(storage_error("expected integer")) }
+        match self.0.get_value(index).map_err(storage_error)? {
+            ::turso::Value::Integer(v) => Ok(v),
+            _ => Err(storage_error("expected integer")),
+        }
     }
     pub(crate) fn text(&self, index: usize) -> Result<String, PortError> {
-        match self.0.get_value(index).map_err(storage_error)? { ::turso::Value::Text(v) => Ok(v), _ => Err(storage_error("expected text")) }
+        match self.0.get_value(index).map_err(storage_error)? {
+            ::turso::Value::Text(v) => Ok(v),
+            _ => Err(storage_error("expected text")),
+        }
     }
     pub(crate) fn blob(&self, index: usize) -> Result<Vec<u8>, PortError> {
-        match self.0.get_value(index).map_err(storage_error)? { ::turso::Value::Blob(v) => Ok(v), _ => Err(storage_error("expected blob")) }
+        match self.0.get_value(index).map_err(storage_error)? {
+            ::turso::Value::Blob(v) => Ok(v),
+            _ => Err(storage_error("expected blob")),
+        }
     }
 }
-pub(crate) async fn query(connection: &::turso::Connection, sql: &str, params: Vec<Cell>) -> Result<Vec<Row>, PortError> {
+pub(crate) async fn query(
+    connection: &::turso::Connection,
+    sql: &str,
+    params: Vec<Cell>,
+) -> Result<Vec<Row>, PortError> {
     let mut statement = connection.prepare(sql).await.map_err(storage_error)?;
-    let mut rows = statement.query(params.into_iter().map(Cell::into_value).collect::<Vec<_>>()).await.map_err(storage_error)?;
+    let mut rows = statement
+        .query(params.into_iter().map(Cell::into_value).collect::<Vec<_>>())
+        .await
+        .map_err(storage_error)?;
     let mut result = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage_error)? { result.push(Row(row)); }
+    while let Some(row) = rows.next().await.map_err(storage_error)? {
+        result.push(Row(row));
+    }
     Ok(result)
 }
-async fn execute(connection: &::turso::Connection, sql: &str, params: Vec<Cell>) -> Result<(), PortError> {
-    connection.execute(sql, params.into_iter().map(Cell::into_value).collect::<Vec<_>>()).await.map_err(storage_error)?;
+async fn execute(
+    connection: &::turso::Connection,
+    sql: &str,
+    params: Vec<Cell>,
+) -> Result<(), PortError> {
+    connection
+        .execute(
+            sql,
+            params.into_iter().map(Cell::into_value).collect::<Vec<_>>(),
+        )
+        .await
+        .map_err(storage_error)?;
     Ok(())
 }
 
-struct CommandGuard { _guard: OwnedMutexGuard<()> }
+struct CommandGuard {
+    _guard: OwnedMutexGuard<()>,
+}
 impl CommandExecutionGuard for CommandGuard {}
 
 #[derive(Clone)]
@@ -52,104 +100,235 @@ pub struct TursoCommit {
 impl TursoCommit {
     /// Create exactly one commit adapter per database; clone it for other writers.
     pub fn new(database: Arc<::turso::Database>) -> Self {
-        Self { database, barrier: Arc::new(Mutex::new(())), guards: Arc::new(Mutex::new(HashMap::new())) }
+        Self {
+            database,
+            barrier: Arc::new(Mutex::new(())),
+            guards: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
-    pub fn ledger(&self) -> super::TursoLedger { super::TursoLedger::new(self) }
+    pub fn ledger(&self) -> super::TursoLedger {
+        super::TursoLedger::new(self)
+    }
 }
 fn key_params(key: &IdempotencyKey) -> Vec<Cell> {
-    vec![T(key.principal_id.to_string()), T(key.command_type.clone()), T(key.scope_marker.clone()), T(key.key.to_string())]
+    vec![
+        T(key.principal_id.to_string()),
+        T(key.command_type.clone()),
+        T(key.scope_marker.clone()),
+        T(key.key.to_string()),
+    ]
 }
-async fn lookup(connection: &::turso::Connection, key: &IdempotencyKey, digest: [u8; 32]) -> Result<Option<CommitReceipt>, PortError> {
+async fn lookup(
+    connection: &::turso::Connection,
+    key: &IdempotencyKey,
+    digest: [u8; 32],
+) -> Result<Option<CommitReceipt>, PortError> {
     let rows = query(connection, "SELECT request_digest,result_bytes,sequence_numbers,cursor_tokens FROM command_idempotency WHERE principal_id=? AND command_type=? AND scope_marker=? AND idempotency_key=?", key_params(key)).await?;
-    let Some(row) = rows.first() else { return Ok(None) };
-    if row.blob(0)?.as_slice() != digest { return Err(PortError::Conflict); }
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    if row.blob(0)?.as_slice() != digest {
+        return Err(PortError::Conflict);
+    }
     let positions: Vec<i64> = serde_json::from_str(&row.text(2)?).map_err(storage_error)?;
     Ok(Some(CommitReceipt {
         result_bytes: row.blob(1)?,
-        sequence_numbers: positions.into_iter().map(LedgerPosition::try_from).collect::<Result<_, _>>().map_err(storage_error)?,
+        sequence_numbers: positions
+            .into_iter()
+            .map(LedgerPosition::try_from)
+            .collect::<Result<_, _>>()
+            .map_err(storage_error)?,
         cursor_tokens: serde_json::from_str(&row.text(3)?).map_err(storage_error)?,
     }))
 }
 
 #[async_trait::async_trait]
 impl CommitPort for TursoCommit {
-    async fn acquire_command_guard(&self, key: &IdempotencyKey) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         let lock = {
             let mut guards = self.guards.lock().await;
             guards.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = guards.get(key).and_then(Weak::upgrade) { lock } else {
+            if let Some(lock) = guards.get(key).and_then(Weak::upgrade) {
+                lock
+            } else {
                 let lock = Arc::new(Mutex::new(()));
                 guards.insert(key.clone(), Arc::downgrade(&lock));
                 lock
             }
         };
-        Ok(Box::new(CommandGuard { _guard: lock.lock_owned().await }))
+        Ok(Box::new(CommandGuard {
+            _guard: lock.lock_owned().await,
+        }))
     }
-    async fn lookup_idempotent(&self, key: &IdempotencyKey, digest: [u8; 32]) -> Result<Option<CommitReceipt>, PortError> {
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
         lookup(&super::connect(&self.database)?, key, digest).await
     }
     async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection.transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate).await.map_err(storage_error)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
         let outcome = commit_batch(&transaction, batch).await;
         match outcome {
-            Ok(receipt) => { transaction.commit().await.map_err(storage_error)?; Ok(receipt) }
-            Err(error) => { transaction.rollback().await.map_err(storage_error)?; Err(error) }
+            Ok(receipt) => {
+                transaction.commit().await.map_err(storage_error)?;
+                Ok(receipt)
+            }
+            Err(error) => {
+                transaction.rollback().await.map_err(storage_error)?;
+                Err(error)
+            }
         }
     }
 }
-async fn commit_batch(connection: &::turso::Connection, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
-    if let Some(receipt) = lookup(connection, &batch.idempotency.key, batch.idempotency.request_digest).await? { return Ok(receipt); }
+async fn commit_batch(
+    connection: &::turso::Connection,
+    batch: CommitBatch,
+) -> Result<CommitReceipt, PortError> {
+    if let Some(receipt) = lookup(
+        connection,
+        &batch.idempotency.key,
+        batch.idempotency.request_digest,
+    )
+    .await?
+    {
+        return Ok(receipt);
+    }
     let mut versions = HashMap::with_capacity(batch.expected_versions.len());
     for expected in &batch.expected_versions {
-        if versions.insert(expected.stream_id, expected.version).is_some() { return Err(storage_error("duplicate expected stream")); }
+        if versions
+            .insert(expected.stream_id, expected.version)
+            .is_some()
+        {
+            return Err(storage_error("duplicate expected stream"));
+        }
     }
-    if batch.events.iter().any(|event| !versions.contains_key(&event.header.stream_id)) { return Err(storage_error("event stream has no expected version")); }
+    if batch
+        .events
+        .iter()
+        .any(|event| !versions.contains_key(&event.header.stream_id))
+    {
+        return Err(storage_error("event stream has no expected version"));
+    }
     let mut references = HashSet::with_capacity(batch.content_writes.len());
     for write in &batch.content_writes {
-        if !references.insert((write.reference.content_id, write.reference.version)) { return Err(storage_error("duplicate content reference")); }
+        if !references.insert((write.reference.content_id, write.reference.version)) {
+            return Err(storage_error("duplicate content reference"));
+        }
     }
     let mut tails = HashMap::with_capacity(versions.len());
     for (&stream, &expected) in &versions {
         let rows = query(connection, "SELECT stream_version,event_hash FROM events WHERE stream_id=? ORDER BY stream_version DESC LIMIT 1", vec![T(stream.to_string())]).await?;
         let (actual, tail) = match rows.first() {
             None => (0, genesis_prev_hash()),
-            Some(row) => (u64::try_from(row.integer(0)?).map_err(storage_error)?, Hash::from_bytes(row.blob(1)?.try_into().map_err(|_| storage_error("invalid stream tail hash length"))?)),
+            Some(row) => (
+                u64::try_from(row.integer(0)?).map_err(storage_error)?,
+                Hash::from_bytes(
+                    row.blob(1)?
+                        .try_into()
+                        .map_err(|_| storage_error("invalid stream tail hash length"))?,
+                ),
+            ),
         };
-        if actual != expected { return Err(PortError::Conflict); }
+        if actual != expected {
+            return Err(PortError::Conflict);
+        }
         tails.insert(stream, tail);
     }
     for write in &batch.content_writes {
-        let params = vec![T(write.reference.content_id.to_string()), I(i64::try_from(write.reference.version).map_err(storage_error)?)];
-        if !query(connection, "SELECT 1 FROM topic_content WHERE content_id=? AND version=?", params).await?.is_empty() { return Err(PortError::Conflict); }
+        let params = vec![
+            T(write.reference.content_id.to_string()),
+            I(i64::try_from(write.reference.version).map_err(storage_error)?),
+        ];
+        if !query(
+            connection,
+            "SELECT 1 FROM topic_content WHERE content_id=? AND version=?",
+            params,
+        )
+        .await?
+        .is_empty()
+        {
+            return Err(PortError::Conflict);
+        }
     }
     for write in &batch.content_writes {
-        execute(connection, "INSERT INTO topic_content(content_id,version,body) VALUES (?,?,?)", vec![T(write.reference.content_id.to_string()), I(i64::try_from(write.reference.version).map_err(storage_error)?), T(write.body.clone())]).await?;
+        execute(
+            connection,
+            "INSERT INTO topic_content(content_id,version,body) VALUES (?,?,?)",
+            vec![
+                T(write.reference.content_id.to_string()),
+                I(i64::try_from(write.reference.version).map_err(storage_error)?),
+                T(write.body.clone()),
+            ],
+        )
+        .await?;
     }
     let mut positions = Vec::with_capacity(batch.events.len());
     for event in &batch.events {
         let stream = event.header.stream_id;
         let version = versions.get_mut(&stream).expect("validated stream");
-        *version = version.checked_add(1).ok_or_else(|| storage_error("stream version overflow"))?;
+        *version = version
+            .checked_add(1)
+            .ok_or_else(|| storage_error("stream version overflow"))?;
         let previous = tails[&stream];
         let hash = event_hash(&previous, &event.header);
         tails.insert(stream, hash);
         let metadata = serde_json::json!({"event": crate::event_wire::domain_event_payload(&event.event).map_err(storage_error)?, "event_id": event.header.event_id, "causation_id": batch.idempotency.key.key, "correlation_id": batch.idempotency.key.key, "recorded_at_micros": true});
-        let actor = match event.header.actor.kind { ActorKind::Human => "Human", ActorKind::Agent => "Agent", ActorKind::System => "System" };
+        let actor = match event.header.actor.kind {
+            ActorKind::Human => "Human",
+            ActorKind::Agent => "Agent",
+            ActorKind::System => "System",
+        };
         let rows = query(connection, "INSERT INTO events(stream_id,stream_version,schema_version,event_type,command_id,actor_kind,actor_id,payload,metadata,event_hash,prev_hash,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING sequence_number", vec![T(stream.to_string()), I(i64::try_from(*version).map_err(storage_error)?), I(i64::from(event.header.schema_version)), T(crate::event_wire::event_type_name(&event.event).to_owned()), T(batch.idempotency.key.key.to_string()), T(actor.to_owned()), T(event.header.actor.id.clone()), B(event.header.payload.as_bytes().to_vec()), T(metadata.to_string()), B(hash.as_bytes().to_vec()), B(previous.as_bytes().to_vec()), I(event.header.recorded_at)]).await?;
-        positions.push(rows.first().ok_or_else(|| storage_error("missing inserted position"))?.integer(0)?);
+        positions.push(
+            rows.first()
+                .ok_or_else(|| storage_error("missing inserted position"))?
+                .integer(0)?,
+        );
     }
-    let tokens: Vec<String> = positions.iter().map(|position| format!("turso:{position}")).collect();
+    let tokens: Vec<String> = positions
+        .iter()
+        .map(|position| format!("turso:{position}"))
+        .collect();
     let mut params = key_params(&batch.idempotency.key);
-    params.extend([B(batch.idempotency.request_digest.to_vec()), B(batch.idempotency.result_bytes.clone()), T(serde_json::to_string(&positions).map_err(storage_error)?), T(serde_json::to_string(&tokens).map_err(storage_error)?)]);
+    params.extend([
+        B(batch.idempotency.request_digest.to_vec()),
+        B(batch.idempotency.result_bytes.clone()),
+        T(serde_json::to_string(&positions).map_err(storage_error)?),
+        T(serde_json::to_string(&tokens).map_err(storage_error)?),
+    ]);
     execute(connection, "INSERT INTO command_idempotency(principal_id,command_type,scope_marker,idempotency_key,request_digest,result_bytes,sequence_numbers,cursor_tokens) VALUES (?,?,?,?,?,?,?,?)", params).await?;
-    Ok(CommitReceipt { result_bytes: batch.idempotency.result_bytes, sequence_numbers: positions.into_iter().map(LedgerPosition::try_from).collect::<Result<_, _>>().map_err(storage_error)?, cursor_tokens: tokens })
+    Ok(CommitReceipt {
+        result_bytes: batch.idempotency.result_bytes,
+        sequence_numbers: positions
+            .into_iter()
+            .map(LedgerPosition::try_from)
+            .collect::<Result<_, _>>()
+            .map_err(storage_error)?,
+        cursor_tokens: tokens,
+    })
 }
 #[async_trait::async_trait]
 impl ContentStorePort for TursoCommit {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
-        let rows = query(&super::connect(&self.database)?, "SELECT body FROM topic_content WHERE content_id=? AND version=?", vec![T(reference.content_id.to_string()), I(i64::try_from(reference.version).map_err(storage_error)?)]).await?;
+        let rows = query(
+            &super::connect(&self.database)?,
+            "SELECT body FROM topic_content WHERE content_id=? AND version=?",
+            vec![
+                T(reference.content_id.to_string()),
+                I(i64::try_from(reference.version).map_err(storage_error)?),
+            ],
+        )
+        .await?;
         rows.first().map(|row| row.text(0)).transpose()
     }
 }

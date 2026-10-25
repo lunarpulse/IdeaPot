@@ -705,7 +705,6 @@ fn parse_actor_kind(s: &str) -> ActorKind {
     }
 }
 
-
 /// Store a JSON representation in metadata for event reconstruction on read.
 /// The canonical bytes in `payload` remain authoritative; read-side
 /// reconstruction must re-canonicalize and match them before returning an event.
@@ -740,4 +739,3 @@ pub(super) fn reconstruct_row_event(row: &PgRow) -> Result<DomainEvent, PortErro
     let metadata: serde_json::Value = row.get("metadata");
     reconstruct_event(&event_type, &metadata).map_err(PortError::Unavailable)
 }
-

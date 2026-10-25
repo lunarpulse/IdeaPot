@@ -222,10 +222,7 @@ impl ModelPort for OpenAiModel {
             Err((class, _)) => *class,
         };
         span.record("class", class.as_str());
-        let attributes = [
-            opentelemetry::KeyValue::new("class", class.as_str()),
-            model,
-        ];
+        let attributes = [opentelemetry::KeyValue::new("class", class.as_str()), model];
         let instruments = &*INSTRUMENTS;
         instruments.requests.add(1, &attributes);
         instruments.duration.record(elapsed, &attributes);

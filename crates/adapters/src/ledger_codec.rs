@@ -1,6 +1,16 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Backend-neutral reconstruction of hash-bound ledger payloads.
-use ideapot_application::{AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded, CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent, FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicySlice, RoundOpened, TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved, TopicOpened, VoteBudgetPolicy, WeightFormula};
+
+// Stored ledger metadata is open JSON decoded field-by-field; mirrors the pre-move pg/ledger.rs allow.
+#![allow(clippy::disallowed_types)]
+
+use ideapot_application::{
+    AnchorReceiptRecorded, ApprovalPolicy, ArtifactImported, ArtifactVersionCreated, CommentAdded,
+    CommentAnchored, Constitution, ConstitutionAmended, ConstitutionGenesis, DomainEvent,
+    FrozenPolicyInputs, GroundingFormula, LazyConsensusPolicy, PolicySlice, RoundOpened,
+    TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved, TopicOpened, VoteBudgetPolicy,
+    WeightFormula,
+};
 use ideapot_kernel::{canonical::CanonicalBytes, Decimal, Uuid};
 use std::str::FromStr;
 const MAX_ANCHOR_RECEIPT_HEX_CHARS: usize = 16 * 1024;
