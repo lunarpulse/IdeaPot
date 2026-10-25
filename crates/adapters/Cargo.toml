@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-llm = ["dep:reqwest"]
+llm = ["dep:reqwest", "dep:tracing", "dep:opentelemetry"]
 sandbox = []
 pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
 turso = ["dep:turso", "dep:tokio", "dep:tracing"]
@@ -35,6 +35,7 @@ chacha20poly1305 = "0.10"
 base64 = "0.22"
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
 # render-gated
 pulldown-cmark = { workspace = true, optional = true, features = ["html"] }

@@ -392,6 +392,32 @@ pub async fn handle_agreement(
     principal: &Principal,
     request: AgreementCommandWire,
 ) -> Result<WorkbenchResultWire, WorkbenchError> {
+    let command_type = match &request.action {
+        AgreementActionWire::ProposeDecision { .. } => "ProposeDecision",
+        AgreementActionWire::ReviseDecision { .. } => "ReviseDecision",
+        AgreementActionWire::RecordDecisionStatement { .. } => "RecordDecisionStatement",
+    };
+    let topic_id = request.topic_id;
+    super::observe::command(
+        "agreement",
+        command_type,
+        topic_id,
+        handle_agreement_inner(commit, reads, access, ids, clock, principal, request, command_type),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_agreement_inner(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: AgreementCommandWire,
+    command_type: &'static str,
+) -> Result<(WorkbenchResultWire, bool), WorkbenchError> {
     let principal_id = principal
         .actor
         .id
@@ -400,11 +426,6 @@ pub async fn handle_agreement(
     let digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&request).map_err(|_| WorkbenchError::Unavailable)?)
             .into();
-    let command_type = match &request.action {
-        AgreementActionWire::ProposeDecision { .. } => "ProposeDecision",
-        AgreementActionWire::ReviseDecision { .. } => "ReviseDecision",
-        AgreementActionWire::RecordDecisionStatement { .. } => "RecordDecisionStatement",
-    };
     let key = IdempotencyKey {
         principal_id,
         command_type: command_type.into(),
@@ -427,7 +448,7 @@ pub async fn handle_agreement(
             .into_iter()
             .next()
             .ok_or(WorkbenchError::Unavailable)?;
-        return Ok(result);
+        return Ok((result, true));
     }
     let snapshot = reads
         .workbench_snapshot(request.topic_id)
@@ -627,5 +648,5 @@ pub async fn handle_agreement(
         .into_iter()
         .next()
         .ok_or(WorkbenchError::Unavailable)?;
-    Ok(result)
+    Ok((result, false))
 }

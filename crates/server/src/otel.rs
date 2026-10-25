@@ -39,7 +39,7 @@ use tracing_subscriber::{
 /// Env key that switches the OTLP exporters on (empty/unset = off).
 pub const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
-const SERVICE_NAME: &str = "ideapot-server";
+pub(crate) const SERVICE_NAME: &str = "ideapot-server";
 
 /// Prometheus registry served by `GET /metrics`.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);

@@ -234,6 +234,32 @@ pub async fn handle_understanding(
     principal: &Principal,
     request: UnderstandingCommandWire,
 ) -> Result<WorkbenchResultWire, WorkbenchError> {
+    let command_type = match &request.action {
+        UnderstandingActionWire::PoseKeyQuestion { .. } => "PoseKeyQuestion",
+        UnderstandingActionWire::RecordAlignment { .. } => "RecordAlignment",
+        UnderstandingActionWire::RecordStance { .. } => "RecordStance",
+    };
+    let topic_id = request.topic_id;
+    super::observe::command(
+        "understanding",
+        command_type,
+        topic_id,
+        handle_understanding_inner(commit, reads, access, ids, clock, principal, request, command_type),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_understanding_inner(
+    commit: &dyn CommitPort,
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: UnderstandingCommandWire,
+    command_type: &'static str,
+) -> Result<(WorkbenchResultWire, bool), WorkbenchError> {
     let principal_id = principal
         .actor
         .id
@@ -242,11 +268,6 @@ pub async fn handle_understanding(
     let digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&request).map_err(|_| WorkbenchError::Unavailable)?)
             .into();
-    let command_type = match &request.action {
-        UnderstandingActionWire::PoseKeyQuestion { .. } => "PoseKeyQuestion",
-        UnderstandingActionWire::RecordAlignment { .. } => "RecordAlignment",
-        UnderstandingActionWire::RecordStance { .. } => "RecordStance",
-    };
     let key = IdempotencyKey {
         principal_id,
         command_type: command_type.into(),
@@ -269,7 +290,7 @@ pub async fn handle_understanding(
             .into_iter()
             .next()
             .ok_or(WorkbenchError::Unavailable)?;
-        return Ok(result);
+        return Ok((result, true));
     }
     let snapshot = reads
         .workbench_snapshot(request.topic_id)
@@ -444,5 +465,5 @@ pub async fn handle_understanding(
         .into_iter()
         .next()
         .ok_or(WorkbenchError::Unavailable)?;
-    Ok(result)
+    Ok((result, false))
 }

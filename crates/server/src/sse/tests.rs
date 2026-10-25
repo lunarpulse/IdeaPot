@@ -532,3 +532,18 @@ async fn share_stop_while_delivery_is_blocked_suppresses_first_and_later_page_ca
         LedgerPosition(4)
     );
 }
+
+#[tokio::test]
+async fn reserve_distinguishes_deadline_timeout_from_closed_consumer() {
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(1);
+    tx.reserve().await.unwrap().send(Ok(Event::default()));
+    assert_eq!(
+        reserve_within(&tx, Duration::from_millis(10)).await.err(),
+        Some(Backpressure::Timeout)
+    );
+    drop(rx);
+    assert_eq!(
+        reserve_within(&tx, Duration::from_millis(10)).await.err(),
+        Some(Backpressure::Closed)
+    );
+}

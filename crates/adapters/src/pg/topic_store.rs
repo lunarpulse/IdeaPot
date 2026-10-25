@@ -87,6 +87,7 @@ impl CommandExecutionGuard for PgCommandExecutionGuard {}
 
 #[async_trait::async_trait]
 impl CommitPort for PgTopicStore {
+    #[tracing::instrument(skip(self, key), fields(command_type = %key.command_type, topic_id = %key.scope_marker))]
     async fn acquire_command_guard(
         &self,
         key: &ideapot_application::IdempotencyKey,
@@ -132,6 +133,14 @@ impl CommitPort for PgTopicStore {
         self.decode_receipt(row, request_digest)
     }
 
+    #[tracing::instrument(
+        skip(self, batch),
+        fields(
+            streams = batch.expected_versions.len(),
+            events = batch.events.len(),
+            conflict = tracing::field::Empty,
+        )
+    )]
     async fn commit(
         &self,
         batch: ideapot_application::CommitBatch,
@@ -208,6 +217,7 @@ impl CommitPort for PgTopicStore {
             .map_err(database_error)?;
             let actual = u64::try_from(current).map_err(storage_error)?;
             if actual != *expected_version {
+                tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);
             }
             let tail = if actual == 0 {
@@ -788,6 +798,7 @@ struct TopicEventMetadata<T> {
 }
 
 impl PgTopicStore {
+    #[tracing::instrument(skip(self))]
     async fn begin_topic_projection_read(
         &self,
     ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, PortError> {
@@ -1275,6 +1286,7 @@ fn content_insert_error(error: sqlx::Error) -> PortError {
         .as_deref()
         == Some("23505")
     {
+        tracing::Span::current().record("conflict", true);
         PortError::Conflict
     } else {
         database_error(error)

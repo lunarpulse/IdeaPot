@@ -86,13 +86,98 @@ impl SseState {
     }
 }
 
+/// Why a delivery slot could not be reserved. Either way the connection
+/// ends; the distinction only feeds telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backpressure {
+    /// The consumer did not drain the queue within the send deadline.
+    Timeout,
+    /// The consumer went away (receiver dropped).
+    Closed,
+}
+
+impl Backpressure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+mod instruments {
+    use opentelemetry::{
+        global,
+        metrics::{Counter, UpDownCounter},
+    };
+    use std::sync::LazyLock;
+
+    pub(super) struct SseInstruments {
+        pub(super) backpressure: Counter<u64>,
+        pub(super) connections: UpDownCounter<i64>,
+    }
+
+    /// Resolved on first use, after `init_observability` set the global
+    /// meter provider (before that, the global provider is a no-op).
+    pub(super) static INSTRUMENTS: LazyLock<SseInstruments> = LazyLock::new(|| {
+        let meter = global::meter(crate::otel::SERVICE_NAME);
+        SseInstruments {
+            backpressure: meter
+                .u64_counter("sse.backpressure")
+                .with_description("SSE deliveries that could not reserve a queue slot")
+                .build(),
+            connections: meter
+                .i64_up_down_counter("sse.connections")
+                .with_description("Open SSE connections")
+                .build(),
+        }
+    });
+}
+
+/// Marks one open SSE connection for its lifetime (span events + gauge).
+struct ConnectionLifetime;
+
+impl ConnectionLifetime {
+    fn open() -> Self {
+        tracing::info!("sse connected");
+        #[cfg(feature = "otel")]
+        instruments::INSTRUMENTS.connections.add(1, &[]);
+        Self
+    }
+}
+
+impl Drop for ConnectionLifetime {
+    fn drop(&mut self) {
+        #[cfg(feature = "otel")]
+        instruments::INSTRUMENTS.connections.add(-1, &[]);
+        tracing::info!("sse disconnected");
+    }
+}
+
 async fn reserve(
     tx: &mpsc::Sender<Result<Event, Infallible>>,
-) -> Result<mpsc::Permit<'_, Result<Event, Infallible>>, ()> {
-    tokio::time::timeout(SEND_DEADLINE, tx.reserve())
+) -> Result<mpsc::Permit<'_, Result<Event, Infallible>>, Backpressure> {
+    reserve_within(tx, SEND_DEADLINE).await
+}
+
+async fn reserve_within(
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    deadline: Duration,
+) -> Result<mpsc::Permit<'_, Result<Event, Infallible>>, Backpressure> {
+    let reserved = tokio::time::timeout(deadline, tx.reserve())
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+        .map_err(|_| Backpressure::Timeout)
+        .and_then(|reserved| reserved.map_err(|_| Backpressure::Closed));
+    if let Err(reason) = reserved {
+        tracing::info!(reason = reason.as_str(), "sse backpressure");
+        #[cfg(feature = "otel")]
+        instruments::INSTRUMENTS.backpressure.add(
+            1,
+            &[opentelemetry::KeyValue::new("reason", reason.as_str())],
+        );
+    }
+    reserved
 }
 
 fn enqueue(
@@ -177,7 +262,9 @@ pub async fn subscribe(
         .parse()
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     let (tx, rx) = mpsc::channel(1);
-    tokio::spawn(async move {
+    let span = tracing::info_span!("sse.connection", principal_id = %principal_id);
+    tokio::spawn(tracing::Instrument::instrument(async move {
+        let _lifetime = ConnectionLifetime::open();
         let Ok(permit) = reserve(&tx).await else {
             return;
         };
@@ -247,7 +334,7 @@ pub async fn subscribe(
                 }
             }
         }
-    });
+    }, span));
     Ok(Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

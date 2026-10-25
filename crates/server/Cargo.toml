@@ -51,6 +51,7 @@ server = [
     "dep:tokio",
     "dep:tokio-stream",
     "dep:sqlx",
+    "dep:tracing",
 ]
 test-kit = ["server", "otel"]
 # Observability pipeline (architecture D28): tracing subscriber, OTLP exporter

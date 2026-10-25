@@ -61,9 +61,87 @@ struct ResponseContent {
     text: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl ModelPort for OpenAiModel {
-    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+/// Bounded provider outcome class (story 10.2). Recorded on the
+/// `provider.answer` span and `provider.requests` metric just before the
+/// error collapses into the port's `ModelError` — the port contract is
+/// unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderClass {
+    Success,
+    RateLimited,
+    Auth,
+    ServerError,
+    ClientError,
+    Timeout,
+    Connect,
+    Network,
+    InvalidResponse,
+}
+
+impl ProviderClass {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::RateLimited => "rate_limited",
+            Self::Auth => "auth",
+            Self::ServerError => "server_error",
+            Self::ClientError => "client_error",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::Network => "network",
+            Self::InvalidResponse => "invalid_response",
+        }
+    }
+
+    /// Class of a non-2xx response status.
+    fn from_status(status: u16) -> Self {
+        match status {
+            429 => Self::RateLimited,
+            401 | 403 => Self::Auth,
+            500..=599 => Self::ServerError,
+            _ => Self::ClientError,
+        }
+    }
+
+    /// Class of a transport error, from its kind flags.
+    fn from_transport(is_timeout: bool, is_connect: bool) -> Self {
+        if is_timeout {
+            Self::Timeout
+        } else if is_connect {
+            Self::Connect
+        } else {
+            Self::Network
+        }
+    }
+}
+
+struct ProviderInstruments {
+    requests: opentelemetry::metrics::Counter<u64>,
+    duration: opentelemetry::metrics::Histogram<f64>,
+}
+
+/// Resolved on first call, after the server installed the global meter
+/// provider (before that, the global provider is a no-op).
+static INSTRUMENTS: std::sync::LazyLock<ProviderInstruments> = std::sync::LazyLock::new(|| {
+    let meter = opentelemetry::global::meter("ideapot");
+    ProviderInstruments {
+        requests: meter
+            .u64_counter("provider.requests")
+            .with_description("Model provider calls, by outcome class")
+            .build(),
+        duration: meter
+            .f64_histogram("provider.duration")
+            .with_unit("s")
+            .with_description("Model provider call duration")
+            .build(),
+    }
+});
+
+impl OpenAiModel {
+    async fn answer_classified(
+        &self,
+        request: ModelRequest,
+    ) -> Result<ModelAnswer, (ProviderClass, ModelError)> {
         let schema = serde_json::json!({
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -87,15 +165,24 @@ impl ModelPort for OpenAiModel {
             .json(&body)
             .send()
             .await
-            .map_err(|_| ModelError::Unavailable)?;
-        if !response.status().is_success() {
-            return Err(ModelError::Unavailable);
+            .map_err(|error| {
+                (
+                    ProviderClass::from_transport(error.is_timeout(), error.is_connect()),
+                    ModelError::Unavailable,
+                )
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err((
+                ProviderClass::from_status(status.as_u16()),
+                ModelError::Unavailable,
+            ));
         }
         let envelope: ResponseEnvelope = response.json().await.map_err(|error| {
             if error.is_timeout() {
-                ModelError::Unavailable
+                (ProviderClass::Timeout, ModelError::Unavailable)
             } else {
-                ModelError::InvalidResponse
+                (ProviderClass::InvalidResponse, ModelError::InvalidResponse)
             }
         })?;
         let text = envelope
@@ -105,7 +192,70 @@ impl ModelPort for OpenAiModel {
             .flat_map(|item| item.content)
             .filter(|content| content.output_type == "output_text")
             .find_map(|content| content.text)
-            .ok_or(ModelError::InvalidResponse)?;
-        serde_json::from_str(&text).map_err(|_| ModelError::InvalidResponse)
+            .ok_or((ProviderClass::InvalidResponse, ModelError::InvalidResponse))?;
+        serde_json::from_str(&text)
+            .map_err(|_| (ProviderClass::InvalidResponse, ModelError::InvalidResponse))
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelPort for OpenAiModel {
+    // Provider latency is shell telemetry, never a domain or ledger input (D30).
+    #[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        use tracing::Instrument;
+        let span = tracing::info_span!(
+            "provider.answer",
+            model_id = %request.model_id,
+            topic_id = %request.topic_id,
+            class = tracing::field::Empty,
+        );
+        let model = opentelemetry::KeyValue::new("model", request.model_id.clone());
+        let started = std::time::Instant::now();
+        let result = self
+            .answer_classified(request)
+            .instrument(span.clone())
+            .await;
+        let elapsed = started.elapsed().as_secs_f64();
+        let class = match &result {
+            Ok(_) => ProviderClass::Success,
+            Err((class, _)) => *class,
+        };
+        span.record("class", class.as_str());
+        let attributes = [
+            opentelemetry::KeyValue::new("class", class.as_str()),
+            model,
+        ];
+        let instruments = &*INSTRUMENTS;
+        instruments.requests.add(1, &attributes);
+        instruments.duration.record(elapsed, &attributes);
+        result.map_err(|(_, error)| error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderClass;
+
+    #[test]
+    fn provider_classes_cover_status_and_transport() {
+        let cases = [
+            (ProviderClass::from_status(429), "rate_limited"),
+            (ProviderClass::from_status(401), "auth"),
+            (ProviderClass::from_status(403), "auth"),
+            (ProviderClass::from_status(500), "server_error"),
+            (ProviderClass::from_status(503), "server_error"),
+            (ProviderClass::from_status(400), "client_error"),
+            (ProviderClass::from_status(404), "client_error"),
+            (ProviderClass::from_transport(true, false), "timeout"),
+            (ProviderClass::from_transport(true, true), "timeout"),
+            (ProviderClass::from_transport(false, true), "connect"),
+            (ProviderClass::from_transport(false, false), "network"),
+            (ProviderClass::InvalidResponse, "invalid_response"),
+            (ProviderClass::Success, "success"),
+        ];
+        for (class, label) in cases {
+            assert_eq!(class.as_str(), label);
+        }
     }
 }
