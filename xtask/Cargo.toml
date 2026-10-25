@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 ideapot-domain = { workspace = true }
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
 ideapot-application = { workspace = true }

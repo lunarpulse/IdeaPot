@@ -5,6 +5,7 @@
 mod gates;
 #[path = "../../crates/domain/tests/golden_support.rs"]
 mod golden_support;
+mod observe;
 
 use std::env;
 use std::path::Path;
@@ -18,6 +19,7 @@ fn main() {
         Some("regen-golden") => cmd_regen_golden(),
         Some("check-license-headers") => cmd_check_license_headers(&args[2..]),
         Some("conformance") => cmd_conformance(),
+        Some("observe") => observe::cmd_observe(&args[2..]),
         Some(other) => {
             eprintln!("xtask: unknown subcommand '{other}'");
             print_usage();
@@ -32,7 +34,8 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("usage: cargo xtask <verify | conformance | regen-golden | check-license-headers [paths...]>");
+    eprintln!("usage: cargo xtask <verify | conformance | observe ... | regen-golden | check-license-headers [paths...]>");
+    eprintln!("       {}", observe::usage());
 }
 
 /// Run a cargo subcommand with color forced off so output is machine-parseable.

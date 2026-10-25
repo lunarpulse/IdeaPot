@@ -5462,6 +5462,7 @@ dependencies = [
  "bytes",
  "cookie",
  "cookie_store",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
@@ -8293,6 +8294,7 @@ dependencies = [
  "ideapot-kernel",
  "ideapot-server",
  "ideapot-wire",
+ "reqwest 0.12.28",
  "serde_json",
  "tokio",
 ]

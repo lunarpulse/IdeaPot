@@ -182,6 +182,45 @@ and Prometheus data sources (`service.name` = `ideapot-server`). Inside the
 devcontainer, the MagicPot compose `lgtm` service is reachable at
 `http://lgtm:4318`.
 
+### Querying from the terminal (agents)
+
+`cargo xtask observe` wraps Grafana's read-only datasource proxy (Tempo, Loki,
+Prometheus) so agents can check a journey without a browser. It targets
+`GRAFANA_URL` (default `http://localhost:3000`, anonymous LGTM access) and
+prints span names, labels and log lines only, one item per line.
+
+```bash
+cargo xtask observe spans [--service ideapot-server]   # root + nested span names and counts (TraceQL)
+cargo xtask observe logs --grep "backpressure"          # newest 50 matching lines (LogQL, last 1 hour)
+cargo xtask observe metrics --query commands_total      # series labels + values (PromQL)
+cargo xtask observe verify [--with-provider] [--since-seconds 900]  # PASS/FAIL, exit 1 on FAIL
+```
+
+Agent workflow: start LGTM and the `otel` server, run one journey (for example
+one Playwright spec), then run `cargo xtask observe verify`. It asserts the
+spans `http.request`, `command`, `sse.connection` and `acquire_command_guard`,
+a trace containing both `http.request` and `command` (order implied by span
+parenting), plus the `commands_total` metric; `--with-provider` also requires
+`provider_requests_total` (only present when the journey called a model),
+otherwise it is printed as SKIP. Span checks only look at the last
+`--since-seconds` (default 900); metric checks are process-global (series carry
+no server identity) and unwindowed. `logs` uses Loki's default 1-hour lookback.
+Expected output:
+
+```text
+PASS span name=http.request
+PASS span name=command
+PASS span name=sse.connection
+PASS span name=acquire_command_guard
+PASS chain http.request→command
+SKIP provider_requests_total (--with-provider)
+PASS metric name=commands_total
+verify PASS service-spans=ideapot-server metrics=global
+```
+
+If Grafana is down, every subcommand prints one line with the start hint and
+exits 1.
+
 ## 🖥️ Desktop Mode (Native WebView)
 
 Desktop mode runs the Dioxus application inside a native OS window via a WebView.
