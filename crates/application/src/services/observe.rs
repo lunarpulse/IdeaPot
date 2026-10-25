@@ -95,7 +95,10 @@ mod tests {
         assert_eq!(outcome(&Ok(((), false))), "ok");
         assert_eq!(outcome::<()>(&Err(WorkbenchError::Conflict)), "conflict");
         assert_eq!(outcome::<()>(&Err(WorkbenchError::NotFound)), "not_found");
-        assert_eq!(outcome::<()>(&Err(WorkbenchError::Unavailable)), "unavailable");
+        assert_eq!(
+            outcome::<()>(&Err(WorkbenchError::Unavailable)),
+            "unavailable"
+        );
         assert_eq!(
             outcome::<()>(&Err(WorkbenchError::Invalid("x".into()))),
             "invalid"

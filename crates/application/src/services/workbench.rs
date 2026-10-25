@@ -917,7 +917,16 @@ pub async fn handle_workbench(
         "workbench",
         command_type,
         topic_id,
-        handle_workbench_inner(commit, reads, access, ids, clock, principal, request, command_type),
+        handle_workbench_inner(
+            commit,
+            reads,
+            access,
+            ids,
+            clock,
+            principal,
+            request,
+            command_type,
+        ),
     )
     .await
 }

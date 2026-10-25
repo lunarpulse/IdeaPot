@@ -23,6 +23,16 @@ use tokio_stream::wrappers::ReceiverStream;
 
 pub const SSE_PATH: &str = "/api/events";
 pub const LAST_EVENT_ID: &str = "last-event-id";
+/// Revocable session context for one SSE connection. The delivery task
+/// re-validates the session token on every loop turn so an expired or
+/// revoked session cannot keep receiving notifications (epic retro seam 1).
+#[async_trait::async_trait]
+pub trait SessionLifetimePort: Send + Sync {
+    /// Whether the session token is still active. A storage failure must
+    /// read as revoked: the safe direction is to close the connection.
+    async fn session_active(&self, token: &str) -> bool;
+}
+
 const DEFAULT_RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 const SEND_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -62,6 +72,7 @@ pub struct SseState {
     access: AccessService<dyn NotificationReadPort>,
     codec: Arc<dyn CursorTokenPort>,
     reconcile_interval: Duration,
+    session_lifetime: Option<Arc<dyn SessionLifetimePort>>,
 }
 impl SseState {
     pub fn new(
@@ -78,7 +89,12 @@ impl SseState {
             access: AccessService::new(reads),
             codec,
             reconcile_interval: DEFAULT_RECONCILE_INTERVAL,
+            session_lifetime: None,
         }
+    }
+    pub fn with_session_lifetime(mut self, session_lifetime: Arc<dyn SessionLifetimePort>) -> Self {
+        self.session_lifetime = Some(session_lifetime);
+        self
     }
     pub fn with_reconcile_interval(mut self, interval: Duration) -> Self {
         self.reconcile_interval = interval;
@@ -261,80 +277,111 @@ pub async fn subscribe(
         .id
         .parse()
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let session_token = if state.session_lifetime.is_some() {
+        crate::auth::cookie_value(&headers, crate::auth::SESSION_COOKIE).map(str::to_owned)
+    } else {
+        None
+    };
+    if state.session_lifetime.is_some() && session_token.is_none() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if let (Some(lifetime), Some(token)) = (&state.session_lifetime, &session_token) {
+        if !lifetime.session_active(token).await {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
     let (tx, rx) = mpsc::channel(1);
     let span = tracing::info_span!("sse.connection", principal_id = %principal_id);
-    tokio::spawn(tracing::Instrument::instrument(async move {
-        let _lifetime = ConnectionLifetime::open();
-        let Ok(permit) = reserve(&tx).await else {
-            return;
-        };
-        if enqueue(permit, state.codec.as_ref(), start, first, None).is_err() {
-            return;
-        }
-        let mut cursor = start;
-        loop {
-            if tx.is_closed() {
-                return;
-            }
-            let Ok((page, decisions)) =
-                read_notification_page(state.reader.as_ref(), &state.access, principal_id, cursor)
-                    .await
-            else {
+    tokio::spawn(tracing::Instrument::instrument(
+        async move {
+            let _lifetime = ConnectionLifetime::open();
+            let Ok(permit) = reserve(&tx).await else {
                 return;
             };
-            let full = page.events.len() == REPLAY_PAGE_LIMIT;
-            for (event, decision) in page.events.iter().zip(decisions) {
-                if decision.is_some() {
-                    // Capacity must be available before the final authorization
-                    // read: a full queue can outlive membership or share grants.
-                    let Ok(permit) = reserve(&tx).await else {
-                        return;
-                    };
-                    let Ok(mut fresh) = state
-                        .access
-                        .notifications(principal_id, std::slice::from_ref(event))
-                        .await
-                    else {
-                        return;
-                    };
-                    let Some((decision, topic_id)) = fresh.pop().flatten() else {
-                        cursor = event.cursor;
-                        continue;
-                    };
-                    let kind = match decision {
-                        NotificationDecision::AccessRecheck => ChangeKind::AccessRecheck,
-                        NotificationDecision::Topic => ChangeKind::Topic,
-                        NotificationDecision::Material => ChangeKind::Material,
-                        NotificationDecision::Claim => ChangeKind::Claim,
-                        NotificationDecision::Share => ChangeKind::Share,
-                        NotificationDecision::AiSession => ChangeKind::AiSession,
-                        NotificationDecision::Understanding => ChangeKind::Understanding,
-                        NotificationDecision::Agreement => ChangeKind::Agreement,
-                        NotificationDecision::None => unreachable!("filtered by AccessService"),
-                    };
-                    let topic_id = (kind != ChangeKind::AccessRecheck).then_some(topic_id);
-                    if enqueue(permit, state.codec.as_ref(), event.cursor, kind, topic_id).is_err()
-                    {
+            if enqueue(permit, state.codec.as_ref(), start, first, None).is_err() {
+                return;
+            }
+            let mut cursor = start;
+            let session_lifetime = state.session_lifetime.clone();
+            let session_token = session_token.clone();
+            loop {
+                if let (Some(lifetime), Some(token)) = (&session_lifetime, &session_token) {
+                    // The principal was resolved once at subscribe; the session
+                    // it came from must outlive every delivered notification.
+                    if !lifetime.session_active(token).await {
+                        tracing::info!("sse session expired or revoked");
                         return;
                     }
                 }
-                // Never advance past a failed send or a failed authorization read.
-                cursor = event.cursor;
-            }
-            cursor = cursor.max(page.watermark);
-            if full {
-                continue;
-            }
-            tokio::select! {
-                _ = tx.closed() => return,
-                _ = tokio::time::sleep(state.reconcile_interval) => {},
-                signal = doorbell.recv() => {
-                    if matches!(signal, Err(broadcast::error::RecvError::Closed)) { return; }
-                    // A lagged or missed doorbell changes latency only.
+                if tx.is_closed() {
+                    return;
+                }
+                let Ok((page, decisions)) = read_notification_page(
+                    state.reader.as_ref(),
+                    &state.access,
+                    principal_id,
+                    cursor,
+                )
+                .await
+                else {
+                    return;
+                };
+                let full = page.events.len() == REPLAY_PAGE_LIMIT;
+                for (event, decision) in page.events.iter().zip(decisions) {
+                    if decision.is_some() {
+                        // Capacity must be available before the final authorization
+                        // read: a full queue can outlive membership or share grants.
+                        let Ok(permit) = reserve(&tx).await else {
+                            return;
+                        };
+                        let Ok(mut fresh) = state
+                            .access
+                            .notifications(principal_id, std::slice::from_ref(event))
+                            .await
+                        else {
+                            return;
+                        };
+                        let Some((decision, topic_id)) = fresh.pop().flatten() else {
+                            cursor = event.cursor;
+                            continue;
+                        };
+                        let kind = match decision {
+                            NotificationDecision::AccessRecheck => ChangeKind::AccessRecheck,
+                            NotificationDecision::Topic => ChangeKind::Topic,
+                            NotificationDecision::Material => ChangeKind::Material,
+                            NotificationDecision::Claim => ChangeKind::Claim,
+                            NotificationDecision::Share => ChangeKind::Share,
+                            NotificationDecision::AiSession => ChangeKind::AiSession,
+                            NotificationDecision::Understanding => ChangeKind::Understanding,
+                            NotificationDecision::Agreement => ChangeKind::Agreement,
+                            NotificationDecision::None => unreachable!("filtered by AccessService"),
+                        };
+                        let topic_id = (kind != ChangeKind::AccessRecheck).then_some(topic_id);
+                        if enqueue(permit, state.codec.as_ref(), event.cursor, kind, topic_id)
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    // Never advance past a failed send or a failed authorization read.
+                    cursor = event.cursor;
+                }
+                cursor = cursor.max(page.watermark);
+                if full {
+                    continue;
+                }
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    _ = tokio::time::sleep(state.reconcile_interval) => {},
+                    signal = doorbell.recv() => {
+                        if matches!(signal, Err(broadcast::error::RecvError::Closed)) { return; }
+                        // A lagged or missed doorbell changes latency only.
+                    }
                 }
             }
-        }
-    }, span));
+        },
+        span,
+    ));
     Ok(Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

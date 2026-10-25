@@ -402,7 +402,16 @@ pub async fn handle_agreement(
         "agreement",
         command_type,
         topic_id,
-        handle_agreement_inner(commit, reads, access, ids, clock, principal, request, command_type),
+        handle_agreement_inner(
+            commit,
+            reads,
+            access,
+            ids,
+            clock,
+            principal,
+            request,
+            command_type,
+        ),
     )
     .await
 }

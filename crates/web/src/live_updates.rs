@@ -156,6 +156,19 @@ pub(crate) fn LiveConnection() -> Element {
                     live.notification.set(parsed);
                 },
             );
+            let error_handler = {
+                let mut live = live.clone();
+                let source = source.clone();
+                Closure::<dyn FnMut(web_sys::Event)>::new(move |_error| {
+                    // A closed EventSource no longer reconnects: the session
+                    // endpoint refuses authentication, so protected UI must
+                    // not keep the last authorized state rendered.
+                    if source.ready_state() == web_sys::EventSource::CLOSED {
+                        live.applied.set(None);
+                        live.epoch += 1;
+                    }
+                })
+            };
             if source
                 .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
                 .is_err()
@@ -163,13 +176,24 @@ pub(crate) fn LiveConnection() -> Element {
                 source.close();
                 return Rc::new(None);
             }
-            Rc::new(Some((source, handler)))
+            if source
+                .add_event_listener_with_callback("error", error_handler.as_ref().unchecked_ref())
+                .is_err()
+            {
+                source.close();
+                return Rc::new(None);
+            }
+            Rc::new(Some((source, handler, error_handler)))
         });
         use_drop(move || {
-            if let Some((source, handler)) = connection.as_ref() {
+            if let Some((source, handler, error_handler)) = connection.as_ref() {
                 let _ = source.remove_event_listener_with_callback(
                     "change",
                     handler.as_ref().unchecked_ref(),
+                );
+                let _ = source.remove_event_listener_with_callback(
+                    "error",
+                    error_handler.as_ref().unchecked_ref(),
                 );
                 source.close();
             }

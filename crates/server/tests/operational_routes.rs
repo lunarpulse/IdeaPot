@@ -104,13 +104,11 @@ fn health_and_metrics_answer_without_a_session() {
                 .header(header::COOKIE, "ip_session=bogus-session-token")
                 .body(Body::empty())
                 .expect("request should build");
-            let response = tokio::time::timeout(
-                Duration::from_secs(5),
-                router.clone().oneshot(with_cookie),
-            )
-            .await
-            .expect("operational route must not consult the session store")
-            .expect("router is infallible");
+            let response =
+                tokio::time::timeout(Duration::from_secs(5), router.clone().oneshot(with_cookie))
+                    .await
+                    .expect("operational route must not consult the session store")
+                    .expect("router is infallible");
             assert_eq!(response.status(), StatusCode::OK, "{path} with cookie");
 
             // Origin-less write: the auth layer would answer 403; the merged

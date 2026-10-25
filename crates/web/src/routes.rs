@@ -1353,13 +1353,15 @@ fn TopicHome() -> Element {
 }
 
 /// These are the explicit denial mappings used by `load_topic_ai_snapshot` and
-/// `persistence_failure`; transport and other server failures are refresh errors.
+/// `persistence_failure`; transport and other server failures are refresh
+/// errors. A 401 status code from the auth middleware is a denial even when
+/// its message text differs, so rendered protected state is cleared.
 fn topic_read_denied(error: &ServerFnError) -> bool {
     matches!(
         error,
         ServerFnError::ServerError { message, .. }
             if matches!(message.as_str(), "unauthenticated" | "not found" | "request denied")
-    )
+    ) || matches!(error, ServerFnError::ServerError { code: 401, .. })
 }
 
 #[component]
@@ -1973,6 +1975,15 @@ mod topic_read_tests {
         for message in ["unauthenticated", "not found", "request denied"] {
             assert!(topic_read_denied(&ServerFnError::new(message)));
         }
+    }
+
+    #[test]
+    fn a_401_status_from_the_auth_middleware_clears_the_protected_topic() {
+        assert!(topic_read_denied(&ServerFnError::ServerError {
+            message: "session expired elsewhere".into(),
+            code: 401,
+            details: None,
+        }));
     }
 
     #[test]

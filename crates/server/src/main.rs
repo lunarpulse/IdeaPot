@@ -102,21 +102,31 @@ fn main() {
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|budget| *budget > 0);
-
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
+
+        let auth_state = ideapot_server::auth::AuthState::new(
+            pool.clone(),
+            Arc::clone(&clock_port),
+            std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
+        );
 
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
         let cursor: Arc<dyn ideapot_application::ports::CursorTokenPort> = Arc::new(
             ideapot_adapters::pg::cursor::ChaChaCursorToken::from_env()
                 .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
         );
-        let sse_state = Arc::new(ideapot_server::sse::SseState::new(
-            Arc::clone(&hub),
-            Arc::new(ledger_reader.clone()),
-            sse_identity,
-            topic_store.clone(),
-            Arc::clone(&cursor),
-        ));
+        let sse_state = Arc::new(
+            ideapot_server::sse::SseState::new(
+                Arc::clone(&hub),
+                Arc::new(ledger_reader.clone()),
+                sse_identity,
+                topic_store.clone(),
+                Arc::clone(&cursor),
+            )
+            // SSE delivery tasks re-validate the cookie session on every
+            // loop turn; expiry or revocation closes the open connection.
+            .with_session_lifetime(Arc::new(auth_state.clone())),
+        );
         let durable_doorbell = {
             let hub = Arc::clone(&hub);
             Arc::new(move |cursor| {
@@ -149,11 +159,7 @@ fn main() {
             let sse_state = Arc::clone(&sse_state);
             let pool = pool.clone();
             let hub = Arc::clone(&hub);
-            let auth_state = ideapot_server::auth::AuthState::new(
-                pool.clone(),
-                Arc::clone(&clock_port),
-                std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
-            );
+            let auth_state = auth_state.clone();
             async move {
                 // Supervised, reconnecting LISTEN/NOTIFY forwarder — started
                 // exactly once per process inside the serving runtime. Transient

@@ -547,3 +547,103 @@ async fn reserve_distinguishes_deadline_timeout_from_closed_consumer() {
         Some(Backpressure::Closed)
     );
 }
+
+/// Session gate that flips on demand: the delivery task must observe the
+/// flip and close the connection.
+struct FlippingGate(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait::async_trait]
+impl SessionLifetimePort for FlippingGate {
+    async fn session_active(&self, _token: &str) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn gated_fixture(
+    events: Vec<SequencedEvent>,
+    head: u64,
+    active: Arc<std::sync::atomic::AtomicBool>,
+) -> (Arc<SseState>, Arc<ScriptedRealtimeEventReader>) {
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        Uuid::from_u128(100),
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: Uuid::from_u128(100),
+                    members: [Uuid::from_u128(1), Uuid::from_u128(2)].into(),
+                    related: Default::default(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(head),
+            },
+            events: events.iter().map(|event| event.recorded.clone()).collect(),
+            handles: Default::default(),
+        },
+    );
+    let reader = Arc::new(ScriptedRealtimeEventReader::new(events, head));
+    let state = Arc::new(
+        SseState::new(
+            Arc::new(SseHub::new(1)),
+            reader.clone(),
+            Arc::new(DevStubIdentity::new(&Uuid::from_u128(1).to_string())),
+            reads,
+            Arc::new(ChaChaCursorToken::new([7; 32])),
+        )
+        .with_reconcile_interval(Duration::from_millis(1))
+        .with_session_lifetime(Arc::new(FlippingGate(active))),
+    );
+    (state, reader)
+}
+
+fn session_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::COOKIE,
+        HeaderValue::from_static("ip_session=opaque-token"),
+    );
+    headers
+}
+
+#[tokio::test]
+async fn revoked_session_closes_the_open_connection_and_stops_notifications() {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (state, reader) = gated_fixture(vec![material(1, false)], 0, Arc::clone(&active));
+    let mut body = subscribe(Extension(state), session_headers())
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(next_notification(&mut body).await.kind, ChangeKind::Resync);
+    // Revoke first; only then publish a new visible event. The delivery
+    // task re-validates the session at the top of every loop turn, so the
+    // material notification must never reach the revoked session.
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    reader.set_watermark(1);
+    assert!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), body.next()).await,
+            Ok(None)
+        ),
+        "revoked session connection must end"
+    );
+}
+
+#[tokio::test]
+async fn expired_session_token_and_missing_cookie_are_refused_at_subscribe() {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (state, _) = gated_fixture(Vec::new(), 0, active);
+    assert_eq!(
+        subscribe(Extension(state.clone()), session_headers())
+            .await
+            .err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (state, _) = gated_fixture(Vec::new(), 0, active);
+    assert_eq!(
+        subscribe(Extension(state), HeaderMap::new()).await.err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+}

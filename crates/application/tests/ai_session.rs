@@ -188,6 +188,226 @@ impl ideapot_application::WorkbenchReadPort for RemovalAwareReader {
         ideapot_application::WorkbenchReadPort::workbench_snapshot(&self.inner, topic_id).await
     }
 }
+/// Withdraws the processing approval after its first read, simulating a
+/// revocation that lands while content reads are in flight.
+struct WithdrawingApprovalReader {
+    inner: ReadFixture,
+    armed: AtomicBool,
+}
+#[async_trait]
+impl AiSessionReadPort for WithdrawingApprovalReader {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        self.inner.session_content(session_id).await
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        self.inner.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        self.inner.session_facts(session_id).await
+    }
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        self.inner.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.inner.current_data_processing().await
+        } else {
+            Ok(None)
+        }
+    }
+}
+#[async_trait]
+impl ideapot_application::AccessReadPort for WithdrawingApprovalReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshot(&self.inner, topic_id).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshots(&self.inner, principal).await
+    }
+}
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for WithdrawingApprovalReader {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        ideapot_application::WorkbenchReadPort::workbench_snapshot(&self.inner, topic_id).await
+    }
+}
+
+/// Withdraws the processing approval while the final pre-inference
+/// workbench snapshot read is in flight: the snapshot itself succeeds and
+/// the claim fingerprint is unchanged, but the approval read that follows
+/// the snapshot observes the revocation.
+struct SnapshotWithdrawingApprovalReader {
+    inner: ReadFixture,
+    snapshots: AtomicUsize,
+    withdrawn: AtomicBool,
+}
+#[async_trait]
+impl AiSessionReadPort for SnapshotWithdrawingApprovalReader {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        self.inner.session_content(session_id).await
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        self.inner.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        self.inner.session_facts(session_id).await
+    }
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        self.inner.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
+        if self.withdrawn.load(Ordering::SeqCst) {
+            Ok(None)
+        } else {
+            self.inner.current_data_processing().await
+        }
+    }
+}
+#[async_trait]
+impl ideapot_application::AccessReadPort for SnapshotWithdrawingApprovalReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshot(&self.inner, topic_id).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshots(&self.inner, principal).await
+    }
+}
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for SnapshotWithdrawingApprovalReader {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        // The second read is the final pre-inference snapshot: revoke the
+        // approval while that blocking read is in flight.
+        if self.snapshots.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.withdrawn.store(true, Ordering::SeqCst);
+        }
+        ideapot_application::WorkbenchReadPort::workbench_snapshot(&self.inner, topic_id).await
+    }
+}
+
+/// Adds a claim review to the workbench snapshot after its first read,
+/// simulating a claim reviewed between context assembly and inference.
+struct ClaimMutationReader {
+    inner: ReadFixture,
+    assembled: AtomicBool,
+    claim_stream: Uuid,
+}
+#[async_trait]
+impl AiSessionReadPort for ClaimMutationReader {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        self.inner.session_content(session_id).await
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        self.inner.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        self.inner.session_facts(session_id).await
+    }
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        self.inner.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
+        self.inner.current_data_processing().await
+    }
+}
+#[async_trait]
+impl ideapot_application::AccessReadPort for ClaimMutationReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshot(&self.inner, topic_id).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshots(&self.inner, principal).await
+    }
+}
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for ClaimMutationReader {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        let Some(mut snapshot) =
+            ideapot_application::WorkbenchReadPort::workbench_snapshot(&self.inner, topic_id)
+                .await?
+        else {
+            return Ok(None);
+        };
+        if !self.assembled.swap(true, Ordering::SeqCst) {
+            return Ok(Some(snapshot));
+        }
+        let event = DomainEvent::ClaimReviewed(ideapot_application::ClaimReviewed {
+            schema_version: 1,
+            claim_id: self.claim_stream,
+            topic_id: self.inner.topic,
+            state: ideapot_application::EpistemicState::VerifiedFact,
+            evidence: Vec::new(),
+            condition: None,
+            result: content_ref(301),
+            reviewer: self.inner.owner,
+        });
+        snapshot.events.push(RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: 777,
+                actor: principal(self.inner.owner).actor,
+                recorded_at: 1,
+                stream_id: self.claim_stream,
+                payload: ideapot_application::canonicalize(&event),
+            },
+            event,
+        });
+        Ok(Some(snapshot))
+    }
+}
 
 struct Content;
 struct RemoveOwnerOnRead {
@@ -1904,6 +2124,173 @@ async fn exhausted_summary_budget_never_calls_model() {
     )
     .await;
     assert_eq!(result, Err(AiSessionCommandError::BudgetExhausted));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn approval_withdrawn_during_content_reads_denies_before_provider_call() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = WithdrawingApprovalReader {
+        inner: ReadFixture {
+            owner,
+            topic,
+            session: Some(state(owner, topic, 0, 2, false)),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        },
+        armed: AtomicBool::new(true),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ask_question(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(90),
+        "question after withdrawal".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn approval_withdrawn_during_final_snapshot_denies_before_provider_call() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = SnapshotWithdrawingApprovalReader {
+        inner: ReadFixture {
+            owner,
+            topic,
+            session: Some(state(owner, topic, 0, 2, false)),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        },
+        snapshots: AtomicUsize::new(0),
+        withdrawn: AtomicBool::new(false),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ask_question(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(91),
+        "question during final snapshot".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn summary_approval_withdrawn_before_provider_call_denies_without_inference() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let mut session = state(owner, topic, 0, 1, false);
+    session.turns.push(SessionTurn {
+        question: "Selected question".into(),
+        answer: "Selected answer".into(),
+        question_ref: content_ref(60),
+        answer_ref: content_ref(61),
+        event_id: 60,
+    });
+    let reader = WithdrawingApprovalReader {
+        inner: ReadFixture {
+            owner,
+            topic,
+            session: Some(session),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        },
+        armed: AtomicBool::new(true),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn claim_reviewed_after_context_assembly_conflicts_before_inference() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ClaimMutationReader {
+        inner: ReadFixture {
+            owner,
+            topic,
+            session: Some(state(owner, topic, 0, 2, false)),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        },
+        assembled: AtomicBool::new(false),
+        claim_stream: Uuid::from_u128(300),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ask_question(
+        &commit,
+        &reader,
+        &reader,
+        &Content,
+        &model,
+        &FakeId::new(100, 200),
+        &FakeClock::new(1),
+        &principal(owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(90),
+        "question about a freshly reviewed claim".into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     assert_eq!(commit.event_count(), 0);
 }

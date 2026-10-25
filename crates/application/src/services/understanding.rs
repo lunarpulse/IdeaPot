@@ -244,7 +244,16 @@ pub async fn handle_understanding(
         "understanding",
         command_type,
         topic_id,
-        handle_understanding_inner(commit, reads, access, ids, clock, principal, request, command_type),
+        handle_understanding_inner(
+            commit,
+            reads,
+            access,
+            ids,
+            clock,
+            principal,
+            request,
+            command_type,
+        ),
     )
     .await
 }

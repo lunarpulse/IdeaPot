@@ -16,7 +16,7 @@ use ideapot_application::{with_request_principal, Actor, ActorKind, ClockPort, P
 use ideapot_wire::{ErrorCodeWire, ErrorEnvelopeWire, LoginRequestWire, WIRE_SCHEMA_VERSION};
 use sqlx::PgPool;
 
-const SESSION_COOKIE: &str = "ip_session";
+pub(crate) const SESSION_COOKIE: &str = "ip_session";
 const SESSION_TTL_MICROS: i64 = 12 * 60 * 60 * 1_000_000;
 
 #[derive(Clone)]
@@ -127,7 +127,17 @@ pub async fn authenticate_request(
         {
             return Redirect::to("/login").into_response();
         }
-        return StatusCode::UNAUTHORIZED.into_response();
+        // The JSON body matches the client-side error payload contract, so
+        // the Dioxus client rebuilds a ServerFnError instead of treating the
+        // empty-body 401 as a transient (decoding) refresh failure.
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(UnauthenticatedWire {
+                message: "unauthenticated",
+                code: 401,
+            }),
+        )
+            .into_response();
     }
     if let Some(principal) = principal.as_ref() {
         request.extensions_mut().insert(principal.clone());
@@ -148,6 +158,27 @@ fn is_write(method: &Method) -> bool {
         method,
         &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
     )
+}
+/// Body of the 401 response for protected API paths. Field names follow the
+/// client's `ErrorPayload` (`message`, numeric `code`), not the versioned
+/// wire envelope, on purpose.
+#[derive(serde::Serialize)]
+struct UnauthenticatedWire {
+    message: &'static str,
+    code: u16,
+}
+
+/// Session lifetime gate for SSE delivery tasks: a token is active only
+/// while it still resolves against the session store at the current time.
+#[async_trait::async_trait]
+impl crate::sse::SessionLifetimePort for AuthState {
+    async fn session_active(&self, token: &str) -> bool {
+        PgSessions::new(self.pool.clone())
+            .resolve(token, self.clock.now_micros())
+            .await
+            .unwrap_or(None)
+            .is_some()
+    }
 }
 
 fn origin_matches_host(headers: &HeaderMap) -> bool {
@@ -170,7 +201,7 @@ fn origin_matches_host(headers: &HeaderMap) -> bool {
     })
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get(header::COOKIE)?
         .to_str()
@@ -291,5 +322,48 @@ mod tests {
             assert_eq!(envelope.code, ErrorCodeWire::Denied);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_api_error_carries_the_client_error_payload_shape() {
+        use tower::ServiceExt;
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@localhost/unused")
+            .expect("lazy pool");
+        let auth = AuthState::new(
+            pool,
+            Arc::new(ideapot_application::testkit::determinism_fakes::FakeClock::new(0)),
+            false,
+        );
+        let app = axum::Router::new().layer(axum::middleware::from_fn_with_state(
+            auth,
+            authenticate_request,
+        ));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/topic_list")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(response.into_body(), 1_024)
+            .await
+            .expect("error body");
+        // The Dioxus client rebuilds a ServerFnError from exactly these
+        // fields; anything else reads as a transient decoding failure.
+        #[derive(serde::Deserialize)]
+        struct ErrorPayloadProbe {
+            message: String,
+            code: u16,
+        }
+        let payload: ErrorPayloadProbe =
+            serde_json::from_slice(&body).expect("client error payload shape");
+        assert_eq!(payload.message, "unauthenticated");
+        assert_eq!(payload.code, 401);
     }
 }

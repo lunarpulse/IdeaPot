@@ -463,6 +463,29 @@ pub async fn ask_question(
     {
         return Err(AiSessionCommandError::Conflict);
     }
+    // Re-check the claim stream right before inference: a claim reviewed
+    // after context assembly must not produce an answer from stale state.
+    let refreshed_workbench = workbench
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Conflict)?;
+    if claim_event_ids(&refreshed_workbench) != claim_event_ids(&workbench_snapshot) {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    // Re-adjudicate the processing approval immediately before the provider
+    // call, after every potentially blocking read: content and snapshot
+    // reads can pause long enough for a revocation to land, and a withdrawn
+    // approval must block the outbound transmission.
+    let (refreshed_approval, refreshed_approval_position) = reader
+        .current_data_processing()
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Denied)?;
+    if !refreshed_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+        return Err(AiSessionCommandError::Denied);
+    }
+    let approval_position = approval_position.max(refreshed_approval_position);
     let mut answer = model
         .answer(ModelRequest {
             model_id: model_id.to_owned(),
@@ -883,6 +906,18 @@ pub async fn compose_summary(
     {
         return Err(AiSessionCommandError::Conflict);
     }
+    // Re-adjudicate the processing approval immediately before the provider
+    // call; the earlier read must not authorize a transmission that starts
+    // after a revocation landed during content reads.
+    let (refreshed_approval, refreshed_approval_position) = reader
+        .current_data_processing()
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Denied)?;
+    if !refreshed_approval.permits("openai", model_id, "demo", state.topic_id) {
+        return Err(AiSessionCommandError::Denied);
+    }
+    let approval_position = approval_position.max(refreshed_approval_position);
     let mut answer = model
         .answer(ModelRequest {
             model_id: model_id.to_owned(),
@@ -1208,6 +1243,24 @@ fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
         .id
         .parse()
         .map_err(|_| AiSessionCommandError::Unauthenticated)
+}
+/// Claim-stream fingerprint: the ledger event ids of claim records, reviews
+/// and relations. Any change between two snapshot reads means the assembled
+/// claim context is stale.
+fn claim_event_ids(snapshot: &crate::WorkbenchSnapshot) -> Vec<u64> {
+    snapshot
+        .events
+        .iter()
+        .filter(|recorded| {
+            matches!(
+                &recorded.event,
+                DomainEvent::ClaimRecorded(_)
+                    | DomainEvent::ClaimReviewed(_)
+                    | DomainEvent::ClaimRelated(_)
+            )
+        })
+        .map(|recorded| recorded.header.event_id)
+        .collect()
 }
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
