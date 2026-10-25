@@ -3,7 +3,7 @@ title: '10.2 임계 구간 계측: 명령·SSE·provider·PG commit'
 type: 'feature'
 ticket: 2
 created: '2026-10-25'
-status: built
+status: done
 baseline_revision: 'be99a136f72ca6e9d9f9803e3d47e1b2dba58688'
 route: 'full'
 route_source: 'auto'

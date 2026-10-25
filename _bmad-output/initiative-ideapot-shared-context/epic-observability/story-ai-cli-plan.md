@@ -3,7 +3,7 @@ title: '10.3 AI 에이전트 관측 인터페이스: 조회 CLI와 행동 검증
 type: 'feature'
 ticket: 3
 created: '2026-10-25'
-status: built
+status: done
 baseline_revision: 'bf8b01b632c8ceeb5a5d70745a19d6581edf75f3'
 route: 'full'
 route_source: 'auto'

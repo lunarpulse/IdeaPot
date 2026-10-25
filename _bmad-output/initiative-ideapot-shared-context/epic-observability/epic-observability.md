@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: medium
+status: done
 ---
 
 # OTel 관측 가능성: LGTM 스택과 계측
@@ -47,3 +48,4 @@ risk: medium
 - Decision: 관측을 최우선으로 한다 — 9.1·2.2보다 먼저 착수하고 에픽 9·2는 이 에픽 완료 후 시작한다. trace·근거가 이후 개발을 가속한다는 사용자 판단 (사용자 결정, 2026-10-25).
 - Decision: 사람은 호스트 브라우저(http://localhost:3000)에서, AI 에이전트는 조회 인터퍼레이스(xtask observe)로 소비한다 (사용자 결정, 2026-10-25).
 - Decision: provider 오류 등급(429/quota vs 네트워크)은 어댑터 내 계측 시점에 기록한다 — ModelError 포트 계약은 바꾸지 않는다 (검증 권고 반영, 2026-10-25).
+- Decision: 에픽을 닫는다. Done when 근거: DW1 — devcontainer LGTM에서 `observe verify` 전체 PASS(2026-10-25, 리빌드 후 재확인) + IdeaPot observability 프로필에서 compose 앱 trace가 Tempo에 도달 확인. DW2 — 네 임계 구간 span·메트릭·등급(Tempo `http.request→command→guard` chain, commands_total outcome 라벨). DW3 — `xtask observe` CLI·README·행동 검증. DW4 — 등록 compose e2e 20/20을 스토리별 3회 통과. 라이선스 게이트 이월 항목과 CI compose 잡은 기존 deferred-work 항목으로 추적 유지 (사용자 결정, 2026-10-25).

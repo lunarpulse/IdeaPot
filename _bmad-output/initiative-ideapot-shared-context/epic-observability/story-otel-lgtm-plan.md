@@ -3,7 +3,7 @@ title: '10.1 OTel 트레이서: LGTM 스택과 최소 파이프라인'
 type: 'feature'
 ticket: 1
 created: '2026-10-25'
-status: built
+status: done
 baseline_revision: 'd3423bbec8bb8e2cdfcdf0028f1c34814956e3c9'
 route: 'full'
 route_source: 'auto'
