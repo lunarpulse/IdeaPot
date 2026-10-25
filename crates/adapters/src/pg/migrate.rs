@@ -163,7 +163,7 @@ async fn migrate_durable_identity(
         // only at unique-index creation. Only well-formed numeric metadata
         // ids participate; malformed ones keep falling back to stream_version
         // here and fail loudly in the validation loop below.
-        let repeated: HashSet<(Uuid, u64)> = sqlx::query_as::<_, (Uuid, i64, i64)>(
+        let repeated: HashSet<(Uuid, u64)> = sqlx::query_as::<_, (String, i64, i64)>(
             "SELECT stream_id, legacy_id, COUNT(*) FROM ( \
                     SELECT stream_id, \
                         CASE WHEN jsonb_typeof(metadata->'event_id') = 'number' \
@@ -178,6 +178,9 @@ async fn migrate_durable_identity(
         .map_err(sqlx::migrate::MigrateError::Execute)?
         .into_iter()
         .map(|(stream, legacy, _count)| {
+            let stream = stream.parse().map_err(|_| {
+                migration_error(format!("malformed stream_id text in events: {stream}"))
+            })?;
             u64::try_from(legacy).map_or_else(
                 |_| {
                     Err(migration_error(format!(
@@ -194,7 +197,14 @@ async fn migrate_durable_identity(
         )
         .fetch_all(&mut *tx)
         .await
-        .map_err(sqlx::migrate::MigrateError::Execute)?;
+        .map_err(sqlx::migrate::MigrateError::Execute)?
+        .into_iter()
+        .map(|stream: String| {
+            stream.parse::<Uuid>().map_err(|_| {
+                migration_error(format!("malformed stream_id text in events: {stream}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
         for stream_id in affected {
             let rows = sqlx::query(
@@ -204,7 +214,7 @@ async fn migrate_durable_identity(
                         (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events WHERE stream_id = $1 ORDER BY stream_version ASC",
             )
-            .bind(stream_id)
+            .bind(stream_id.to_string())
             .fetch_all(&mut *tx)
             .await
             .map_err(sqlx::migrate::MigrateError::Execute)?;
@@ -213,7 +223,10 @@ async fn migrate_durable_identity(
             for row in &rows {
                 let sequence_number: i64 = row.get("sequence_number");
                 let stream_version: i64 = row.get("stream_version");
-                let command_id: Uuid = row.get("command_id");
+                let command_id: Uuid = row
+                    .get::<String, _>("command_id")
+                    .parse()
+                    .map_err(|_| migration_error("malformed command_id text in events".into()))?;
                 let mut metadata: serde_json::Value = row.get("metadata");
                 let event_type: String = row.get("event_type");
 

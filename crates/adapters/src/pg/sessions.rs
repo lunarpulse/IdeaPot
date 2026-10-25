@@ -32,7 +32,7 @@ impl PgSessions {
              VALUES ($1, $2, to_timestamp($3::double precision / 1000000.0))",
         )
         .bind(digest.as_slice())
-        .bind(account_id)
+        .bind(account_id.to_string())
         .bind(expires_at_micros)
         .execute(&self.pool)
         .await?;
@@ -48,7 +48,7 @@ impl PgSessions {
             return Ok(None);
         }
         let digest = Sha256::digest(&raw);
-        sqlx::query_scalar::<_, Uuid>(
+        sqlx::query_scalar::<_, String>(
             "SELECT account_id FROM auth_sessions \
              WHERE session_hash = $1 AND revoked_at IS NULL \
              AND expires_at > to_timestamp($2::double precision / 1000000.0)",
@@ -56,7 +56,21 @@ impl PgSessions {
         .bind(digest.as_slice())
         .bind(now_micros)
         .fetch_optional(&self.pool)
-        .await
+        .await?
+        .map(|raw| {
+            let parsed: Uuid = raw.parse().map_err(|e| {
+                sqlx::Error::Configuration(
+                    format!("malformed account_id text (expected canonical UUID): {e}").into(),
+                )
+            })?;
+            if parsed.to_string() != raw {
+                return Err(sqlx::Error::Configuration(
+                    "malformed account_id text (expected canonical UUID)".into(),
+                ));
+            }
+            Ok(parsed)
+        })
+        .transpose()
     }
 
     /// Revoke a session without exposing or storing its bearer token.

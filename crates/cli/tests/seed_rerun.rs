@@ -122,10 +122,12 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         .expect("PostgreSQL admin connection");
     let nonce = ideapot_kernel::Uuid::now_v7().simple().to_string();
     let database_name = format!("ideapot_seed_{}_{}", std::process::id(), nonce);
-    sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("create throwaway database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .expect("create throwaway database");
     let database_url = with_database(&base_url, &database_name);
     let pool = PgPoolOptions::new()
         .max_connections(2)
@@ -247,10 +249,11 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             assert!(message.contains(expected), "{case}: {message}");
         }
         for table in ["accounts", "events"] {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             assert_eq!(count, 0, "{case} must not write {table}");
         }
     }
@@ -275,7 +278,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         .account_id;
     let password_hash_before: Vec<u8> =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE account_id = $1")
-            .bind(owner_id)
+            .bind(owner_id.to_string())
             .fetch_one(&pool)
             .await
             .expect("created owner password hash");
@@ -313,7 +316,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     );
     let material_events: i64 =
         sqlx::query_scalar("SELECT count(*) FROM events WHERE stream_id = $1")
-            .bind(material.material_id)
+            .bind(material.material_id.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -328,36 +331,44 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         let events: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM events WHERE stream_id = $1 AND event_type = $2",
         )
-        .bind(topic_id)
+        .bind(topic_id.to_string())
         .bind(event_type)
         .fetch_one(&pool)
         .await
         .expect("membership event count after rerun");
         assert_eq!(events, 1, "{event_type} must not be duplicated on rerun");
     }
-    let mut members: Vec<ideapot_kernel::Uuid> =
+    let members: Vec<String> =
         sqlx::query_scalar("SELECT member_id FROM topic_member_projection WHERE topic_id = $1")
-            .bind(topic_id)
+            .bind(topic_id.to_string())
             .fetch_all(&pool)
             .await
             .expect("persisted topic members");
+    let mut members: Vec<ideapot_kernel::Uuid> = members
+        .iter()
+        .map(|raw| raw.parse().expect("canonical member_id text"))
+        .collect();
     members.sort();
     let mut expected_members = vec![owner_id, observer_id];
     expected_members.sort();
     assert_eq!(members, expected_members);
-    let related: Vec<(ideapot_kernel::Uuid, String)> = sqlx::query_as(
+    let related: Vec<(String, String)> = sqlx::query_as(
         "SELECT r.member_id, c.body FROM topic_related_projection r \
          JOIN topic_content c ON c.content_id = r.reason_content_id \
          AND c.version = r.reason_version WHERE r.topic_id = $1",
     )
-    .bind(topic_id)
+    .bind(topic_id.to_string())
     .fetch_all(&pool)
     .await
     .expect("persisted related member and reason");
+    let related: Vec<(ideapot_kernel::Uuid, String)> = related
+        .into_iter()
+        .map(|(raw, body)| (raw.parse().expect("canonical member_id text"), body))
+        .collect();
     assert_eq!(related, vec![(observer_id, reason.to_owned())]);
     let projected_topics: i64 =
         sqlx::query_scalar("SELECT count(*) FROM topic_list_projection WHERE topic_id = $1")
-            .bind(topic_id)
+            .bind(topic_id.to_string())
             .fetch_one(&pool)
             .await
             .expect("topic projection count");
@@ -366,7 +377,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
 
     let password_hash_after: Vec<u8> =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE account_id = $1")
-            .bind(owner_id)
+            .bind(owner_id.to_string())
             .fetch_one(&pool)
             .await
             .expect("owner password hash after rerun");
@@ -399,12 +410,15 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     // Repeating an operator decision is new intent, not a retry of an old receipt.
     for approved_topic in [topic_id, next_topic_id, topic_id] {
         run_approval(&database_url, owner_id, approved_topic);
-        let effective: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar(
+        let effective: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar::<_, Vec<String>>(
             "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
         )
         .fetch_one(&pool)
         .await
-        .expect("effective processing approval");
+        .expect("effective processing approval")
+        .into_iter()
+        .map(|raw| raw.parse().expect("canonical approved_topic_ids text"))
+        .collect();
         assert_eq!(effective, vec![approved_topic]);
     }
 
@@ -449,7 +463,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
         serde_json::from_slice(&committed.stdout).unwrap();
     let position: i64 =
         sqlx::query_scalar("SELECT MAX(sequence_number) FROM events WHERE stream_id = $1")
-            .bind(result.target_id)
+            .bind(result.target_id.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -513,10 +527,12 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     assert!(malformed.stdout.is_empty());
     tokio::fs::remove_file(&command_path).await.unwrap();
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database_name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("drop throwaway database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE \"{database_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .expect("drop throwaway database");
     admin_pool.close().await;
 }
 
@@ -559,10 +575,12 @@ async fn committed_demo_seed_reruns_with_materials_and_topic_scoped_approval() {
         std::process::id(),
         ideapot_kernel::Uuid::now_v7().simple()
     );
-    sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("create demo scratch database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .expect("create demo scratch database");
     let database_url = with_database(&base_url, &database_name);
     let pool = PgPoolOptions::new()
         .max_connections(2)
@@ -628,10 +646,11 @@ async fn committed_demo_seed_reruns_with_materials_and_topic_scoped_approval() {
         ("topic_member_projection", 3),
         ("topic_related_projection", 3),
     ] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, expected, "{table}");
     }
     let registered: i64 =
@@ -640,15 +659,23 @@ async fn committed_demo_seed_reruns_with_materials_and_topic_scoped_approval() {
             .await
             .unwrap();
     assert_eq!(registered, 2);
-    let approved: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar(
+    let approved: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar::<_, Vec<String>>(
         "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
-    ).fetch_one(&pool).await.expect("persisted demo approval");
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("persisted demo approval")
+    .into_iter()
+    .map(|raw| raw.parse().expect("canonical approved_topic_ids text"))
+    .collect();
     assert_eq!(approved, vec![topic.topic_id]);
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database_name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("drop demo scratch database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE \"{database_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .expect("drop demo scratch database");
     admin_pool.close().await;
 }
 

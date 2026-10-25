@@ -7,12 +7,10 @@
 
 use std::{borrow::Cow, str::FromStr, sync::Arc};
 
-use ideapot_adapters::pg::{
-    accounts::PgAccounts, ledger::make_pg_ledger, topic_store::PgTopicStore,
-};
+use ideapot_adapters::pg::{ledger::make_pg_ledger, topic_store::PgTopicStore};
 use ideapot_application::{
     canonicalize, handle_membership,
-    ports::{AiSessionReadPort, ClockPort, LedgerReaderPort, LedgerWriterPort, TopicListPort},
+    ports::{AiSessionReadPort, AppendResult, ClockPort, LedgerReaderPort, TopicListPort},
     AccessService, Actor, ActorKind, AiSessionEvent, ContentRef, DomainEvent, MembershipAction,
     MembershipRequest, Principal, RecordedDomainEvent, TopicOpened, Uuid,
 };
@@ -20,7 +18,7 @@ use ideapot_kernel::hashchain::EventHeader;
 use sqlx::{
     migrate::Migrator,
     postgres::{PgConnectOptions, PgPoolOptions},
-    PgPool,
+    PgPool, Row,
 };
 
 struct TestIds(std::sync::atomic::AtomicU64);
@@ -69,6 +67,51 @@ fn record(
     }
 }
 
+/// Insert a fully-modern ledger row into the pre-0014 uuid schema with
+/// explicit casts. Returns the allocated sequence number.
+#[allow(clippy::disallowed_types)] // metadata JSON is the storage format
+async fn insert_pre_upgrade_row(
+    pool: &PgPool,
+    recorded: &RecordedDomainEvent,
+    command_id: Uuid,
+    event_type: &str,
+    event_json: &serde_json::Value,
+) -> AppendResult {
+    let metadata = serde_json::json!({
+        "event": event_json,
+        "event_id": recorded.header.event_id.to_string(),
+        "causation_id": command_id.to_string(),
+        "correlation_id": command_id.to_string(),
+    });
+    let row = sqlx::query(
+        "INSERT INTO events (stream_id, stream_version, schema_version, event_type, command_id, \
+                event_id, causation_id, correlation_id, \
+                actor_kind, actor_id, payload, metadata, event_hash, prev_hash, recorded_at) \
+         VALUES ($1::uuid, 1, 1, $2, $3::uuid, $4, $5, $6, 'Human', $7, $8, $9, $10, $10, \
+                 to_timestamp($11::numeric / 1000000.0)) \
+         RETURNING sequence_number",
+    )
+    .bind(recorded.header.stream_id.to_string())
+    .bind(event_type)
+    .bind(command_id.to_string())
+    .bind(recorded.header.event_id.to_string())
+    .bind(command_id.to_string())
+    .bind(command_id.to_string())
+    .bind(recorded.header.actor.id.clone())
+    .bind(recorded.header.payload.as_bytes())
+    .bind(metadata)
+    .bind([0u8; 32].as_slice())
+    .bind(recorded.header.recorded_at)
+    .fetch_one(pool)
+    .await
+    .expect("insert pre-upgrade ledger row");
+    let sequence_number: i64 = row.get("sequence_number");
+    AppendResult {
+        new_version: 1,
+        sequence_numbers: vec![sequence_number],
+    }
+}
+
 async fn migrate_through(pool: &PgPool, version: i64) {
     let all = sqlx::migrate!("../../migrations");
     Migrator {
@@ -97,7 +140,7 @@ async fn pg_0010_preserves_existing_topic_and_session_access_and_backfills_comma
         .expect("PostgreSQL connection");
     // The identifier is generated exclusively from ASCII hex, never from DATABASE_URL or input.
     let schema = format!("ideapot_access_upgrade_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA \"{schema}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
         .execute(&admin)
         .await
         .expect("create isolated upgrade schema");
@@ -115,10 +158,12 @@ async fn pg_0010_preserves_existing_topic_and_session_access_and_backfills_comma
         pool.close().await;
     })
     .await;
-    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop only this test's schema");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA \"{schema}\" CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop only this test's schema");
     admin.close().await;
     if let Err(error) = outcome {
         if error.is_panic() {
@@ -157,17 +202,25 @@ async fn upgrade_existing_data(pool: &PgPool) {
         "fixture must precede access projections"
     );
 
-    let accounts = PgAccounts::new(pool.clone());
-    let owner = accounts
-        .create("upgrade-owner", "upgrade-owner-password")
+    // Fixture rows are written with raw SQL: the current adapter binds the
+    // canonical TEXT representation (0014), which cannot host on the pre-0014
+    // uuid schema this scenario simulates, so explicit ::uuid casts bridge the
+    // gap exactly as a production pre-0010 database would require.
+    let owner = Uuid::from_u128(100);
+    let other = Uuid::from_u128(101);
+    for (id, handle) in [(owner, "upgrade-owner"), (other, "upgrade-other")] {
+        sqlx::query(
+            "INSERT INTO accounts (account_id, handle, password_salt, password_hash) \
+             VALUES ($1::uuid, $2, $3, $4)",
+        )
+        .bind(id.to_string())
+        .bind(handle)
+        .bind(b"upgrade-fixture-salt".as_slice())
+        .bind(b"upgrade-fixture-hash".as_slice())
+        .execute(pool)
         .await
-        .expect("create real owner account")
-        .account_id;
-    let other = accounts
-        .create("upgrade-other", "upgrade-other-password")
-        .await
-        .expect("create real nonmember account")
-        .account_id;
+        .unwrap();
+    }
     let principal = Principal {
         actor: Actor {
             kind: ActorKind::Human,
@@ -184,70 +237,70 @@ async fn upgrade_existing_data(pool: &PgPool) {
         content_id: Uuid::from_u128(13),
         version: 1,
     };
-    let (writer, reader) = make_pg_ledger(pool.clone());
-    let topic_append = writer
-        .append(
+    let topic_opened = TopicOpened {
+        schema_version: 1,
+        topic_id,
+        owner_id: owner,
+        title: title.clone(),
+        purpose: purpose.clone(),
+    };
+    let session_opened = AiSessionEvent::SessionOpened {
+        session_id,
+        topic_id,
+        owner_id: owner,
+        title: title.clone(),
+        purpose: purpose.clone(),
+        question_limit: 3,
+    };
+    let topic_append = insert_pre_upgrade_row(
+        pool,
+        &record(
+            DomainEvent::TopicOpened(topic_opened.clone()),
             topic_id,
-            Uuid::from_u128(20),
-            0,
-            vec![record(
-                DomainEvent::TopicOpened(TopicOpened {
-                    schema_version: 1,
-                    topic_id,
-                    owner_id: owner,
-                    title: title.clone(),
-                    purpose: purpose.clone(),
-                }),
-                topic_id,
-                1,
-                &principal.actor,
-            )
-            .into()],
-        )
-        .await
-        .expect("append real pre-upgrade TopicOpened");
-    let session_append = writer
-        .append(
+            1,
+            &principal.actor,
+        ),
+        Uuid::from_u128(20),
+        "TopicOpened",
+        &serde_json::to_value(&topic_opened).unwrap(),
+    )
+    .await;
+    let session_append = insert_pre_upgrade_row(
+        pool,
+        &record(
+            DomainEvent::AiSession(session_opened.clone()),
             session_id,
-            Uuid::from_u128(21),
-            0,
-            vec![record(
-                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
-                    session_id,
-                    topic_id,
-                    owner_id: owner,
-                    title: title.clone(),
-                    purpose: purpose.clone(),
-                    question_limit: 3,
-                }),
-                session_id,
-                2,
-                &principal.actor,
-            )
-            .into()],
-        )
-        .await
-        .expect("append real pre-upgrade session");
+            2,
+            &principal.actor,
+        ),
+        Uuid::from_u128(21),
+        "AiSession",
+        &serde_json::to_value(&session_opened).unwrap(),
+    )
+    .await;
+    let (_, reader) = make_pg_ledger(pool.clone());
 
     // Materialize exactly the pre-0010 read models from those ledger facts. The
     // current commit adapter cannot run before 0010 because it also writes access tables.
     for (reference, body) in [(&title, "Existing title"), (&purpose, "Existing purpose")] {
-        sqlx::query("INSERT INTO topic_content (content_id, version, body) VALUES ($1, 1, $2)")
-            .bind(reference.content_id)
-            .bind(body)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO topic_content (content_id, version, body) VALUES ($1::uuid, 1, $2)",
+        )
+        .bind(reference.content_id.to_string())
+        .bind(body)
+        .execute(pool)
+        .await
+        .unwrap();
     }
     sqlx::query(
         "INSERT INTO topic_list_projection \
          (topic_id, owner_id, title_content_id, title_version, purpose_content_id, purpose_version, ledger_position) \
-         VALUES ($1, $2, $3, 1, $4, 1, $5)",
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4::uuid, 1, $5)",
     )
-    .bind(topic_id)
-    .bind(owner)
-    .bind(title.content_id)
-    .bind(purpose.content_id)
+    .bind(topic_id.to_string())
+    .bind(owner.to_string())
+    .bind(title.content_id.to_string())
+    .bind(purpose.content_id.to_string())
     .bind(topic_append.sequence_numbers[0])
     .execute(pool)
     .await
@@ -255,13 +308,13 @@ async fn upgrade_existing_data(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO ai_session_projection \
          (session_id, topic_id, owner_id, title_content_id, title_version, purpose_content_id, purpose_version, question_limit, ledger_position) \
-         VALUES ($1, $2, $3, $4, 1, $5, 1, 3, $6)",
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 1, $5::uuid, 1, 3, $6)",
     )
-    .bind(session_id)
-    .bind(topic_id)
-    .bind(owner)
-    .bind(title.content_id)
-    .bind(purpose.content_id)
+    .bind(session_id.to_string())
+    .bind(topic_id.to_string())
+    .bind(owner.to_string())
+    .bind(title.content_id.to_string())
+    .bind(purpose.content_id.to_string())
     .bind(session_append.sequence_numbers[0])
     .execute(pool)
     .await
@@ -278,7 +331,9 @@ async fn upgrade_existing_data(pool: &PgPool) {
     .await
     .unwrap();
 
-    migrate_through(pool, 10).await;
+    // 0010 must observe the fixture; 0011-0014 (incl. the 0014 uuid→TEXT
+    // conversion) run here so the current adapter can host on the result.
+    migrate_through(pool, 14).await;
     let store = Arc::new(PgTopicStore::new(pool.clone(), [7; 32]));
     let access = AccessService::new(store.clone());
     assert_eq!(
@@ -345,7 +400,8 @@ async fn upgrade_existing_data(pool: &PgPool) {
 
     // The current commit path also maintains the 0012 workbench stream index;
     // later migrations add no backfill that could mask a missing 0010 one.
-    migrate_through(pool, 12).await;
+    // 0012 already ran with the 0014 batch above; re-running a filtered list
+    // that omits applied versions would trip VersionMissing.
 
     // Relating the already-member owner requires optimistic concurrency at version 1,
     // and leaves the other account denied rather than admitting it as a side effect.

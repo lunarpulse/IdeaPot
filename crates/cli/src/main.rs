@@ -63,11 +63,13 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             .map_err(|_| "workbench request failed")?;
     let pool = database_pool().await?;
     let principal_id =
-        sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM accounts WHERE handle = $1")
+        sqlx::query_scalar::<_, String>("SELECT account_id FROM accounts WHERE handle = $1")
             .bind(handle)
             .fetch_optional(&pool)
             .await?
-            .ok_or("workbench request failed")?;
+            .ok_or("workbench request failed")?
+            .parse()
+            .map_err(|_| "workbench request failed")?;
     let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
     let result = ideapot_application::services::workbench::handle_workbench(
         store.as_ref(),
@@ -99,11 +101,13 @@ async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::E
     let member_handle = argument(args, "--member-handle")?;
     let pool = database_pool().await?;
     let member_id =
-        sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM accounts WHERE handle = $1")
+        sqlx::query_scalar::<_, String>("SELECT account_id FROM accounts WHERE handle = $1")
             .bind(member_handle)
             .fetch_optional(&pool)
             .await?
-            .ok_or("member account not found")?;
+            .ok_or("member account not found")?
+            .parse()
+            .map_err(|_| "member account not found")?;
     let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
     let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
     let result = ideapot_application::handle_membership(

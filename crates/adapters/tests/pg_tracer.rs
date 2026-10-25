@@ -54,10 +54,13 @@ struct PgHarness {
 impl PgHarness {
     async fn finish(self) {
         self.pool.close().await;
-        sqlx::query(&format!("DROP DATABASE \"{}\"", self.database_name))
-            .execute(&self.admin_pool)
-            .await
-            .expect("drop throwaway database");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{}\"",
+            self.database_name
+        )))
+        .execute(&self.admin_pool)
+        .await
+        .expect("drop throwaway database");
         self.admin_pool.close().await;
     }
 }
@@ -86,10 +89,12 @@ async fn start_pg_and_migrate() -> PgHarness {
         .await
         .expect("PostgreSQL admin connection");
     let database_name = format!("ideapot_tracer_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
-        .execute(&admin_pool)
-        .await
-        .expect("create throwaway database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .expect("create throwaway database");
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options.database(&database_name))
@@ -209,7 +214,7 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
     assert_eq!(recorded[0].header.recorded_at, clock.now_micros());
     let position: i64 =
         sqlx::query_scalar("SELECT sequence_number FROM events WHERE stream_id = $1")
-            .bind(opened.topic_id)
+            .bind(opened.topic_id.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();

@@ -108,6 +108,33 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     }
 }
 
+/// Bind form for uuid-valued TEXT columns (AD-2/AD-12: canonical lowercase-hyphen).
+pub(super) fn uuid_text(id: Uuid) -> String {
+    id.to_string()
+}
+
+/// Strictly parse a uuid-valued TEXT column (AD-2/AD-12: canonical
+/// lowercase-hyphen form). Storage-sourced text MUST already be canonical;
+/// uppercase, unhyphenated, braced, and URN forms are corrupt and rejected
+/// rather than silently normalized.
+pub(super) fn parse_canonical_uuid(column: &str, raw: &str) -> Result<Uuid, PortError> {
+    let invalid = || {
+        PortError::Unavailable(format!(
+            "malformed {column} identity (expected canonical UUID text): {raw}"
+        ))
+    };
+    let parsed: Uuid = raw.parse().map_err(|_| invalid())?;
+    if parsed.to_string() != raw {
+        return Err(invalid());
+    }
+    Ok(parsed)
+}
+
+/// Parse a uuid-valued TEXT column back into [`Uuid`].
+pub(super) fn parse_uuid(column: &str, raw: String) -> Result<Uuid, PortError> {
+    parse_canonical_uuid(column, &raw)
+}
+
 // ── LedgerWriterPort ─────────────────────────────────────────────────────────
 
 #[async_trait]
@@ -161,8 +188,8 @@ impl LedgerWriterPort for PgLedgerWriter {
              JOIN events e ON e.sequence_number = pc.sequence_number \
              WHERE pc.stream_id = $1 AND pc.command_id = $2",
         )
-        .bind(stream_id)
-        .bind(command_id)
+        .bind(uuid_text(stream_id))
+        .bind(uuid_text(command_id))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
@@ -194,7 +221,7 @@ impl LedgerWriterPort for PgLedgerWriter {
             "SELECT COALESCE(MAX(stream_version), 0) AS current_version \
              FROM events WHERE stream_id = $1",
         )
-        .bind(stream_id)
+        .bind(uuid_text(stream_id))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -224,7 +251,7 @@ impl LedgerWriterPort for PgLedgerWriter {
                 "SELECT event_hash FROM events \
                  WHERE stream_id = $1 ORDER BY stream_version DESC LIMIT 1",
             )
-            .bind(stream_id)
+            .bind(uuid_text(stream_id))
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| {
@@ -272,11 +299,11 @@ impl LedgerWriterPort for PgLedgerWriter {
                          to_timestamp($15::numeric / 1000.0)) \
                  RETURNING sequence_number",
             )
-            .bind(stream_id)
+            .bind(uuid_text(stream_id))
             .bind(stream_version as i64)
             .bind(recorded.header.schema_version as i32)
             .bind(event_type)
-            .bind(command_id)
+            .bind(uuid_text(command_id))
             .bind(recorded.header.event_id.to_string())
             .bind(recorded.header.causation_id.to_string())
             .bind(recorded.header.correlation_id.to_string())
@@ -318,8 +345,8 @@ impl LedgerWriterPort for PgLedgerWriter {
             "INSERT INTO processed_commands (stream_id, command_id, sequence_number) \
              VALUES ($1, $2, $3)",
         )
-        .bind(stream_id)
-        .bind(command_id)
+        .bind(uuid_text(stream_id))
+        .bind(uuid_text(command_id))
         .bind(first_sequence)
         .execute(&mut *tx)
         .await
@@ -363,8 +390,8 @@ impl LedgerWriterPort for PgLedgerWriter {
              JOIN events e ON e.sequence_number = pc.sequence_number \
              WHERE pc.stream_id = $1 AND pc.command_id = $2",
         )
-        .bind(stream_id)
-        .bind(command_id)
+        .bind(uuid_text(stream_id))
+        .bind(uuid_text(command_id))
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| LedgerWriteError::StorageError(format!("lookup_idempotent: {e}")))?;
@@ -460,7 +487,12 @@ impl LedgerReaderPort for PgLedgerReader {
             )
             .bind(after_cursor_sql)
             .bind(watermark_sql)
-            .bind(stream_ids)
+            .bind(
+                stream_ids
+                    .iter()
+                    .map(|id| uuid_text(*id))
+                    .collect::<Vec<_>>(),
+            )
             .bind(ideapot_application::ports::realtime::REPLAY_PAGE_LIMIT as i64)
             .fetch_all(&mut *transaction)
             .await
@@ -502,7 +534,12 @@ impl LedgerReaderPort for PgLedgerReader {
             )
             .bind(after_cursor_sql)
             .bind(watermark_sql)
-            .bind(stream_ids)
+            .bind(
+                stream_ids
+                    .iter()
+                    .map(|id| uuid_text(*id))
+                    .collect::<Vec<_>>(),
+            )
             .fetch_all(&mut *transaction)
             .await
             .map_err(|error| read_database_error(error, "load scoped replay heads"))?,
@@ -543,15 +580,14 @@ impl LedgerReaderPort for PgLedgerReader {
                 })?,
                 stream_version: u64::try_from(stream_version_sql)
                     .map_err(|_| PortError::Unavailable("negative stream version".to_owned()))?,
-                recorded: decode_recorded_row(row)
-                    .map_err(|error| PortError::Unavailable(error.to_string()))?,
+                recorded: decode_recorded_row(row)?,
             });
         }
 
         let mut stream_versions_before = BTreeMap::new();
         let mut stream_versions_at_watermark = BTreeMap::new();
         for row in &head_rows {
-            let stream_id: Uuid = row.get("stream_id");
+            let stream_id = parse_uuid("stream_id", row.get("stream_id"))?;
             if let Some(version) = row.get::<Option<i64>, _>("before_version") {
                 stream_versions_before.insert(
                     stream_id,
@@ -608,7 +644,7 @@ async fn load_events_from_pool(
              FROM events WHERE stream_id = $1 AND stream_version > $2 \
              ORDER BY stream_version ASC",
         )
-        .bind(stream_id)
+        .bind(uuid_text(stream_id))
         .bind(
             i64::try_from(after)
                 .map_err(|_| PortError::Unavailable("stream version exceeds BIGINT".to_owned()))?,
@@ -626,7 +662,7 @@ async fn load_events_from_pool(
              FROM events WHERE stream_id = $1 \
              ORDER BY stream_version ASC",
         )
-        .bind(stream_id)
+        .bind(uuid_text(stream_id))
         .fetch_all(pool)
         .await
         .map_err(|e| read_database_error(e, "load_events"))?
@@ -660,7 +696,7 @@ pub(crate) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, Po
         let raw = raw.ok_or_else(|| {
             PortError::Unavailable(format!("missing {column} identity column ({event_type})"))
         })?;
-        raw.parse().map_err(|_| {
+        parse_canonical_uuid(column, raw).map_err(|_| {
             PortError::Unavailable(format!("malformed {column} identity ({event_type}): {raw}"))
         })
     };
@@ -683,7 +719,7 @@ pub(crate) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, Po
             } else {
                 row.get("recorded_at_millis")
             },
-            stream_id: row.get("stream_id"),
+            stream_id: parse_uuid("stream_id", row.get("stream_id"))?,
             payload,
         },
         event: domain_event,
@@ -745,4 +781,40 @@ pub(super) fn reconstruct_row_event(row: &PgRow) -> Result<DomainEvent, PortErro
     let event_type: String = row.get("event_type");
     let metadata: serde_json::Value = row.get("metadata");
     reconstruct_event(&event_type, &metadata).map_err(PortError::Unavailable)
+}
+
+#[cfg(test)]
+mod canonical_uuid_tests {
+    use super::parse_canonical_uuid;
+    use ideapot_application::ports::PortError;
+
+    #[test]
+    fn accepts_canonical_lowercase_hyphen_uuid_text() {
+        let raw = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+        let parsed = parse_canonical_uuid("stream_id", raw).expect("canonical text must parse");
+        assert_eq!(parsed.to_string(), raw);
+    }
+
+    #[test]
+    fn rejects_noncanonical_stored_uuid_text() {
+        for raw in [
+            // Uppercase hex.
+            "F9168C5E-CEB2-4FAA-B6BF-329BF39FA1E4",
+            // Mixed case.
+            "F9168C5E-CEB2-4faa-B6BF-329BF39FA1E4",
+            // Unhyphenated (simple) form.
+            "67e5504410b1426f9247bb680e5fe0c8",
+            // Braced form.
+            "{67e55044-10b1-426f-9247-bb680e5fe0c8}",
+            // URN form.
+            "urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8",
+        ] {
+            match parse_canonical_uuid("stream_id", raw) {
+                Err(PortError::Unavailable(message)) => {
+                    assert!(message.contains("stream_id"), "{message}");
+                }
+                other => panic!("expected Unavailable for {raw:?}, got {other:?}"),
+            }
+        }
+    }
 }

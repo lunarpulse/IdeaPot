@@ -41,9 +41,11 @@ pub fn make_pg_projection_store(pool: PgPool) -> PgProjectionStore {
 fn row_to_summary(
     row: &sqlx::postgres::PgRow,
 ) -> Result<CommentThreadSummary, ProjectionReadError> {
-    let stream_id: Uuid = row
-        .try_get("stream_id")
+    let stream_id_text: String = row
+        .try_get::<String, _>("stream_id")
         .map_err(|e| ProjectionReadError::StorageError(format!("stream_id column: {e}")))?;
+    let stream_id: Uuid = super::ledger::parse_canonical_uuid("stream_id", &stream_id_text)
+        .map_err(|e| ProjectionReadError::StorageError(e.to_string()))?;
     let comment_count: i64 = row
         .try_get("comment_count")
         .map_err(|e| ProjectionReadError::StorageError(format!("comment_count column: {e}")))?;
@@ -87,7 +89,7 @@ impl ProjectionWriterPort for PgProjectionStore {
                  reducer_version = EXCLUDED.reducer_version, \
                  rebuilt_at = EXCLUDED.rebuilt_at",
         )
-        .bind(summary.stream_id)
+        .bind(summary.stream_id.to_string())
         .bind(summary.comment_count as i64)
         .bind(summary.last_recorded_at)
         .bind(&author_ids)
@@ -118,7 +120,7 @@ impl ProjectionReaderPort for PgProjectionStore {
             "SELECT stream_id, comment_count, last_recorded_at, author_ids, reducer_version \
              FROM comment_thread_summaries WHERE stream_id = $1",
         )
-        .bind(stream_id)
+        .bind(stream_id.to_string())
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| ProjectionReadError::StorageError(format!("select summary: {e}")))?;

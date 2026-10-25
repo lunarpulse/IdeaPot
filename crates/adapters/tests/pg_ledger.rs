@@ -36,9 +36,10 @@ use ideapot_application::{
     ports::{
         ledger::{LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
         realtime::EventScope,
+        PortError,
     },
     testkit::conformance::ledger::ledger_conformance_suite,
-    CommentAdded, CommentVisibility, DomainEvent, RecordedDomainEvent,
+    CommentAdded, CommentVisibility, DomainEvent, LedgerPosition, RecordedDomainEvent,
 };
 use ideapot_kernel::{
     hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
@@ -145,7 +146,7 @@ async fn pg_hash_chain_columns_correct() {
     let row = sqlx::query(
         "SELECT event_hash, prev_hash FROM events WHERE stream_id = $1 ORDER BY stream_version",
     )
-    .bind(stream_id)
+    .bind(stream_id.to_string())
     .fetch_one(&pool)
     .await
     .expect("fetch hash row");
@@ -163,6 +164,198 @@ async fn pg_hash_chain_columns_correct() {
         genesis_prev_hash().as_bytes().as_slice(),
         "prev_hash for genesis event must be 32 zero bytes"
     );
+}
+
+/// Story 2.3: identifier columns are stored as canonical lowercase-hyphen
+/// UUID TEXT (AD-2/AD-12), not native `uuid` — matching the Turso TEXT form.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_uuid_identity_columns_are_canonical_text() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+
+    let stream_id = Uuid::new_v4();
+    let command_id = Uuid::new_v4();
+    let event = make_test_event(stream_id, 1, 1001, command_id);
+    writer
+        .append(stream_id, command_id, 0, vec![event.into()])
+        .await
+        .expect("append must succeed");
+
+    // Column format: every converted identifier column is TEXT.
+    let typed: Vec<(String, String)> = sqlx::query_as(
+        "SELECT table_name || '.' || column_name, data_type FROM information_schema.columns \
+         WHERE table_schema = 'public' AND column_name IN \
+               ('stream_id', 'command_id', 'account_id', 'topic_id', 'content_id') \
+         GROUP BY table_name, column_name, data_type",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("inspect identifier column types");
+    assert!(!typed.is_empty(), "expected identifier columns to inspect");
+    for (column, data_type) in &typed {
+        assert_eq!(data_type, "text", "{column} must be TEXT, got {data_type}");
+    }
+
+    // Stored values: canonical lowercase-hyphen UUID text, byte-identical to
+    // the bound value, and the roundtrip read reconstructs the same header.
+    let stored: (String, String) =
+        sqlx::query_as("SELECT stream_id, command_id FROM events WHERE stream_id = $1")
+            .bind(stream_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("stored identity row");
+    assert_eq!(stored.0, stream_id.to_string());
+    assert_eq!(stored.1, command_id.to_string());
+    let canonical: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events \
+         WHERE stream_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+            OR command_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+            OR event_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("canonical form scan");
+    assert_eq!(
+        canonical, 0,
+        "every stored identity must be canonical UUID text"
+    );
+
+    let replayed = reader.load_events(stream_id).await.expect("replay");
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0].header.stream_id, stream_id);
+    assert_eq!(replayed[0].header.causation_id, command_id);
+}
+
+/// Story 2.3: storage corruption with noncanonical UUID text (uppercase,
+/// unhyphenated, braced, URN) is rejected on read — never silently normalized.
+/// The adapter itself always writes canonical text (typed `Uuid` bound via
+/// `to_string`), so this class of stored bytes is only reachable via raw SQL
+/// corruption; the test plants it with raw SQL and asserts the loud failure.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_rejects_noncanonical_stored_uuid_text() {
+    let (_container, pool) = start_pg_and_migrate().await;
+    let (writer, reader) = make_pg_ledger(pool.clone());
+
+    let stream_id = Uuid::new_v4();
+    let event = make_test_event(stream_id, 1, 1001, Uuid::new_v4());
+    writer
+        .append(stream_id, Uuid::new_v4(), 0, vec![event.into()])
+        .await
+        .expect("append must succeed");
+
+    // Plant corrupt storage: uppercase (noncanonical) stream_id text.
+    sqlx::query("UPDATE events SET stream_id = upper(stream_id)")
+        .execute(&pool)
+        .await
+        .expect("corrupt stored stream_id via raw SQL");
+
+    // Exact-match reads bind canonical text and simply miss the row.
+    let missed = reader
+        .load_events(stream_id)
+        .await
+        .expect("exact-match read must not fail");
+    assert!(missed.is_empty());
+
+    // Global replay decodes stored text and MUST reject it loudly.
+    let replay = reader
+        .load_events_after_global(LedgerPosition(0), &EventScope::All)
+        .await;
+    match replay {
+        Err(PortError::Unavailable(message)) => {
+            assert!(
+                message.contains("stream_id"),
+                "expected stream_id decode error, got: {message}"
+            );
+        }
+        other => panic!("expected PortError::Unavailable, got {other:?}"),
+    }
+}
+
+/// Story 2.3 / migration 0014: the nine UUID-dependent foreign keys dropped
+/// for the uuid→TEXT conversion are restored on TEXT columns and validated,
+/// and referential integrity still rejects orphan children.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_migration_0014_restores_uuid_foreign_keys() {
+    let (_container, pool) = start_pg_and_migrate().await;
+
+    let restored = [
+        "auth_sessions_account_id_fkey",
+        "topic_list_projection_owner_id_fkey",
+        "ai_session_projection_owner_id_fkey",
+        "data_processing_approval_approver_id_fkey",
+        "topic_member_projection_topic_id_fkey",
+        "topic_member_projection_member_id_fkey",
+        "topic_related_projection_topic_id_fkey",
+        "topic_related_projection_member_id_fkey",
+        "topic_access_version_projection_topic_id_fkey",
+    ];
+
+    // Every restored FK exists on public tables, its referencing column is
+    // TEXT, and the constraint is validated.
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tc.constraint_name, kcu.column_name, cols.data_type \
+         FROM information_schema.table_constraints tc \
+         JOIN information_schema.key_column_usage kcu \
+              ON kcu.constraint_schema = tc.constraint_schema \
+             AND kcu.constraint_name = tc.constraint_name \
+         JOIN information_schema.columns cols \
+              ON cols.table_schema = tc.constraint_schema \
+             AND cols.table_name = tc.table_name \
+             AND cols.column_name = kcu.column_name \
+         WHERE tc.constraint_schema = 'public' AND tc.constraint_type = 'FOREIGN KEY' \
+           AND tc.constraint_name = ANY($1)",
+    )
+    .bind(&restored[..])
+    .fetch_all(&pool)
+    .await
+    .expect("inspect restored foreign keys");
+    assert_eq!(
+        rows.len(),
+        9,
+        "expected exactly the nine restored UUID FKs, got {rows:?}"
+    );
+    for (constraint, column, data_type) in &rows {
+        assert!(
+            restored.contains(&constraint.as_str()),
+            "unexpected constraint {constraint}"
+        );
+        assert_eq!(
+            data_type, "text",
+            "{constraint} column {column} must be TEXT, got {data_type}"
+        );
+    }
+
+    // Referential integrity is live: an orphan child referencing a
+    // nonexistent parent topic is rejected (SQLSTATE 23503).
+    let orphan = orphan_insert_rejected(&pool).await;
+    assert!(
+        orphan,
+        "orphan topic_access_version_projection insert must be rejected"
+    );
+}
+
+async fn orphan_insert_rejected(pool: &sqlx::PgPool) -> bool {
+    let result = sqlx::query(
+        "INSERT INTO topic_access_version_projection \
+             (topic_id, stream_version, ledger_position) \
+         VALUES ($1, 1, 1)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .execute(pool)
+    .await;
+    match result {
+        Ok(_) => false,
+        Err(error) => {
+            error
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref()
+                == Some("23503")
+        }
+    }
 }
 
 /// Second event in a stream: prev_hash = first event's event_hash.
@@ -193,7 +386,7 @@ async fn pg_hash_chain_links_second_event() {
     let row = sqlx::query(
         "SELECT prev_hash FROM events WHERE stream_id = $1 ORDER BY stream_version DESC LIMIT 1",
     )
-    .bind(stream_id)
+    .bind(stream_id.to_string())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -364,13 +557,13 @@ async fn regress_to_legacy_row(
         Some(id) => format!("jsonb_set(metadata - 'causation_id' - 'correlation_id', '{{event_id}}', to_jsonb({id}::bigint))"),
         None => "metadata - 'event_id' - 'causation_id' - 'correlation_id'".to_string(),
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE events SET event_id = NULL, causation_id = NULL, correlation_id = NULL, \
                 metadata = {metadata}, event_hash = $1, prev_hash = $1 \
          WHERE stream_id = $2 AND stream_version = {stream_version}",
-    ))
+    )))
     .bind([0u8; 32].as_slice())
-    .bind(stream_id)
+    .bind(stream_id.to_string())
     .execute(pool)
     .await
     .expect("regress row to legacy shape");
@@ -433,7 +626,7 @@ async fn pg_durable_identity_migration_backfills_legacy_rows() {
             "SELECT event_hash, prev_hash, metadata->>'event_id' AS metadata_event_id \
              FROM events WHERE stream_id = $1 AND stream_version = $2",
         )
-        .bind(stream)
+        .bind(stream.to_string())
         .bind(version as i64 + 1)
         .fetch_one(&pool)
         .await
@@ -455,7 +648,7 @@ async fn pg_durable_identity_migration_backfills_legacy_rows() {
         (row.get(0), row.get(1), row.get(2))
     };
     let before: Vec<(i64, String, Vec<u8>)> = sqlx::query(snapshot)
-        .bind(stream)
+        .bind(stream.to_string())
         .map(map_row)
         .fetch_all(&pool)
         .await
@@ -464,7 +657,7 @@ async fn pg_durable_identity_migration_backfills_legacy_rows() {
         .await
         .expect("migration rerun must be idempotent");
     let after: Vec<(i64, String, Vec<u8>)> = sqlx::query(snapshot)
-        .bind(stream)
+        .bind(stream.to_string())
         .map(map_row)
         .fetch_all(&pool)
         .await
@@ -496,7 +689,7 @@ async fn pg_durable_identity_migration_fails_loudly_on_malformed_metadata() {
                 metadata = jsonb_set(metadata, '{event_id}', '\"not-a-number\"') \
          WHERE stream_id = $1",
     )
-    .bind(stream)
+    .bind(stream.to_string())
     .execute(&pool)
     .await
     .expect("corrupt legacy metadata");
@@ -688,10 +881,10 @@ async fn insert_legacy_row(
          VALUES ($1, $2, 1, $3, $4, 'Human', 'migration-test', $5, $6, $7, $7, \
                  to_timestamp($8::numeric / 1000.0))",
     )
-    .bind(stream_id)
+    .bind(stream_id.to_string())
     .bind(stream_version)
     .bind(event_type)
-    .bind(command_id)
+    .bind(command_id.to_string())
     .bind(payload)
     .bind(metadata)
     .bind([0u8; 32].as_slice())
@@ -831,7 +1024,7 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
     let stored_topic_payload: Vec<u8> = sqlx::query_scalar(
         "SELECT payload FROM events WHERE stream_id = $1 AND stream_version = 1",
     )
-    .bind(topic_stream)
+    .bind(topic_stream.to_string())
     .fetch_one(&pool)
     .await
     .expect("topic payload");
@@ -866,7 +1059,7 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
     let stored_session_payload: Vec<u8> = sqlx::query_scalar(
         "SELECT payload FROM events WHERE stream_id = $1 AND stream_version = 1",
     )
-    .bind(session_stream)
+    .bind(session_stream.to_string())
     .fetch_one(&pool)
     .await
     .expect("session payload");
@@ -927,7 +1120,7 @@ async fn pg_durable_identity_migration_finalizes_constraints_on_fresh_database()
     let existing: String = sqlx::query_scalar(
         "SELECT event_id FROM events WHERE stream_id = $1 AND stream_version = 1",
     )
-    .bind(stream)
+    .bind(stream.to_string())
     .fetch_one(&pool)
     .await
     .expect("seed event_id");
@@ -938,7 +1131,7 @@ async fn pg_durable_identity_migration_finalizes_constraints_on_fresh_database()
          VALUES ($1, 2, 'CommentAdded', $2, 'Human', 'dup', X'01', '{}', $3, $3, \
                  to_timestamp(1), $4, $4, $4)",
     )
-    .bind(stream)
+    .bind(stream.to_string())
     .bind(command)
     .bind([0u8; 32].as_slice())
     .bind(existing)
@@ -986,7 +1179,7 @@ async fn pg_durable_identity_migration_is_atomic_across_failure_and_restart() {
         "UPDATE events SET metadata = jsonb_set(metadata, '{event_id}', '\"corrupt\"') \
          WHERE stream_id = $1 AND stream_version = 2",
     )
-    .bind(stream)
+    .bind(stream.to_string())
     .execute(&pool)
     .await
     .expect("corrupt second row");
@@ -995,7 +1188,7 @@ async fn pg_durable_identity_migration_is_atomic_across_failure_and_restart() {
     assert!(failed.is_err(), "corrupted row must fail the migration");
     let untouched: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM events WHERE stream_id = $1 AND event_id IS NOT NULL")
-            .bind(stream)
+            .bind(stream.to_string())
             .fetch_one(&pool)
             .await
             .expect("post-failure introspection");
@@ -1009,7 +1202,7 @@ async fn pg_durable_identity_migration_is_atomic_across_failure_and_restart() {
         "UPDATE events SET metadata = jsonb_set(metadata, '{event_id}', '12') \
          WHERE stream_id = $1 AND stream_version = 2",
     )
-    .bind(stream)
+    .bind(stream.to_string())
     .execute(&pool)
     .await
     .expect("repair second row");
@@ -1029,7 +1222,7 @@ async fn pg_durable_identity_migration_is_atomic_across_failure_and_restart() {
         let stored: Vec<u8> = sqlx::query_scalar(
             "SELECT event_hash FROM events WHERE stream_id = $1 AND event_id = $2::text",
         )
-        .bind(stream)
+        .bind(stream.to_string())
         .bind(event.header.event_id.to_string())
         .fetch_one(&pool)
         .await

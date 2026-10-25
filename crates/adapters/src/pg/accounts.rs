@@ -32,10 +32,12 @@ impl PgAccounts {
         password: &str,
     ) -> Result<AccountRecord, Box<dyn std::error::Error + Send + Sync>> {
         if let Some(account_id) =
-            sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM accounts WHERE handle = $1")
+            sqlx::query_scalar::<_, String>("SELECT account_id FROM accounts WHERE handle = $1")
                 .bind(handle)
                 .fetch_optional(&self.pool)
                 .await?
+                .map(|raw| parse_account_id(&raw))
+                .transpose()?
         {
             return Ok(AccountRecord {
                 account_id,
@@ -48,11 +50,11 @@ impl PgAccounts {
         let password = password.to_owned();
         let (salt, encoded_hash) =
             tokio::task::spawn_blocking(move || password_hash(&password)).await??;
-        let inserted = sqlx::query_scalar::<_, Uuid>(
+        let inserted = sqlx::query_scalar::<_, String>(
             "INSERT INTO accounts(account_id, handle, password_salt, password_hash) \
              VALUES ($1, $2, $3, $4) ON CONFLICT (handle) DO NOTHING RETURNING account_id",
         )
-        .bind(account_id)
+        .bind(account_id.to_string())
         .bind(handle)
         .bind(salt)
         .bind(encoded_hash)
@@ -60,15 +62,15 @@ impl PgAccounts {
         .await?;
 
         let (account_id, existing) = match inserted {
-            Some(account_id) => (account_id, false),
+            Some(account_id) => (parse_account_id(&account_id)?, false),
             None => {
-                let id = sqlx::query_scalar::<_, Uuid>(
+                let id = sqlx::query_scalar::<_, String>(
                     "SELECT account_id FROM accounts WHERE handle = $1",
                 )
                 .bind(handle)
                 .fetch_one(&self.pool)
                 .await?;
-                (id, true)
+                (parse_account_id(&id)?, true)
             }
         };
         Ok(AccountRecord {
@@ -87,7 +89,7 @@ impl PgAccounts {
         let password = password.to_owned();
         let (salt, encoded_hash) =
             tokio::task::spawn_blocking(move || password_hash(&password)).await??;
-        let account_id = sqlx::query_scalar::<_, Uuid>(
+        let account_id = sqlx::query_scalar::<_, String>(
             "UPDATE accounts SET password_salt = $2, password_hash = $3 \
              WHERE handle = $1 RETURNING account_id",
         )
@@ -97,7 +99,7 @@ impl PgAccounts {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| format!("account not found: {handle}"))?;
-        Ok(account_id)
+        parse_account_id(&account_id)
     }
 
     /// Verify a password and return its account id. Missing handles take the
@@ -107,15 +109,33 @@ impl PgAccounts {
         handle: &str,
         password: &str,
     ) -> Result<Option<Uuid>, Box<dyn std::error::Error + Send + Sync>> {
-        let account = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
+        let account = sqlx::query_as::<_, (String, Vec<u8>)>(
             "SELECT account_id, password_hash FROM accounts WHERE handle = $1",
         )
         .bind(handle)
         .fetch_optional(&self.pool)
-        .await?;
+        .await?
+        .map(|(raw, password_hash): (String, Vec<u8>)| {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                parse_account_id(&raw)?,
+                password_hash,
+            ))
+        })
+        .transpose()?;
         let password = password.to_owned();
         tokio::task::spawn_blocking(move || verify_password_blocking(account, password)).await?
     }
+}
+
+/// Parse a uuid-valued TEXT column (AD-2/AD-12 canonical lowercase-hyphen form).
+fn parse_account_id(raw: &str) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+    let parsed: Uuid = raw
+        .parse()
+        .map_err(|_| format!("malformed account_id text (expected canonical UUID): {raw}"))?;
+    if parsed.to_string() != raw {
+        return Err(format!("malformed account_id text (expected canonical UUID): {raw}").into());
+    }
+    Ok(parsed)
 }
 
 fn verify_password_blocking(

@@ -125,10 +125,12 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
         .await
         .unwrap();
     let database = format!("ideapot_sharing_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{database}\""))
-        .execute(&admin)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database}\""
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options.database(&database))
@@ -404,7 +406,7 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
     assert!(!active_shared(&rebuilt.events, share_id));
     assert!(!visible(recipient, &rebuilt, share_id));
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
         .execute(&admin)
         .await
         .unwrap();

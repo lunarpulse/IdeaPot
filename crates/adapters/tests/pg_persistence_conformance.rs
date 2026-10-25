@@ -110,10 +110,12 @@ impl PgHarness {
             if let Some(pool) = database.pool {
                 pool.close().await;
             }
-            if let Err(error) =
-                sqlx::query(&format!("DROP DATABASE \"{}\" WITH (FORCE)", database.name))
-                    .execute(&self.admin_pool)
-                    .await
+            if let Err(error) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE \"{}\" WITH (FORCE)",
+                database.name
+            )))
+            .execute(&self.admin_pool)
+            .await
             {
                 failures.push(format!("{}: {error}", database.name));
             }
@@ -131,10 +133,12 @@ impl PgHarness {
 impl PersistenceHarness for PgHarness {
     async fn fresh(&self) -> PersistencePorts {
         let database_name = format!("ideapot_conformance_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
-            .execute(&self.admin_pool)
-            .await
-            .expect("create throwaway conformance database");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{database_name}\""
+        )))
+        .execute(&self.admin_pool)
+        .await
+        .expect("create throwaway conformance database");
         // Register the database before connecting or migrating so those failures
         // still pass through finish() and cannot leave a DATABASE_URL database.
         let database_index = {
@@ -163,7 +167,7 @@ impl PersistenceHarness for PgHarness {
                 "INSERT INTO accounts (account_id, handle, password_salt, password_hash) \
                  VALUES ($1, $2, $3, $4)",
             )
-            .bind(principal_id)
+            .bind(principal_id.to_string())
             .bind(format!("conformance-{index}"))
             .bind(b"conformance-only".as_slice())
             .bind(b"disabled-conformance-account".as_slice())
@@ -281,7 +285,7 @@ impl FaultDatabase {
                  FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_hold()"
             )
         };
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE SEQUENCE ideapot_conformance_hold_counter; \
              CREATE FUNCTION ideapot_conformance_hold() RETURNS trigger \
              LANGUAGE plpgsql AS $hold$ \
@@ -291,7 +295,7 @@ impl FaultDatabase {
                  END IF; \
                  RETURN NEW; \
              END; $hold$; {trigger};"
-        ))
+        )))
         .execute(&self.pool)
         .await
         .expect("install database-only commit hold");
@@ -329,7 +333,7 @@ impl FaultDatabase {
         };
         // Sequence increments survive rollback, so AfterFirstEvent really
         // allows one event INSERT and fails the second, even in an aborted tx.
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE SEQUENCE ideapot_conformance_fault_counter; \
              CREATE FUNCTION ideapot_conformance_fail_commit() RETURNS trigger \
              LANGUAGE plpgsql AS $fault$ \
@@ -342,7 +346,7 @@ impl FaultDatabase {
              END; \
              $fault$; \
              {trigger};"
-        ))
+        )))
         .execute(&self.pool)
         .await
         .expect("install database-only commit fault");
@@ -351,11 +355,11 @@ impl FaultDatabase {
     async fn clear_fault(&self) {
         let table = self.fault_table.lock().await.take();
         if let Some(table) = table {
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "DROP TRIGGER ideapot_conformance_fail_commit ON {table}; \
                  DROP FUNCTION ideapot_conformance_fail_commit(); \
                  DROP SEQUENCE ideapot_conformance_fault_counter;"
-            ))
+            )))
             .execute(&self.pool)
             .await
             .expect("remove database-only commit fault");
@@ -471,13 +475,13 @@ async fn pg_permission_denials(harness: &PgHarness) {
             .expect(scenario)
             .pool
             .clone();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE FUNCTION conformance_deny() RETURNS trigger LANGUAGE plpgsql AS $deny$ \
              BEGIN RAISE EXCEPTION 'conformance permission denied' USING ERRCODE = '42501'; \
              END; $deny$; \
              CREATE TRIGGER conformance_deny BEFORE INSERT ON {table} \
              FOR EACH ROW {condition} EXECUTE FUNCTION conformance_deny();"
-        ))
+        )))
         .execute(&pool)
         .await
         .expect(scenario);
@@ -489,10 +493,11 @@ async fn pg_permission_denials(harness: &PgHarness) {
             .expect_err(scenario);
         assert!(matches!(error, PortError::Denied), "{scenario}: {error:?}");
         for table in ["topic_content", "events", "command_idempotency"] {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-                .fetch_one(&pool)
-                .await
-                .expect(scenario);
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .expect(scenario);
             assert_eq!(count, 0, "{scenario}: rollback left rows in {table}");
         }
         assert!(
@@ -504,9 +509,9 @@ async fn pg_permission_denials(harness: &PgHarness) {
                 .is_none(),
             "{scenario}: rollback left an idempotency receipt"
         );
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP TRIGGER conformance_deny ON {table}; DROP FUNCTION conformance_deny();"
-        ))
+        )))
         .execute(&pool)
         .await
         .expect(scenario);
@@ -612,10 +617,11 @@ async fn pg_permission_denials(harness: &PgHarness) {
         .expect_err(scenario);
     assert!(matches!(error, PortError::Denied), "{scenario}: {error:?}");
     for table in ["projection_state_versions", "projection_state_entries"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .expect(scenario);
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .expect(scenario);
         assert_eq!(count, 0, "{scenario}: rollback left rows in {table}");
     }
     let keys = vec!["allowed".into(), "denied".into()];

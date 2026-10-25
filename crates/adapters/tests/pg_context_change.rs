@@ -57,10 +57,12 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         .await
         .unwrap();
     let database = format!("ideapot_context_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{database}\""))
-        .execute(&admin)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database}\""
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options.database(&database))
@@ -289,7 +291,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         "topic_access_version_projection",
         "topic_list_projection",
     ] {
-        sqlx::query(&format!("DELETE FROM {table}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(&pool)
             .await
             .unwrap();
@@ -315,13 +317,13 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     let projected: i64 = sqlx::query_scalar(
         "SELECT stream_version FROM topic_access_version_projection WHERE topic_id = $1",
     )
-    .bind(topic.topic_id)
+    .bind(topic.topic_id.to_string())
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(u64::try_from(projected).unwrap(), topic_version + 1);
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
         .execute(&admin)
         .await
         .unwrap();

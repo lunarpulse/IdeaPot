@@ -92,10 +92,12 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         .await
         .unwrap();
     let database = format!("ideapot_workbench_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{database}\""))
-        .execute(&admin)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database}\""
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options.database(&database))
@@ -458,7 +460,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         "topic_access_version_projection",
         "topic_list_projection",
     ] {
-        sqlx::query(&format!("DELETE FROM {table}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(&pool)
             .await
             .unwrap();
@@ -645,7 +647,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .unwrap();
     let actual: i64 =
         sqlx::query_scalar("SELECT MAX(stream_version) FROM events WHERE stream_id = $1")
-            .bind(topic.topic_id)
+            .bind(topic.topic_id.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -660,7 +662,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         u64::try_from(actual).unwrap()
     );
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
         .execute(&admin)
         .await
         .unwrap();

@@ -102,10 +102,12 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         .await
         .expect("PostgreSQL admin connection");
     let database = format!("ideapot_ai_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{database}\""))
-        .execute(&admin)
-        .await
-        .expect("create throwaway database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{database}\""
+    )))
+    .execute(&admin)
+    .await
+    .expect("create throwaway database");
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect_with(options.database(&database))
@@ -206,7 +208,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         .expect("session content");
     assert_eq!(view.state.question_limit, 1);
     let before = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events WHERE stream_id = $1")
-        .bind(opened.session_id)
+        .bind(opened.session_id.to_string())
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -297,7 +299,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
          FROM events WHERE stream_id = $1 AND event_type = 'AiSession' \
            AND (metadata->'event' ? 'EvidenceUsed')",
     )
-    .bind(opened.session_id)
+    .bind(opened.session_id.to_string())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -319,7 +321,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     assert_eq!(exhausted_view.state.questions_used, 1);
     assert_eq!(exhausted_view.turns.len(), 1);
     let after = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events WHERE stream_id = $1")
-        .bind(opened.session_id)
+        .bind(opened.session_id.to_string())
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -330,7 +332,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     );
     let private_body: String =
         sqlx::query_scalar("SELECT body FROM topic_content WHERE content_id = $1")
-            .bind(exhausted_view.turns[0].question_ref.content_id)
+            .bind(exhausted_view.turns[0].question_ref.content_id.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -419,7 +421,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     assert_eq!(approval_counts, (2, 2));
     drop(store);
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE \"{database}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
         .execute(&admin)
         .await
         .expect("drop throwaway database");

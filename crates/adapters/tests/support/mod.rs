@@ -42,11 +42,13 @@ impl Drop for PgGuard {
                     let mut admin = PgConnection::connect_with(&options.database("postgres"))
                         .await
                         .map_err(|error| error.to_string())?;
-                    sqlx::query(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-                        .execute(&mut admin)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "DROP DATABASE \"{name}\" WITH (FORCE)"
+                    )))
+                    .execute(&mut admin)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
                 })
         })
         .join();
@@ -107,7 +109,7 @@ async fn start_throwaway_database(database_url: &str) -> (PgGuard, sqlx::PgPool)
         .expect("PostgreSQL admin connection");
     // The identifier is generated exclusively from ASCII hex, never from DATABASE_URL or input.
     let name = format!("ideapot_test_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE \"{name}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
         .execute(&admin_pool)
         .await
         .expect("create throwaway database");
