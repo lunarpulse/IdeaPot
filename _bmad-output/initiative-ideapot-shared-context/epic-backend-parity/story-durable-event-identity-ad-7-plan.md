@@ -3,7 +3,7 @@ title: "durable event identity와 AD-7 인과 봉투"
 type: 'feature'
 ticket: '2'
 created: '2026-10-25'
-status: 'in-progress'
+status: built
 baseline_revision: '24a3fa50813d86cbf98d1ae674a5c4d217568ad1'
 route: 'full'
 route_source: 'auto'
