@@ -10,8 +10,8 @@ route_source: 'auto'
 risk: 'high'
 review: 'quick'
 review_source: 'pinned'
-lenses_ran: ['quick']
-review_loop_iteration: 0
+review_loop_iteration: 1
+lenses_ran: ['quick', 'followup-2026-10-25']
 followup_review_recommended: false
 context:
   - /home/lunarpulse/dev_ws/IdeaPot/_bmad-output/initiative-ideapot-shared-context/epic-backend-parity/epic-backend-parity.md
@@ -102,6 +102,15 @@ deferred: []
 - verdicts: 1 findings — high 0, medium 0, low 1, false 0, maybe-false 0
 - findings:
   - `[low]` `[patch]` `FileDb::drop` cleaned only `""`/`-wal`/`-shm` suffixes, leaking the MVCC `-log` sidecar in `/tmp` (three leftover `ideapot-turso-*.db-log` files verified on disk) — verified real; fix applied by re-engaged ImplementSpike21: `"-log"` added to the suffix list in `crates/adapters/tests/turso_tracer.rs`, tracer 5/5 after, post-run `/tmp` leak check 0.
+
+
+### 2026-10-25 — Follow-up review pass (user-ordered; gpt-6.1-sol reviewer)
+- verdicts: 3 findings — high 0, medium 3, low 0; all accepted and patched by PatchSpike21 (test-only; product code byte-identical)
+- findings:
+  - `[medium]` hash-chain rows never asserted — patched: new test recomputes `kernel::hashchain::event_hash` over batch headers and asserts stored `event_hash`/`prev_hash` for genesis, within-batch links, and cross-commit continuation (`stored_hash_chain_links_genesis_within_batch_and_across_commits`).
+  - `[medium]` cursor token uniqueness only checked within one receipt — patched: new test pins `turso:{position}` correspondence and disjoint token sets across two commits (`cursor_tokens_are_global_positions_disjoint_across_commits`).
+  - `[medium]` in-flight replay check could be vacuous — patched: deterministic overlap via test-held `BEGIN EXCLUSIVE` before spawning the writer; gap-free 4|104 completions, proven-overlap timeouts, final state asserted through `load_events_after_global` (104 events).
+- evidence: tracer suite 7/7 passed (5→7 tests), concurrency test 5 repeat runs stable; workspace clippy gate green again after the allow-restoration fix (commit 13f1aa6).
 
 ## Design Notes
 

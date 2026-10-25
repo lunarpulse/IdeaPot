@@ -7,7 +7,7 @@ use ideapot_application::{
 };
 use ideapot_kernel::{
     canonical::Hash,
-    hashchain::{Actor, ActorKind, EventHeader},
+    hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
     LedgerPosition, Uuid,
 };
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
@@ -93,6 +93,25 @@ fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
 async fn scalar(connection: &turso::Connection, sql: &str) -> i64 {
     let mut rows = connection.query(sql, ()).await.unwrap();
     rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()
+}
+
+async fn hash_chain_rows(connection: &turso::Connection) -> Vec<(i64, Vec<u8>, Vec<u8>)> {
+    let mut rows = connection
+        .query(
+            "SELECT sequence_number, event_hash, prev_hash FROM events ORDER BY sequence_number",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        out.push((
+            row.get::<i64>(0).unwrap(),
+            row.get::<Vec<u8>>(1).unwrap(),
+            row.get::<Vec<u8>>(2).unwrap(),
+        ));
+    }
+    out
 }
 #[tokio::test]
 async fn minimum_path_idempotency_and_atomic_conflicts() {
@@ -210,11 +229,82 @@ async fn minimum_path_idempotency_and_atomic_conflicts() {
     assert_eq!(scalar(&connection, "SELECT COUNT(*) FROM events").await, 3);
     println!("adapter: positive ordered positions, unique turso cursors, exact receipt replay, conflicts and atomic rollback verified");
 }
+
+#[tokio::test]
+async fn stored_hash_chain_links_genesis_within_batch_and_across_commits() {
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let commit = TursoCommit::new(database.clone());
+    let ledger = commit.ledger();
+    let stream = Uuid::new_v4();
+    let first = batch(stream, 0, 3);
+    commit.commit(first.clone()).await.unwrap();
+    let second = batch(stream, 3, 2);
+    commit.commit(second.clone()).await.unwrap();
+    let connection = connect(&database).unwrap();
+    let rows = hash_chain_rows(&connection).await;
+    assert_eq!(rows.len(), 5);
+    assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    // Recompute the expected chain with the same public kernel function the
+    // adapter writer uses (turso/commit.rs), which is practical here because
+    // `kernel::hashchain::event_hash` is public and deterministic over the
+    // original batch headers; exact equality is stronger than link-shape checks.
+    let mut previous = genesis_prev_hash();
+    for ((sequence, stored_hash, stored_prev), event) in
+        rows.iter().zip(first.events.iter().chain(&second.events))
+    {
+        assert_eq!(
+            stored_prev.as_slice(),
+            previous.as_bytes(),
+            "prev_hash at sequence {sequence} must link the preceding event"
+        );
+        let expected = event_hash(&previous, &event.header);
+        assert_eq!(
+            stored_hash.as_slice(),
+            expected.as_bytes(),
+            "event_hash at sequence {sequence} must match kernel::event_hash"
+        );
+        previous = expected;
+    }
+    assert_eq!(ledger.load_events(stream).await.unwrap().len(), 5);
+    println!("adapter: stored hash chain verified from genesis through cross-commit continuation");
+}
+
+#[tokio::test]
+async fn cursor_tokens_are_global_positions_disjoint_across_commits() {
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let commit = TursoCommit::new(database.clone());
+    let stream = Uuid::new_v4();
+    let first = batch(stream, 0, 3);
+    let receipt_one = commit.commit(first.clone()).await.unwrap();
+    let second = batch(stream, 3, 2);
+    let receipt_two = commit.commit(second.clone()).await.unwrap();
+    for (receipt, events) in [(&receipt_one, &first), (&receipt_two, &second)] {
+        assert_eq!(receipt.cursor_tokens.len(), receipt.sequence_numbers.len());
+        assert_eq!(receipt.cursor_tokens.len(), events.events.len());
+        assert!(receipt.sequence_numbers.windows(2).all(|p| p[0] < p[1]));
+        for (token, position) in receipt.cursor_tokens.iter().zip(&receipt.sequence_numbers) {
+            assert_eq!(token, &format!("turso:{position}"));
+        }
+    }
+    let tokens_one: BTreeSet<_> = receipt_one.cursor_tokens.iter().collect();
+    let tokens_two: BTreeSet<_> = receipt_two.cursor_tokens.iter().collect();
+    assert!(
+        tokens_one.is_disjoint(&tokens_two),
+        "cursor tokens must be global ledger positions, never batch-local indices"
+    );
+    assert!(
+        *receipt_two.sequence_numbers.first().unwrap()
+            > *receipt_one.sequence_numbers.last().unwrap()
+    );
+    println!("adapter: cursor tokens pin global positions and stay disjoint across commits");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_commits_and_replay_are_atomic() {
     let (_file, database) = FileDb::open().await;
     migrate(&database).await.unwrap();
-    let commit = TursoCommit::new(database);
+    let commit = TursoCommit::new(database.clone());
     let ledger = commit.ledger();
     let stream = Uuid::new_v4();
     let start = Arc::new(tokio::sync::Barrier::new(9));
@@ -242,24 +332,59 @@ async fn concurrent_commits_and_replay_are_atomic() {
         .unwrap();
     replay.validate_gap_free().unwrap();
     assert_eq!(replay.events.len(), 4);
+    // Deterministic in-flight overlap: the test's own connection takes an
+    // exclusive database lock before the writer starts, so the spawned writer
+    // provably holds its open transaction (and the shared in-process barrier)
+    // while the replay probes below run. Any replay that completes during that
+    // window must still see a complete state; probes that cannot complete
+    // queue behind the barrier, proving a replay attempt overlapped the
+    // outstanding writer without relying on sleep-based timing.
+    let connection = connect(&database).unwrap();
+    connection.execute_batch("BEGIN EXCLUSIVE;").await.unwrap();
     let next = batch(stream, 4, 100);
     let writer = tokio::spawn({
         let commit = commit.clone();
         async move { commit.commit(next).await.unwrap() }
     });
+    let mut overlapped_replays = 0;
+    let mut completed_replays = 0;
     for _ in 0..20 {
-        let replay = ledger
-            .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
-            .await
-            .unwrap();
-        replay.validate_gap_free().unwrap();
-        assert!(
-            matches!(replay.events.len(), 4 | 104),
-            "partial batch observed"
-        );
+        let replay = ledger.load_events_after_global(LedgerPosition::ZERO, &EventScope::All);
+        match tokio::time::timeout(Duration::from_millis(20), replay).await {
+            Ok(replay) => {
+                let replay = replay.unwrap();
+                replay.validate_gap_free().unwrap();
+                assert!(
+                    matches!(replay.events.len(), 4 | 104),
+                    "partial batch observed"
+                );
+                completed_replays += 1;
+            }
+            Err(_elapsed) => {
+                assert!(
+                    !writer.is_finished(),
+                    "replay stalled after the writer finished"
+                );
+                overlapped_replays += 1;
+            }
+        }
         tokio::task::yield_now().await;
     }
-    writer.await.unwrap();
+    assert!(
+        overlapped_replays > 0,
+        "no replay attempt overlapped the outstanding writer"
+    );
+    assert!(completed_replays > 0);
+    connection.execute_batch("ROLLBACK;").await.unwrap();
+    let receipt = writer.await.unwrap();
+    assert_eq!(receipt.sequence_numbers.len(), 100);
+    let replay = ledger
+        .load_events_after_global(LedgerPosition::ZERO, &EventScope::All)
+        .await
+        .unwrap();
+    replay.validate_gap_free().unwrap();
+    assert_eq!(replay.events.len(), 104);
+    assert!(replay.watermark >= *receipt.sequence_numbers.last().unwrap());
     assert_eq!(ledger.load_events(stream).await.unwrap().len(), 104);
     println!("adapter concurrency: K=8 exactly one success, seven Conflict; concurrent replay observes only complete batches");
 }
