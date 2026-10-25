@@ -1,7 +1,7 @@
 ---
 title: '플랫폼 보안 경화: SSE 세션 수명, 401 처리, 권한 재판정'
 type: 'fix'
-ticket: '9.1'
+ticket: '1'
 created: '2026-10-25'
 status: built
 baseline_revision: '13f1aa6'
