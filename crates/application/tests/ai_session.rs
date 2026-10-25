@@ -397,7 +397,9 @@ impl ideapot_application::WorkbenchReadPort for ClaimMutationReader {
         snapshot.events.push(RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: 777,
+                event_id: Uuid::from_u128(777),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: principal(self.inner.owner).actor,
                 recorded_at: 1,
                 stream_id: self.claim_stream,
@@ -434,7 +436,9 @@ impl ContentStorePort for RemoveOwnerOnRead {
                     events: vec![RecordedDomainEvent {
                         header: EventHeader {
                             schema_version: 1,
-                            event_id: 990,
+                            event_id: Uuid::from_u128(990),
+                            causation_id: Uuid::from_u128(0xdead),
+                            correlation_id: Uuid::from_u128(0xdead),
                             actor: principal(self.owner).actor,
                             recorded_at: 1,
                             stream_id: self.topic,
@@ -649,6 +653,8 @@ async fn append_summary_fixture(
                 header: EventHeader {
                     schema_version: 1,
                     event_id: ids.next_event_id(),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: principal(Uuid::from_u128(31)).actor,
                     recorded_at: 1,
                     stream_id: stream,
@@ -765,7 +771,7 @@ async fn summary_material_fixture(
         answer: "Selected answer".into(),
         question_ref: content_ref(60),
         answer_ref: content_ref(61),
-        event_id: 60,
+        event_id: Uuid::from_u128(60),
     });
     (
         store,
@@ -834,7 +840,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
             .unwrap(),
             question_ref: content_ref(id),
             answer_ref: content_ref(id + 1),
-            event_id: id as u64,
+            event_id: Uuid::from_u128(id),
         });
     }
     let reader = ReadFixture {
@@ -1830,7 +1836,9 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
             events: vec![RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
-                    event_id: 900,
+                    event_id: Uuid::from_u128(900),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: owner_principal.actor.clone(),
                     recorded_at: 1,
                     stream_id: topic,
@@ -2217,7 +2225,7 @@ async fn summary_approval_withdrawn_before_provider_call_denies_without_inferenc
         answer: "Selected answer".into(),
         question_ref: content_ref(60),
         answer_ref: content_ref(61),
-        event_id: 60,
+        event_id: Uuid::from_u128(60),
     });
     let reader = WithdrawingApprovalReader {
         inner: ReadFixture {

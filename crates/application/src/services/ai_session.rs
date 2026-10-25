@@ -13,7 +13,7 @@ use crate::{
     ResumeAiSession,
 };
 use ideapot_kernel::{
-    hashchain::EventHeader,
+    hashchain::{EventHeader, EventId},
     sha2::{Digest, Sha256},
     Uuid,
 };
@@ -87,6 +87,7 @@ pub async fn approve_data_processing(
         stream_id,
         ids,
         clock,
+        key.key,
     );
     commit
         .commit(CommitBatch {
@@ -192,6 +193,7 @@ pub async fn open_ai_session(
         session_id,
         ids,
         clock,
+        key.key,
     );
     let result = AiSessionResult {
         session_id,
@@ -533,6 +535,7 @@ pub async fn ask_question(
                     session_id,
                     question_event_id,
                     clock,
+                    key.key,
                 )
             } else {
                 record(
@@ -541,6 +544,7 @@ pub async fn ask_question(
                     session_id,
                     ids,
                     clock,
+                    key.key,
                 )
             }
         })
@@ -689,6 +693,7 @@ pub async fn record_insight(
                         session_id,
                         ids,
                         clock,
+                        key.key,
                     )
                 })
                 .collect(),
@@ -1032,6 +1037,7 @@ pub async fn compose_summary(
                         session_id,
                         ids,
                         clock,
+                        key.key,
                     )
                 })
                 .collect(),
@@ -1107,6 +1113,7 @@ pub async fn raise_question_limit(
                 session_id,
                 ids,
                 clock,
+                key.key,
             )],
             content_writes: vec![],
             idempotency: IdempotencyRecord {
@@ -1196,6 +1203,7 @@ pub async fn resume_ai_session(
                 session_id,
                 ids,
                 clock,
+                key.key,
             )],
             content_writes: vec![],
             idempotency: IdempotencyRecord {
@@ -1215,20 +1223,31 @@ fn record(
     stream_id: Uuid,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
+    command_id: Uuid,
 ) -> RecordedDomainEvent {
-    record_with_id(event, principal, stream_id, ids.next_event_id(), clock)
+    record_with_id(
+        event,
+        principal,
+        stream_id,
+        ids.next_event_id(),
+        clock,
+        command_id,
+    )
 }
 fn record_with_id(
     event: DomainEvent,
     principal: &Principal,
     stream_id: Uuid,
-    event_id: u64,
+    event_id: EventId,
     clock: &dyn ClockPort,
+    command_id: Uuid,
 ) -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
             event_id,
+            causation_id: command_id,
+            correlation_id: command_id,
             actor: principal.actor.clone(),
             recorded_at: clock.now_micros(),
             stream_id,
@@ -1247,7 +1266,7 @@ fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
 /// Claim-stream fingerprint: the ledger event ids of claim records, reviews
 /// and relations. Any change between two snapshot reads means the assembled
 /// claim context is stale.
-fn claim_event_ids(snapshot: &crate::WorkbenchSnapshot) -> Vec<u64> {
+fn claim_event_ids(snapshot: &crate::WorkbenchSnapshot) -> Vec<EventId> {
     snapshot
         .events
         .iter()

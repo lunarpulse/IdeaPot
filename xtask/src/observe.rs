@@ -26,10 +26,21 @@ const DATASOURCES: [&str; 3] = ["tempo", "loki", "prometheus"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ObserveCmd {
-    Spans { service: String },
-    Logs { service: String, grep: Option<String> },
-    Metrics { query: String },
-    Verify { service: String, with_provider: bool, since_seconds: u64 },
+    Spans {
+        service: String,
+    },
+    Logs {
+        service: String,
+        grep: Option<String>,
+    },
+    Metrics {
+        query: String,
+    },
+    Verify {
+        service: String,
+        with_provider: bool,
+        since_seconds: u64,
+    },
 }
 
 pub fn usage() -> &'static str {
@@ -69,7 +80,11 @@ pub fn parse(args: &[String]) -> Result<ObserveCmd, String> {
         "metrics" => Ok(ObserveCmd::Metrics {
             query: query.ok_or("observe metrics needs --query")?,
         }),
-        "verify" => Ok(ObserveCmd::Verify { service, with_provider, since_seconds }),
+        "verify" => Ok(ObserveCmd::Verify {
+            service,
+            with_provider,
+            since_seconds,
+        }),
         other => Err(format!("unknown observe subcommand '{other}'")),
     }
 }
@@ -95,9 +110,11 @@ pub fn cmd_observe(args: &[String]) -> i32 {
         ObserveCmd::Spans { service } => grafana.spans(&service),
         ObserveCmd::Logs { service, grep } => grafana.logs(&service, grep.as_deref()),
         ObserveCmd::Metrics { query } => grafana.metrics(&query),
-        ObserveCmd::Verify { service, with_provider, since_seconds } => {
-            grafana.verify(&service, with_provider, since_seconds)
-        }
+        ObserveCmd::Verify {
+            service,
+            with_provider,
+            since_seconds,
+        } => grafana.verify(&service, with_provider, since_seconds),
     };
     match result {
         Ok(code) => code,
@@ -120,7 +137,10 @@ impl Grafana {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| format!("cannot build HTTP client: {e}"))?;
-        let grafana = Self { base: base.to_string(), client };
+        let grafana = Self {
+            base: base.to_string(),
+            client,
+        };
         let unreachable = |detail: String| {
             format!(
                 "Grafana unreachable at {base} ({detail}); start LGTM: docker compose --profile observability up -d lgtm (or set GRAFANA_URL)"
@@ -147,7 +167,10 @@ impl Grafana {
             .filter(|uid| !uids.contains(uid))
             .collect();
         if !missing.is_empty() {
-            return Err(unreachable(format!("datasource uid(s) missing: {}", missing.join(","))));
+            return Err(unreachable(format!(
+                "datasource uid(s) missing: {}",
+                missing.join(",")
+            )));
         }
         Ok(grafana)
     }
@@ -161,7 +184,9 @@ impl Grafana {
             .send()
             .map_err(|e| format!("GET {path} failed: {e}"))?;
         let status = response.status();
-        let body = response.text().map_err(|e| format!("GET {path} body: {e}"))?;
+        let body = response
+            .text()
+            .map_err(|e| format!("GET {path} body: {e}"))?;
         if !status.is_success() {
             let first = body.trim().lines().next().unwrap_or_default();
             return Err(format!("GET {path} returned {status}: {first}"));
@@ -170,7 +195,12 @@ impl Grafana {
     }
 
     /// `window` = (start, end) unix seconds; Tempo rejects `start` without `end`.
-    fn search_traces(&self, traceql: String, limit: u32, window: Option<(u64, u64)>) -> Result<Value, String> {
+    fn search_traces(
+        &self,
+        traceql: String,
+        limit: u32,
+        window: Option<(u64, u64)>,
+    ) -> Result<Value, String> {
         let mut query = vec![("q", traceql), ("limit", limit.to_string())];
         if let Some((start, end)) = window {
             query.push(("start", start.to_string()));
@@ -196,10 +226,15 @@ impl Grafana {
         for (name, count) in &counts {
             println!("span name={name} count={count}");
         }
-        println!("summary traces={} distinct_roots={}", counts.values().sum::<usize>(), counts.len());
+        println!(
+            "summary traces={} distinct_roots={}",
+            counts.values().sum::<usize>(),
+            counts.len()
+        );
         // Root names hide nested spans; count traces containing each expected one.
         for span in EXPECTED_SPANS {
-            let body = self.search_traces(service_selector(service, Some(span)), SPAN_LIMIT, None)?;
+            let body =
+                self.search_traces(service_selector(service, Some(span)), SPAN_LIMIT, None)?;
             let count = body["traces"].as_array().map_or(0, Vec::len);
             println!("nested span name={span} count={count}");
         }
@@ -243,7 +278,12 @@ impl Grafana {
         Ok(0)
     }
 
-    fn verify(&self, service: &str, with_provider: bool, since_seconds: u64) -> Result<i32, String> {
+    fn verify(
+        &self,
+        service: &str,
+        with_provider: bool,
+        since_seconds: u64,
+    ) -> Result<i32, String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| format!("system clock: {e}"))?
@@ -299,7 +339,10 @@ fn report(failed: &mut Vec<String>, item: &str, ok: bool) {
 pub fn service_selector(service: &str, span: Option<&str>) -> String {
     let service = escape(service);
     match span {
-        Some(span) => format!("{{ .service.name = \"{service}\" && name = \"{}\" }}", escape(span)),
+        Some(span) => format!(
+            "{{ .service.name = \"{service}\" && name = \"{}\" }}",
+            escape(span)
+        ),
         None => format!("{{ .service.name = \"{service}\" }}"),
     }
 }
@@ -379,23 +422,46 @@ mod tests {
     fn parses_subcommands() {
         assert_eq!(
             parse(&args(&["spans"])).unwrap(),
-            ObserveCmd::Spans { service: DEFAULT_SERVICE.into() }
+            ObserveCmd::Spans {
+                service: DEFAULT_SERVICE.into()
+            }
         );
         assert_eq!(
             parse(&args(&["logs", "--grep", "backpressure"])).unwrap(),
-            ObserveCmd::Logs { service: DEFAULT_SERVICE.into(), grep: Some("backpressure".into()) }
+            ObserveCmd::Logs {
+                service: DEFAULT_SERVICE.into(),
+                grep: Some("backpressure".into())
+            }
         );
         assert_eq!(
             parse(&args(&["metrics", "--query", "commands_total"])).unwrap(),
-            ObserveCmd::Metrics { query: "commands_total".into() }
+            ObserveCmd::Metrics {
+                query: "commands_total".into()
+            }
         );
         assert_eq!(
-            parse(&args(&["verify", "--with-provider", "--service", "x", "--since-seconds", "60"])).unwrap(),
-            ObserveCmd::Verify { service: "x".into(), with_provider: true, since_seconds: 60 }
+            parse(&args(&[
+                "verify",
+                "--with-provider",
+                "--service",
+                "x",
+                "--since-seconds",
+                "60"
+            ]))
+            .unwrap(),
+            ObserveCmd::Verify {
+                service: "x".into(),
+                with_provider: true,
+                since_seconds: 60
+            }
         );
         assert_eq!(
             parse(&args(&["verify"])).unwrap(),
-            ObserveCmd::Verify { service: DEFAULT_SERVICE.into(), with_provider: false, since_seconds: 900 }
+            ObserveCmd::Verify {
+                service: DEFAULT_SERVICE.into(),
+                with_provider: false,
+                since_seconds: 900
+            }
         );
     }
 
@@ -442,6 +508,9 @@ mod tests {
         let prom = json!({"data": {"result": [
             {"metric": {"__name__": "commands_total", "outcome": "ok"}, "value": [1.0, "4"]}
         ]}});
-        assert_eq!(prom_samples(&prom), ["series __name__=commands_total outcome=ok value=4"]);
+        assert_eq!(
+            prom_samples(&prom),
+            ["series __name__=commands_total outcome=ok value=4"]
+        );
     }
 }

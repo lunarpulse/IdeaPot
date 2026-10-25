@@ -347,32 +347,69 @@ fn regen_golden() -> Result<(), String> {
     let input = reference_golden_input();
     write_text(dir.join("comment_added.input"), &input)?;
 
-    let canonical = ideapot_domain::reference_comment_added_canonical_bytes();
-    write_text(
-        dir.join("comment_added.canonical.hex"),
-        &format!("{}\n", hex_lower(canonical.as_bytes())),
+    regen_recorded_family(
+        &dir,
+        "comment_added",
+        ideapot_domain::reference_comment_added_canonical_bytes(),
+        ideapot_domain::reference_comment_added_sha256(),
+        ideapot_domain::reference_comment_added_event_hash(),
     )?;
-
-    let hash = ideapot_domain::reference_comment_added_sha256();
-    write_text(dir.join("comment_added.sha256.hex"), &format!("{}\n", hash))?;
-
-    let event_hash = ideapot_domain::reference_comment_added_event_hash();
-    write_text(
-        dir.join("comment_added.event_hash.hex"),
-        &format!("{}\n", event_hash),
+    regen_recorded_family(
+        &dir,
+        "comment_anchored",
+        ideapot_domain::reference_comment_anchored_canonical_bytes(),
+        ideapot_domain::reference_comment_anchored_sha256(),
+        ideapot_domain::reference_comment_anchored_event_hash(),
+    )?;
+    regen_recorded_family(
+        &dir,
+        "artifact_imported",
+        ideapot_domain::reference_artifact_imported_canonical_bytes(),
+        ideapot_domain::reference_artifact_imported_sha256(),
+        ideapot_domain::reference_artifact_imported_event_hash(),
+    )?;
+    regen_recorded_family(
+        &dir,
+        "artifact_version_created",
+        ideapot_domain::reference_artifact_version_created_canonical_bytes(),
+        ideapot_domain::reference_artifact_version_created_sha256(),
+        ideapot_domain::reference_artifact_version_created_event_hash(),
+    )?;
+    regen_recorded_family(
+        &dir,
+        "round_opened",
+        ideapot_domain::reference_round_opened_canonical_bytes(),
+        ideapot_domain::reference_round_opened_sha256(),
+        ideapot_domain::reference_round_opened_event_hash(),
     )?;
     Ok(())
 }
 
-/// Resolve the golden directory relative to this xtask binary, so `regen-golden`
-/// works from any working directory.
+fn regen_recorded_family(
+    dir: &Path,
+    name: &str,
+    canonical: ideapot_kernel::canonical::CanonicalBytes,
+    sha256: ideapot_kernel::canonical::Hash,
+    event_hash: ideapot_kernel::canonical::Hash,
+) -> Result<(), String> {
+    write_text(
+        dir.join(format!("{name}.canonical.hex")),
+        &format!("{}\n", hex_lower(canonical.as_bytes())),
+    )?;
+    write_text(
+        dir.join(format!("{name}.sha256.hex")),
+        &format!("{}\n", sha256),
+    )?;
+    write_text(
+        dir.join(format!("{name}.event_hash.hex")),
+        &format!("{}\n", event_hash),
+    )
+}
+
+/// Resolve the golden directory from the compile-time crate location, so
+/// `regen-golden` works regardless of where the target dir was relocated to.
 fn golden_dir() -> std::path::PathBuf {
-    let mut path = std::env::current_exe().expect("current_exe should be available");
-    path.pop(); // xtask binary directory
-    for _ in 0..3 {
-        path.pop(); // target / {profile} / deps (or similar)
-    }
-    path.join("crates/domain/tests/golden")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crates/domain/tests/golden")
 }
 
 /// Human-readable description of the reference event. Kept as a comment file, not
@@ -1174,7 +1211,7 @@ fn pc_replay_rejects_network_call() -> Result<(), String> {
 
 fn projection_fixture_event(
     stream_id: ideapot_kernel::Uuid,
-    event_id: ideapot_kernel::hashchain::EventId,
+    event_id: u64,
     author_id: &str,
     recorded_at: i64,
 ) -> ideapot_application::RecordedDomainEvent {
@@ -1190,7 +1227,9 @@ fn projection_fixture_event(
     ideapot_application::RecordedDomainEvent {
         header: ideapot_kernel::hashchain::EventHeader {
             schema_version: 1,
-            event_id,
+            event_id: ideapot_kernel::Uuid::from_u128(u128::from(event_id)),
+            causation_id: ideapot_kernel::Uuid::from_u128(0xdead),
+            correlation_id: ideapot_kernel::Uuid::from_u128(0xdead),
             actor: ideapot_kernel::hashchain::Actor {
                 kind: ideapot_kernel::hashchain::ActorKind::Human,
                 id: "projection-pc".to_owned(),

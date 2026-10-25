@@ -7,7 +7,7 @@
 //! All external effects (I/O, Postgres) are performed through those ports.
 //! The pure `decide`/`evolve` functions in `domain::substrate` are called here.
 //!
-//! Pattern-3: `event_id_start` and `recorded_at` are caller-supplied parameters.
+//! Pattern-3: `event_id` and `recorded_at` are caller-supplied parameters.
 //! For 1.3a tests, callers pass hardcoded fixture values.
 //! For 1.3b, `IdPort`/`ClockPort` inject them at the composition root.
 
@@ -28,9 +28,8 @@ use ideapot_domain::DomainEvent;
 pub struct CommandInput {
     pub command: AddComment,
     pub actor: Actor,
-    /// Domain-minted event ID for the first event in this batch.
-    /// For multi-event batches: event N gets `event_id_start + N`.
-    pub event_id_start: EventId,
+    /// Edge-minted (UUIDv7 via `IdPort`) durable id for this single event.
+    pub event_id: EventId,
     /// Unix millis timestamp supplied by the edge (never generated here).
     pub recorded_at: i64,
 }
@@ -57,11 +56,6 @@ pub enum CommandError {
     Read(PortError),
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
-    /// Domain-minted event_id overflowed when adding the batch offset.
-    EventIdOverflow {
-        event_id_start: EventId,
-        offset: usize,
-    },
 }
 
 impl core::fmt::Display for CommandError {
@@ -73,15 +67,6 @@ impl core::fmt::Display for CommandError {
             Self::Read(e) => write!(f, "read error: {e}"),
             Self::InvalidEventCount { count } => {
                 write!(f, "decide returned {count} events; exactly 1 expected")
-            }
-            Self::EventIdOverflow {
-                event_id_start,
-                offset,
-            } => {
-                write!(
-                    f,
-                    "event_id overflow: event_id_start {event_id_start} + offset {offset}"
-                )
             }
         }
     }
@@ -114,7 +99,7 @@ pub async fn handle_command(
     let stream_id = input.command.stream_id;
     let command_id = input.command.command_id;
     let actor = input.actor;
-    let event_id_start = input.event_id_start;
+    let event_id = input.event_id;
     let recorded_at = input.recorded_at;
     // Clone the command once to avoid partial-move issues in the retry loop.
     let cmd = input.command;
@@ -198,34 +183,28 @@ pub async fn handle_command(
         }
 
         // Step 3 — assemble RecordedDomainEvent headers.
-        // The `event_id` is a domain-minted identifier; for batches, assign
-        // `event_id_start + offset` per event. The Postgres `sequence_number`
-        // is the DB surrogate PK (assigned at write time).
+        // The `event_id` is edge-minted (durable UUIDv7). The Postgres
+        // `sequence_number` is the DB surrogate PK (assigned at write time).
         let expected_version = state.version;
         let recorded: Vec<RecordedDomainEvent> = new_domain_events
             .into_iter()
-            .enumerate()
-            .map(|(offset, event)| {
-                let event_id = event_id_start.checked_add(offset as u64).ok_or(
-                    CommandError::EventIdOverflow {
-                        event_id_start,
-                        offset,
-                    },
-                )?;
+            .map(|event| {
                 let payload = assemble_payload(&event);
-                Ok(RecordedDomainEvent {
+                RecordedDomainEvent {
                     header: EventHeader {
                         schema_version: 1,
                         event_id,
+                        causation_id: command_id,
+                        correlation_id: command_id,
                         actor: actor.clone(),
                         recorded_at,
                         stream_id,
                         payload,
                     },
                     event,
-                })
+                }
             })
-            .collect::<Result<Vec<_>, CommandError>>()?;
+            .collect();
 
         // Step 4 — append via the write port.
         match writer

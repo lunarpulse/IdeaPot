@@ -76,8 +76,9 @@ fn understanding_events_replay_static_canonical_goldens() {
         ),
     ];
     for (name, event, expected) in cases {
+        let actual = encode_hex(&event);
         assert_eq!(
-            encode_hex(&event),
+            actual,
             expected.trim(),
             "canonical golden mismatch for {name}"
         );

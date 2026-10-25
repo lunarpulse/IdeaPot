@@ -26,7 +26,7 @@ use sqlx::{
 struct TestIds(std::sync::atomic::AtomicU64);
 impl ideapot_application::IdPort for TestIds {
     fn next_event_id(&self) -> ideapot_application::EventId {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        Uuid::from_u128(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u128)
     }
     fn next_uuid(&self) -> Uuid {
         Uuid::from_u128(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u128 + 100)
@@ -57,7 +57,9 @@ fn record(
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id,
+            event_id: Uuid::from_u128(u128::from(event_id)),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: actor.clone(),
             recorded_at: TestClock.now_micros(),
             stream_id,
@@ -128,6 +130,18 @@ async fn pg_0010_preserves_existing_topic_and_session_access_and_backfills_comma
 
 async fn upgrade_existing_data(pool: &PgPool) {
     migrate_through(pool, 9).await;
+    // The current commit adapter binds the story-2.2 identity columns, so a
+    // pre-0013 schema cannot host its appends. Add them nullable exactly as
+    // 0013 later will (IF NOT EXISTS makes the eventual migration a no-op);
+    // the 0010 upgrade under test is unaffected.
+    sqlx::query(
+        "ALTER TABLE events ADD COLUMN IF NOT EXISTS event_id TEXT, \
+                ADD COLUMN IF NOT EXISTS causation_id TEXT, \
+                ADD COLUMN IF NOT EXISTS correlation_id TEXT",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(pool)
         .await

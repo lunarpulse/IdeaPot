@@ -5,7 +5,7 @@
 // Wall-clock access is isolated here at the imperative edge. Values are minted
 // before application/domain operations and never read during replay.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ideapot_application::ports::{ClockPort, IdPort};
@@ -50,16 +50,17 @@ impl ClockPort for SystemClock {
     }
 }
 
-/// Production ID source: UUIDv7 for sortable identifiers and monotonic event
-/// sequence values local to this process.
+/// Production ID source: UUIDv7 for all identifiers, including event ids.
+///
+/// Event ids are durable across process restarts — `now_v7()` uniqueness makes
+/// reissuing a past id impossible (the legacy process-local counter reset on
+/// restart and collided with stored rows).
 #[derive(Debug, Default)]
-pub struct UuidV7Id {
-    next_event: AtomicU64,
-}
+pub struct UuidV7Id;
 
 impl IdPort for UuidV7Id {
     fn next_event_id(&self) -> EventId {
-        self.next_event.fetch_add(1, Ordering::Relaxed)
+        Uuid::now_v7()
     }
 
     fn next_uuid(&self) -> Uuid {

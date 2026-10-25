@@ -57,7 +57,9 @@ fn comment_event(
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id,
+            event_id: Uuid::from_u128(u128::from(event_id)),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: Actor {
                 kind: ActorKind::Human,
                 id: author_id.to_owned(),

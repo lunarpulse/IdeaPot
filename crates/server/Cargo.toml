@@ -37,7 +37,6 @@ prometheus = { workspace = true, optional = true }
 
 [features]
 default = ["server"]
-atdd_red = []
 server = [
     "dioxus/server",
     "ideapot-web/server",

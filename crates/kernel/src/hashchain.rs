@@ -14,7 +14,7 @@ use uuid::Uuid;
 const EVENT_HASH_DOMAIN_TAG: &[u8] = b"ideapot:event-hash:v1";
 
 pub type ActorId = String;
-pub type EventId = u64;
+pub type EventId = Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorKind {
@@ -33,6 +33,13 @@ pub struct Actor {
 pub struct EventHeader {
     pub schema_version: u32,
     pub event_id: EventId,
+    /// AD-7 causation envelope: the id of the directly causing event or
+    /// command. Today the only emitters are command handlers, so this is the
+    /// command id (= idempotency key).
+    pub causation_id: Uuid,
+    /// AD-7 correlation envelope: the id that ties a request's whole reaction
+    /// chain together. Equal to the originating command id.
+    pub correlation_id: Uuid,
     pub actor: Actor,
     pub recorded_at: i64,
     pub stream_id: Uuid,
@@ -50,7 +57,8 @@ pub const fn genesis_prev_hash() -> Hash {
 ///
 /// Preimage:
 /// `canonical_version || domain_separation_tag || prev_hash || canonical(header)`.
-/// The header includes `schema_version`, opaque `event_id`, `actor`, `recorded_at`,
+/// The header includes `schema_version`, durable `event_id`, the AD-7 causation
+/// envelope (`causation_id`, `correlation_id`), `actor`, `recorded_at`,
 /// `stream_id`, and canonical payload bytes; it excludes the event's own hash.
 /// The `stream_id` binds the event to a single aggregate stream, so a byte-identical
 /// event in a different stream yields a different hash. Compute this once over the
@@ -95,6 +103,8 @@ impl CanonicalEncode for EventHeader {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("actor", &self.actor);
+        enc.field("causation_id", &self.causation_id);
+        enc.field("correlation_id", &self.correlation_id);
         enc.field("event_id", &self.event_id);
         enc.field("payload", &self.payload);
         enc.field("recorded_at", &self.recorded_at);
@@ -117,7 +127,9 @@ mod tests {
     fn header() -> EventHeader {
         EventHeader {
             schema_version: 1,
-            event_id: 42,
+            event_id: Uuid::from_u128(42),
+            causation_id: Uuid::from_u128(7),
+            correlation_id: Uuid::from_u128(7),
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "user-123".to_owned(),
@@ -162,7 +174,27 @@ mod tests {
             event_hash(
                 &prev,
                 &EventHeader {
-                    event_id: 43,
+                    event_id: Uuid::from_u128(43),
+                    ..base.clone()
+                }
+            )
+        );
+        assert_ne!(
+            base_hash,
+            event_hash(
+                &prev,
+                &EventHeader {
+                    causation_id: Uuid::from_u128(8),
+                    ..base.clone()
+                }
+            )
+        );
+        assert_ne!(
+            base_hash,
+            event_hash(
+                &prev,
+                &EventHeader {
+                    correlation_id: Uuid::from_u128(9),
                     ..base.clone()
                 }
             )
@@ -213,7 +245,7 @@ mod tests {
         let first = header();
         let first_hash = event_hash(&genesis_prev_hash(), &first);
         let second = EventHeader {
-            event_id: 43,
+            event_id: Uuid::from_u128(43),
             recorded_at: 1_719_400_000_010,
             payload: payload("second"),
             ..first

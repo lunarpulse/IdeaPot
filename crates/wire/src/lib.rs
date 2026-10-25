@@ -92,7 +92,7 @@ pub const MAX_CAUSE_EVENT_IDS: usize = 1024;
 pub struct ProvenanceCausation {
     /// IDs of causal predecessor events (DAG edges).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cause_event_ids: Vec<u64>,
+    pub cause_event_ids: Vec<Uuid>,
     /// Originating actor (comment author, agent, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub originator: Option<ActorWire>,
@@ -101,7 +101,7 @@ pub struct ProvenanceCausation {
 impl ProvenanceCausation {
     /// Construct a `ProvenanceCausation` after enforcing the wire-side length
     /// bound on `cause_event_ids`. Returns `None` if the bound is violated.
-    pub fn try_new(cause_event_ids: Vec<u64>, originator: Option<ActorWire>) -> Option<Self> {
+    pub fn try_new(cause_event_ids: Vec<Uuid>, originator: Option<ActorWire>) -> Option<Self> {
         if cause_event_ids.len() > MAX_CAUSE_EVENT_IDS {
             return None;
         }
@@ -348,7 +348,7 @@ pub struct ActorWire {
 /// derives `PartialEq` only.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RecordedEventWire {
-    pub event_id: u64,
+    pub event_id: Uuid,
     pub stream_id: Uuid,
     pub schema_version: u32,
     pub actor: ActorWire,

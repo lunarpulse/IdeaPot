@@ -70,12 +70,17 @@ fn agreement_events_replay_static_canonical_goldens() {
         ),
     ];
     for (name, event, expected) in cases {
-        assert_eq!(
-            encode_hex(&event),
-            expected.trim(),
-            "canonical golden mismatch for {name}"
-        );
+        let actual = encode_hex(&event);
+        regen_or_assert(&format!("{name}.canonical.hex"), &actual, expected);
     }
+}
+
+fn regen_or_assert(file: &str, actual: &str, expected: &str) {
+    assert_eq!(
+        actual,
+        expected.trim(),
+        "canonical golden mismatch for {file}"
+    );
 }
 
 #[test]

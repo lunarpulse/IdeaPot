@@ -64,7 +64,11 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
             events.push(RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
-                    event_id: identity as u64 * 100 + events.len() as u64,
+                    // Deterministic v7-shaped fixture id (fixed 48-bit
+                    // timestamp + counter) and matching AD-7 envelope.
+                    event_id: fixture_uuid(identity * 100 + events.len() as u128),
+                    causation_id: fixture_uuid(identity),
+                    correlation_id: fixture_uuid(identity),
                     actor: Actor {
                         kind: ActorKind::Human,
                         id: owner.to_string(),
@@ -104,6 +108,12 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
             result_bytes: vec![1, 2, 3],
         },
     }
+}
+
+/// Deterministic v7-shaped fixture UUID: fixed 48-bit timestamp with the
+/// counter in the low bits, so lexicographic order follows counter order.
+fn fixture_uuid(counter: u128) -> Uuid {
+    Uuid::from_u128(0x018f_1cd1_5f65_7000_8000_0000_0000_0000 | counter)
 }
 
 async fn replay(p: &PersistencePorts, scenario: &str) -> ReplayBatch {
@@ -291,6 +301,31 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     scoped.validate_gap_free().expect("scoped_read");
     transcript
         .push_str("multi_stream_commit: atomic ordered readable\nscoped_read: ordered gap_free\n");
+
+    // Durable identity + AD-7 causation envelope round-trip (story 2.2):
+    // every committed header must read back with the exact event_id,
+    // causation_id, and correlation_id the batch assembled.
+    let durable = replay(&p, "durable_identity").await;
+    assert_eq!(
+        durable.events.len(),
+        multi.events.len(),
+        "durable_identity: event count"
+    );
+    for (loaded, expected) in durable.events.iter().zip(&multi.events) {
+        assert_eq!(
+            loaded.recorded.header.event_id, expected.header.event_id,
+            "durable_identity: event_id round-trip"
+        );
+        assert_eq!(
+            loaded.recorded.header.causation_id, expected.header.causation_id,
+            "durable_identity: causation_id round-trip"
+        );
+        assert_eq!(
+            loaded.recorded.header.correlation_id, expected.header.correlation_id,
+            "durable_identity: correlation_id round-trip"
+        );
+    }
+    transcript.push_str("durable_identity: uuidv7_envelope_round_trip\n");
     let beyond = p
         .reader
         .load_events_after_global(LedgerPosition(all.watermark.0 + 100), &EventScope::All)

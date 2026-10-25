@@ -44,8 +44,18 @@ fn decode(row: &Row) -> Result<RecordedDomainEvent, PortError> {
         .map_err(storage_error)?;
     let event_id = metadata
         .get("event_id")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.parse().ok())
         .ok_or_else(|| storage_error("invalid event id"))?;
+    let envelope_id = |field: &str| {
+        metadata
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| raw.parse().ok())
+            .ok_or_else(|| storage_error("invalid causation envelope id"))
+    };
+    let causation_id = envelope_id("causation_id")?;
+    let correlation_id = envelope_id("correlation_id")?;
     let kind = match row.text(5)?.as_str() {
         "Human" => ActorKind::Human,
         "Agent" => ActorKind::Agent,
@@ -56,6 +66,8 @@ fn decode(row: &Row) -> Result<RecordedDomainEvent, PortError> {
         header: EventHeader {
             schema_version: u32::try_from(row.integer(3)?).map_err(storage_error)?,
             event_id,
+            causation_id,
+            correlation_id,
             actor: Actor {
                 kind,
                 id: row.text(6)?,

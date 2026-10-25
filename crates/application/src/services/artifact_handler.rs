@@ -27,7 +27,7 @@ pub struct ArtifactCommandInput {
     pub command_id: Uuid,
     pub artifact_id: Uuid,
     pub actor: Actor,
-    pub event_id_start: EventId,
+    pub event_id: EventId,
     pub recorded_at: i64,
     pub source: AcquisitionRequest,
 }
@@ -56,11 +56,6 @@ pub enum ArtifactCommandError {
     Acquisition(AcquisitionError),
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
-    /// Domain-minted event_id overflowed when adding the batch offset.
-    EventIdOverflow {
-        event_id_start: EventId,
-        offset: usize,
-    },
 }
 
 impl core::fmt::Display for ArtifactCommandError {
@@ -74,13 +69,6 @@ impl core::fmt::Display for ArtifactCommandError {
             Self::InvalidEventCount { count } => {
                 write!(f, "decide returned {count} events; exactly 1 expected")
             }
-            Self::EventIdOverflow {
-                event_id_start,
-                offset,
-            } => write!(
-                f,
-                "event_id overflow: event_id_start {event_id_start} + offset {offset}"
-            ),
         }
     }
 }
@@ -163,7 +151,7 @@ pub async fn handle_import_artifact(
         writer,
         reader,
         input.actor,
-        input.event_id_start,
+        input.event_id,
         input.recorded_at,
         cmd,
     )
@@ -222,7 +210,7 @@ pub async fn handle_reimport_artifact(
         writer,
         reader,
         input.actor,
-        input.event_id_start,
+        input.event_id,
         input.recorded_at,
         cmd,
     )
@@ -235,7 +223,7 @@ async fn run_decide_append(
     writer: &dyn LedgerWriterPort,
     reader: &dyn LedgerReaderPort,
     actor: Actor,
-    event_id_start: EventId,
+    event_id: EventId,
     recorded_at: i64,
     cmd: ImportArtifact,
 ) -> Result<ArtifactCommandResult, ArtifactCommandError> {
@@ -273,7 +261,8 @@ async fn run_decide_append(
         let expected_version = state.version;
         let recorded = assemble_recorded_events(
             new_domain_events,
-            event_id_start,
+            event_id,
+            command_id,
             recorded_at,
             actor.clone(),
             stream_id,
@@ -319,7 +308,7 @@ async fn run_reimport_decide_append(
     writer: &dyn LedgerWriterPort,
     reader: &dyn LedgerReaderPort,
     actor: Actor,
-    event_id_start: EventId,
+    event_id: EventId,
     recorded_at: i64,
     cmd: ReimportArtifact,
 ) -> Result<ArtifactCommandResult, ArtifactCommandError> {
@@ -357,7 +346,8 @@ async fn run_reimport_decide_append(
         let expected_version = state.version;
         let recorded = assemble_recorded_events(
             new_domain_events,
-            event_id_start,
+            event_id,
+            command_id,
             recorded_at,
             actor.clone(),
             stream_id,
@@ -399,26 +389,22 @@ async fn run_reimport_decide_append(
 
 fn assemble_recorded_events(
     new_domain_events: Vec<DomainEvent>,
-    event_id_start: EventId,
+    event_id: EventId,
+    command_id: Uuid,
     recorded_at: i64,
     actor: Actor,
     stream_id: Uuid,
 ) -> Result<Vec<RecordedDomainEvent>, ArtifactCommandError> {
     new_domain_events
         .into_iter()
-        .enumerate()
-        .map(|(offset, event)| {
-            let event_id = event_id_start.checked_add(offset as u64).ok_or(
-                ArtifactCommandError::EventIdOverflow {
-                    event_id_start,
-                    offset,
-                },
-            )?;
+        .map(|event| {
             let payload = assemble_payload(&event);
             Ok(RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
                     event_id,
+                    causation_id: command_id,
+                    correlation_id: command_id,
                     actor: actor.clone(),
                     recorded_at,
                     stream_id,

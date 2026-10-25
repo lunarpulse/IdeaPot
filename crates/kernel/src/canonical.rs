@@ -417,7 +417,10 @@ impl CanonicalEncode for CanonicalBytes {
 
 impl CanonicalEncode for uuid::Uuid {
     fn encode(&self, enc: &mut CanonicalEncoder) {
-        enc.emit_ascii_number(b'u', &self.as_u128().to_string());
+        // Canonical ID encoding: lowercase hyphenated 36-char text, matching the
+        // architecture's storage notation for all entity/event IDs.
+        let text = self.hyphenated().to_string();
+        enc.encode_str(&text);
     }
 }
 

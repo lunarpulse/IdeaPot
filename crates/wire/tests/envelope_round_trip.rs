@@ -37,7 +37,7 @@ fn full_envelope() -> WireEnvelope<CommentAddedWire> {
         kind: "CommentAdded".to_string(),
         payload: comment_payload(),
         provenance_causation: Some(ProvenanceCausation {
-            cause_event_ids: vec![1, 2],
+            cause_event_ids: vec![Uuid::from_u128(1), Uuid::from_u128(2)],
             originator: Some(ActorWire {
                 kind: ActorKindWire::Human,
                 id: "u1".to_string(),
@@ -55,7 +55,7 @@ fn full_envelope() -> WireEnvelope<CommentAddedWire> {
 
 fn recorded_event() -> RecordedEventWire {
     RecordedEventWire {
-        event_id: 9,
+        event_id: Uuid::from_u128(9),
         stream_id: FIXED_UUID,
         schema_version: WIRE_SCHEMA_VERSION,
         actor: ActorWire {
@@ -191,9 +191,12 @@ fn wire_envelope_with_value_payload_round_trip() {
 
 #[test]
 fn unknown_fields_silently_ignored_in_provenance() {
-    let json = r#"{"cause_event_ids":[1,2],"originator":{"kind":"Human","id":"u1"},"future_dag_node":["x"],"another_unknown_key":42}"#;
+    let json = r#"{"cause_event_ids":["00000000-0000-0000-0000-000000000001","00000000-0000-0000-0000-000000000002"],"originator":{"kind":"Human","id":"u1"},"future_dag_node":["x"],"another_unknown_key":42}"#;
     let back: ProvenanceCausation = serde_json::from_str(json).unwrap();
-    assert_eq!(back.cause_event_ids, vec![1, 2]);
+    assert_eq!(
+        back.cause_event_ids,
+        vec![Uuid::from_u128(1), Uuid::from_u128(2)]
+    );
     assert_eq!(back.originator.unwrap().id, "u1");
 }
 
@@ -213,9 +216,9 @@ fn unknown_fields_silently_ignored_in_source_capability() {
 
 #[test]
 fn unknown_fields_silently_ignored_in_recorded_event() {
-    let json = r#"{"event_id":1,"stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{},"future_field":true}"#;
+    let json = r#"{"event_id":"00000000-0000-0000-0000-000000000001","stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{},"future_field":true}"#;
     let back: RecordedEventWire = serde_json::from_str(json).unwrap();
-    assert_eq!(back.event_id, 1);
+    assert_eq!(back.event_id, Uuid::from_u128(1));
 }
 
 #[test]
@@ -263,11 +266,11 @@ fn missing_kind_returns_error() {
 
 #[test]
 fn wrong_field_type_returns_error() {
-    let json = r#"{"event_id":"not_a_number","stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}"#;
+    let json = r#"{"event_id":123,"stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":"Human","id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}"#;
     let result: Result<RecordedEventWire, _> = serde_json::from_str(json);
     assert!(
         result.is_err(),
-        "wrong field type (event_id as string) must error cleanly"
+        "wrong field type (event_id as number) must error cleanly"
     );
 }
 
@@ -287,7 +290,7 @@ fn unknown_visibility_returns_error() {
 
 #[test]
 fn nested_type_mismatch_returns_error() {
-    let json = r#"{"event_id":1,"stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":123,"id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}"#;
+    let json = r#"{"event_id":"00000000-0000-0000-0000-000000000001","stream_id":"00000000-0000-0000-0000-000000000000","schema_version":1,"actor":{"kind":123,"id":"u1"},"recorded_at":1,"kind":"CommentAdded","payload":{}}"#;
     let result: Result<RecordedEventWire, _> = serde_json::from_str(json);
     assert!(
         result.is_err(),
@@ -321,7 +324,7 @@ fn numeric_boundary_round_trips() {
             visibility: CommentVisibilityWire::Public,
         },
         provenance_causation: Some(ProvenanceCausation {
-            cause_event_ids: vec![u64::MAX, u64::MAX - 1],
+            cause_event_ids: vec![Uuid::from_u128(u128::MAX), Uuid::from_u128(u128::MAX - 1)],
             originator: None,
         }),
         cost: Some(CostAttribution {
@@ -338,7 +341,7 @@ fn numeric_boundary_round_trips() {
 #[test]
 fn recorded_event_numeric_boundaries() {
     let ev = RecordedEventWire {
-        event_id: u64::MAX,
+        event_id: Uuid::from_u128(u128::MAX),
         stream_id: FIXED_UUID,
         schema_version: u32::MAX,
         actor: ActorWire {
@@ -361,9 +364,9 @@ fn recorded_event_numeric_boundaries() {
 fn cause_event_ids_length_bound() {
     // At the wire boundary we only expose the limit; serde deserialization does
     // not enforce it. The try_new constructor proves the intended bound.
-    let ok = ProvenanceCausation::try_new(vec![1; MAX_CAUSE_EVENT_IDS], None);
+    let ok = ProvenanceCausation::try_new(vec![Uuid::nil(); MAX_CAUSE_EVENT_IDS], None);
     assert!(ok.is_some());
-    let too_long = ProvenanceCausation::try_new(vec![1; MAX_CAUSE_EVENT_IDS + 1], None);
+    let too_long = ProvenanceCausation::try_new(vec![Uuid::nil(); MAX_CAUSE_EVENT_IDS + 1], None);
     assert!(too_long.is_none());
 }
 

@@ -2,7 +2,7 @@
 # The source of truth for the reference event is ideapot_domain::reference_recorded_comment_added().
 # name=comment_added_reference
 # schema_version=1
-# event_id=1000001
+# event_id=018f1cd1-5f65-7000-8000-0000000f4241
 # actor.kind=Human
 # actor.id=human-7
 # recorded_at=1719400000000

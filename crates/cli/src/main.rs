@@ -73,7 +73,7 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         store.as_ref(),
         store.clone(),
         store.clone(),
-        &UuidV7Id::default(),
+        &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(principal_id),
         request,
@@ -109,11 +109,11 @@ async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::E
     let result = ideapot_application::handle_membership(
         store.as_ref(),
         reads,
-        &UuidV7Id::default(),
+        &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(actor_id),
         ideapot_application::MembershipRequest {
-            command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id::default()),
+            command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id),
             topic_id,
             member_id,
             action,
@@ -177,7 +177,7 @@ async fn admin_session_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     ));
     let pool = database_pool().await?;
     let store = PgTopicStore::from_env(pool.clone())?;
-    let ids = UuidV7Id::default();
+    let ids = UuidV7Id;
     let clock = SystemClock::default();
     let principal = admin_principal(actor_id);
     raise_question_limit(
@@ -204,7 +204,7 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
     let command_id = Uuid::now_v7();
     let pool = database_pool().await?;
     let store = PgTopicStore::from_env(pool.clone())?;
-    let ids = UuidV7Id::default();
+    let ids = UuidV7Id;
     let clock = SystemClock::default();
     let principal = admin_principal(approver_id);
     approve_data_processing(
@@ -476,7 +476,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let store = std::sync::Arc::new(ideapot_adapters::pg::topic_store::PgTopicStore::from_env(
         pool.clone(),
     )?);
-    let ids = ideapot_adapters::determinism::UuidV7Id::default();
+    let ids = ideapot_adapters::determinism::UuidV7Id;
     let clock = ideapot_adapters::determinism::SystemClock::default();
     let mut topics = Vec::with_capacity(fixture.topics.len());
     let mut command_keys = std::collections::HashSet::new();

@@ -130,12 +130,12 @@ fn clock_rng_id_two_pole_rejects_mutant() {
         let stream_id = Uuid::new_v4();
         let green_clock = FakeClock::new(1_111_111_111_111);
         let recorded_at = green_clock.now_millis(); // = 1_111_111_111_111
-        let event_id_start = 5_000_u64;
+        let event_id = Uuid::from_u128(5_000);
 
         let input = CommandInput {
             command: test_command(stream_id),
             actor: test_actor(),
-            event_id_start,
+            event_id,
             recorded_at,
         };
         handle_command(&writer, &reader, input)
@@ -149,7 +149,8 @@ fn clock_rng_id_two_pole_rejects_mutant() {
             "GREEN: stored recorded_at must equal FakeClock value (not hardcoded)"
         );
         assert_eq!(
-            events[0].header.event_id, 5_000,
+            events[0].header.event_id,
+            Uuid::from_u128(5_000),
             "GREEN: stored event_id must equal FakeId-injected value"
         );
     });
@@ -166,12 +167,12 @@ fn clock_rng_id_two_pole_rejects_mutant() {
             value: 9_999_999_999_999,
         };
         let recorded_at = mutant.now_millis(); // = 9_999_999_999_999
-        let event_id_start = 8_888_u64;
+        let event_id = Uuid::from_u128(8_888);
 
         let input = CommandInput {
             command: test_command(stream_id),
             actor: test_actor(),
-            event_id_start,
+            event_id,
             recorded_at,
         };
         handle_command(&writer, &reader, input)
@@ -185,7 +186,8 @@ fn clock_rng_id_two_pole_rejects_mutant() {
             "RED: stored recorded_at must reflect the mutant's value, not a hardcoded timestamp"
         );
         assert_eq!(
-            events[0].header.event_id, 8_888,
+            events[0].header.event_id,
+            Uuid::from_u128(8_888),
             "RED: stored event_id must reflect the injected mutant value"
         );
     });

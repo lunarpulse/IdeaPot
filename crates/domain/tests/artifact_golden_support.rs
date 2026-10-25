@@ -193,7 +193,7 @@ fn mutant_header_bytes(header: &EventHeader) -> Result<Vec<u8>, String> {
         ("kind", enum_bytes(actor_kind)),
         ("id", str_bytes(&header.actor.id)),
     ]);
-    let stream_id = header.stream_id.as_u128();
+    let uuid_text = |value: &ideapot_kernel::Uuid| str_bytes(&value.hyphenated().to_string());
     Ok(map_bytes_in_given_order(vec![
         (
             "schema_version",
@@ -201,8 +201,10 @@ fn mutant_header_bytes(header: &EventHeader) -> Result<Vec<u8>, String> {
         ),
         ("recorded_at", i64_bytes(header.recorded_at)),
         ("payload", canonical_bytes_value(header.payload.as_bytes())),
-        ("event_id", u64_bytes(header.event_id)),
-        ("stream_id", u128_bytes(stream_id)),
+        ("event_id", uuid_text(&header.event_id)),
+        ("causation_id", uuid_text(&header.causation_id)),
+        ("correlation_id", uuid_text(&header.correlation_id)),
+        ("stream_id", uuid_text(&header.stream_id)),
         ("actor", actor),
     ]))
 }
@@ -315,16 +317,12 @@ fn u64_bytes(value: u64) -> Vec<u8> {
     ascii_number_bytes(b'u', &value.to_string())
 }
 
-fn u128_bytes(value: u128) -> Vec<u8> {
-    ascii_number_bytes(b'u', &value.to_string())
-}
-
 fn hash_bytes(value: &Hash) -> Vec<u8> {
     str_bytes(&value.to_string())
 }
 
 fn uuid_bytes(value: &ideapot_kernel::Uuid) -> Vec<u8> {
-    u128_bytes(value.as_u128())
+    str_bytes(&value.hyphenated().to_string())
 }
 
 fn null_bytes() -> Vec<u8> {

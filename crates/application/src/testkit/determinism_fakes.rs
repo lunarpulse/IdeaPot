@@ -158,9 +158,13 @@ impl RngPort for FakeRng {
 
 /// Deterministic fake `IdPort` for tests.
 ///
-/// `next_event_id()` returns values starting from `event_id_start`, incrementing by 1.
-/// `next_uuid()` returns UUIDs derived from a counter (starting from `uuid_seed`),
-/// for example `Uuid::from_u128(counter)`. Deterministic and monotonic.
+/// `next_event_id()` returns deterministic v7-shaped UUIDs: a fixed 48-bit
+/// millisecond timestamp with a big-endian counter in the remaining 74 bits,
+/// so lexicographic order follows counter order (strict monotonicity) and the
+/// same start/seed always yields the same sequence. Production uses
+/// `Uuid::now_v7()`; only uniqueness is required there.
+/// `next_uuid()` returns UUIDs derived from a separate counter (starting from
+/// `uuid_seed`), for example `Uuid::from_u128(counter)`.
 pub struct FakeId {
     next_event: AtomicU64,
     uuid_counter: AtomicU64,
@@ -169,9 +173,10 @@ pub struct FakeId {
 impl FakeId {
     /// Construct a `FakeId` with the given starting values.
     ///
-    /// - `event_id_start`: the first value returned by `next_event_id()`.
+    /// - `event_id_start`: the legacy counter value embedded in the first
+    ///   `next_event_id()` UUID (the counter increments by 1 per call).
     /// - `uuid_seed`: the first counter value used for `next_uuid()`.
-    pub fn new(event_id_start: EventId, uuid_seed: u64) -> Self {
+    pub fn new(event_id_start: u64, uuid_seed: u64) -> Self {
         Self {
             next_event: AtomicU64::new(event_id_start),
             uuid_counter: AtomicU64::new(uuid_seed),
@@ -179,10 +184,17 @@ impl FakeId {
     }
 }
 
+/// Fixed 48-bit timestamp plus v7 version/variant bits for fake event ids.
+const FAKE_EVENT_ID_BASE: u128 = 0x018f_1cd1_5f65_7000_8000_0000_0000_0000;
+
+fn fake_event_uuid(counter: u64) -> Uuid {
+    Uuid::from_u128(FAKE_EVENT_ID_BASE | u128::from(counter))
+}
+
 impl IdPort for FakeId {
     fn next_event_id(&self) -> EventId {
         // fetch_add returns the OLD value then increments, giving start, start+1, ...
-        self.next_event.fetch_add(1, Ordering::SeqCst)
+        fake_event_uuid(self.next_event.fetch_add(1, Ordering::SeqCst))
     }
 
     fn next_uuid(&self) -> Uuid {

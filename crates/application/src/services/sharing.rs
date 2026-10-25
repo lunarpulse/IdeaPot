@@ -775,11 +775,14 @@ fn recorded(
     principal: &Principal,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
+    command_id: Uuid,
 ) -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
             event_id: ids.next_event_id(),
+            causation_id: command_id,
+            correlation_id: command_id,
             actor: principal.actor.clone(),
             recorded_at: clock.now_micros(),
             stream_id,
@@ -878,6 +881,7 @@ pub async fn handle_share_items(
             principal,
             ids,
             clock,
+            key.key,
         ));
         result.push(share_id)
     }
@@ -968,6 +972,7 @@ pub async fn handle_stop_sharing(
                 principal,
                 ids,
                 clock,
+                key.key,
             )],
             content_writes: Vec::new(),
             idempotency: IdempotencyRecord {

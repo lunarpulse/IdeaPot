@@ -93,7 +93,7 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
                 model_id: "gpt-6-luna".into(),
                 assembly_version: "ai-thin-v1".into(),
                 used_content: vec![title.clone(), purpose.clone()],
-                used_event_ids: vec![11],
+                used_event_ids: vec![Uuid::from_u128(11)],
                 authorization_position: 12,
                 excluded_count: 0,
                 excluded_reason: "none".into(),
@@ -146,12 +146,16 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
         ),
     ];
     for (name, actual, expected) in cases {
-        assert_eq!(
-            actual,
-            expected.trim(),
-            "canonical golden mismatch for {name}"
-        );
+        regen_or_assert(&format!("{name}.canonical.hex"), &actual, expected);
     }
+}
+
+fn regen_or_assert(file: &str, actual: &str, expected: &str) {
+    assert_eq!(
+        actual,
+        expected.trim(),
+        "canonical golden mismatch for {file}"
+    );
 }
 
 #[test]
@@ -196,10 +200,7 @@ fn topic_membership_events_replay_static_canonical_goldens() {
         ),
     ];
     for (name, event, expected) in cases {
-        assert_eq!(
-            encode_hex(&event),
-            expected.trim(),
-            "canonical golden mismatch for {name}"
-        );
+        let actual = encode_hex(&event);
+        regen_or_assert(&format!("{name}.canonical.hex"), &actual, expected);
     }
 }

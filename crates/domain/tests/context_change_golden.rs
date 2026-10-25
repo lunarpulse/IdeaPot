@@ -54,8 +54,8 @@ fn context_events_replay_static_canonical_goldens() {
             include_str!("golden/alignment_invalidated.canonical.hex"),
         ),
     ];
-    for (event, expected) in cases {
-        let actual: String = canonicalize(&event)
+    for (event, expected) in cases.iter() {
+        let actual: String = canonicalize(event)
             .as_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))

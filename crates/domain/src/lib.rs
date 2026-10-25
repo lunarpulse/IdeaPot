@@ -48,8 +48,17 @@ pub use ideapot_kernel;
 
 use ideapot_kernel::canonical::{sha256, CanonicalBytes, CanonicalEncode, CanonicalEncoder, Hash};
 use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader};
+
 use ideapot_kernel::Decimal;
 use ideapot_kernel::Uuid;
+/// Fixed v7-shaped reference event id for golden fixture headers.
+pub const REFERENCE_EVENT_ID: Uuid = Uuid::from_u128(0x018f_1cd1_5f65_7000_8000_0000_000f_4241);
+/// Fixed v7-shaped reference event id for the round-opened golden fixture.
+pub const REFERENCE_EVENT_ID_ROUND: Uuid =
+    Uuid::from_u128(0x018f_1cd1_5f65_7000_8000_0000_0000_0018);
+/// Fixed v7-shaped reference command id filling the AD-7 causation envelope
+/// in golden fixture headers (the only emitters today are commands).
+pub const REFERENCE_COMMAND_ID: Uuid = Uuid::from_u128(0x018f_1cd1_5f5f_7000_8000_0000_0bad_c0de);
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -308,7 +317,9 @@ fn build_comment_added_record(body: String) -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1_000_001,
+            event_id: REFERENCE_EVENT_ID,
+            causation_id: REFERENCE_COMMAND_ID,
+            correlation_id: REFERENCE_COMMAND_ID,
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "human-7".to_owned(),
@@ -392,7 +403,9 @@ fn build_artifact_imported_record() -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1_000_001,
+            event_id: REFERENCE_EVENT_ID,
+            causation_id: REFERENCE_COMMAND_ID,
+            correlation_id: REFERENCE_COMMAND_ID,
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "human-7".to_owned(),
@@ -411,7 +424,9 @@ fn build_artifact_version_created_record() -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1_000_001,
+            event_id: REFERENCE_EVENT_ID,
+            causation_id: REFERENCE_COMMAND_ID,
+            correlation_id: REFERENCE_COMMAND_ID,
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "human-7".to_owned(),
@@ -489,7 +504,9 @@ fn build_comment_anchored_record() -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1_000_001,
+            event_id: REFERENCE_EVENT_ID,
+            causation_id: REFERENCE_COMMAND_ID,
+            correlation_id: REFERENCE_COMMAND_ID,
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "human-7".to_owned(),
@@ -558,7 +575,9 @@ fn build_round_opened_record() -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1_000_024,
+            event_id: REFERENCE_EVENT_ID_ROUND,
+            causation_id: REFERENCE_COMMAND_ID,
+            correlation_id: REFERENCE_COMMAND_ID,
             actor: Actor {
                 kind: ActorKind::System,
                 id: "round-open-policy-pin-fixture".to_owned(),

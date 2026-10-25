@@ -28,7 +28,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 struct TestIds(std::sync::atomic::AtomicU64);
 impl ideapot_application::IdPort for TestIds {
     fn next_event_id(&self) -> ideapot_application::EventId {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        Uuid::from_u128(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u128)
     }
     fn next_uuid(&self) -> Uuid {
         Uuid::from_u128(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u128 + 100)

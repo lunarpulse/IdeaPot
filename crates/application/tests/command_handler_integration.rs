@@ -62,7 +62,7 @@ async fn handler_happy_path() {
         CommandInput {
             command: cmd,
             actor: test_actor(),
-            event_id_start: 1001,
+            event_id: Uuid::from_u128(1001),
             recorded_at: 1_719_400_000_000,
         },
     )
@@ -95,7 +95,7 @@ async fn handler_idempotency_same_command_twice() {
     let input1 = CommandInput {
         command: cmd1,
         actor: test_actor(),
-        event_id_start: 1001,
+        event_id: Uuid::from_u128(1001),
         recorded_at: 1_719_400_000_000,
     };
     let r1 = handle_command(&writer, &reader, input1).await.unwrap();
@@ -115,7 +115,7 @@ async fn handler_idempotency_same_command_twice() {
     let input2 = CommandInput {
         command: cmd2,
         actor: test_actor(),
-        event_id_start: 1002,
+        event_id: Uuid::from_u128(1002),
         recorded_at: 1_719_400_001_000,
     };
     let r2 = handle_command(&writer, &reader, input2).await.unwrap();
@@ -148,7 +148,7 @@ async fn handler_retries_on_ssi_conflict() {
         CommandInput {
             command: make_cmd(stream_id, 1),
             actor: test_actor(),
-            event_id_start: 1001,
+            event_id: Uuid::from_u128(1001),
             recorded_at: 1_719_400_000_000,
         },
     )
@@ -169,7 +169,7 @@ async fn handler_exhausted_retries_returns_conflict() {
         CommandInput {
             command: make_cmd(stream_id, 1),
             actor: test_actor(),
-            event_id_start: 1001,
+            event_id: Uuid::from_u128(1001),
             recorded_at: 1_719_400_000_000,
         },
     )
@@ -195,7 +195,7 @@ async fn handler_retries_on_version_conflict() {
         CommandInput {
             command: make_cmd(stream_id, 1),
             actor: test_actor(),
-            event_id_start: 1001,
+            event_id: Uuid::from_u128(1001),
             recorded_at: 1_719_400_000_000,
         },
     )
@@ -230,7 +230,7 @@ async fn handler_propagates_domain_error_for_empty_body() {
         CommandInput {
             command: bad_cmd,
             actor: test_actor(),
-            event_id_start: 1001,
+            event_id: Uuid::from_u128(1001),
             recorded_at: 1_719_400_000_000,
         },
     )

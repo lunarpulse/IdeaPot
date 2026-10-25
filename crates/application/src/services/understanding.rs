@@ -447,6 +447,8 @@ async fn handle_understanding_inner(
         header: EventHeader {
             schema_version: 1,
             event_id: ids.next_event_id(),
+            causation_id: key.key,
+            correlation_id: key.key,
             actor: principal.actor.clone(),
             recorded_at: clock.now_micros(),
             stream_id,

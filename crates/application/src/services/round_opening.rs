@@ -29,7 +29,7 @@ pub struct OpenRoundInput {
     pub pinned_hash: Hash,
     pub frozen_inputs: FrozenPolicyInputs,
     pub actor: Actor,
-    pub event_id_start: EventId,
+    pub event_id: EventId,
     pub recorded_at: i64,
 }
 
@@ -47,13 +47,7 @@ pub enum OpenRoundError {
     Conflict,
     Storage(String),
     Read(PortError),
-    InvalidEventCount {
-        count: usize,
-    },
-    EventIdOverflow {
-        event_id_start: EventId,
-        offset: usize,
-    },
+    InvalidEventCount { count: usize },
 }
 
 impl core::fmt::Display for OpenRoundError {
@@ -68,13 +62,6 @@ impl core::fmt::Display for OpenRoundError {
             Self::InvalidEventCount { count } => {
                 write!(f, "open_round returned {count} events; exactly 1 expected")
             }
-            Self::EventIdOverflow {
-                event_id_start,
-                offset,
-            } => write!(
-                f,
-                "event_id overflow: event_id_start {event_id_start} + offset {offset}"
-            ),
         }
     }
 }
@@ -152,7 +139,8 @@ pub async fn handle_open_round(
 
         let recorded = assemble_recorded_events(
             new_domain_events,
-            input.event_id_start,
+            input.event_id,
+            input.command_id,
             input.recorded_at,
             input.actor.clone(),
             input.round_id,
@@ -292,26 +280,22 @@ fn constitution_facts(
 
 fn assemble_recorded_events(
     new_domain_events: Vec<DomainEvent>,
-    event_id_start: EventId,
+    event_id: EventId,
+    command_id: Uuid,
     recorded_at: i64,
     actor: Actor,
     stream_id: Uuid,
 ) -> Result<Vec<RecordedDomainEvent>, OpenRoundError> {
     new_domain_events
         .into_iter()
-        .enumerate()
-        .map(|(offset, event)| {
-            let event_id = event_id_start.checked_add(offset as u64).ok_or(
-                OpenRoundError::EventIdOverflow {
-                    event_id_start,
-                    offset,
-                },
-            )?;
+        .map(|event| {
             let payload = assemble_payload(&event);
             Ok(RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
                     event_id,
+                    causation_id: command_id,
+                    correlation_id: command_id,
                     actor: actor.clone(),
                     recorded_at,
                     stream_id,

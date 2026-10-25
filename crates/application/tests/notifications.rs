@@ -22,7 +22,9 @@ fn sequenced(position: u64, stream: Uuid, event: DomainEvent) -> SequencedEvent 
         recorded: RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: position,
+                event_id: Uuid::from_u128(u128::from(position)),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 recorded_at: 0,
                 actor: Actor {
                     kind: ActorKind::Human,

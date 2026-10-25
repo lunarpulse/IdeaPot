@@ -82,6 +82,8 @@ async fn append(
                 header: ideapot_kernel::hashchain::EventHeader {
                     schema_version: 1,
                     event_id: ids.next_event_id(),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: actor.actor,
                     recorded_at: 1,
                     stream_id: stream,

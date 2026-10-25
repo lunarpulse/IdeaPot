@@ -52,7 +52,9 @@ fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
             RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
-                    event_id: version + index as u64 + 1,
+                    event_id: Uuid::from_u128(u128::from(version) + index as u128 + 1),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: Actor {
                         kind: ActorKind::Human,
                         id: Uuid::new_v4().to_string(),

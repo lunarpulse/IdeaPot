@@ -65,7 +65,7 @@ async fn append_comment(
         CommandInput {
             command: make_cmd(stream_id, command_id, comment_id, author_id),
             actor: test_actor(),
-            event_id_start: ids.next_event_id(),
+            event_id: ids.next_event_id(),
             recorded_at: clock.now_millis(),
         },
     )

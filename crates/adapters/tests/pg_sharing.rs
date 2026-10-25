@@ -34,11 +34,11 @@ fn visible(
 
 struct Ids(std::sync::atomic::AtomicU64);
 impl ideapot_application::IdPort for Ids {
-    fn next_event_id(&self) -> u64 {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    fn next_event_id(&self) -> ideapot_application::EventId {
+        Uuid::from_u128(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u128)
     }
     fn next_uuid(&self) -> Uuid {
-        Uuid::from_u128(u128::from(self.next_event_id()) + 1000)
+        Uuid::from_u128(u128::from(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) + 1000)
     }
 }
 struct Clock;
@@ -74,7 +74,9 @@ async fn append(
         events: vec![RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: u64::try_from(stream_id.as_u128()).unwrap() + version,
+                event_id: Uuid::from_u128(stream_id.as_u128() + u128::from(version)),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: owner.to_string(),

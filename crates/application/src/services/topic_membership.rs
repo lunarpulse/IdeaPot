@@ -134,6 +134,8 @@ pub async fn handle_membership(
         header: EventHeader {
             schema_version: 1,
             event_id,
+            causation_id: key.key,
+            correlation_id: key.key,
             actor: principal.actor.clone(),
             recorded_at: clock.now_micros(),
             stream_id: request.topic_id,

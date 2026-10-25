@@ -41,7 +41,9 @@ fn material(position: u64, private: bool) -> SequencedEvent {
         recorded: RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: position,
+                event_id: Uuid::from_u128(position.into()),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: Uuid::from_u128(2).to_string(),

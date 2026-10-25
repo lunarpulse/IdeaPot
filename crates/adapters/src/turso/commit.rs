@@ -282,7 +282,7 @@ async fn commit_batch(
         let previous = tails[&stream];
         let hash = event_hash(&previous, &event.header);
         tails.insert(stream, hash);
-        let metadata = serde_json::json!({"event": crate::event_wire::domain_event_payload(&event.event).map_err(storage_error)?, "event_id": event.header.event_id, "causation_id": batch.idempotency.key.key, "correlation_id": batch.idempotency.key.key, "recorded_at_micros": true});
+        let metadata = serde_json::json!({"event": crate::event_wire::domain_event_payload(&event.event).map_err(storage_error)?, "event_id": event.header.event_id.to_string(), "causation_id": event.header.causation_id.to_string(), "correlation_id": event.header.correlation_id.to_string(), "recorded_at_micros": true});
         let actor = match event.header.actor.kind {
             ActorKind::Human => "Human",
             ActorKind::Agent => "Agent",

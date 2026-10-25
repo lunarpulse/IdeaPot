@@ -44,7 +44,7 @@ async fn handle_open_round_appends_single_pinned_round_event() {
                 blast_radius: Decimal::new(125, 2),
             },
             actor: system_actor(),
-            event_id_start: 2_024,
+            event_id: Uuid::from_u128(2_024),
             recorded_at: 1_719_400_000_024,
         },
     )
@@ -88,7 +88,9 @@ async fn seed_constitution_genesis(
     let recorded = RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1,
+            event_id: Uuid::from_u128(1),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: system_actor(),
             recorded_at: 1_719_400_000_000,
             stream_id: constitution_stream_id,

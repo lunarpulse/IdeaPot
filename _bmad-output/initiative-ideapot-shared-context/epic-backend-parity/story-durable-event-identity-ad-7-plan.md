@@ -110,7 +110,26 @@ context:
 
 ## Implementation Notes
 
-(구현 후 기록)
+
+### 완료 시점 기록 (2026-10-25)
+
+- **payload-golden 바이트 변경 (계획 대비 이탈):** 계획은 "payload-only golden 무변경"이라 했으나 실제로는 `EvidenceUsed.used_event_ids`(Vec<Uuid text>)와 content id의 u64→UUID 전환으로 `ai_evidence_used`, `material_revised`, `topic_context_advanced`, `alignment_invalidated` 등 payload canonical golden도 바이트가 바뀌었다. payload에 event/content id가 문자열로 들어가는 이상 부호화 변경의 직접 파급이며, golden 전체가 새 부호화 기준으로 재생성되었다(모든 replay 테스트 green).
+- **constitution golden은 test-local 재생성 유지:** `cargo xtask regen-golden`이 recorded-event family만 다루므로 `constitution_event_golden.rs`의 `IDEAPOT_REGEN_GOLDEN` env hook을 test-local 재생성 기제로 남기고 `#[allow(clippy::disallowed_methods)]`(fs::write)를 명시 허용했다. 나머지 6개 golden 테스트 파일의 임시 hook은 제거했다(항상 assert).
+- **ai_session open-session envelope은 key.key:** `ai_session` 서비스의 open-session 경로는 명령 id로 `IdempotencyKey`의 `key` 값을 그대로 `causation_id`/`correlation_id`로 넣는다(command_id == key 규약).
+- **xtask golden_dir 수정:** 기존 구현이 xtask 바이너리 위치에서 고정 3회 상향 탐색해, target dir이 repo 밖(/mnt/build/cargo)으로 재배치된 환경에서 `/mnt/crates/...` 에 쓰려 실패했다. `env!("CARGO_MANIFEST_DIR")` 기준으로 수정(재배치 불문 동작).
+- **pg_access_upgrade 0010 시나리오:** 현재 commit adapter가 event_id/causation_id/correlation_id 열을 bind하므로 pre-0013 스키마에서 append가 실패한다. 시나리오 시작점(마이그레이션 9까지 적용 후)에서 0013과 동일한 `ADD COLUMN IF NOT EXISTS`(nullable) 3열을 사전 적용해 해결했다 — 이후 0013은 no-op.
+- **매핑 계약 변경 (F5 패치, plan 본문 갱신):** 본래 계약은 v5 입력 `'{stream_id}:{legacy}'` 단일 형식이었으나, pre-patch 스키마가 (stream_id, stream_version)만 유일 강제해 같은 stream 내 legacy id 재사용이 실재 가능하다. 따라서 **모호한(같은 stream에서 반복되는) legacy id에 한해** v5 입력이 `'{stream_id}:{legacy}:{stream_version}'`로 확장된다(`legacy_event_uuid_at_position`). 비모호 id는 기존 `'{stream_id}:{legacy}'` 그대로 — 재실행 결정성 유지.
+- **wire `durable_frame.json` golden:** 참조 코드가 없는(orphan) 파일이지만 새 직렬화(UUID 문자열)로 갱신해 두었다.
+- **검증:** `cargo xtask regen-golden` 성공, `cargo xtask conformance` → "both backends passed; normalized transcripts identical", k3d PG(ideapot_test role, throwaway DB ideapot_smoke_22)에서 `cargo test -p ideapot-adapters --features pg -- --ignored` 전부 통과(신규 migration 시나리오 2건 포함, DB는 삭제), turso tracer 7/7, kernel/domain/application/wire/server/web/xtask 테스트·clippy -D warnings·fmt 전부 green. `cargo xtask verify`·compose e2e는 orchestrator 소관.
+
+### Review patch pass 기록 (2026-10-25, reviewer gpt-6.1-sol — 5 high + 1 medium, 전부 수용·패치)
+
+- **F1(high) legacy payload 재부호화:** migration이 metadata.event에서 이벤트를 재구성·upcast하고, 내장 event-id 참조(`used_event_ids` JSON 숫자 → v5 UUID 문자열, `migrate_legacy_event_refs`)를 이관한 뒤 canonical payload·metadata를 재생성해 chain을 재계산한다. 진짜 pre-patch 형상(수치 canonical UUID 부호화 payload + 숫자 used_event_ids)을 직접 INSERT하는 `pg_durable_identity_migration_reencodes_genuine_legacy_payloads` 추가(TopicOpened + EvidenceUsed).
+- **F2(high) 제약 조건 항상 적용:** `pending == 0`이면 backfill 루프만 건너뛰고 SET NOT NULL 3열 + `idx_events_event_id` UNIQUE는 항상 실행. 신규 DB(빈 테이블)에서 3개 NOT NULL·unique index·중복 event_id 거부를 검증하는 `pg_durable_identity_migration_finalizes_constraints_on_fresh_database` 추가.
+- **F3(high) 원자적 backfill:** backfill + 제약 설치가 단일 트랜잭션에서 실행(실패 시 전부 rollback, 재시작 시 재선택·성공). 2행 시나리오로 중간 실패 → 1행도 반영 안 됨 → 데이터 수리 후 재실행 성공을 검증하는 `pg_durable_identity_migration_is_atomic_across_failure_and_restart` 추가.
+- **F4(high) ledger barrier:** backfill 트랜잭션이 stream 선택·tail 읽기 전에 `PG_ADVISORY_LEDGER_NS/BARRIER`(xact-scoped, 작성자와 동일 키)를 획득하고 commit까지 유지. migration-vs-append 완전 interleave는 비결정적이라 `pg_durable_identity_migration_waits_for_the_ledger_barrier`(barrier 보유 중 migrate 정지, 해제 후 완료)로 순서 속성을 고정.
+- **F5(high) 중복 legacy id 사전 해소:** (stream_id, legacy_id) 반복을 SQL preflight로 먼저 찾고, 모호한 id는 `legacy_event_uuid_at_position(stream_id, legacy, stream_version)`(v5 입력에 stream position 포함)으로 충돌 없이 매핑 — unique index 생성에서 처음 발견되지 않는다. 재시작형 반복 id fixture `pg_durable_identity_migration_disambiguates_repeated_legacy_ids` 추가.
+- **F6(medium) atdd_red:** ideapot-application의 atdd_red scaffold 4종 + feature는 green-phase 잔여물(항상-켜짐 영구 suite이 동일 시나리오를 커버, CI/xtask가 feature를 켠 적 없음, repo 관례상 green 후 삭제)로 판정해 **삭제**. `cargo check`(`--all-targets`) green.
 
 ## Plan Change Log
 

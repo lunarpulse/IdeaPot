@@ -57,7 +57,9 @@ async fn pg_trigger_notifies_only_the_inserted_sequence_number() {
     let recorded = RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 901,
+            event_id: Uuid::from_u128(901),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "changefeed-test".to_owned(),

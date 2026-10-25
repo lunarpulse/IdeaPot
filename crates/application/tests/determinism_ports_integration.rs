@@ -68,7 +68,7 @@ async fn it_ports_inject_values_into_event_header() {
     let input = CommandInput {
         command: add_comment_cmd(stream_id, "port injection test"),
         actor: human_actor(),
-        event_id_start: event_id,
+        event_id,
         recorded_at,
     };
     handle_command(&writer, &reader, input)
@@ -78,7 +78,7 @@ async fn it_ports_inject_values_into_event_header() {
     let events = reader.load_events(stream_id).await.unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(
-        events[0].header.event_id, 9999,
+        events[0].header.event_id, event_id,
         "event_id must equal IdPort-injected value"
     );
     assert_eq!(
@@ -357,13 +357,13 @@ fn it_panic_ledger_writer_panics_on_lookup_idempotent() {
 async fn it_deterministic_fakes_replay_byte_identical() {
     async fn run_sequence(
         recorded_at_values: &[i64],
-        event_id_values: &[u64],
+        event_id_values: &[ideapot_kernel::hashchain::EventId],
     ) -> Vec<RecordedDomainEvent> {
         assert_eq!(recorded_at_values.len(), event_id_values.len());
         let (writer, reader) = make_in_memory_ledger();
         let stream_id = Uuid::from_u128(0xB1B2_B3B4_0000_0000_0000_0000_0000_0001);
 
-        for (idx, (&recorded_at, &event_id_start)) in recorded_at_values
+        for (idx, (&recorded_at, &event_id)) in recorded_at_values
             .iter()
             .zip(event_id_values.iter())
             .enumerate()
@@ -386,7 +386,7 @@ async fn it_deterministic_fakes_replay_byte_identical() {
                     kind: ActorKind::Human,
                     id: "replay-human".to_owned(),
                 },
-                event_id_start,
+                event_id,
                 recorded_at,
             };
             handle_command(&writer, &reader, input)

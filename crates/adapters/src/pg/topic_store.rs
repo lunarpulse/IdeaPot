@@ -269,17 +269,18 @@ impl CommitPort for PgTopicStore {
             let metadata = serde_json::json!({
                 "event": crate::event_wire::domain_event_payload(&event.event)
                     .map_err(PortError::Unavailable)?,
-                "event_id": event.header.event_id,
-                "causation_id": batch.idempotency.key.key,
-                "correlation_id": batch.idempotency.key.key,
+                "event_id": event.header.event_id.to_string(),
+                "causation_id": event.header.causation_id.to_string(),
+                "correlation_id": event.header.correlation_id.to_string(),
                 "recorded_at_micros": true,
             });
             let row = sqlx::query(
                 "INSERT INTO events \
                  (stream_id, stream_version, schema_version, event_type, command_id, \
+                  event_id, causation_id, correlation_id, \
                   actor_kind, actor_id, payload, metadata, event_hash, prev_hash, recorded_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-                         to_timestamp($12::numeric / 1000000.0)) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
+                         to_timestamp($15::numeric / 1000000.0)) \
                  RETURNING sequence_number",
             )
             .bind(stream_id)
@@ -287,6 +288,9 @@ impl CommitPort for PgTopicStore {
             .bind(i32::try_from(event.header.schema_version).map_err(storage_error)?)
             .bind(crate::event_wire::event_type_name(&event.event))
             .bind(batch.idempotency.key.key)
+            .bind(event.header.event_id.to_string())
+            .bind(event.header.causation_id.to_string())
+            .bind(event.header.correlation_id.to_string())
             .bind(actor_kind_name(&event.header.actor.kind))
             .bind(&event.header.actor.id)
             .bind(event.header.payload.as_bytes())

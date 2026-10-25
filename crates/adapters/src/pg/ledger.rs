@@ -266,9 +266,10 @@ impl LedgerWriterPort for PgLedgerWriter {
             let row = sqlx::query(
                 "INSERT INTO events \
                  (stream_id, stream_version, schema_version, event_type, command_id, \
+                  event_id, causation_id, correlation_id, \
                   actor_kind, actor_id, payload, metadata, event_hash, prev_hash, recorded_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-                         to_timestamp($12::numeric / 1000.0)) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
+                         to_timestamp($15::numeric / 1000.0)) \
                  RETURNING sequence_number",
             )
             .bind(stream_id)
@@ -276,6 +277,9 @@ impl LedgerWriterPort for PgLedgerWriter {
             .bind(recorded.header.schema_version as i32)
             .bind(event_type)
             .bind(command_id)
+            .bind(recorded.header.event_id.to_string())
+            .bind(recorded.header.causation_id.to_string())
+            .bind(recorded.header.correlation_id.to_string())
             .bind(actor_kind_str)
             .bind(&recorded.header.actor.id)
             .bind(payload_bytes)
@@ -446,6 +450,7 @@ impl LedgerReaderPort for PgLedgerReader {
             Some(stream_ids) => sqlx::query(
                 "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
                         actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+                        event_id, causation_id, correlation_id, \
                         (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
                         (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events \
@@ -463,6 +468,7 @@ impl LedgerReaderPort for PgLedgerReader {
             None => sqlx::query(
                 "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
                         actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+                        event_id, causation_id, correlation_id, \
                         (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
                         (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
                  FROM events \
@@ -596,6 +602,7 @@ async fn load_events_from_pool(
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
+                    event_id, causation_id, correlation_id, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
              FROM events WHERE stream_id = $1 AND stream_version > $2 \
@@ -613,6 +620,7 @@ async fn load_events_from_pool(
         sqlx::query(
             "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
                     payload, metadata, event_hash, prev_hash, \
+                    event_id, causation_id, correlation_id, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
                     (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
              FROM events WHERE stream_id = $1 \
@@ -627,7 +635,7 @@ async fn load_events_from_pool(
     rows.iter().map(decode_recorded_row).collect()
 }
 
-pub(super) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, PortError> {
+pub(crate) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, PortError> {
     let event_type: String = row.get("event_type");
     let actor_kind_raw: String = row.get("actor_kind");
     let actor_id: String = row.get("actor_id");
@@ -636,7 +644,6 @@ pub(super) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, Po
     let schema_version: i32 = row.get("schema_version");
     let schema_version = u32::try_from(schema_version)
         .map_err(|_| PortError::Unavailable(format!("negative schema version for {event_type}")))?;
-    let stream_version_sql: i64 = row.get("stream_version");
 
     // Metadata is non-authoritative: reconstruct the typed event, then verify
     // its canonical bytes against the hash-bound payload column.
@@ -647,30 +654,26 @@ pub(super) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, Po
     verify_reconstructed_event_payload(&event_type, &domain_event, &payload).map_err(|error| {
         PortError::Unavailable(format!("event payload integrity ({event_type}): {error}"))
     })?;
-    let event_id = match metadata.get("event_id") {
-        None | Some(serde_json::Value::Null) => {
-            // Legacy rows (pre-Story-3.1) store no metadata.event_id.
-            // Fall back to the historic stream_version so those rows
-            // remain readable without a migration.
-            u64::try_from(stream_version_sql).map_err(|_| {
-                PortError::Unavailable(format!(
-                    "negative stream version for legacy event_id ({event_type})"
-                ))
-            })?
-        }
-        Some(value) => value.as_u64().ok_or_else(|| {
-            // event_id is present but malformed (not a u64) — real
-            // corruption, preserve the failure.
-            PortError::Unavailable(format!(
-                "metadata event_id malformed for {event_type}: {value}"
-            ))
-        })?,
+    // Identity columns are authoritative post-0013; a NULL or unparsable id is
+    // real corruption (the one-shot migration backfills every legacy row).
+    let parse_id = |column: &str, raw: Option<&str>| -> Result<Uuid, PortError> {
+        let raw = raw.ok_or_else(|| {
+            PortError::Unavailable(format!("missing {column} identity column ({event_type})"))
+        })?;
+        raw.parse().map_err(|_| {
+            PortError::Unavailable(format!("malformed {column} identity ({event_type}): {raw}"))
+        })
     };
+    let event_id = parse_id("event_id", row.get("event_id"))?;
+    let causation_id = parse_id("causation_id", row.get("causation_id"))?;
+    let correlation_id = parse_id("correlation_id", row.get("correlation_id"))?;
 
     Ok(RecordedDomainEvent {
         header: EventHeader {
             schema_version,
             event_id,
+            causation_id,
+            correlation_id,
             actor: Actor {
                 kind: parse_actor_kind(&actor_kind_raw),
                 id: actor_id,
@@ -721,7 +724,11 @@ fn build_metadata(
 
     let mut metadata = serde_json::json!({
         "event": event_json,
-        "event_id": recorded.header.event_id,
+        // Debug/reconstruction copies; the event_id/causation_id/
+        // correlation_id columns are authoritative.
+        "event_id": recorded.header.event_id.to_string(),
+        "causation_id": recorded.header.causation_id.to_string(),
+        "correlation_id": recorded.header.correlation_id.to_string(),
     });
     if let Some(prov) = provenance {
         if !prov.cause_event_ids.is_empty() || prov.originator.is_some() {

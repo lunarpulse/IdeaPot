@@ -439,7 +439,7 @@ mod tests {
             topic_id,
             private_owner,
             shared_recipients: Default::default(),
-            event_id: Some(id as EventId),
+            event_id: Some(Uuid::from_u128(id)),
         };
         let result = AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
             principal,

@@ -3,7 +3,7 @@ title: "Turso 트레이서 스파이크: 0.8.3 검증과 최소 commit·읽기 �
 type: 'feature'
 ticket: '1'
 created: '2026-10-24'
-status: 'built'
+status: done
 baseline_revision: '1199cd17f9a2a68319e9c6358c2759f61ecb6fd2'
 route: 'full'
 route_source: 'auto'

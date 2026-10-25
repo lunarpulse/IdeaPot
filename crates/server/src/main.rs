@@ -73,7 +73,7 @@ fn main() {
         let (ledger_writer, ledger_reader) = make_pg_ledger(pool.clone());
         let renderer = SharedRenderer::new();
         let acquisition = DisabledAcquisition;
-        let id_port = UuidV7Id::default();
+        let id_port = UuidV7Id;
         let clock_port: Arc<dyn ClockPort> = Arc::new(SystemClock::default());
         let topic_store = Arc::new(
             ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())

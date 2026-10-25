@@ -19,7 +19,9 @@ fn recorded_comment(actor_kind: ActorKind) -> RecordedDomainEvent {
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 73,
+            event_id: Uuid::from_u128(73),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: Actor {
                 kind: actor_kind,
                 id: "member-17".to_owned(),
@@ -37,7 +39,7 @@ fn recorded_domain_event_translates_without_identity_loss() {
     let recorded = recorded_comment(ActorKind::Human);
     let wire = recorded_event_to_wire(&recorded).expect("recorded event should translate");
 
-    assert_eq!(wire.event_id, 73);
+    assert_eq!(wire.event_id, Uuid::from_u128(73));
     assert_eq!(wire.stream_id, Uuid::from_u128(73));
     assert_eq!(wire.schema_version, 1);
     assert_eq!(wire.actor.kind, ActorKindWire::Human);

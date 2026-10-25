@@ -32,7 +32,7 @@ fn test_actor() -> Actor {
 fn make_event(
     stream_id: Uuid,
     comment_id: u64,
-    event_id: u64,
+    legacy_event_id: u64,
     recorded_at: i64,
 ) -> RecordedDomainEvent {
     let event = DomainEvent::CommentAdded(CommentAdded {
@@ -44,10 +44,17 @@ fn make_event(
         visibility: CommentVisibility::Public,
     });
     let payload = crate::canonicalize(&event);
+    // Deterministic v7-shaped fixture id (fixed 48-bit timestamp, counter in
+    // the low bits) and matching AD-7 causation envelope.
+    let base: u128 = 0x018f_1cd1_5f65_7000_8000_0000_0000_0000;
+    let event_id = Uuid::from_u128(base | u128::from(legacy_event_id));
+    let causation_id = Uuid::from_u128(base | 0xdead_0000 | u128::from(legacy_event_id));
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
             event_id,
+            causation_id,
+            correlation_id: causation_id,
             actor: test_actor(),
             recorded_at,
             stream_id,
@@ -106,6 +113,14 @@ async fn scenario_1_append_and_load_round_trip<W: LedgerWriterPort, R: LedgerRea
     assert_eq!(
         loaded_event.header.event_id, event.header.event_id,
         "scenario 1: event_id must round-trip"
+    );
+    assert_eq!(
+        loaded_event.header.causation_id, event.header.causation_id,
+        "scenario 1: causation_id must round-trip"
+    );
+    assert_eq!(
+        loaded_event.header.correlation_id, event.header.correlation_id,
+        "scenario 1: correlation_id must round-trip"
     );
     assert_eq!(
         loaded_event.header.stream_id, stream_id,

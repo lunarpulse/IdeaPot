@@ -414,7 +414,9 @@ fn denied_commit_batch(owner: Uuid) -> CommitBatch {
         events: vec![RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: 1,
+                event_id: Uuid::from_u128(1),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: owner.to_string(),

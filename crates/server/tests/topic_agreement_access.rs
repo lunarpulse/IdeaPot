@@ -159,7 +159,9 @@ async fn relate(store: &MemoryCommitPort, owner: Uuid, topic: Uuid, member: Uuid
             events: vec![RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
-                    event_id: 9000 + version,
+                    event_id: Uuid::from_u128(9000 + u128::from(version)),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: actor(owner).actor,
                     recorded_at: 1_700_000_000_000,
                     stream_id: topic,

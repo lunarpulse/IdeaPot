@@ -25,6 +25,12 @@ fn hash_of_bytes(bytes: &[u8]) -> Hash {
     sha256(&CanonicalBytes::from_storage(bytes.to_vec()))
 }
 
+/// Fixture event id of the seeded artifact event, derived (not hardcoded at
+/// each assert site) so id-representation drift stays visible in one place.
+fn seed_event_id() -> Uuid {
+    Uuid::from_u128(1)
+}
+
 fn test_span(anchor_id: &str) -> Span {
     Span {
         anchor_id: anchor_id.to_owned(),
@@ -69,7 +75,9 @@ async fn seed_artifact(
     let recorded = RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: 1,
+            event_id: seed_event_id(),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
             actor: Actor {
                 kind: ActorKind::Human,
                 id: "dev-stub".to_owned(),
@@ -107,7 +115,7 @@ fn make_comment_input(
         command_id,
         comment_id,
         recorded_at: 2_000_000,
-        event_id_start: 100,
+        event_id: Uuid::from_u128(100),
         actor: Actor {
             kind: ActorKind::Human,
             id: "dev-stub-user".to_owned(),
@@ -299,7 +307,7 @@ async fn provenance_causation_links_comment_to_artifact_span() {
         .expect("comment event must carry ProvenanceCausation");
     assert_eq!(
         prov.cause_event_ids,
-        vec![1],
+        vec![seed_event_id()],
         "cause must be the artifact seed event_id"
     );
     let originator = prov
@@ -331,7 +339,7 @@ async fn artifact_handler_still_works_after_event_with_meta_migration() {
             kind: ActorKind::Human,
             id: "dev-stub".to_owned(),
         },
-        event_id_start: 1,
+        event_id: Uuid::from_u128(1),
         recorded_at: 1_000_000,
         source: ideapot_application::ports::acquisition::AcquisitionRequest {
             source_kind: SourceKind::LocalFile,

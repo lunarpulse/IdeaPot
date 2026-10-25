@@ -167,12 +167,12 @@ mod tests {
     use crate::testkit::render_stub::StubContentRenderPort;
     use ideapot_domain::comment::CommentAnchored;
     use ideapot_domain::value::{TextPositionSelector, TextQuoteSelector};
-    use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader};
+    use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
     use ideapot_kernel::Uuid;
 
     fn recorded_comment(
         stream_id: Uuid,
-        event_id: u64,
+        event_id: EventId,
         recorded_at: i64,
         comment_id: Uuid,
         artifact_id: Uuid,
@@ -199,6 +199,8 @@ mod tests {
             header: EventHeader {
                 schema_version: 1,
                 event_id,
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: "dev-stub-user".to_owned(),
@@ -218,7 +220,7 @@ mod tests {
         let events = vec![
             recorded_comment(
                 stream_id,
-                1,
+                Uuid::from_u128(1),
                 1_000,
                 Uuid::from_u128(0x2222_0001),
                 artifact_id,
@@ -226,7 +228,7 @@ mod tests {
             ),
             recorded_comment(
                 stream_id,
-                2,
+                Uuid::from_u128(2),
                 2_000,
                 Uuid::from_u128(0x2222_0002),
                 artifact_id,
@@ -278,7 +280,9 @@ mod tests {
         let artifact_event = RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: 1,
+                event_id: Uuid::from_u128(1),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: "u".to_owned(),

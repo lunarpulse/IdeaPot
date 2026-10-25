@@ -28,7 +28,9 @@ fn event(cursor: u64, stream_id: Uuid, stream_version: u64) -> SequencedEvent {
         recorded: RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: cursor + 100,
+                event_id: Uuid::from_u128(u128::from(cursor) + 100),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
                 actor: Actor {
                     kind: ActorKind::Human,
                     id: "replay-test".to_owned(),

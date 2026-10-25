@@ -22,8 +22,12 @@ use ideapot_kernel::{hashchain::EventHeader, Uuid};
 
 struct SequentialIds(AtomicU64);
 impl IdPort for SequentialIds {
-    fn next_event_id(&self) -> u64 {
-        self.0.fetch_add(1, Ordering::SeqCst)
+    fn next_event_id(&self) -> ideapot_kernel::hashchain::EventId {
+        // Deterministic v7-shaped fixture id: fixed 48-bit timestamp + counter.
+        Uuid::from_u128(
+            0x018f_1cd1_5f65_7000_8000_0000_0000_0000
+                | u128::from(self.0.fetch_add(1, Ordering::SeqCst)),
+        )
     }
     fn next_uuid(&self) -> Uuid {
         Uuid::from_u128(self.0.fetch_add(1, Ordering::SeqCst) as u128 + 100)
@@ -174,7 +178,9 @@ async fn version_mismatch_rejects_multi_stream_batch_without_partial_commit() {
             RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
-                    event_id: index as u64 + 1,
+                    event_id: Uuid::from_u128(index as u128 + 1),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
                     actor: principal.actor.clone(),
                     recorded_at: 1,
                     stream_id,

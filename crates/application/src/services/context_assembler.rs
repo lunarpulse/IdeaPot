@@ -496,7 +496,7 @@ mod tests {
             topic_id: Uuid::from_u128(101),
             private_owner: None,
             shared_recipients: Default::default(),
-            event_id: Some(id as EventId),
+            event_id: Some(Uuid::from_u128(id)),
         }
     }
     fn record(id: u128, kind: PerspectiveKind, body: &str) -> (PerspectiveRecord, Vec<String>) {
@@ -589,8 +589,8 @@ mod tests {
         );
         assert!(context.prompt.contains("한글😀"));
         assert!(!context.used_content.contains(&reference(4)));
-        assert!(!context.used_event_ids.contains(&4));
-        assert!(context.used_event_ids.contains(&5));
+        assert!(!context.used_event_ids.contains(&Uuid::from_u128(4)));
+        assert!(context.used_event_ids.contains(&Uuid::from_u128(5)));
         assert_eq!(context.excluded_count, 2);
         assert!(context.prompt.contains("전체 분석처럼 답하지 말 것"));
     }
@@ -614,7 +614,7 @@ mod tests {
             .to_string(),
             question_ref: reference(id),
             answer_ref: reference(id + 1),
-            event_id: id as EventId,
+            event_id: Uuid::from_u128(id),
         }
     }
     fn partial_turn(id: u128, question: &str) -> SessionTurn {
@@ -662,7 +662,7 @@ mod tests {
         }
         assert!(context.used_content.contains(&reference(10)));
         assert!(context.used_content.contains(&reference(11)));
-        assert!(context.used_event_ids.contains(&10));
+        assert!(context.used_event_ids.contains(&Uuid::from_u128(10)));
     }
     #[test]
     fn historical_qualification_is_budgeted_with_the_whole_turn_and_lineage() {
@@ -680,7 +680,7 @@ mod tests {
         assert!(!dropped.prompt.contains("[이전 답변의 관점 누락]"));
         assert!(!dropped.used_content.contains(&reference(10)));
         assert!(!dropped.used_content.contains(&reference(11)));
-        assert!(!dropped.used_event_ids.contains(&10));
+        assert!(!dropped.used_event_ids.contains(&Uuid::from_u128(10)));
         assert!(dropped.partial_perspective.missing.is_empty());
 
         let full = assemble(&session, Vec::new(), 1000);
@@ -699,7 +699,7 @@ mod tests {
         assert!(!below_boundary.prompt.contains("HISTORY😀"));
         assert!(!below_boundary.used_content.contains(&reference(10)));
         assert!(!below_boundary.used_content.contains(&reference(11)));
-        assert!(!below_boundary.used_event_ids.contains(&10));
+        assert!(!below_boundary.used_event_ids.contains(&Uuid::from_u128(10)));
     }
     #[test]
     fn legacy_and_empty_partial_history_render_identically() {
@@ -766,7 +766,7 @@ mod tests {
         assert!(context.used_content.contains(&reference(4)));
         assert!(!context.prompt.contains("TURN"));
         assert!(!context.used_content.contains(&reference(10)));
-        assert!(!context.used_event_ids.contains(&10));
+        assert!(!context.used_event_ids.contains(&Uuid::from_u128(10)));
     }
     #[test]
     fn unknown_processing_scope_fails_closed() {

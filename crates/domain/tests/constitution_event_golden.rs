@@ -8,6 +8,14 @@ use ideapot_kernel::{Decimal, Uuid};
 
 const BYTE_HASH_MISMATCH: &str = "golden byte/hash mismatch";
 
+/// Deterministic v7-shaped fixture ids: fixed 48-bit timestamp, counter in the
+/// low bits so lexicographic order follows the legacy counter.
+fn fixture_event_id(legacy: u64) -> Uuid {
+    Uuid::from_u128(0x018f_1cd1_5f65_7000_8000_0000_0000_0000 | u128::from(legacy))
+}
+
+const FIXTURE_COMMAND_ID: Uuid = Uuid::from_u128(0x018f_1cd1_5f5f_7000_8000_0000_0bad_c0de);
+
 struct GoldenVector {
     canonical_hex: &'static str,
     sha256_hex: &'static str,
@@ -34,6 +42,7 @@ fn constitution_amended_vector() -> GoldenVector {
 fn constitution_genesis_reference_golden_replays_byte_for_byte() {
     assert_golden_replays(
         constitution_genesis_vector(),
+        "constitution_genesis",
         reference_recorded_constitution_genesis(),
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -43,6 +52,7 @@ fn constitution_genesis_reference_golden_replays_byte_for_byte() {
 fn constitution_amended_reference_golden_replays_byte_for_byte() {
     assert_golden_replays(
         constitution_amended_vector(),
+        "constitution_amended",
         reference_recorded_constitution_amended(),
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -62,8 +72,38 @@ fn constitution_event_mutant_encoders_fail_golden_vectors() {
     .unwrap_or_else(|e| panic!("{e}"));
 }
 
-fn assert_golden_replays(vector: GoldenVector, record: RecordedDomainEvent) -> Result<(), String> {
+// Test-local golden regeneration (kept out of `cargo xtask regen-golden`):
+// fs::write is otherwise disallowed repo-wide.
+#[allow(clippy::disallowed_methods)]
+fn assert_golden_replays(
+    vector: GoldenVector,
+    name: &str,
+    record: RecordedDomainEvent,
+) -> Result<(), String> {
     let actual_bytes = canonicalize(&record);
+    if std::env::var_os("IDEAPOT_REGEN_GOLDEN").is_some() {
+        let hex = actual_bytes
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        std::fs::write(
+            format!("tests/golden/{name}.canonical.hex"),
+            format!("{hex}\n"),
+        )
+        .expect("regen write");
+        std::fs::write(
+            format!("tests/golden/{name}.sha256.hex"),
+            format!("{}\n", sha256(&actual_bytes)),
+        )
+        .expect("regen write");
+        std::fs::write(
+            format!("tests/golden/{name}.event_hash.hex"),
+            format!("{}\n", event_hash(&genesis_prev_hash(), &record.header)),
+        )
+        .expect("regen write");
+        return Ok(());
+    }
     let expected_bytes = decode_hex(vector.canonical_hex)?;
     if actual_bytes.as_bytes() != expected_bytes.as_slice() {
         return Err(format!("{BYTE_HASH_MISMATCH}: canonical bytes differ"));
@@ -106,18 +146,20 @@ fn reference_recorded_constitution_amended() -> RecordedDomainEvent {
     )
 }
 
-fn record(event: DomainEvent, event_id: u64) -> RecordedDomainEvent {
+fn record(event: DomainEvent, legacy: u64) -> RecordedDomainEvent {
     let payload = canonicalize(&event);
     RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id,
+            event_id: fixture_event_id(legacy),
+            causation_id: FIXTURE_COMMAND_ID,
+            correlation_id: FIXTURE_COMMAND_ID,
             stream_id: Uuid::from_u128(0x2300_0000_0000_0000_0000_0000_0000_0001),
             actor: Actor {
                 kind: ActorKind::System,
                 id: "constitution-bootstrap".to_owned(),
             },
-            recorded_at: 1_720_003_000 + i64::try_from(event_id).unwrap(),
+            recorded_at: 1_720_003_000 + i64::try_from(legacy).unwrap(),
             payload,
         },
         event,

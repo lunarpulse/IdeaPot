@@ -747,7 +747,7 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
     let stream_id = state.id_port.next_uuid();
     let artifact_id = stream_id;
     let command_id = state.id_port.next_uuid();
-    let event_id_start = state.id_port.next_event_id();
+    let event_id = state.id_port.next_event_id();
     let recorded_at = state.clock_port.now_millis();
 
     let result = handle_import_artifact(
@@ -759,7 +759,7 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
             command_id,
             artifact_id,
             actor: principal.actor,
-            event_id_start,
+            event_id,
             recorded_at,
             source: AcquisitionRequest {
                 source_kind: SourceKind::LocalFile,
@@ -819,7 +819,7 @@ pub async fn post_comment(
     let command_id = state.id_port.next_uuid();
     let comment_id = state.id_port.next_uuid();
     let recorded_at = state.clock_port.now_millis();
-    let event_id_start = state.id_port.next_event_id();
+    let event_id = state.id_port.next_event_id();
 
     let parent_uuid = parent_id
         .as_deref()
@@ -855,7 +855,7 @@ pub async fn post_comment(
             command_id,
             comment_id,
             recorded_at,
-            event_id_start,
+            event_id,
             actor: principal.actor,
         },
         body,

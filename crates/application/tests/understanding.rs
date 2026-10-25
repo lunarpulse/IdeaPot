@@ -24,8 +24,12 @@ use std::sync::{
 
 struct Ids(AtomicU64);
 impl IdPort for Ids {
-    fn next_event_id(&self) -> u64 {
-        self.0.fetch_add(1, Ordering::SeqCst)
+    fn next_event_id(&self) -> ideapot_kernel::hashchain::EventId {
+        // Deterministic v7-shaped fixture id: fixed 48-bit timestamp + counter.
+        Uuid::from_u128(
+            0x018f_1cd1_5f65_7000_8000_0000_0000_0000
+                | u128::from(self.0.fetch_add(1, Ordering::SeqCst)),
+        )
     }
     fn next_uuid(&self) -> Uuid {
         Uuid::from_u128(u128::from(self.0.fetch_add(1, Ordering::SeqCst)) + 1000)

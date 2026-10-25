@@ -46,8 +46,8 @@ fn sharing_events_replay_static_canonical_goldens() {
             include_str!("golden/sharing_share_stopped.canonical.hex"),
         ),
     ];
-    for (event, expected) in cases {
-        let actual: String = canonicalize(&event)
+    for (event, expected) in cases.iter() {
+        let actual: String = canonicalize(event)
             .as_bytes()
             .iter()
             .map(|byte| format!("{byte:02x}"))

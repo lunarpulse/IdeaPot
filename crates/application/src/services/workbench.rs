@@ -1398,6 +1398,8 @@ async fn handle_workbench_inner(
             header: EventHeader {
                 schema_version: 1,
                 event_id: ids.next_event_id(),
+                causation_id: key.key,
+                correlation_id: key.key,
                 actor: principal.actor.clone(),
                 recorded_at,
                 stream_id,

@@ -49,7 +49,7 @@ pub struct CommentCommandInput {
     /// Edge-minted via `IdPort`.
     pub comment_id: Uuid,
     pub recorded_at: i64,
-    pub event_id_start: EventId,
+    pub event_id: EventId,
     pub actor: Actor,
 }
 
@@ -78,11 +78,6 @@ pub enum CommentCommandError {
     Read(PortError),
     /// The decide function returned != 1 event. Single-event invariant enforced.
     InvalidEventCount { count: usize },
-    /// Domain-minted event_id overflowed when adding the batch offset.
-    EventIdOverflow {
-        event_id_start: EventId,
-        offset: usize,
-    },
 }
 
 impl core::fmt::Display for CommentCommandError {
@@ -98,13 +93,6 @@ impl core::fmt::Display for CommentCommandError {
             Self::InvalidEventCount { count } => {
                 write!(f, "decide returned {count} events; exactly 1 expected")
             }
-            Self::EventIdOverflow {
-                event_id_start,
-                offset,
-            } => write!(
-                f,
-                "event_id overflow: event_id_start {event_id_start} + offset {offset}"
-            ),
         }
     }
 }
@@ -231,8 +219,7 @@ async fn run_decide_append(
                     DomainEvent::ArtifactImported(_) | DomainEvent::ArtifactVersionCreated(_)
                 )
             })
-            .map(|e| e.header.event_id)
-            .unwrap_or(0);
+            .map(|e| e.header.event_id);
 
         // Step 2 — load the COMMENT stream, fold to CommentState.
         let comment_events = reader
@@ -269,14 +256,15 @@ async fn run_decide_append(
         let expected_version = comment_state.version;
         let recorded = assemble_recorded_events(
             new_domain_events,
-            input.event_id_start,
+            input.event_id,
+            command_id,
             input.recorded_at,
             input.actor.clone(),
             comment_stream_id,
         )?;
 
         let provenance = ProvenanceCausation {
-            cause_event_ids: vec![cause_event_id],
+            cause_event_ids: cause_event_id.into_iter().collect(),
             originator: Some(ActorWire {
                 kind: actor_kind_to_wire(&input.actor.kind),
                 id: input.actor.id.clone(),
@@ -329,26 +317,22 @@ async fn run_decide_append(
 
 fn assemble_recorded_events(
     new_domain_events: Vec<DomainEvent>,
-    event_id_start: EventId,
+    event_id: EventId,
+    command_id: Uuid,
     recorded_at: i64,
     actor: Actor,
     stream_id: Uuid,
 ) -> Result<Vec<RecordedDomainEvent>, CommentCommandError> {
     new_domain_events
         .into_iter()
-        .enumerate()
-        .map(|(offset, event)| {
-            let event_id = event_id_start.checked_add(offset as u64).ok_or(
-                CommentCommandError::EventIdOverflow {
-                    event_id_start,
-                    offset,
-                },
-            )?;
+        .map(|event| {
             let payload = assemble_payload(&event);
             Ok(RecordedDomainEvent {
                 header: EventHeader {
                     schema_version: 1,
                     event_id,
+                    causation_id: command_id,
+                    correlation_id: command_id,
                     actor: actor.clone(),
                     recorded_at,
                     stream_id,

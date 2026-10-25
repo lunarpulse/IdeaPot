@@ -164,7 +164,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
                 answer: serde_json::to_string(&answer).expect("serialize fixture answer"),
                 question_ref: opened.title,
                 answer_ref: opened.purpose,
-                event_id: 41,
+                event_id: Uuid::from_u128(41),
             }],
             insights: Vec::new(),
             summaries: Vec::new(),
