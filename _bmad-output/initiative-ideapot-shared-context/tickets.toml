@@ -7,18 +7,25 @@ title = "2주 팀 데모: 비공개 AI 세션에서 결정 표명까지"
 covers = ["I7", "I1", "CAP-4", "CAP-5", "CAP-7", "I3", "CAP-10", "CAP-11", "CAP-12", "CAP-13", "CAP-14", "CAP-15", "CAP-16", "CAP-17", "I5", "CAP-21"]
 
 [[epic]]
+id = 10
+slug = "epic-observability"
+title = "OTel 관측 가능성: LGTM 스택과 계측"
+covers = []
+after = [{ epic = 1, needs = "데모 플랫폼 서버·compose·SSE 구현" }]
+
+[[epic]]
 id = 9
 slug = "epic-platform-hardening"
 title = "플랫폼 보안 경화: 세션 수명과 권한 재판정"
 covers = []
-after = [{ epic = 1, needs = "SSE·권한·AI 세션 구현" }]
+after = [{ epic = 1, needs = "SSE·권한·AI 세션 구현" }, { epic = 10, needs = "SSE·세션 계측이 먼저 안착" }]
 
 [[epic]]
 id = 2
 slug = "epic-backend-parity"
 title = "Turso와 PostgreSQL backend 동등성"
 covers = []
-after = [{ epic = 1, needs = "PostgreSQL adapter와 메모리 fake로 통과한 영속화 port 계약과 conformance suite" }]
+after = [{ epic = 1, needs = "PostgreSQL adapter와 메모리 fake로 통과한 영속화 port 계약과 conformance suite" }, { epic = 10, needs = "임계 구간 계측이 PG adapter·commit 경로에 먼저 안착" }]
 
 [[epic]]
 id = 3

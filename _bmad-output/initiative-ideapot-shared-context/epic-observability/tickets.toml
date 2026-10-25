@@ -1,0 +1,35 @@
+# tickets.toml — epic-observability의 합의된 엔트리 (사용자 승인 2026-10-25)
+
+[[entry]]
+id = 1
+type = "story"
+title = "OTel 트레이서: LGTM 스택과 최소 파이프라인"
+description = "devcontainer compose(MagicPot)와 IdeaPot docker-compose.yml의 신규 observability 프로필에 grafana/otel-lgtm 서비스를 띄우고(Grafana는 호스트 3000에 공개), 서버에 tracing subscriber·RUST_LOG·OTLP exporter 초기화와 /health·/metrics 엔드포인트를 넣어 하나의 요청이 trace·로그·메트릭으로 Grafana에 보이는 최소 경로를 완성한다."
+verify = "서버 요청 1건의 trace가 Tempo, 로그가 Loki, 메트릭이 Prometheus에서 호스트 브라우저의 Grafana(http://localhost:3000)로 조회된다."
+covers = []
+after = ["1.1"]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "임계 구간 계측: 명령·SSE·provider·PG commit"
+description = "workbench·understanding·agreement 명령 처리, SSE 전달 수명, provider 호출, PG commit·가드·반영 읽기에 span과 메트릭을 붙이고, provider 오류 등급(429/quota vs 네트워크 등)은 어댑터 안에서 HTTP 응답이 ModelError로 축소되기 전에 span·메트릭으로 기록하며, 로그에 trace_id가 함께 남는다."
+verify = "등록 e2e 여정 실행 후 예상 span 순서가 Tempo에서 식별되고 provider 오류 등급이 메트릭에 집계된다."
+covers = []
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "AI 에이전트 관측 인터페이스: 조회 CLI와 행동 검증"
+description = "Grafana·Loki·Tempo 조회 API를 감싼 xtask observe 헬퍼(여정 trace 조회·span 순서 반환·오류 로그 검색)와 README 관측 문서를 만들고, 데모 여정 검증 스크립트가 예상 span·로그 존재를 확인한다."
+verify = "헬퍼가 여정의 span 순서와 오류 로그를 반환하고 사용법이 README에 문서화되며, 관측 추가 후 등록 suite 전체가 통과한다."
+covers = []
+after = [2]
+hitl = false
+risk = "low"
