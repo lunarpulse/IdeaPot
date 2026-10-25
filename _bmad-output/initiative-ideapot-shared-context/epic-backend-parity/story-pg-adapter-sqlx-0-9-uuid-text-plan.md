@@ -3,7 +3,7 @@ title: "PG adapter 마이그레이션: SQLx 0.9와 UUID 정규 text"
 type: 'feature'
 ticket: '3'
 created: '2026-10-25'
-status: built
+status: done
 baseline_revision: '26becea'
 route: 'full'
 route_source: 'auto'
