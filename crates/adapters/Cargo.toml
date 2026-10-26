@@ -148,3 +148,8 @@ required-features = ["llm"]
 name = "turso_tracer"
 path = "tests/turso_tracer.rs"
 required-features = ["turso"]
+
+[[test]]
+name = "turso_persistence_conformance"
+path = "tests/turso_persistence_conformance.rs"
+required-features = ["turso"]

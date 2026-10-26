@@ -507,3 +507,168 @@ async fn engine_mvcc_nonoverlap_overlap_and_snapshot() {
     println!("MVCC in-transaction DDL: {error:?}");
     a.execute("ROLLBACK", ()).await.unwrap();
 }
+
+// Conformance inheritance (epic entry 5): the AD-2 topic-scoped guard and the
+// stream → topic attribution table, pinned at the adapter level.
+fn attributed_event(owner: Uuid, identity: u128, topic: Uuid) -> DomainEvent {
+    DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+        schema_version: 1,
+        material_id: Uuid::from_u128(identity + 21_000),
+        topic_id: topic,
+        title: ContentRef {
+            content_id: Uuid::from_u128(identity + 20_000),
+            version: 1,
+        },
+        body: ContentRef {
+            content_id: Uuid::from_u128(identity + 20_001),
+            version: 1,
+        },
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: ideapot_application::MaterialAudience::TopicMembers,
+        registered_by: owner,
+    })
+}
+
+fn open_topic_batch(owner: Uuid, identity: u128, topic: Uuid) -> CommitBatch {
+    let event = DomainEvent::TopicOpened(ideapot_application::decide_open_topic(
+        ideapot_application::OpenTopic {
+            topic_id: topic,
+            owner_id: owner,
+            title: ContentRef {
+                content_id: Uuid::from_u128(identity + 20_000),
+                version: 1,
+            },
+            purpose: ContentRef {
+                content_id: Uuid::from_u128(identity + 20_001),
+                version: 1,
+            },
+        },
+    ));
+    let mut candidate = batch(topic, 0, 1);
+    candidate.events[0].header.payload = ideapot_application::canonicalize(&event);
+    candidate.events[0].event = event;
+    candidate
+}
+
+fn attributed_batch(
+    owner: Uuid,
+    identity: u128,
+    topic: Uuid,
+    stream: Uuid,
+    version: u64,
+) -> CommitBatch {
+    let event = attributed_event(owner, identity, topic);
+    let mut candidate = batch(stream, version, 1);
+    candidate.events[0].header.payload = ideapot_application::canonicalize(&event);
+    candidate.events[0].event = event;
+    candidate
+}
+
+#[tokio::test]
+async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let commit = TursoCommit::new(database.clone());
+    let owner = Uuid::from_u128(0x50);
+    let topic_a = Uuid::from_u128(0x51);
+    let topic_b = Uuid::from_u128(0x52);
+    let shared = Uuid::from_u128(0x53);
+    commit
+        .commit(open_topic_batch(owner, 1, topic_a))
+        .await
+        .unwrap();
+    let head = commit
+        .commit(attributed_batch(owner, 2, topic_a, shared, 0))
+        .await
+        .unwrap()
+        .sequence_numbers[0];
+    // Current snapshot: fresh stream, guard at head — commits at head + 1.
+    let mut current = attributed_batch(owner, 3, topic_a, Uuid::from_u128(0x54), 0);
+    current.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
+        topic_id: topic_a,
+        snapshot_position: head,
+    });
+    assert_eq!(
+        commit.commit(current).await.unwrap().sequence_numbers[0].0,
+        head.0 + 1
+    );
+    // Stale snapshot: matching stream versions must still conflict on the
+    // topic guard and leave no partial rows.
+    let mut stale = attributed_batch(owner, 4, topic_a, Uuid::from_u128(0x55), 0);
+    stale.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
+        topic_id: topic_a,
+        snapshot_position: head,
+    });
+    assert_eq!(commit.commit(stale.clone()).await, Err(PortError::Conflict));
+    assert!(commit
+        .ledger()
+        .load_events(Uuid::from_u128(0x55))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(commit
+        .lookup_idempotent(&stale.idempotency.key, stale.idempotency.request_digest)
+        .await
+        .unwrap()
+        .is_none());
+    // A foreign topic guard ignores this history.
+    let mut foreign = attributed_batch(owner, 5, topic_a, Uuid::from_u128(0x56), 0);
+    foreign.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
+        topic_id: topic_b,
+        snapshot_position: LedgerPosition::ZERO,
+    });
+    commit.commit(foreign).await.unwrap();
+    // First attribution wins: the shared stream keeps topic A even after an
+    // unguarded topic B event, so only a topic B guard passes.
+    let reassigned = commit
+        .commit(attributed_batch(owner, 6, topic_b, shared, 1))
+        .await
+        .unwrap()
+        .sequence_numbers[0];
+    let mut guard_a = attributed_batch(owner, 7, topic_a, Uuid::from_u128(0x57), 0);
+    guard_a.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
+        topic_id: topic_a,
+        snapshot_position: head,
+    });
+    assert_eq!(
+        commit.commit(guard_a).await,
+        Err(PortError::Conflict),
+        "the stream keeps its first topic for the guard"
+    );
+    let mut guard_b = attributed_batch(owner, 8, topic_b, Uuid::from_u128(0x58), 0);
+    guard_b.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
+        topic_id: topic_b,
+        snapshot_position: head,
+    });
+    commit.commit(guard_b).await.unwrap();
+    let connection = connect(&database).unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            &format!(
+                "SELECT COUNT(*) FROM topic_workbench_stream_projection \
+                 WHERE stream_id = '{}' AND topic_id = '{}'",
+                shared, topic_a
+            )
+        )
+        .await,
+        1,
+        "first attribution wins"
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            &format!(
+                "SELECT ledger_position FROM topic_workbench_stream_projection \
+                 WHERE stream_id = '{}'",
+                shared
+            )
+        )
+        .await,
+        i64::try_from(reassigned.0).unwrap(),
+        "attribution ledger_position advances with later attributed events"
+    );
+    println!("adapter: topic guard scoped conflicts atomic; first attribution wins");
+}

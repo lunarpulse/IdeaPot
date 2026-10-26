@@ -71,7 +71,7 @@ pub(crate) async fn query(
     }
     Ok(result)
 }
-async fn execute(
+pub(crate) async fn execute(
     connection: &::turso::Connection,
     sql: &str,
     params: Vec<Cell>,
@@ -244,6 +244,28 @@ async fn commit_batch(
         }
         tails.insert(stream, tail);
     }
+    // AD-2 topic-scoped guard: no event belonging to the guarded topic may
+    // have been committed after the snapshot position. Same check point as
+    // the PG adapter and the memory fake: after expected-version validation,
+    // before any write.
+    if let Some(guard) = &batch.topic_guard {
+        let tripped = query(
+            connection,
+            "SELECT sequence_number FROM events WHERE sequence_number > ? \
+             AND (stream_id = ? OR stream_id IN \
+                  (SELECT stream_id FROM topic_workbench_stream_projection \
+                   WHERE topic_id = ?)) ORDER BY sequence_number LIMIT 1",
+            vec![
+                I(i64::try_from(guard.snapshot_position.0).map_err(storage_error)?),
+                T(guard.topic_id.to_string()),
+                T(guard.topic_id.to_string()),
+            ],
+        )
+        .await?;
+        if !tripped.is_empty() {
+            return Err(PortError::Conflict);
+        }
+    }
     for write in &batch.content_writes {
         let params = vec![
             T(write.reference.content_id.to_string()),
@@ -289,11 +311,28 @@ async fn commit_batch(
             ActorKind::System => "System",
         };
         let rows = query(connection, "INSERT INTO events(stream_id,stream_version,schema_version,event_type,command_id,actor_kind,actor_id,payload,metadata,event_hash,prev_hash,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING sequence_number", vec![T(stream.to_string()), I(i64::try_from(*version).map_err(storage_error)?), I(i64::from(event.header.schema_version)), T(crate::event_wire::event_type_name(&event.event).to_owned()), T(batch.idempotency.key.key.to_string()), T(actor.to_owned()), T(event.header.actor.id.clone()), B(event.header.payload.as_bytes().to_vec()), T(metadata.to_string()), B(hash.as_bytes().to_vec()), B(previous.as_bytes().to_vec()), I(event.header.recorded_at)]).await?;
-        positions.push(
-            rows.first()
-                .ok_or_else(|| storage_error("missing inserted position"))?
-                .integer(0)?,
-        );
+        let position = rows
+            .first()
+            .ok_or_else(|| storage_error("missing inserted position"))?
+            .integer(0)?;
+        positions.push(position);
+        // Record the stream → topic attribution with the same rule as the
+        // PG projection write: the shared helper decides membership and the
+        // first attribution of a stream wins (the conflict update only
+        // advances ledger_position, never topic_id).
+        if let Some(topic_id) = ideapot_application::ports::workbench_topic_of(&event.event) {
+            execute(
+                connection,
+                "INSERT INTO topic_workbench_stream_projection(stream_id,topic_id,ledger_position) VALUES (?,?,?) \
+                 ON CONFLICT(stream_id) DO UPDATE SET ledger_position = MAX(topic_workbench_stream_projection.ledger_position, excluded.ledger_position)",
+                vec![
+                    T(stream.to_string()),
+                    T(topic_id.to_string()),
+                    I(position),
+                ],
+            )
+            .await?;
+        }
     }
     let tokens: Vec<String> = positions
         .iter()
