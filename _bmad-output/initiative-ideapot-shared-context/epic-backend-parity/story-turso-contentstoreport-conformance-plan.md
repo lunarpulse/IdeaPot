@@ -44,13 +44,15 @@ deferred: []
   - `crates/adapters/src/turso/commit.rs` — `commit_batch`의 content_writes 검증·INSERT, `impl ContentStorePort for TursoCommit::get`(변경 없음).
   - `crates/adapters/tests/turso_persistence_conformance.rs` — 공유 suite 실행(변경 없음).
   - `crates/adapters/tests/turso_tracer.rs` — content 원문 round-trip·rollback 회귀(변경 없음).
-  - `xtask/src/main.rs` — entry 5의 N-backend 리포트 비교(turso backend 포함; entry 5 커밋에 누락돼 worktree에 있던 변경을 그대로 사용).
+  - `xtask/src/main.rs` — entry 5의 N-backend 리포트 비교(turso 포함); 누락됐던 변경은 `5355541`에 반영됐다.
 
 ## Notes
 
-- entry 5의 commit c323919이 `xtask/src/main.rs` 변경을 포함하지 않아 turso backend 비교가 worktree에만 존재했다. 이 story의 검증은 그 변경 위에서 돌았고, 커밋 시 누락분이 함께 반영되어야 한다(orchestrator 게이트 소관).
+- Historical omission resolved: entry 5 commit `c323919`에 빠졌던 `xtask/src/main.rs` 변경은 `5355541`로 커밋됐다. 현재 memory·postgres·turso 비교는 worktree 잔여 변경에 의존하지 않으며 최종 conformance 게이트가 통과한다.
 - 삭제(deletion)는 현재 `ContentStorePort` 계약에 method가 없으므로 구현·시나리오 대상이 아니다(AD-4 원문 삭제는 후속 epic이 계약을 정립한다).
 
-## Review Triage Log
+## Sweep reconciliation (2.11, 2026-10-26)
 
-(예약)
+Entry 6 required no additional product implementation; its existing versioned
+write/read contract is covered by the final three-backend conformance run.
+The omitted-xtask integration note above is resolved, not outstanding work.

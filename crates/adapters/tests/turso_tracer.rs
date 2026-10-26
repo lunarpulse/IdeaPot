@@ -31,7 +31,7 @@ impl Drop for FileDb {
     // The tracer cleans up its real temporary database files after each test.
     #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
-        for suffix in ["", "-wal", "-shm", "-log"] {
+        for suffix in ["", "-wal", "-shm", "-tshm", "-log"] {
             let path = PathBuf::from(format!("{}{suffix}", self.path.display()));
             match std::fs::remove_file(path) {
                 Ok(()) => {}
@@ -349,6 +349,8 @@ async fn concurrent_commits_and_replay_are_atomic() {
     // window must still see a complete state; probes that cannot complete
     // queue behind the barrier, proving a replay attempt overlapped the
     // outstanding writer without relying on sleep-based timing.
+    // Successful reads within this window are optional: the writer may take
+    // the shared barrier first and legitimately queue every replay probe.
     let connection = connect(&database).unwrap();
     connection.execute_batch("BEGIN EXCLUSIVE;").await.unwrap();
     let next = batch(stream, 4, 100);
@@ -357,7 +359,6 @@ async fn concurrent_commits_and_replay_are_atomic() {
         async move { commit.commit(next).await.unwrap() }
     });
     let mut overlapped_replays = 0;
-    let mut completed_replays = 0;
     for _ in 0..20 {
         let replay = ledger.load_events_after_global(LedgerPosition::ZERO, &EventScope::All);
         match tokio::time::timeout(Duration::from_millis(20), replay).await {
@@ -368,7 +369,6 @@ async fn concurrent_commits_and_replay_are_atomic() {
                     matches!(replay.events.len(), 4 | 104),
                     "partial batch observed"
                 );
-                completed_replays += 1;
             }
             Err(_elapsed) => {
                 assert!(
@@ -384,7 +384,6 @@ async fn concurrent_commits_and_replay_are_atomic() {
         overlapped_replays > 0,
         "no replay attempt overlapped the outstanding writer"
     );
-    assert!(completed_replays > 0);
     connection.execute_batch("ROLLBACK;").await.unwrap();
     let receipt = writer.await.unwrap();
     assert_eq!(receipt.sequence_numbers.len(), 100);

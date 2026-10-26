@@ -61,3 +61,10 @@ None.
 
 ## Review Triage Log
 - **[Medium] Rollback after a Turso projection entry write never exercised** — accepted, patched. The shared suite only fails publications before any entry mutation, so a regression committing partial state after the version advance would escape the Turso lane. Patch (review 2.8 follow-up, test-only): `crates/adapters/tests/turso_persistence_conformance.rs` gains two Turso-local trigger regressions that abort the real adapter's second entry statement — `projection_publication_failure_rolls_back_version_and_entries` asserts (via a separate connection, before any retry) zero version rows and entries after a faulted first publication, then retries cleanly; `projection_rebuild_failure_rolls_back_deletion_and_entries` seeds a baseline and asserts the exact original version and entries survive a rebuild failing after its deletion phase and first replacement insert, then retries cleanly. Mutation-checked: replacing the adapter's error-branch rollback with commit fails both tests. Evidence: 4/4 in `turso_persistence_conformance`; see Verification for the follow-up reruns.
+
+## Sweep reconciliation (2.11, 2026-10-26)
+
+Entry 10 implemented the previously future Turso topic/access/AI runtime
+checkpoint using the shared projection version helpers. The generic port
+and runtime replay now share the integrated generation/checkpoint contract;
+the entry-8 intent and rollback regression evidence remain historical records.

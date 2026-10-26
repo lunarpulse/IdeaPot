@@ -78,3 +78,14 @@ deferred: []
 
 - **[High] Backfill attribution before the topic guard relies on it** — accepted, patched. 0002 created the projection table empty on populated databases, so stale guards succeeded wrongly and later events could steal first attribution. Patch: Rust backfill in `turso::migrate()` after the DDL (`backfill_topic_attribution`): replays `events` in ledger order through `ledger_codec::reconstruct_event` + `workbench_topic_of` and applies the same first-wins/MAX-position upsert as the commit path. Done in Rust, not SQL, because the membership rule is a typed match over 20+ event variants with topic ids inside stored JSON payloads — not fully expressible in portable SQL (reason documented on the function). Idempotent on rerun (derived purely from `events`). Evidence: new regression `populated_database_upgrade_backfills_topic_attribution` (commit events, drop table to simulate pre-0002, re-migrate, assert backfilled row + stale-guard Conflict + first-attribution preserved across a topic-B event and a re-run) — passed.
 - **[Medium] Fault harness never observes attribution rollback** — accepted, patched. `HarnessCommitPort::commit` now asserts, on every armed-fault error before clearing the trigger and before the shared retry, that `topic_workbench_stream_projection` has zero rows for the batch's streams. Evidence: `turso_persistence_conformance` green with the assertion active across all five fault stages.
+
+## Sweep reconciliation (2.11, 2026-10-26)
+
+- The frozen entry-5 intent records its temporary memory projection provider.
+  Entry 8 replaced that provider with the real `TursoProjectionStore`; all
+  three backend transcripts now exercise the real backend projection ports.
+- The omitted xtask change was committed in `5355541`; three-backend
+  comparison no longer depends on uncommitted worktree changes.
+- Entry 10 adds the explicit experimental multiprocess development runtime
+  and shared encoded receipt cursors. The entry-5 conformance composition
+  deliberately retains its single-process barrier and `turso:{position}` tokens.

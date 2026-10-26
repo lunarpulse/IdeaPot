@@ -154,7 +154,18 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       await owner.getByRole("button", { name: "Official view", exact: true }).click();
       await expect(owner.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(owner.locator(`#${anchor}`)).not.toBeVisible();
+      const detailRead = owner.waitForResponse(async response =>
+        response.ok() && response.url().includes("read_topic_workbench")
+        && (await response.json()).status === "ready");
       await restoredPartial.getByRole("link", { name, exact: true }).click();
+      // Native fragment scrolling can precede the refreshed navigation's scroll effect.
+      const { cursor } = await (await detailRead).json();
+      await expect(owner.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-reflected-cursor", cursor);
+      await owner.evaluate(() => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        return promise;
+      });
       await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
       await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(owner.locator(`#${anchor}`)).toBeVisible();

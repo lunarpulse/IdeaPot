@@ -92,3 +92,10 @@ Design yield on strict-parse storage test: the adapter can only write canonical 
 - Build anomaly root-caused: the broken pg_ledger failed crate resolution (E0433) deterministically; forensic bisection showed the HEAD file resolved and the modified file did not — the file was reconstructed from HEAD with the same 2.3 semantics applied in compile-verified increments (import-block order kept as HEAD's). Trigger never reproduced during reconstruction; kept HEAD import order as the environment-safe form.
 - Follow-up fix (orchestrator): `pg/ledger.rs` replay loop wrapped `decode_recorded_row` errors via `PortError::Unavailable(error.to_string())`, flattening the strict-parse message to "persistence unavailable" (Display of Unavailable). Now propagates the original PortError unchanged; `pg_rejects_noncanonical_stored_uuid_text` passes (18/18 in pg_ledger).
 - Full evidence: clippy adapters pg,turso --all-targets -D warnings green; fmt clean; ALL ignored pg suites 34/34 on a throwaway postgres (DATABASE_URL form); `cargo xtask conformance` identical transcripts; `cargo xtask verify` ALL GUARDS PASSED; wasm web-feature check green; compose e2e 20 passed.
+
+### Evidence correction (2.11, 2026-10-26)
+
+The earlier E0433/import-order account did not establish a compiler or
+workstation defect. Do not preserve import order as a required workaround.
+The final full workspace, ignored PostgreSQL, conformance, Clippy and wasm
+gates pass; the historical diagnostic claim is not an additional constraint.

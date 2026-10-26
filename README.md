@@ -282,7 +282,7 @@ cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D
 # Run all quality guards and positive controls
 cargo xtask verify
 
-# Compare the shared persistence contract on memory and PostgreSQL 18.6
+# Compare the shared persistence contract on memory, Turso 0.8.3 and PostgreSQL 18.6
 # Uses DATABASE_URL when set, otherwise Docker (postgres:18.6-alpine).
 cargo xtask conformance
 ```
@@ -290,7 +290,7 @@ cargo xtask conformance
 For a comprehensive list of system packages and Rust dependencies, refer to [System and Crate Dependencies](docs/dependencies.md).
 
 `cargo xtask conformance` runs the same atomicity, ordering, idempotency,
-command-guard, and projection CAS scenarios on both backends and requires
+command-guard, and projection CAS scenarios on all three backends and requires
 byte-identical normalized transcripts. A failure identifies its scenario.
 Snapshot and cursor-monotonicity checks hold a multistream commit in flight
 while another batch commits and a global read runs. Content reads distinguish

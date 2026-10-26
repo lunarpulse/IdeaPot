@@ -1,6 +1,6 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-tracer-plan.md`
-  summary: Make ledger event identifiers durable across processes (UUIDv7) instead of the process-local `IdPort::next_event_id` counter.
-  evidence: `UuidV7Id::next_event_id` starts at 0 per process, so the seed CLI and the server both persist `metadata.event_id = 0` for their first event and every restart repeats values; no DB constraint depends on it today (the baseline `FakeId::new(1,1)` behaved the same). Entry 1.4's persistence suite identifies events by stream/version and ledger position. Durable identity and the AD-7 causation/correlation envelope need a separate migration story; the previously intended "before entry 11" ticket was never created.
+  summary: Resolved in epic 2 entry 2 — durable UUID event identity and the AD-7 causation/correlation envelope.
+  evidence: At the historical baseline, `UuidV7Id::next_event_id` restarted its process-local counter and reused values. `epic-backend-parity/story-durable-event-identity-ad-7-plan.md` records the UUIDv7 cutover, deterministic legacy-ID migration and changed hash/goldens; the shared conformance suite verifies durable identity.
 
 ## Deferred from: code review of story-ai-thin-path-plan (2026-10-15)
 
@@ -20,16 +20,16 @@
   evidence: Attachment reservations and BlobStorePort are outside the atomic text-content contract fixed by entry 1.4.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Convert PostgreSQL UUID columns to canonical text representation in epic 2 (`epic-backend-parity`).
-  evidence: Backend parity requires canonical lowercase hyphenated UUID text; existing PostgreSQL UUID storage is intentionally unchanged by entry 1.4.
+  summary: Resolved in epic 2 entry 3 — PostgreSQL identifiers use canonical lowercase hyphenated UUID text.
+  evidence: `epic-backend-parity/story-pg-adapter-sqlx-0-9-uuid-text-plan.md` records SQLx 0.9, migration 0014 and strict canonical-text reads; ignored PostgreSQL suites and three-backend conformance pass.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Integrate existing topic/access/AI projections with ProjectionStorePort in a new story, not the refactor sweep.
-  evidence: Entry 1.4 fixes the generic keyed-state generation/checkpoint CAS contract, consumed only by its suite. Projection integration remains separate by user decision Q1 = C (2026-10-23).
+  summary: Resolved in epic 2 — topic/access/AI projections use the integrated ProjectionStorePort generation/checkpoint contract.
+  evidence: Entry 7 integrates PostgreSQL; entry 8 supplies the real Turso projection port; entry 10 integrates Turso runtime projection replay. The original Q1 = C decision (2026-10-23) required dedicated stories rather than the earlier refactor sweep.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Schedule durable event identity and the AD-7 causation/correlation envelope as a new story.
-  evidence: UUIDv7 identity changes event hash inputs and goldens, so it must be a deliberate migration separate from the persistence conformance clean cutover.
+  summary: Resolved in epic 2 entry 2 — durable event identity and the AD-7 causation/correlation envelope.
+  evidence: The deliberate migration and recorded-event golden changes are in `epic-backend-parity/story-durable-event-identity-ad-7-plan.md`; source-time and the other AD-7 metadata axes were not part of that slice.
 
 ## Deferred from: code review of story-untitled-6-plan (2026-10-19)
 
@@ -56,10 +56,10 @@
   evidence: Story 11 permits revision only by the registrant of Topic members materials; private material revision and its private derivative impact require a separate access-safe workflow.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
-  summary: Close the snapshot-to-commit write skew between material revisions and concurrent alignment records, so every superseded alignment carries its invalidation cause.
-  verdict: residual risk accepted (user decision A, 2026-10-22).
-  evidence: The revision reads its snapshot at Topic vN. A vN alignment that commits after that read but before the revision's commit is not invalidated. Alignment recording only guards the topic stream and writes a new UUID stream, so both commit. That alignment is non-current at vN+1 by the version rule and cannot back Agree. It has no `AlignmentInvalidated` event, so S-07 shows only "Recorded for Topic vN; the topic is now at vN+1." without the material and reason. The behavior is asserted by `racing_alignment_revision_preserves_topic_version_safety_in_both_orders` (`crates/application/tests/context_change.rs`).
-  reason: Two follow-ups. (1) Small: S-07 derives the cause from `TopicContextAdvanced` events between the check's version and the current one, so the screen always names the change. (2) Architectural: a topic-scoped commit guard ("no event for topic T after snapshot position P") in `CommitBatch`, implemented by PG, memory and the future Turso adapter and covered by the conformance suite. It needs an AD-2 addendum. It would also close the story 1.10 Agree-vs-Held race and serve epic 5 officialization (AD-6: fail if any included item changed). Schedule (2) before epic 5.
+  summary: Expose the S-07 invalidation cause for superseded alignment records; the architectural topic-scoped commit-guard portion is implemented.
+  verdict: Product cause-display follow-up remains deferred; architectural guard resolved in epic 2 entries 4–5.
+  evidence: The historical snapshot-to-commit race could leave a non-current alignment without its material/reason invalidation event. TopicSnapshotGuard now covers cross-stream topic history atomically in memory, PostgreSQL and Turso, with shared conformance and application race regressions. Guard completion does not implement the S-07 cause display.
+  reason: Remaining follow-up: derive the cause from TopicContextAdvanced events between the check's version and the current one. The AD-2 addendum and three-backend guard implementation are complete; do not schedule them again.
 
 ## Deferred from: code review of story-untitled-11-plan (2026-10-22)
 
@@ -71,13 +71,13 @@
 
 ## New story candidates (refactor sweep 1.13, 2026-10-23)
 
-- Integrate topic/access/AI projections with `ProjectionStorePort` (Q1 = C); source: `epic-team-demo/story-port-conformance-suite-plan.md`, existing projection integration entry above.
-- Migrate SQLx to 0.9 (Q2 = C); source: `epic-team-demo/story-tracer-plan.md:157`.
-- Introduce durable event identity and the AD-7 causation/correlation envelope with deliberate byte/golden migration; sources: existing entries above from `epic-team-demo/story-tracer-plan.md` and `epic-team-demo/story-port-conformance-suite-plan.md` (the planned "before entry 11" ticket was never created).
+- **Resolved (epic 2 entries 7, 8, 10):** topic/access/AI projection integration with the shared generation/checkpoint contract (Q1 = C); see the resolved projection entry above.
+- **Resolved (epic 2 entry 3):** SQLx 0.9 migration (Q2 = C), together with canonical UUID text storage.
+- **Resolved (epic 2 entry 2):** durable event identity and the AD-7 causation/correlation envelope with deliberate byte/golden migration; see the resolved identity entries above.
 - Split model-prompt application instructions from contributed data; source: story 1.6 review, `epic-team-demo/story-untitled-6-plan.md`.
 - Mark AI-derived outputs, shared summaries and insights stale when evidence versions change; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
 - Support new versions of Only me materials with access-safe derivative impact; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
-- Add a topic-scoped commit guard and expose the S-07 invalidation cause, with an AD-2 addendum and conformance coverage before epic 5; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
+- Expose the S-07 invalidation cause; the topic-scoped commit guard, AD-2 addendum and memory/PG/Turso conformance portion were implemented in epic 2 entries 4–5.
 - Retain S-02 drafts and outcome-unknown retry state across transient read failures; source: story 1.11 review, `epic-team-demo/story-untitled-11-plan.md`.
 - Reproduce delayed AI responses across A→B→A navigation before changing the completion guard; source: story 1.2 review, `epic-team-demo/story-ai-thin-path-plan.md`.
 - Decide presence-library retirement in a separate AD; source: `epic-team-demo/story-sse-plan.md`.
@@ -87,9 +87,9 @@
 
 ## Deferred from: epic-team-demo retrospective (2026-10-24)
 
-- Stabilize the `partial-perspective.spec.ts:167` `not.toBeInViewport` scroll assertion (one-time flake in the 2026-10-23 compose run, not reproduced on rerun); owner: next sweep/platform story. Source: `epic-team-demo/epic-team-demo-retrospective.md` action 11.
+- **Resolved (epic 2 entry 11):** `partial-perspective.spec.ts` now waits for the matching rendered detail-read cursor and completed navigation before manually scrolling away. A controlled held-read probe demonstrates the old completion-order race; both original off-screen assertions and timeouts remain. Baseline and fixed scoped repeats each passed 20/20; the natural flake was not observed during those baseline repeats. See `epic-backend-parity/story-refactor-sweep-plan.md`.
 - Security story (retro actions 1–2): carry a revocable authentication context into SSE delivery and terminate expired/revoked sessions' connections (`crates/server/src/sse/mod.rs:147-208`); distinguish HTTP 401 from transient refresh failures so rendered private UI clears on auth failure (`crates/server/src/auth.rs`, `web/src/routes.rs`, `web/src/live_updates.rs`); re-adjudicate processing approval immediately before the provider call and recheck claim-stream versions before inference (`crates/application/src/services/ai_session.rs`).
-- Integrity/CI story (retro actions 3–4): rebuild authorization projections from hash-verified recorded rows instead of unverified metadata (`crates/adapters/src/pg/topic_store.rs:790-999`, `pg/ledger.rs:514-523`); make CI execute the ignored `pg_workbench` rebuild scenario (`pg_workbench.rs:85-86`, `xtask/src/main.rs:90`, `.github/workflows/ci.yml:82-93`).
+- **Implemented (epic 2 entries 7, 9, 10); hosted-CI evidence pending:** PostgreSQL and Turso runtime rebuilds verify recorded payload hashes/links; CI conformance includes the ignored `pg_workbench` rebuild scenarios. Exact local CI-step dry-runs and final ignored PG suites pass. This checkout has no remote, so no hosted GitHub Actions log is claimed. Sources: `epic-backend-parity/story-projectionstoreport-pg-plan.md`, `story-ci-backend-conformance-pg-workbench-plan.md`, `story-turso-e2e-plan.md`.
 - Error-contract and resource fixes (retro actions 5–6): replace string-equality error classification at the web boundary with typed translation (`web/src/workbench.rs:616-624`, `understanding.rs:117`, `agreement.rs:210`); keep advisory-lock guard connections under bounded pool ownership (`pg/topic_store.rs:824-846`).
 - Notification-policy snapshot for SSE authorization instead of per-event full-history workbench reads (retro action 10, platform epic). Source: `services/access.rs` notifications.
 
