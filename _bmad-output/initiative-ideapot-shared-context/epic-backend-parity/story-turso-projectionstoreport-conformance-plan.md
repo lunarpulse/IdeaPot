@@ -1,7 +1,7 @@
 ---
 title: "Turso ProjectionStorePort conformance"
 ticket: 8
-status: in-progress
+status: built
 ---
 
 # Plan / findings — Story 2.8
@@ -58,3 +58,6 @@ ensure/read/advance helpers so a later turso topic store can ride it.
 
 ## Deviations
 None.
+
+## Review Triage Log
+- **[Medium] Rollback after a Turso projection entry write never exercised** — accepted, patched. The shared suite only fails publications before any entry mutation, so a regression committing partial state after the version advance would escape the Turso lane. Patch (review 2.8 follow-up, test-only): `crates/adapters/tests/turso_persistence_conformance.rs` gains two Turso-local trigger regressions that abort the real adapter's second entry statement — `projection_publication_failure_rolls_back_version_and_entries` asserts (via a separate connection, before any retry) zero version rows and entries after a faulted first publication, then retries cleanly; `projection_rebuild_failure_rolls_back_deletion_and_entries` seeds a baseline and asserts the exact original version and entries survive a rebuild failing after its deletion phase and first replacement insert, then retries cleanly. Mutation-checked: replacing the adapter's error-branch rollback with commit fails both tests. Evidence: 4/4 in `turso_persistence_conformance`; see Verification for the follow-up reruns.

@@ -14,12 +14,15 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use ideapot_adapters::turso::{connect, migrate, TursoCommit};
 use ideapot_application::{
-    ports::{CommandExecutionGuard, CommitPort, PortError, TopicSnapshotGuard},
+    ports::{
+        CommandExecutionGuard, CommitPort, PortError, ProjectionStorePort, ProjectionVersion,
+        ProjectionWrite, TopicSnapshotGuard,
+    },
     testkit::conformance::persistence::{
         self, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
     },
     CommitBatch, CommitReceipt, ContentRef, DomainEvent, ExpectedStreamVersion, IdempotencyKey,
-    IdempotencyRecord, RecordedDomainEvent,
+    IdempotencyRecord, LedgerPosition, RecordedDomainEvent,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -551,5 +554,229 @@ async fn populated_database_upgrade_backfills_topic_attribution() {
         .await,
         1,
         "the stream keeps its pre-0002 first attribution"
+    );
+}
+
+// Regression for the review 2.8 finding: the shared suite only fails a
+// publication before any entry mutation (transition guards and the version
+// CAS), so a rollback regression that commits a partially applied
+// publication would go undetected. These Turso-local tests abort the real
+// adapter's SECOND entry statement — after the version advance and one entry
+// write — and inspect the surviving state through a separate connection
+// before any repairing retry.
+
+async fn install_second_entry_fault(database: &Arc<turso::Database>, name: &str) {
+    connect(database)
+        .expect("projection fault installation connection")
+        .execute_batch(&format!(
+            "CREATE TRIGGER {FAULT_TRIGGER} BEFORE INSERT ON projection_state_entries \
+             BEGIN SELECT CASE WHEN (SELECT COUNT(*) FROM projection_state_entries \
+             WHERE projection_name = '{name}') >= 1 \
+             THEN RAISE(ABORT, 'conformance fault: second projection entry') END; END"
+        ))
+        .await
+        .expect("install projection publication fault trigger");
+}
+
+async fn drop_projection_fault(database: &Arc<turso::Database>) {
+    connect(database)
+        .expect("projection fault removal connection")
+        .execute_batch(&format!("DROP TRIGGER IF EXISTS {FAULT_TRIGGER};"))
+        .await
+        .expect("remove projection publication fault trigger");
+}
+
+async fn projection_table_count(connection: &turso::Connection, table: &str, name: &str) -> i64 {
+    upgrade_scalar(
+        connection,
+        &format!("SELECT COUNT(*) FROM {table} WHERE projection_name = '{name}'"),
+    )
+    .await
+}
+
+fn version(generation: u64, checkpoint: u64) -> ProjectionVersion {
+    ProjectionVersion {
+        generation,
+        checkpoint: LedgerPosition(checkpoint),
+    }
+}
+
+#[tokio::test]
+async fn projection_publication_failure_rolls_back_version_and_entries() {
+    let (_file, database) = UpgradeDb::open().await;
+    migrate(&database)
+        .await
+        .expect("projection fault migrations");
+    let store = TursoCommit::new(database.clone()).projections();
+    let name = "rollback-regression";
+    let keys = vec!["k1".to_string(), "k2".to_string()];
+    let before = store.read(name, &keys).await.expect("pre-publication read");
+    assert_eq!(before.version, version(0, 0));
+    assert!(before.states.is_empty(), "the name starts unpublished");
+
+    // Abort the second entry insert: the version row has advanced and the
+    // first put has already mutated projection_state_entries.
+    install_second_entry_fault(&database, name).await;
+    let faulted = store.publish_incremental(
+        name,
+        version(0, 0),
+        version(0, 5),
+        vec![
+            ProjectionWrite::Put {
+                key: "k1".into(),
+                state: vec![1, 1],
+            },
+            ProjectionWrite::Put {
+                key: "k2".into(),
+                state: vec![2, 2],
+            },
+        ],
+    );
+    assert!(
+        matches!(faulted.await, Err(PortError::Unavailable(_))),
+        "the armed trigger must fail the publication loudly"
+    );
+
+    // Inspect the surviving state BEFORE any retry: a partial publication
+    // (advanced version row or first entry) must have been rolled back.
+    let connection = connect(&database).expect("post-fault inspection connection");
+    assert_eq!(
+        projection_table_count(&connection, "projection_state_versions", name).await,
+        0,
+        "failed publication leaves no version row"
+    );
+    assert_eq!(
+        projection_table_count(&connection, "projection_state_entries", name).await,
+        0,
+        "failed publication leaves no entries"
+    );
+    let after = store.read(name, &keys).await.expect("post-fault read");
+    assert_eq!(after.version, version(0, 0));
+    assert!(
+        after.states.is_empty(),
+        "the port still reports unpublished"
+    );
+
+    // The identical publication succeeds once the trigger is gone.
+    drop_projection_fault(&database).await;
+    store
+        .publish_incremental(
+            name,
+            version(0, 0),
+            version(0, 5),
+            vec![
+                ProjectionWrite::Put {
+                    key: "k1".into(),
+                    state: vec![1, 1],
+                },
+                ProjectionWrite::Put {
+                    key: "k2".into(),
+                    state: vec![2, 2],
+                },
+            ],
+        )
+        .await
+        .expect("retry after fault removal publishes");
+    let recovered = store.read(name, &keys).await.expect("recovered read");
+    assert_eq!(recovered.version, version(0, 5));
+    assert_eq!(
+        recovered.states,
+        std::collections::BTreeMap::from([
+            ("k1".to_string(), vec![1, 1]),
+            ("k2".to_string(), vec![2, 2]),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn projection_rebuild_failure_rolls_back_deletion_and_entries() {
+    let (_file, database) = UpgradeDb::open().await;
+    migrate(&database)
+        .await
+        .expect("projection fault migrations");
+    let store = TursoCommit::new(database.clone()).projections();
+    let name = "rebuild-rollback-regression";
+    // A published baseline that a faulted rebuild must leave fully intact.
+    store
+        .publish_incremental(
+            name,
+            version(0, 0),
+            version(0, 3),
+            vec![
+                ProjectionWrite::Put {
+                    key: "k1".into(),
+                    state: vec![1, 1],
+                },
+                ProjectionWrite::Put {
+                    key: "k2".into(),
+                    state: vec![2, 2],
+                },
+            ],
+        )
+        .await
+        .expect("baseline publication");
+    let baseline = store
+        .read(name, &["k1".to_string(), "k2".to_string()])
+        .await
+        .expect("baseline read");
+    assert_eq!(baseline.version, version(0, 3));
+
+    // The rebuild deletes both baseline entries, inserts the first
+    // replacement, then aborts on the second — proving the preceding DELETE
+    // and partial replacement are undone too.
+    install_second_entry_fault(&database, name).await;
+    let faulted = store.publish_rebuild(
+        name,
+        baseline.version,
+        version(1, 3),
+        std::collections::BTreeMap::from([
+            ("alpha".to_string(), vec![7, 7]),
+            ("beta".to_string(), vec![8, 8]),
+        ]),
+    );
+    assert!(
+        matches!(faulted.await, Err(PortError::Unavailable(_))),
+        "the armed trigger must fail the rebuild loudly"
+    );
+
+    // The exact original version and entries survive the faulted rebuild.
+    let connection = connect(&database).expect("post-fault inspection connection");
+    assert_eq!(
+        projection_table_count(&connection, "projection_state_entries", name).await,
+        2,
+        "faulted rebuild leaves the prior entries intact"
+    );
+    let after = store
+        .read(name, &["k1".to_string(), "k2".to_string()])
+        .await
+        .expect("post-fault read");
+    assert_eq!(after.version, baseline.version);
+    assert_eq!(after.states, baseline.states);
+
+    // The identical rebuild succeeds once the trigger is gone.
+    drop_projection_fault(&database).await;
+    store
+        .publish_rebuild(
+            name,
+            baseline.version,
+            version(1, 3),
+            std::collections::BTreeMap::from([
+                ("alpha".to_string(), vec![7, 7]),
+                ("beta".to_string(), vec![8, 8]),
+            ]),
+        )
+        .await
+        .expect("retry after fault removal rebuilds");
+    let recovered = store
+        .read(name, &["alpha".to_string(), "beta".to_string()])
+        .await
+        .expect("recovered read");
+    assert_eq!(recovered.version, version(1, 3));
+    assert_eq!(
+        recovered.states,
+        std::collections::BTreeMap::from([
+            ("alpha".to_string(), vec![7, 7]),
+            ("beta".to_string(), vec![8, 8]),
+        ])
     );
 }
