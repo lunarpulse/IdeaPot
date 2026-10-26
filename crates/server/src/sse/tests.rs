@@ -1,7 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use super::*;
 use axum::{http::HeaderValue, response::IntoResponse};
-use ideapot_adapters::pg::cursor::ChaChaCursorToken;
+use ideapot_adapters::cursor::ChaChaCursorToken;
 use ideapot_application::{
     canonicalize,
     ports::{realtime::SequencedEvent, WorkbenchSnapshot},

@@ -4,6 +4,8 @@
 //! Dependencies: `application`(ports) + `kernel` + `wire` (NOT `domain`).
 //! Each adapter family is a feature-gated module.
 
+pub mod auth;
+pub mod cursor;
 pub mod determinism;
 pub mod event_wire;
 pub mod ledger_codec;

@@ -157,9 +157,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         id_port: Box::new(FakeId::new(500, 5000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),
@@ -174,7 +172,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     });
     use ideapot_application::ports::CursorTokenPort;
     use ideapot_wire::ReflectedReadWire;
-    let codec = ideapot_adapters::pg::cursor::ChaChaCursorToken::new([1; 32]);
+    let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     let reflected = store
         .workbench_snapshot(topic)
         .await
@@ -215,7 +213,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
     for token in [
         "1".to_owned(),
         "invalid".to_owned(),
-        ideapot_adapters::pg::cursor::ChaChaCursorToken::new([2; 32])
+        ideapot_adapters::cursor::ChaChaCursorToken::new([2; 32])
             .encode(reflected)
             .unwrap(),
     ] {

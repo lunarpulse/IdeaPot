@@ -1,7 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Atomic commit adapter for OpenTopic events and versioned content.
 
-use super::cursor::ChaChaCursorToken;
+use crate::cursor::ChaChaCursorToken;
 use ideapot_application::ports::CursorTokenPort;
 use ideapot_application::TopicAccessFacts;
 use ideapot_application::{

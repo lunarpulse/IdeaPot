@@ -468,9 +468,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             .await
             .unwrap();
     let codec =
-        ideapot_adapters::pg::cursor::ChaChaCursorToken::new(std::array::from_fn(|index| {
-            index as u8
-        }));
+        ideapot_adapters::cursor::ChaChaCursorToken::new(std::array::from_fn(|index| index as u8));
     assert_eq!(
         codec.decode(&result.cursor).unwrap(),
         ideapot_kernel::LedgerPosition(position as u64)

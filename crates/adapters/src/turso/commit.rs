@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_application::{
-    ports::{CommandExecutionGuard, CommitPort, ContentStorePort, PortError},
+    ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
     CommitBatch, CommitReceipt, ContentRef, IdempotencyKey,
 };
 use ideapot_kernel::{
@@ -85,17 +85,42 @@ pub(crate) async fn execute(
         .map_err(storage_error)?;
     Ok(())
 }
+/// How command execution is serialized. The single-process composition
+/// (conformance, tracer, single-process tools) shares one address space, so a
+/// process-local keyed mutex is exact. The shared dev runtime serves the CLI
+/// and the server from separate processes on one database file, where the
+/// guard must be an OS lock: without it, a duplicate arriving through the
+/// other process can pass its lookup, read state the original already
+/// revised, and answer a conflict instead of replaying the receipt.
+#[derive(Clone)]
+enum CommandLocking {
+    ProcessLocal(Arc<Mutex<HashMap<IdempotencyKey, Weak<Mutex<()>>>>>),
+    /// OS locks on one of a fixed fan-out of lock files beside the database.
+    /// Hashing to a bounded pool keeps the dev tree free of per-command
+    /// files; unrelated keys may share a file and merely serialize.
+    SharedFiles(std::path::PathBuf),
+}
 
 struct CommandGuard {
     _guard: OwnedMutexGuard<()>,
 }
 impl CommandExecutionGuard for CommandGuard {}
 
+struct FileCommandGuard {
+    // Closing the descriptor releases its OS lock, including on cancellation.
+    _file: std::fs::File,
+}
+impl CommandExecutionGuard for FileCommandGuard {}
+
 #[derive(Clone)]
 pub struct TursoCommit {
     pub(crate) database: Arc<::turso::Database>,
     pub(crate) barrier: Arc<Mutex<()>>,
-    guards: Arc<Mutex<HashMap<IdempotencyKey, Weak<Mutex<()>>>>>,
+    locking: CommandLocking,
+    /// Runtime receipt cursors use the shared opaque codec (CURSOR_KEY) so
+    /// server consumers (reflected-read minimums, SSE `Last-Event-ID`) can
+    /// decode them; `None` keeps the conformance `turso:{position}` token.
+    cursor: Option<Arc<dyn CursorTokenPort>>,
 }
 impl TursoCommit {
     /// Create exactly one commit adapter per database; clone it for other writers.
@@ -103,8 +128,36 @@ impl TursoCommit {
         Self {
             database,
             barrier: Arc::new(Mutex::new(())),
-            guards: Arc::new(Mutex::new(HashMap::new())),
+            locking: CommandLocking::ProcessLocal(Arc::new(Mutex::new(HashMap::new()))),
+            cursor: None,
         }
+    }
+    /// Create the shared dev-runtime adapter for a database opened with
+    /// [`super::open_dev_database`]. Command execution guards become OS file
+    /// locks beside the database file, so the CLI and the server serialize
+    /// duplicate commands across processes just like the pg advisory lock.
+    #[allow(clippy::disallowed_methods)] // adapter-side lock directory setup
+    pub fn new_dev(
+        database: Arc<::turso::Database>,
+        database_path: &str,
+    ) -> Result<Self, PortError> {
+        let mut directory = std::fs::canonicalize(database_path)
+            .map_err(storage_error)?
+            .into_os_string();
+        directory.push(".locks");
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).map_err(storage_error)?;
+        Ok(Self {
+            locking: CommandLocking::SharedFiles(directory),
+            ..Self::new(database)
+        })
+    }
+    /// Encode runtime receipt cursors with the shared codec; the exact
+    /// encoded tokens are persisted, so an idempotent replay returns the
+    /// identical receipt.
+    pub fn with_cursor_codec(mut self, codec: Arc<dyn CursorTokenPort>) -> Self {
+        self.cursor = Some(codec);
+        self
     }
     pub fn ledger(&self) -> super::TursoLedger {
         super::TursoLedger::new(self)
@@ -151,20 +204,28 @@ impl CommitPort for TursoCommit {
         &self,
         key: &IdempotencyKey,
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
-        let lock = {
-            let mut guards = self.guards.lock().await;
-            guards.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = guards.get(key).and_then(Weak::upgrade) {
-                lock
-            } else {
-                let lock = Arc::new(Mutex::new(()));
-                guards.insert(key.clone(), Arc::downgrade(&lock));
-                lock
+        match &self.locking {
+            CommandLocking::ProcessLocal(guards) => {
+                let lock = {
+                    let mut guards = guards.lock().await;
+                    guards.retain(|_, lock| lock.strong_count() > 0);
+                    if let Some(lock) = guards.get(key).and_then(Weak::upgrade) {
+                        lock
+                    } else {
+                        let lock = Arc::new(Mutex::new(()));
+                        guards.insert(key.clone(), Arc::downgrade(&lock));
+                        lock
+                    }
+                };
+                Ok(Box::new(CommandGuard {
+                    _guard: lock.lock_owned().await,
+                }))
             }
-        };
-        Ok(Box::new(CommandGuard {
-            _guard: lock.lock_owned().await,
-        }))
+            CommandLocking::SharedFiles(directory) => {
+                let file = file_command_guard(directory, key).await?;
+                Ok(Box::new(FileCommandGuard { _file: file }))
+            }
+        }
     }
     async fn lookup_idempotent(
         &self,
@@ -180,7 +241,7 @@ impl CommitPort for TursoCommit {
             .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
             .await
             .map_err(storage_error)?;
-        let outcome = commit_batch(&transaction, batch).await;
+        let outcome = commit_batch(&transaction, batch, self.cursor.as_deref()).await;
         match outcome {
             Ok(receipt) => {
                 transaction.commit().await.map_err(storage_error)?;
@@ -193,9 +254,50 @@ impl CommitPort for TursoCommit {
         }
     }
 }
+/// Poll a nonblocking OS lock without handing ownership to a background task.
+/// Cancellation while waiting closes the file immediately; cancellation after
+/// acquisition drops the returned guard and releases the lock. No database
+/// transaction is held: the guard spans lookup/decision/commit, whose separate
+/// transaction remains free to acquire its own WAL locks. Lock files must not
+/// be removed while any process uses the database (unlinking splits ownership).
+async fn file_command_guard(
+    directory: &std::path::Path,
+    key: &IdempotencyKey,
+) -> Result<std::fs::File, PortError> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(key.principal_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(key.command_type.as_bytes());
+    hasher.update([0]);
+    hasher.update(key.scope_marker.as_bytes());
+    hasher.update([0]);
+    hasher.update(key.key.as_bytes());
+    // Fixed fan-out: the first digest byte selects one of 256 lock files.
+    let digest = hasher.finalize();
+    let path = directory.join(format!("cmd-{:02x}.lock", digest[0]));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(storage_error)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(storage_error(error)),
+        }
+    }
+}
+
 async fn commit_batch(
     connection: &::turso::Connection,
     batch: CommitBatch,
+    cursor: Option<&dyn CursorTokenPort>,
 ) -> Result<CommitReceipt, PortError> {
     if let Some(receipt) = lookup(
         connection,
@@ -319,28 +421,29 @@ async fn commit_batch(
             .ok_or_else(|| storage_error("missing inserted position"))?
             .integer(0)?;
         positions.push(position);
-        // Record the stream → topic attribution with the same rule as the
-        // PG projection write: the shared helper decides membership and the
-        // first attribution of a stream wins (the conflict update only
-        // advances ledger_position, never topic_id).
-        if let Some(topic_id) = ideapot_application::ports::workbench_topic_of(&event.event) {
-            execute(
-                connection,
-                "INSERT INTO topic_workbench_stream_projection(stream_id,topic_id,ledger_position) VALUES (?,?,?) \
-                 ON CONFLICT(stream_id) DO UPDATE SET ledger_position = MAX(topic_workbench_stream_projection.ledger_position, excluded.ledger_position)",
-                vec![
-                    T(stream.to_string()),
-                    T(topic_id.to_string()),
-                    I(position),
-                ],
-            )
-            .await?;
-        }
+        // Fold the topic·access·AI projection family with the same rules as
+        // the pg adapter's commit path (story 2.7), including the stream →
+        // workbench topic attribution: the shared helper decides membership
+        // and the first attribution of a stream wins (the conflict update
+        // only advances ledger_position, never topic_id).
+        super::topic_store::apply_topic_projection(
+            connection,
+            &event.event,
+            stream,
+            *version,
+            position,
+        )
+        .await?;
     }
     let tokens: Vec<String> = positions
         .iter()
-        .map(|position| format!("turso:{position}"))
-        .collect();
+        .map(|position| match cursor {
+            Some(codec) => {
+                codec.encode(LedgerPosition::try_from(*position).map_err(storage_error)?)
+            }
+            None => Ok(format!("turso:{position}")),
+        })
+        .collect::<Result<_, _>>()?;
     let mut params = key_params(&batch.idempotency.key);
     params.extend([
         B(batch.idempotency.request_digest.to_vec()),

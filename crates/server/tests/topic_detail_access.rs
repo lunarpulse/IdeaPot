@@ -186,9 +186,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         id_port: Box::new(FakeId::new(200, 2_000)),
         clock_port: clock.clone(),
         identity: Box::new(DevStubIdentity::new(&owner.to_string())),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(access.clone()),
         topic_content: None,
         topic_access: Some(access.clone()),

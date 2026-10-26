@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     Extension,
 };
-use ideapot_adapters::pg::cursor::ChaChaCursorToken;
+use ideapot_adapters::cursor::ChaChaCursorToken;
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::{

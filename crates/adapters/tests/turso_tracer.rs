@@ -39,6 +39,13 @@ impl Drop for FileDb {
                 Err(e) => panic!("temporary database cleanup: {e}"),
             }
         }
+        // The shared dev runtime keeps its command lock files beside the db.
+        let locks = PathBuf::from(format!("{}.locks", self.path.display()));
+        match std::fs::remove_dir_all(locks) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("temporary database cleanup: {e}"),
+        }
     }
 }
 fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
@@ -671,4 +678,349 @@ async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
         "attribution ledger_position advances with later attributed events"
     );
     println!("adapter: topic guard scoped conflicts atomic; first attribution wins");
+}
+#[tokio::test]
+async fn dev_runtime_command_guard_serializes_execution() {
+    use ideapot_application::ports::CommitPort;
+
+    let (file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let path = file.path.to_str().expect("utf-8 temp path").to_owned();
+    let commit = TursoCommit::new_dev(database.clone(), &path).unwrap();
+    let key = IdempotencyKey {
+        principal_id: Uuid::new_v4(),
+        command_type: "Tracer".into(),
+        scope_marker: "dev-runtime".into(),
+        key: Uuid::new_v4(),
+    };
+    let first = commit.acquire_command_guard(&key).await.unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::{future::Future, task::Poll};
+        let directory = std::fs::canonicalize(format!("{path}.locks")).unwrap();
+        let open_locks = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+                .filter(|target| target.starts_with(&directory))
+                .count()
+        };
+        assert_eq!(open_locks(), 1);
+        let mut cancelled = Box::pin(commit.acquire_command_guard(&key));
+        std::future::poll_fn(|cx| {
+            assert!(cancelled.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(open_locks(), 2, "waiting acquisition owns one descriptor");
+        drop(cancelled);
+        assert_eq!(
+            open_locks(),
+            1,
+            "cancellation closes the waiting descriptor"
+        );
+    }
+    // A second execution of the same command identity must wait: the dev
+    // runtime shares the database across processes, so the guard is an OS
+    // file lock rather than a process-local mutex map.
+    let second = commit.acquire_command_guard(&key);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), second)
+            .await
+            .is_err(),
+        "duplicate execution must block while the guard is held"
+    );
+    drop(first);
+    let guard = tokio::time::timeout(Duration::from_secs(5), commit.acquire_command_guard(&key))
+        .await
+        .expect("guard must be released when the holder drops")
+        .unwrap();
+    drop(guard);
+    println!("adapter: dev-runtime command guard serializes duplicate execution");
+}
+
+#[tokio::test]
+async fn runtime_receipt_cursors_use_the_shared_codec_and_replay_exact_tokens() {
+    use ideapot_application::ports::CursorTokenPort;
+
+    let (file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let path = file.path.to_str().expect("utf-8 temp path").to_owned();
+    let codec = Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([9; 32]));
+    let commit = TursoCommit::new_dev(database.clone(), &path)
+        .unwrap()
+        .with_cursor_codec(codec.clone());
+    let stream = Uuid::new_v4();
+    let original = batch(stream, 0, 2);
+    let receipt = commit.commit(original.clone()).await.unwrap();
+    for (token, position) in receipt.cursor_tokens.iter().zip(&receipt.sequence_numbers) {
+        assert_eq!(codec.decode(token).as_ref().unwrap(), position);
+    }
+    // Reopen with a different encoder: replay must return persisted bytes,
+    // never freshly encode the saved positions with the current configuration.
+    drop(commit);
+    drop(database);
+    let database = Arc::new(turso::Builder::new_local(&path).build().await.unwrap());
+    let reopened = TursoCommit::new_dev(database.clone(), &path)
+        .unwrap()
+        .with_cursor_codec(Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new(
+            [10; 32],
+        )));
+    assert_eq!(
+        reopened
+            .lookup_idempotent(
+                &original.idempotency.key,
+                original.idempotency.request_digest
+            )
+            .await
+            .unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(reopened.commit(original).await.unwrap(), receipt);
+    // The non-runtime composition keeps the conformance `turso:{position}` token.
+    let plain = TursoCommit::new(database.clone());
+    let conformance = plain.commit(batch(Uuid::new_v4(), 0, 1)).await.unwrap();
+    assert_eq!(
+        conformance.cursor_tokens,
+        vec![format!("turso:{}", conformance.sequence_numbers[0].0)]
+    );
+    println!("adapter: runtime receipt cursors decode and replay exactly");
+}
+
+// Instrument only the port boundary: decisions, reads and commits remain the
+// real workbench consumer over the shared file-backed runtime.
+struct ObservedCommit {
+    inner: TursoCommit,
+    pause_empty_lookup: bool,
+}
+#[async_trait::async_trait]
+impl CommitPort for ObservedCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn ideapot_application::ports::CommandExecutionGuard>, PortError> {
+        println!("\nGUARD_ATTEMPT");
+        let guard = self.inner.acquire_command_guard(key).await?;
+        println!("GUARD_ACQUIRED");
+        Ok(guard)
+    }
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        digest: [u8; 32],
+    ) -> Result<Option<ideapot_application::CommitReceipt>, PortError> {
+        let receipt = self.inner.lookup_idempotent(key, digest).await?;
+        if receipt.is_none() && self.pause_empty_lookup {
+            println!("LOOKUP_EMPTY");
+            // This isolated child has no concurrent tasks: stdin is the
+            // parent's explicit decision gate, not a scheduling delay.
+            let mut line = String::new();
+            assert!(std::io::stdin().read_line(&mut line).unwrap() > 0);
+        }
+        Ok(receipt)
+    }
+    async fn commit(
+        &self,
+        batch: CommitBatch,
+    ) -> Result<ideapot_application::CommitReceipt, PortError> {
+        self.inner.commit(batch).await
+    }
+}
+
+#[tokio::test]
+#[ignore = "child-process fixture, launched by the cross-process regression"]
+async fn dev_runtime_workbench_child() {
+    use ideapot_adapters::{
+        cursor::ChaChaCursorToken,
+        determinism::{SystemClock, UuidV7Id},
+        turso::{open_dev_database, TursoTopicStore},
+    };
+    use ideapot_application::{
+        handle_open_topic, services::workbench::handle_workbench, OpenTopicRequest, Principal,
+    };
+    use ideapot_wire::{WorkbenchActionWire, WorkbenchCommandWire};
+
+    let path = std::env::var("IDEAPOT_GUARD_CHILD_DB").unwrap();
+    let database = open_dev_database(&path).await.unwrap();
+    let commit = TursoCommit::new_dev(database, &path)
+        .unwrap()
+        .with_cursor_codec(Arc::new(ChaChaCursorToken::from_env().unwrap()));
+    let store = Arc::new(TursoTopicStore::new(commit.clone()).unwrap());
+    let ids = UuidV7Id;
+    let clock = SystemClock::default();
+    let (owner, request): (Uuid, WorkbenchCommandWire) =
+        if std::env::var_os("IDEAPOT_GUARD_CHILD_SETUP").is_some() {
+            let owner = Uuid::new_v4();
+            let principal = Principal {
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: owner.to_string(),
+                },
+            };
+            let topic = handle_open_topic(
+                &commit,
+                &ids,
+                &clock,
+                &principal,
+                OpenTopicRequest {
+                    command_id: Uuid::new_v4(),
+                    title: "Process-shared guard".into(),
+                    purpose: "Initial purpose".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let request = WorkbenchCommandWire {
+                command_id: Uuid::new_v4(),
+                topic_id: topic.topic_id,
+                action: WorkbenchActionWire::RevisePurpose {
+                    purpose_version: 1,
+                    purpose: "Revised purpose".into(),
+                    reason: "Cross-process duplicate".into(),
+                },
+            };
+            println!(
+                "\nCONTEXT {}",
+                serde_json::to_string(&(owner, request)).unwrap()
+            );
+            return;
+        } else {
+            serde_json::from_str(&std::env::var("IDEAPOT_GUARD_CHILD_CONTEXT").unwrap()).unwrap()
+        };
+    let principal = Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let observed = ObservedCommit {
+        inner: commit,
+        pause_empty_lookup: std::env::var_os("IDEAPOT_GUARD_CHILD_PAUSE").is_some(),
+    };
+    let result = handle_workbench(
+        &observed,
+        store.clone(),
+        store,
+        &ids,
+        &clock,
+        &principal,
+        request,
+    )
+    .await
+    .expect("duplicate must replay, not fail stale purpose_version validation");
+    println!("RESULT {}", serde_json::to_string(&result).unwrap());
+}
+
+async fn child_line(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    prefix: &str,
+) -> String {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("child stdout closed");
+            if line.starts_with(prefix) {
+                return line;
+            }
+        }
+    })
+    .await
+    .expect("child did not reach the expected command boundary")
+}
+
+fn workbench_child(path: &str) -> tokio::process::Command {
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "dev_runtime_workbench_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("IDEAPOT_GUARD_CHILD_DB", path)
+        .env("CURSOR_KEY", hex::encode([9; 32]))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    child
+}
+
+#[tokio::test]
+async fn dev_runtime_duplicate_workbench_command_replays_across_processes() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let file = FileDb {
+        path: std::env::temp_dir().join(format!("ideapot-turso-{}.db", Uuid::new_v4())),
+    };
+    let path = file.path.to_str().unwrap();
+    #[cfg(unix)]
+    let alias = FileDb {
+        path: file.path.with_extension("alias.db"),
+    };
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&file.path, &alias.path).unwrap();
+    let database = ideapot_adapters::turso::open_dev_database(path)
+        .await
+        .unwrap();
+    migrate(&database).await.unwrap();
+    let mut setup = workbench_child(path)
+        .env("IDEAPOT_GUARD_CHILD_SETUP", "1")
+        .spawn()
+        .unwrap();
+    let mut setup_lines = tokio::io::BufReader::new(setup.stdout.take().unwrap()).lines();
+    let context = child_line(&mut setup_lines, "CONTEXT ").await;
+    assert!(setup.wait().await.unwrap().success());
+    let context = context.strip_prefix("CONTEXT ").unwrap();
+    let mut original = workbench_child(path)
+        .env("IDEAPOT_GUARD_CHILD_CONTEXT", context)
+        .env("IDEAPOT_GUARD_CHILD_PAUSE", "1")
+        .spawn()
+        .unwrap();
+    let mut original_lines = tokio::io::BufReader::new(original.stdout.take().unwrap()).lines();
+    child_line(&mut original_lines, "LOOKUP_EMPTY").await;
+    #[cfg(unix)]
+    let duplicate_path = alias.path.to_str().unwrap();
+    #[cfg(not(unix))]
+    let duplicate_path = path;
+    let mut duplicate = workbench_child(duplicate_path)
+        .env("IDEAPOT_GUARD_CHILD_CONTEXT", context)
+        .spawn()
+        .unwrap();
+    let mut duplicate_lines = tokio::io::BufReader::new(duplicate.stdout.take().unwrap()).lines();
+    child_line(&mut duplicate_lines, "GUARD_ATTEMPT").await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(150),
+            child_line(&mut duplicate_lines, "GUARD_ACQUIRED"),
+        )
+        .await
+        .is_err(),
+        "duplicate process must wait before receipt lookup and decision"
+    );
+    original
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"continue\n")
+        .await
+        .unwrap();
+    let receipt = child_line(&mut original_lines, "RESULT ").await;
+    let replayed = child_line(&mut duplicate_lines, "RESULT ").await;
+    assert!(original.wait().await.unwrap().success());
+    assert!(duplicate.wait().await.unwrap().success());
+    assert_eq!(
+        replayed, receipt,
+        "consumer returns the identical opaque cursor"
+    );
+    assert_eq!(
+        scalar(
+            &connect(&database).unwrap(),
+            "SELECT COUNT(*) FROM command_idempotency WHERE command_type = 'RevisePurpose'",
+        )
+        .await,
+        1
+    );
 }

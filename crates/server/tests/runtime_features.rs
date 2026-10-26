@@ -44,9 +44,7 @@ fn server_owns_the_extensible_axum_router() {
             ),
         ),
         Arc::new(ideapot_application::testkit::notification_reads::NotificationReads::default()),
-        Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
     ));
     let _: axum::Router = ideapot_server::app_router_with_state(state);
 

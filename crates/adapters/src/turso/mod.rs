@@ -1,13 +1,20 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Single-process local development backend. Construct readers from the commit
+//! Local development backend; runtime composition supports shared-file processes.
+mod accounts;
 mod commit;
 mod ledger;
+mod ledger_writer;
 mod projection_state;
+mod topic_store;
+pub use accounts::{TursoAccounts, TursoSessions};
 pub use commit::TursoCommit;
 use ideapot_application::ports::{workbench_topic_of, PortError};
 pub use ledger::TursoLedger;
+pub use ledger_writer::TursoLedgerWriter;
 pub use projection_state::TursoProjectionStateStore;
+use std::sync::Arc;
 use std::time::Duration;
+pub use topic_store::TursoTopicStore;
 
 pub fn connect(database: &::turso::Database) -> Result<::turso::Connection, PortError> {
     let connection = database.connect().map_err(commit::storage_error)?;
@@ -37,8 +44,50 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0004_dev_runtime.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
     backfill_topic_attribution(database).await?;
     Ok(())
+}
+
+/// Open the shared development database file. The registered e2e suite drives
+/// the CLI as a separate process while the server serves, so the dev runtime
+/// opts into the engine's WAL multiprocess coordination: the default WAL mode
+/// refuses a second process's open outright, while this mode gives readers
+/// cross-process visibility and serializes writers through the shared WAL
+/// locks plus the connect-time busy timeout. Every process that opens the dev
+/// database must use this constructor — mixing modes can read stale state.
+pub async fn open_dev_database(path: &str) -> Result<Arc<::turso::Database>, PortError> {
+    // WAL and shared-memory sidecars must use the same pathname in every
+    // process, including callers that reach the database through a symlink.
+    let canonical = match std::fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Create without truncation before resolving a new database.
+            // The OS also follows a dangling file symlink to its new target.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .map_err(commit::storage_error)?;
+            std::fs::canonicalize(path).map_err(commit::storage_error)?
+        }
+        Err(error) => return Err(commit::storage_error(error)),
+    };
+    let path = canonical
+        .to_str()
+        .ok_or_else(|| commit::storage_error("database path is not UTF-8"))?;
+    let database = ::turso::Builder::new_local(path)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+        .map_err(commit::storage_error)?;
+    Ok(Arc::new(database))
 }
 
 /// Backfill stream → workbench topic attribution for databases populated

@@ -78,9 +78,7 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
         id_port: Box::new(FakeId::new(200, 2_000)),
         clock_port: clock.clone(),
         identity: Box::new(DevStubIdentity::new(&owner.to_string())),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: None,
         topic_access: Some(store.clone()),

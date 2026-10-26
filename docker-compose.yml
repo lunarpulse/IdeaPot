@@ -154,6 +154,71 @@ services:
 
   # Grafana LGTM all-in-one; Grafana on http://localhost:3000, OTLP/HTTP :4318.
   # Not a dependency of `app` — start it explicitly with the profile.
+
+  # Story 2.10: the same registered suite against the Turso dev backend
+  # (AD-12). The app migrates and seeds the shared file database before the
+  # server starts; the Playwright container mounts the same volume so its CLI
+  # invocations commit to the same database while the server is serving.
+  app-e2e-turso:
+    profiles: ["turso-e2e"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test-kit-runtime
+    environment:
+      IDEAPOT_BACKEND: turso
+      IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      IP: 0.0.0.0
+      PORT: 8080
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
+      TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+      TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
+      DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
+      DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
+      DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
+    volumes:
+      - turso-e2e-data:/data
+      - ./e2e:/e2e:ro
+      - ./demo:/demo:ro
+    command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && exec /app/server"]
+
+  playwright-turso:
+    profiles: ["turso-e2e"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: playwright
+    working_dir: /e2e
+    environment:
+      IDEAPOT_CLI: /app/cli
+      IDEAPOT_BACKEND: turso
+      IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
+      AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      PLAYWRIGHT_BASE_URL: http://app-e2e-turso:8080
+      TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
+      TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+      TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
+      DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
+      DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
+      DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
+    command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
+    volumes:
+      - ./e2e:/e2e
+      - ./demo:/demo:ro
+      - turso-e2e-data:/data
+    depends_on:
+      app-e2e-turso:
+        condition: service_started
+
   lgtm:
     profiles: ["observability"]
     image: grafana/otel-lgtm:0.38.0
@@ -163,3 +228,4 @@ services:
 
 volumes:
   pgdata:
+  turso-e2e-data:

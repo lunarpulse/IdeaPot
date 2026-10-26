@@ -10,7 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 ideapot-application = { workspace = true }
-ideapot-adapters = { workspace = true, features = ["pg"] }
+ideapot-adapters = { workspace = true, features = ["pg", "turso"] }
+turso = { version = "=0.8.3", default-features = false }
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
 serde = { workspace = true }

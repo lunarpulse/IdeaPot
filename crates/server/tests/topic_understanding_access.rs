@@ -194,9 +194,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         id_port: Box::new(FakeId::new(500, 5000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(commit.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),
@@ -210,7 +208,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         durable_doorbell: Arc::new(|_| {}),
     });
     use ideapot_application::ports::CursorTokenPort;
-    let codec = ideapot_adapters::pg::cursor::ChaChaCursorToken::new([1; 32]);
+    let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     let empty = with_request_principal(
         Some(actor(owner)),
         read_topic_understanding(topic.to_string()),
@@ -453,7 +451,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
     for token in [
         "1".to_owned(),
         "invalid".to_owned(),
-        ideapot_adapters::pg::cursor::ChaChaCursorToken::new([2; 32])
+        ideapot_adapters::cursor::ChaChaCursorToken::new([2; 32])
             .encode(reflected)
             .expect("foreign cursor"),
     ] {

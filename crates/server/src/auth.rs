@@ -11,25 +11,31 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Json,
 };
-use ideapot_adapters::pg::{accounts::PgAccounts, sessions::PgSessions};
+use ideapot_adapters::auth::{AccountStore, SessionStore};
 use ideapot_application::{with_request_principal, Actor, ActorKind, ClockPort, Principal};
 use ideapot_wire::{ErrorCodeWire, ErrorEnvelopeWire, LoginRequestWire, WIRE_SCHEMA_VERSION};
-use sqlx::PgPool;
 
 pub(crate) const SESSION_COOKIE: &str = "ip_session";
 const SESSION_TTL_MICROS: i64 = 12 * 60 * 60 * 1_000_000;
 
 #[derive(Clone)]
 pub struct AuthState {
-    pool: PgPool,
+    accounts: Arc<dyn AccountStore>,
+    sessions: Arc<dyn SessionStore>,
     clock: Arc<dyn ClockPort>,
     cookie_secure: bool,
 }
 
 impl AuthState {
-    pub fn new(pool: PgPool, clock: Arc<dyn ClockPort>, cookie_secure: bool) -> Self {
+    pub fn new(
+        accounts: Arc<dyn AccountStore>,
+        sessions: Arc<dyn SessionStore>,
+        clock: Arc<dyn ClockPort>,
+        cookie_secure: bool,
+    ) -> Self {
         Self {
-            pool,
+            accounts,
+            sessions,
             clock,
             cookie_secure,
         }
@@ -40,8 +46,8 @@ pub async fn login(
     State(auth): State<AuthState>,
     Form(request): Form<LoginRequestWire>,
 ) -> Result<(HeaderMap, Redirect), StatusCode> {
-    let accounts = PgAccounts::new(auth.pool.clone());
-    let account_id = accounts
+    let account_id = auth
+        .accounts
         .verify_password(&request.handle, &request.password)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -49,7 +55,8 @@ pub async fn login(
         return Ok(return_invalid_credentials());
     };
     let expiry = auth.clock.now_micros().saturating_add(SESSION_TTL_MICROS);
-    let token = PgSessions::new(auth.pool.clone())
+    let token = auth
+        .sessions
         .issue(account_id, expiry)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -73,7 +80,7 @@ pub async fn logout(
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Redirect), StatusCode> {
     if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
-        PgSessions::new(auth.pool.clone())
+        auth.sessions
             .revoke(token)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -107,18 +114,15 @@ pub async fn authenticate_request(
             .into_response();
     }
     let principal = match cookie_value(request.headers(), SESSION_COOKIE) {
-        Some(token) => {
-            let sessions = PgSessions::new(auth.pool.clone());
-            match sessions.resolve(token, auth.clock.now_micros()).await {
-                Ok(Some(account_id)) => Some(Principal {
-                    actor: Actor {
-                        kind: ActorKind::Human,
-                        id: account_id.to_string(),
-                    },
-                }),
-                Ok(None) | Err(_) => None,
-            }
-        }
+        Some(token) => match auth.sessions.resolve(token, auth.clock.now_micros()).await {
+            Ok(Some(account_id)) => Some(Principal {
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: account_id.to_string(),
+                },
+            }),
+            Ok(None) | Err(_) => None,
+        },
         None => None,
     };
     if principal.is_none() && is_protected_path(request.uri().path()) {
@@ -173,7 +177,7 @@ struct UnauthenticatedWire {
 #[async_trait::async_trait]
 impl crate::sse::SessionLifetimePort for AuthState {
     async fn session_active(&self, token: &str) -> bool {
-        PgSessions::new(self.pool.clone())
+        self.sessions
             .resolve(token, self.clock.now_micros())
             .await
             .unwrap_or(None)
@@ -226,6 +230,7 @@ mod tests {
     }
 
     use super::*;
+    use ideapot_application::testkit::determinism_fakes::FakeClock;
 
     #[test]
     fn writes_require_origin_matching_request_host() {
@@ -286,8 +291,13 @@ mod tests {
             .connect_lazy("postgres://unused:unused@localhost/unused")
             .expect("lazy pool");
         let auth = AuthState::new(
-            pool,
-            Arc::new(ideapot_application::testkit::determinism_fakes::FakeClock::new(0)),
+            Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                pool.clone(),
+            )),
+            Arc::new(ideapot_adapters::pg::sessions::PgSessions::new(
+                pool.clone(),
+            )),
+            Arc::new(FakeClock::new(0)),
             false,
         );
         let calls = Arc::new(AtomicUsize::new(0));
@@ -332,8 +342,13 @@ mod tests {
             .connect_lazy("postgres://unused:unused@localhost/unused")
             .expect("lazy pool");
         let auth = AuthState::new(
-            pool,
-            Arc::new(ideapot_application::testkit::determinism_fakes::FakeClock::new(0)),
+            Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                pool.clone(),
+            )),
+            Arc::new(ideapot_adapters::pg::sessions::PgSessions::new(
+                pool.clone(),
+            )),
+            Arc::new(FakeClock::new(0)),
             false,
         );
         let app = axum::Router::new().layer(axum::middleware::from_fn_with_state(

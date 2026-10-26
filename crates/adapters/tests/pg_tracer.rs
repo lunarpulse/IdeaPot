@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+use ideapot_adapters::auth::SessionStore;
 use ideapot_adapters::pg::{
     accounts::PgAccounts, ledger::make_pg_ledger, sessions::PgSessions, topic_store::PgTopicStore,
 };

@@ -31,6 +31,7 @@ turso = { workspace = true, optional = true }
 argon2 = "0.5"
 rand = "0.8"
 hex = "0.4"
+sha2 = "0.10"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 tokio = { workspace = true, optional = true }
@@ -49,7 +50,7 @@ latex2mathml = { version = "0.2", optional = true }
 [dev-dependencies]
 # No ideapot-domain here — Guard A forbids adapters from depending on domain.
 # Domain types are accessed via ideapot-application re-exports.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process"] }
 sqlx = { workspace = true }
 # testcontainers: version pinned to match testcontainers-modules 0.11
 testcontainers = { version = "0.23" }

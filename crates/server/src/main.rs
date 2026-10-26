@@ -8,13 +8,17 @@ use async_trait::async_trait;
 #[cfg(feature = "server")]
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 #[cfg(feature = "server")]
-use ideapot_adapters::pg::ledger::make_pg_ledger;
-#[cfg(feature = "server")]
 use ideapot_adapters::render::SharedRenderer;
+#[cfg(feature = "server")]
+use ideapot_application::ports::access::NotificationReadPort;
 #[cfg(feature = "server")]
 use ideapot_application::ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
+#[cfg(feature = "server")]
+use ideapot_application::ports::ledger::{LedgerReaderPort, LedgerWriterPort};
+#[cfg(feature = "server")]
+use ideapot_application::ports::workbench::WorkbenchReadPort;
 #[cfg(feature = "server")]
 use ideapot_application::ports::ModelPort;
 #[cfg(feature = "server")]
@@ -39,8 +43,113 @@ impl AcquisitionPort for DisabledAcquisition {
         _source: AcquisitionRequest,
     ) -> Result<AcquiredContent, AcquisitionError> {
         Err(AcquisitionError::InvalidFormat(
-            "legacy artifact import is disabled in this server composition".to_owned(),
+            "source acquisition is disabled in this build".into(),
         ))
+    }
+}
+
+/// The backend-specific pieces of the server composition. Everything else
+/// (renderer, identity, AI wiring, SSE hub, cursor codec) is backend-neutral.
+#[cfg(feature = "server")]
+struct Composition {
+    ledger_writer: Box<dyn LedgerWriterPort>,
+    app_ledger_reader: Box<dyn LedgerReaderPort>,
+    sse_ledger_reader: Arc<dyn LedgerReaderPort>,
+    topic_commit: Arc<dyn ideapot_application::CommitPort>,
+    topic_content: Arc<dyn ideapot_application::ContentStorePort>,
+    topic_access: Arc<dyn ideapot_application::AccessReadPort>,
+    topic_list: Arc<dyn ideapot_application::TopicListPort>,
+    workbench_read: Arc<dyn WorkbenchReadPort>,
+    ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort>,
+    notification_reads: Arc<dyn NotificationReadPort>,
+    auth_state: ideapot_server::auth::AuthState,
+    /// The pg LISTEN/NOTIFY forwarder's pool; `None` on the turso backend,
+    /// whose SSE delivery relies on the reconcile poll and the in-process
+    /// doorbell (AD-14: DB-native notifications are an optimization only).
+    changefeed_pool: Option<sqlx::PgPool>,
+}
+
+#[cfg(feature = "server")]
+fn compose_pg(pool: sqlx::PgPool) -> Composition {
+    use ideapot_adapters::auth::{AccountStore, SessionStore};
+    let (ledger_writer, ledger_reader) = ideapot_adapters::pg::ledger::make_pg_ledger(pool.clone());
+    let topic_store = Arc::new(
+        ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())
+            .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+    );
+    let accounts: Arc<dyn AccountStore> = Arc::new(
+        ideapot_adapters::pg::accounts::PgAccounts::new(pool.clone()),
+    );
+    let sessions: Arc<dyn SessionStore> = Arc::new(
+        ideapot_adapters::pg::sessions::PgSessions::new(pool.clone()),
+    );
+    Composition {
+        ledger_writer: Box::new(ledger_writer),
+        app_ledger_reader: Box::new(ledger_reader.clone()),
+        sse_ledger_reader: Arc::new(ledger_reader),
+        topic_commit: topic_store.clone(),
+        topic_content: topic_store.clone(),
+        topic_access: topic_store.clone(),
+        topic_list: topic_store.clone(),
+        workbench_read: topic_store.clone(),
+        ai_session_read: topic_store.clone(),
+        notification_reads: topic_store.clone(),
+        auth_state: ideapot_server::auth::AuthState::new(
+            accounts,
+            sessions,
+            Arc::new(SystemClock::default()),
+            std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
+        ),
+        changefeed_pool: Some(pool),
+    }
+}
+
+#[cfg(feature = "server")]
+fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
+    use ideapot_adapters::auth::{AccountStore, SessionStore};
+    use ideapot_adapters::turso::{
+        migrate, open_dev_database, TursoAccounts, TursoCommit, TursoLedgerWriter, TursoSessions,
+        TursoTopicStore,
+    };
+    let database_path = std::env::var("IDEAPOT_TURSO_DB_PATH")
+        .expect("IDEAPOT_TURSO_DB_PATH must be set to a Turso database file path");
+    let database = runtime
+        .block_on(open_dev_database(&database_path))
+        .expect("IDEAPOT_TURSO_DB_PATH must be a usable Turso database file");
+    runtime
+        .block_on(migrate(&database))
+        .expect("turso migrations must succeed before server startup");
+    let commit = TursoCommit::new_dev(database.clone(), &database_path)
+        .expect("the Turso dev database lock directory must be usable")
+        .with_cursor_codec(Arc::new(
+            ideapot_adapters::cursor::ChaChaCursorToken::from_env()
+                .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+        ));
+    let ledger_writer = TursoLedgerWriter::new(&commit);
+    let topic_store = Arc::new(
+        TursoTopicStore::new(commit.clone())
+            .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+    );
+    let accounts: Arc<dyn AccountStore> = Arc::new(TursoAccounts::new(database.clone()));
+    let sessions: Arc<dyn SessionStore> = Arc::new(TursoSessions::new(database.clone()));
+    Composition {
+        ledger_writer: Box::new(ledger_writer),
+        app_ledger_reader: Box::new(commit.ledger()),
+        sse_ledger_reader: Arc::new(commit.ledger()),
+        topic_commit: Arc::new(commit.clone()),
+        topic_content: Arc::new(commit.clone()),
+        topic_access: topic_store.clone(),
+        topic_list: topic_store.clone(),
+        workbench_read: topic_store.clone(),
+        ai_session_read: topic_store.clone(),
+        notification_reads: topic_store.clone(),
+        auth_state: ideapot_server::auth::AuthState::new(
+            accounts,
+            sessions,
+            Arc::new(SystemClock::default()),
+            std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
+        ),
+        changefeed_pool: None,
     }
 }
 
@@ -49,8 +158,6 @@ fn main() {
     {
         // Keep the startup runtime alive for the lifetime of the server so
         // SQLx's pool-maintenance and connection-cleanup tasks keep running.
-        let database_url = std::env::var("DATABASE_URL")
-            .expect("DATABASE_URL must be set to a PostgreSQL connection string");
         // Process-wide tracing subscriber + meter provider, installed before
         // any runtime (and before dioxus' default logger, which then yields).
         #[cfg(feature = "otel")]
@@ -60,31 +167,32 @@ fn main() {
             .worker_threads(2)
             .build()
             .expect("server startup runtime must be available");
-        let pool = runtime.block_on(async {
-            PgPoolOptions::new()
-                .max_connections(5)
-                .connect_lazy(&database_url)
-                .expect("DATABASE_URL must be a valid PostgreSQL connection string")
-        });
-        runtime
-            .block_on(ideapot_adapters::pg::migrate::migrate(&pool))
-            .expect("database migrations must succeed before server startup");
+        // AD-12: development runs on the Turso backend, operations on
+        // PostgreSQL. The env-driven selection keeps `pg` the default so no
+        // existing deployment changes behavior.
+        let backend = std::env::var("IDEAPOT_BACKEND").unwrap_or_default();
+        let composition = match backend.as_str() {
+            "turso" => compose_turso(&runtime),
+            _ => {
+                let database_url = std::env::var("DATABASE_URL")
+                    .expect("DATABASE_URL must be set to a PostgreSQL connection string");
+                let pool = runtime.block_on(async {
+                    PgPoolOptions::new()
+                        .max_connections(5)
+                        .connect_lazy(&database_url)
+                        .expect("DATABASE_URL must be a valid PostgreSQL connection string")
+                });
+                runtime
+                    .block_on(ideapot_adapters::pg::migrate::migrate(&pool))
+                    .expect("database migrations must succeed before server startup");
+                compose_pg(pool)
+            }
+        };
 
-        let (ledger_writer, ledger_reader) = make_pg_ledger(pool.clone());
         let renderer = SharedRenderer::new();
         let acquisition = DisabledAcquisition;
         let id_port = UuidV7Id;
         let clock_port: Arc<dyn ClockPort> = Arc::new(SystemClock::default());
-        let topic_store = Arc::new(
-            ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())
-                .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
-        );
-        let topic_commit: Arc<dyn ideapot_application::CommitPort> = topic_store.clone();
-        let topic_content: Arc<dyn ideapot_application::ContentStorePort> = topic_store.clone();
-        let topic_access: Arc<dyn ideapot_application::AccessReadPort> = topic_store.clone();
-        let topic_list: Arc<dyn ideapot_application::TopicListPort> = topic_store.clone();
-        let ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort> =
-            topic_store.clone();
         #[cfg(not(feature = "test-kit"))]
         let ai_model: Option<Arc<dyn ModelPort>> = ideapot_adapters::llm::OpenAiModel::from_env()
             .ok()
@@ -104,29 +212,26 @@ fn main() {
             .filter(|budget| *budget > 0);
         let sse_identity: Arc<dyn IdentityPort> = Arc::new(RequestIdentity);
 
-        let auth_state = ideapot_server::auth::AuthState::new(
-            pool.clone(),
-            Arc::clone(&clock_port),
-            std::env::var("COOKIE_SECURE").is_ok_and(|value| value == "true"),
-        );
-
         let hub = Arc::new(ideapot_server::sse::SseHub::default());
         let cursor: Arc<dyn ideapot_application::ports::CursorTokenPort> = Arc::new(
-            ideapot_adapters::pg::cursor::ChaChaCursorToken::from_env()
+            ideapot_adapters::cursor::ChaChaCursorToken::from_env()
                 .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
         );
-        let sse_state = Arc::new(
-            ideapot_server::sse::SseState::new(
-                Arc::clone(&hub),
-                Arc::new(ledger_reader.clone()),
-                sse_identity,
-                topic_store.clone(),
-                Arc::clone(&cursor),
-            )
-            // SSE delivery tasks re-validate the cookie session on every
-            // loop turn; expiry or revocation closes the open connection.
-            .with_session_lifetime(Arc::new(auth_state.clone())),
-        );
+        let sse_state = ideapot_server::sse::SseState::new(
+            Arc::clone(&hub),
+            composition.sse_ledger_reader.clone(),
+            sse_identity,
+            composition.notification_reads.clone(),
+            Arc::clone(&cursor),
+        )
+        // SSE delivery tasks re-validate the cookie session on every
+        // loop turn; expiry or revocation closes the open connection.
+        .with_session_lifetime(Arc::new(composition.auth_state.clone()));
+        // The turso backend (no changefeed pool) delivers SSE through the
+        // default reconcile poll plus the in-process durable doorbell (AD-14:
+        // DB-native notifications are an optimization only), so no interval
+        // override is needed here.
+        let sse_state = Arc::new(sse_state);
         let durable_doorbell = {
             let hub = Arc::clone(&hub);
             Arc::new(move |cursor| {
@@ -134,20 +239,20 @@ fn main() {
             })
         };
         init_app_state(AppState {
-            ledger_writer: Box::new(ledger_writer),
-            ledger_reader: Box::new(ledger_reader),
+            ledger_writer: composition.ledger_writer,
+            ledger_reader: composition.app_ledger_reader,
             renderer: Box::new(renderer),
             acquisition: Box::new(acquisition),
             id_port: Box::new(id_port),
             clock_port: Arc::clone(&clock_port),
             identity: Box::new(RequestIdentity),
             cursor,
-            topic_commit: Some(topic_commit),
-            topic_content: Some(topic_content),
-            topic_access: Some(topic_access),
-            topic_list: Some(topic_list),
-            workbench_read: Some(topic_store.clone()),
-            ai_session_read: Some(ai_session_read),
+            topic_commit: Some(composition.topic_commit),
+            topic_content: Some(composition.topic_content),
+            topic_access: Some(composition.topic_access),
+            topic_list: Some(composition.topic_list),
+            workbench_read: Some(composition.workbench_read),
+            ai_session_read: Some(composition.ai_session_read),
             ai_model,
             ai_model_id,
             ai_question_limit,
@@ -155,17 +260,22 @@ fn main() {
             durable_doorbell,
         });
 
+        let auth_state = composition.auth_state.clone();
+        let changefeed_pool = composition.changefeed_pool.clone();
         dioxus::serve(move || {
             let sse_state = Arc::clone(&sse_state);
-            let pool = pool.clone();
             let hub = Arc::clone(&hub);
             let auth_state = auth_state.clone();
+            let changefeed_pool = changefeed_pool.clone();
             async move {
                 // Supervised, reconnecting LISTEN/NOTIFY forwarder — started
                 // exactly once per process inside the serving runtime. Transient
                 // feed errors back off and reconnect forever; no single error
-                // can permanently stop future reconnect attempts.
-                ideapot_server::changefeed::spawn_reconnecting_forwarder(pool, hub);
+                // can permanently stop future reconnect attempts. The turso
+                // backend has no DB-native feed; its SSE loop polls the ledger.
+                if let Some(pool) = changefeed_pool {
+                    ideapot_server::changefeed::spawn_reconnecting_forwarder(pool, hub);
+                }
                 Ok(ideapot_server::app_router_with_auth_state(
                     sse_state, auth_state,
                 ))

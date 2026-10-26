@@ -1,5 +1,9 @@
+use ideapot_adapters::auth::AccountStore;
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 use ideapot_adapters::pg::topic_store::PgTopicStore;
+use ideapot_application::ports::{
+    AccessReadPort, AiSessionReadPort, CommitPort, WorkbenchReadPort,
+};
 use ideapot_application::{
     approve_data_processing, handle_open_topic, raise_question_limit, ApproveDataProcessing,
     OpenTopicRequest, Principal,
@@ -10,6 +14,7 @@ use ideapot_kernel::{
     Uuid,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
@@ -36,10 +41,119 @@ async fn main() {
 }
 
 async fn migrate() -> Result<(), Box<dyn std::error::Error>> {
-    let pool = database_pool().await?;
-    ideapot_adapters::pg::migrate::migrate(&pool).await?;
-    pool.close().await;
+    if turso_backend() {
+        let (database, _) = open_turso_database().await?;
+        ideapot_adapters::turso::migrate(&database).await?;
+    } else {
+        let pool = database_pool().await?;
+        ideapot_adapters::pg::migrate::migrate(&pool).await?;
+        pool.close().await;
+    }
     Ok(())
+}
+
+fn turso_backend() -> bool {
+    std::env::var("IDEAPOT_BACKEND").as_deref() == Ok("turso")
+}
+
+async fn open_turso_database() -> Result<(Arc<turso::Database>, String), Box<dyn std::error::Error>>
+{
+    let path = std::env::var("IDEAPOT_TURSO_DB_PATH")
+        .map_err(|_| "IDEAPOT_TURSO_DB_PATH must be set to a Turso database file path")?;
+    let database = ideapot_adapters::turso::open_dev_database(&path).await?;
+    Ok((database, path))
+}
+
+/// One command's backend bindings: the account store plus the topic commit
+/// and read ports, composed from PostgreSQL (default) or the Turso dev
+/// backend selected by `IDEAPOT_BACKEND`.
+struct Backend {
+    accounts: Arc<dyn AccountStore>,
+    commit: Arc<dyn CommitPort>,
+    access: Arc<dyn AccessReadPort>,
+    workbench: Arc<dyn WorkbenchReadPort>,
+    ai_session: Arc<dyn AiSessionReadPort>,
+    pg_pool: Option<sqlx::PgPool>,
+}
+
+impl Backend {
+    async fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        if turso_backend() {
+            let (database, path) = open_turso_database().await?;
+            let commit = ideapot_adapters::turso::TursoCommit::new_dev(database.clone(), &path)?
+                .with_cursor_codec(Arc::new(
+                    ideapot_adapters::cursor::ChaChaCursorToken::from_env()?,
+                ));
+            let store = Arc::new(ideapot_adapters::turso::TursoTopicStore::new(
+                commit.clone(),
+            )?);
+            Ok(Self {
+                accounts: Arc::new(ideapot_adapters::turso::TursoAccounts::new(
+                    database.clone(),
+                )),
+                commit: Arc::new(commit),
+                access: store.clone(),
+                workbench: store.clone(),
+                ai_session: store,
+                pg_pool: None,
+            })
+        } else {
+            let pool = database_pool().await?;
+            let store = Arc::new(PgTopicStore::from_env(pool.clone())?);
+            Ok(Self {
+                accounts: Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                    pool.clone(),
+                )),
+                commit: store.clone(),
+                access: store.clone(),
+                workbench: store.clone(),
+                ai_session: store,
+                pg_pool: Some(pool),
+            })
+        }
+    }
+
+    async fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(pool) = self.pg_pool {
+            pool.close().await;
+        }
+        Ok(())
+    }
+}
+
+/// The account-store-only binding for account administration. Account
+/// creation and password resets must not require the cursor secret (or any
+/// other topic-store prerequisite): they only touch `AccountStore`.
+struct AccountBackend {
+    accounts: Arc<dyn AccountStore>,
+    pg_pool: Option<sqlx::PgPool>,
+}
+
+impl AccountBackend {
+    async fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        if turso_backend() {
+            let (database, _) = open_turso_database().await?;
+            Ok(Self {
+                accounts: Arc::new(ideapot_adapters::turso::TursoAccounts::new(database)),
+                pg_pool: None,
+            })
+        } else {
+            let pool = database_pool().await?;
+            Ok(Self {
+                accounts: Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                    pool.clone(),
+                )),
+                pg_pool: Some(pool),
+            })
+        }
+    }
+
+    async fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(pool) = self.pg_pool {
+            pool.close().await;
+        }
+        Ok(())
+    }
 }
 
 async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -61,20 +175,17 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     let request: ideapot_wire::WorkbenchCommandWire =
         serde_json::from_slice(&tokio::fs::read(path).await?)
             .map_err(|_| "workbench request failed")?;
-    let pool = database_pool().await?;
-    let principal_id =
-        sqlx::query_scalar::<_, String>("SELECT account_id FROM accounts WHERE handle = $1")
-            .bind(handle)
-            .fetch_optional(&pool)
-            .await?
-            .ok_or("workbench request failed")?
-            .parse()
-            .map_err(|_| "workbench request failed")?;
-    let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
+    let backend = Backend::open().await?;
+    let principal_id = backend
+        .accounts
+        .account_id(handle)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("workbench request failed")?;
     let result = ideapot_application::services::workbench::handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
+        backend.commit.as_ref(),
+        backend.workbench.clone(),
+        backend.access.clone(),
         &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(principal_id),
@@ -83,7 +194,7 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     .await
     .map_err(|_| "workbench request failed")?;
     println!("{}", serde_json::to_string(&result)?);
-    pool.close().await;
+    backend.finish().await?;
     Ok(())
 }
 
@@ -99,20 +210,16 @@ async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::E
     let topic_id = argument(args, "--topic")?.parse::<Uuid>()?;
     let actor_id = argument(args, "--actor-id")?.parse::<Uuid>()?;
     let member_handle = argument(args, "--member-handle")?;
-    let pool = database_pool().await?;
-    let member_id =
-        sqlx::query_scalar::<_, String>("SELECT account_id FROM accounts WHERE handle = $1")
-            .bind(member_handle)
-            .fetch_optional(&pool)
-            .await?
-            .ok_or("member account not found")?
-            .parse()
-            .map_err(|_| "member account not found")?;
-    let store = std::sync::Arc::new(PgTopicStore::from_env(pool.clone())?);
-    let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
+    let backend = Backend::open().await?;
+    let member_id = backend
+        .accounts
+        .account_id(member_handle)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("member account not found")?;
     let result = ideapot_application::handle_membership(
-        store.as_ref(),
-        reads,
+        backend.commit.as_ref(),
+        backend.access.clone(),
         &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(actor_id),
@@ -128,7 +235,7 @@ async fn admin_topic_member(args: &[String]) -> Result<(), Box<dyn std::error::E
         "recorded topic member action for {} in {} ({})",
         result.member_id, result.topic_id, result.event_id
     );
-    pool.close().await;
+    backend.finish().await?;
     Ok(())
 }
 
@@ -140,8 +247,8 @@ async fn admin_account(args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let handle = argument(args, "--handle")?;
     let password_env = argument(args, "--password-env")?;
     let password = std::env::var(password_env)?;
-    let pool = database_pool().await?;
-    let accounts = ideapot_adapters::pg::accounts::PgAccounts::new(pool.clone());
+    let backend = AccountBackend::open().await?;
+    let accounts = &backend.accounts;
     match action {
         "create" => {
             let account = accounts
@@ -168,7 +275,7 @@ async fn admin_account(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         }
         _ => return Err("account action must be create or reset".into()),
     }
-    pool.close().await;
+    backend.finish().await?;
     Ok(())
 }
 
@@ -179,17 +286,23 @@ async fn admin_session_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     let command_id = admin_command_id(&format!(
         "session-limit:{session_id}:{new_limit}:{actor_id}"
     ));
-    let pool = database_pool().await?;
-    let store = PgTopicStore::from_env(pool.clone())?;
+    let backend = Backend::open().await?;
     let ids = UuidV7Id;
     let clock = SystemClock::default();
     let principal = admin_principal(actor_id);
     raise_question_limit(
-        &store, &store, &ids, &clock, &principal, session_id, new_limit, command_id,
+        backend.commit.as_ref(),
+        backend.ai_session.as_ref(),
+        &ids,
+        &clock,
+        &principal,
+        session_id,
+        new_limit,
+        command_id,
     )
     .await?;
     println!("raised session {session_id} question limit to {new_limit}");
-    pool.close().await;
+    backend.finish().await?;
     Ok(())
 }
 
@@ -206,13 +319,12 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
     let model_id = argument(args, "--model")?.to_owned();
     let purpose = argument(args, "--purpose")?.to_owned();
     let command_id = Uuid::now_v7();
-    let pool = database_pool().await?;
-    let store = PgTopicStore::from_env(pool.clone())?;
+    let backend = Backend::open().await?;
     let ids = UuidV7Id;
     let clock = SystemClock::default();
     let principal = admin_principal(approver_id);
     approve_data_processing(
-        &store,
+        backend.commit.as_ref(),
         &ids,
         &clock,
         &principal,
@@ -232,7 +344,7 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
         "approved data processing for {} topic(s)",
         arguments(args, "--topic-id").count()
     );
-    pool.close().await;
+    backend.finish().await?;
     Ok(())
 }
 
@@ -443,8 +555,8 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         material_bodies.push(bodies);
     }
 
-    let pool = database_pool().await?;
-    let accounts = ideapot_adapters::pg::accounts::PgAccounts::new(pool.clone());
+    let backend = Backend::open().await?;
+    let accounts = &backend.accounts;
     let mut account_ids = std::collections::HashMap::new();
     let mut people = Vec::with_capacity(fixture.accounts.len());
     for person in &fixture.accounts {
@@ -477,9 +589,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let store = std::sync::Arc::new(ideapot_adapters::pg::topic_store::PgTopicStore::from_env(
-        pool.clone(),
-    )?);
+    let commit = backend.commit.as_ref();
     let ids = ideapot_adapters::determinism::UuidV7Id;
     let clock = ideapot_adapters::determinism::SystemClock::default();
     let mut topics = Vec::with_capacity(fixture.topics.len());
@@ -501,7 +611,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             },
         };
         let result = handle_open_topic(
-            store.as_ref(),
+            commit,
             &ids,
             &clock,
             &principal,
@@ -525,10 +635,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     topic.key, handle
                 )
             })?;
-            let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
             ideapot_application::handle_membership(
-                store.as_ref(),
-                reads,
+                commit,
+                backend.access.clone(),
                 &ids,
                 &clock,
                 &principal,
@@ -569,10 +678,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     topic.key, related.handle
                 )
             })?;
-            let reads: std::sync::Arc<dyn ideapot_application::AccessReadPort> = store.clone();
             ideapot_application::handle_membership(
-                store.as_ref(),
-                reads,
+                commit,
+                backend.access.clone(),
                 &ids,
                 &clock,
                 &principal,
@@ -595,9 +703,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         for (material, (filename, body)) in topic.materials.iter().zip(bodies) {
             let registrant_id = account_ids[&material.registrant];
             let registered = ideapot_application::services::workbench::handle_workbench(
-                store.as_ref(),
-                store.clone(),
-                store.clone(),
+                commit,
+                backend.workbench.clone(),
+                backend.access.clone(),
                 &ids,
                 &clock,
                 &admin_principal(registrant_id),
@@ -675,7 +783,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let approval_command_id = stable_command_id(&serde_json::to_string(&approval_command)?);
     approve_data_processing(
-        store.as_ref(),
+        commit,
         &ids,
         &clock,
         &approval_principal,
@@ -692,7 +800,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         store_responses: fixture.data_processing.store_responses,
         hosted_tools: fixture.data_processing.hosted_tools,
     };
-    pool.close().await;
+    backend.finish().await?;
     println!(
         "{}",
         serde_json::to_string_pretty(&SeedOutput {

@@ -3,7 +3,6 @@
 
 pub mod accounts;
 pub mod constitution_store;
-pub mod cursor;
 pub mod ledger;
 pub mod migrate;
 pub mod projection;

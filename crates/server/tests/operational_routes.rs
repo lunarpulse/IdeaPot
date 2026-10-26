@@ -20,9 +20,7 @@ fn sse_state() -> Arc<ideapot_server::sse::SseState> {
             ),
         ),
         Arc::new(ideapot_application::testkit::notification_reads::NotificationReads::default()),
-        Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
     ))
 }
 
@@ -90,7 +88,12 @@ fn health_and_metrics_answer_without_a_session() {
             .connect_lazy("postgres://unused@127.0.0.1:1/unused")
             .expect("lazy pool should build");
         let auth_state = ideapot_server::auth::AuthState::new(
-            pool,
+            Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                pool.clone(),
+            )),
+            Arc::new(ideapot_adapters::pg::sessions::PgSessions::new(
+                pool.clone(),
+            )),
             Arc::new(ideapot_adapters::determinism::SystemClock::default()),
             false,
         );

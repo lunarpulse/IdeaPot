@@ -34,7 +34,7 @@ impl TursoLedger {
 const COLUMNS: &str = "sequence_number,stream_id,stream_version,schema_version,event_type,actor_kind,actor_id,payload,metadata,recorded_at";
 // Stored ledger metadata is open JSON shared with ledger_codec; same scoped allow as there.
 #[allow(clippy::disallowed_types)]
-fn decode(row: &Row) -> Result<RecordedDomainEvent, PortError> {
+pub(super) fn decode(row: &Row) -> Result<RecordedDomainEvent, PortError> {
     let event_type = row.text(4)?;
     let metadata = serde_json::from_str(&row.text(8)?).map_err(storage_error)?;
     let event =

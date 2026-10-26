@@ -404,9 +404,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         id_port: Box::new(FakeId::new(10_000, 100_000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),

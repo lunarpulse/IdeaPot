@@ -419,6 +419,18 @@ Run all e2e specifications with:
 docker compose --profile e2e run --rm --build playwright
 ```
 
+The same registered suite also runs against the Turso dev backend (AD-12,
+story 2.10). The `turso-e2e` profile starts one app container that migrates
+and seeds a shared Turso file database before serving, and the Playwright
+container mounts the same volume so the suite's CLI invocations commit to that
+database while the server is running. `down -v` gives every run a fresh
+database (the volume is the test-DB isolation boundary):
+
+```bash
+docker compose --profile turso-e2e down -v
+docker compose --profile turso-e2e run --rm --build playwright-turso
+```
+
 For native browser checks, run a hydrated `test-kit` server with
 `AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`,
 `IDEAPOT_QUESTION_LIMIT=10`, and `IDEAPOT_CONTEXT_INPUT_BUDGET=1500` exported.
@@ -444,6 +456,69 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   DEMO_MINSEO_PASSWORD="$DEMO_MINSEO_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
+
+### Native Turso dev backend
+
+The dev backend switch is `IDEAPOT_BACKEND=turso` with the database file in
+`IDEAPOT_TURSO_DB_PATH` (unset/any other value keeps PostgreSQL). Build the
+web bundle the way the image does, resolve the binaries from
+`cargo metadata` (no assumed target directory), migrate and seed a fresh
+temporary database **before** starting the `test-kit` server, and point the
+registered suite at it. Dioxus serves the web bundle from the directory the
+server executable lives in, so `public/` is copied next to the binary:
+
+```bash
+set -euo pipefail
+dx bundle --release --platform web --package ideapot-server --out-dir /tmp/ideapot-dist
+TARGET_DIR=$(cargo metadata --format-version 1 --no-deps \
+  | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
+cargo build --release -p ideapot-server --features test-kit
+cargo build --release -p ideapot-cli
+SERVER="$TARGET_DIR/release/ideapot-server"
+CLI="$TARGET_DIR/release/ideapot-cli"
+mkdir -p "$(dirname "$SERVER")/public"
+cp -a /tmp/ideapot-dist/public/. "$(dirname "$SERVER")/public/"
+
+RUN=$(mktemp -d /tmp/ideapot-turso-e2e.XXXXXX)   # fresh test database per run
+DB="$RUN/ideapot.db"
+export IDEAPOT_BACKEND=turso IDEAPOT_TURSO_DB_PATH="$DB" CURSOR_KEY="$CURSOR_KEY" \
+  AI_TEST_SCENARIO=fixed-answer OPENAI_MODEL=gpt-6-luna \
+  IDEAPOT_QUESTION_LIMIT=10 IDEAPOT_CONTEXT_INPUT_BUDGET=1500 \
+  TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
+  TRACER_OBSERVER_PASSWORD="$TRACER_OBSERVER_PASSWORD" \
+  TRACER_CONSULTANT_PASSWORD="$TRACER_CONSULTANT_PASSWORD" \
+  DEMO_JIMIN_PASSWORD="$DEMO_JIMIN_PASSWORD" \
+  DEMO_JUNHO_PASSWORD="$DEMO_JUNHO_PASSWORD" \
+  DEMO_MINSEO_PASSWORD="$DEMO_MINSEO_PASSWORD"
+"$CLI" migrate
+"$CLI" seed --fixture demo/fixture.json --json
+"$CLI" seed --fixture e2e/fixtures/tracer.json --json
+
+unset RUST_LOG
+IP=127.0.0.1 PORT=8080 "$SERVER" >"$RUN/server.log" 2>&1 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$RUN"' EXIT
+for attempt in $(seq 1 30); do
+  curl --fail --silent http://127.0.0.1:8080/health >/dev/null && break
+  kill -0 "$SERVER_PID"
+  sleep 1
+done
+curl --fail --silent http://127.0.0.1:8080/health >/dev/null
+
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 IDEAPOT_CLI="$CLI" \
+  npx --prefix e2e playwright test --config=e2e/playwright.config.ts
+```
+
+
+Every process that opens the dev database (server and CLI alike) must run with
+the same `IDEAPOT_BACKEND=turso`/`IDEAPOT_TURSO_DB_PATH` pair: the dev runtime
+opts into the engine's experimental multiprocess WAL coordination so the CLI's
+commits are visible to the serving process, and mixing an open mode would read
+stale state. The temporary file is the test database — delete `$RUN` when done.
+
+Run the server with `RUST_LOG` unset (default `info`). A debug-level filter
+turns on turso engine tracing that writes gigabytes and destabilizes the
+timing-sensitive live-update assertions in the registered suite.
 
 `kf2-demo.spec.ts` follows jimin, junho and minseo in separate browser contexts
 from the S-01 topic link through materials and conditional claims, private AI with

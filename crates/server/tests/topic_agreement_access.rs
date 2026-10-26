@@ -251,9 +251,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
         id_port: Box::new(FakeId::new(500, 5000)),
         clock_port: clock.clone(),
         identity: Box::new(RequestIdentity),
-        cursor: Arc::new(ideapot_adapters::pg::cursor::ChaChaCursorToken::new(
-            [1; 32],
-        )),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(commit.clone()),
         topic_content: Some(content.clone()),
         topic_access: Some(store.clone()),
@@ -268,7 +266,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
     });
 
     use ideapot_application::ports::CursorTokenPort;
-    let codec = ideapot_adapters::pg::cursor::ChaChaCursorToken::new([1; 32]);
+    let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     relate(store.as_ref(), owner, topic, owner).await;
     relate(store.as_ref(), owner, topic, member).await;
     let observer = Uuid::from_u128(23);
@@ -469,7 +467,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
             .chars()
             .rev()
             .collect(),
-        ideapot_adapters::pg::cursor::ChaChaCursorToken::new([2; 32])
+        ideapot_adapters::cursor::ChaChaCursorToken::new([2; 32])
             .encode(reflected)
             .expect("foreign cursor"),
     ] {
