@@ -3,7 +3,7 @@ title: "Turso ContentStorePort conformance"
 type: 'feature'
 ticket: 6
 created: '2026-10-26'
-status: in-progress
+status: built
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
