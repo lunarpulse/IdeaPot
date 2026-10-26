@@ -3,7 +3,7 @@ title: "topic-scoped commit guard (AD-2 추가)"
 type: 'feature'
 ticket: '4'
 created: '2026-10-25'
-status: in-progress
+status: built
 route: 'full'
 route_source: 'auto'
 risk: 'high'
