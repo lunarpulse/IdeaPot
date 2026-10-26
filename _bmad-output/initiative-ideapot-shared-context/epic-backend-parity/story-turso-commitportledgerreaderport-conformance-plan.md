@@ -3,7 +3,7 @@ title: "Turso CommitPort·LedgerReaderPort conformance"
 type: 'feature'
 ticket: '5'
 created: '2026-10-26'
-status: 'in-progress'
+status: built
 route: 'full'
 route_source: 'auto'
 risk: 'high'
