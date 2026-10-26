@@ -28,6 +28,9 @@ struct State {
     content: HashMap<(Uuid, u64), String>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
+    /// Stream → workbench topic attribution, mirroring PG
+    /// `topic_workbench_stream_projection` for the topic guard.
+    topic_streams: HashMap<Uuid, Uuid>,
     projections: HashMap<String, ProjectionSnapshot>,
     handles: BTreeMap<Uuid, String>,
 }
@@ -204,6 +207,17 @@ impl CommitPort for MemoryCommitPort {
                 return Err(PortError::Conflict);
             }
         }
+        if let Some(guard) = &batch.topic_guard {
+            let tripped = state.events.iter().any(|(position, event)| {
+                position.0 > guard.snapshot_position.0
+                    && (event.header.stream_id == guard.topic_id
+                        || state.topic_streams.get(&event.header.stream_id)
+                            == Some(&guard.topic_id))
+            });
+            if tripped {
+                return Err(PortError::Conflict);
+            }
+        }
         for reference in references {
             if state.content.contains_key(&reference) {
                 return Err(PortError::Conflict);
@@ -244,6 +258,15 @@ impl CommitPort for MemoryCommitPort {
             sequence_numbers,
             cursor_tokens,
         };
+        for event in &events {
+            if let Some(topic_id) = crate::ports::workbench_topic_of(&event.1.event) {
+                // PostgreSQL keeps the first stream attribution; mirror it.
+                state
+                    .topic_streams
+                    .entry(event.1.header.stream_id)
+                    .or_insert(topic_id);
+            }
+        }
         state.events.extend(events);
         state.versions.extend(versions);
         for write in batch.content_writes {

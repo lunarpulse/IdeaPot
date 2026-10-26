@@ -243,6 +243,29 @@ impl CommitPort for PgTopicStore {
             versions.insert(*stream_id, actual);
             tails.insert(*stream_id, tail);
         }
+        // AD-2 topic-scoped guard: no event belonging to the guarded topic
+        // may have been committed after the snapshot position.
+        if let Some(guard) = &batch.topic_guard {
+            let snapshot_position =
+                i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
+            let tripped: Option<i64> = sqlx::query_scalar(
+                "SELECT e.sequence_number FROM events e \
+                 WHERE e.sequence_number > $2 \
+                   AND (e.stream_id = $1 OR e.stream_id IN \
+                        (SELECT stream_id FROM topic_workbench_stream_projection \
+                         WHERE topic_id = $1)) \
+                 ORDER BY e.sequence_number LIMIT 1",
+            )
+            .bind(guard.topic_id.to_string())
+            .bind(snapshot_position)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            if tripped.is_some() {
+                tracing::Span::current().record("conflict", true);
+                return Err(PortError::Conflict);
+            }
+        }
         for write in &batch.content_writes {
             sqlx::query("INSERT INTO topic_content(content_id, version, body) VALUES ($1, $2, $3)")
                 .bind(write.reference.content_id.to_string())
@@ -1212,49 +1235,20 @@ async fn project_workbench_event(
     position: i64,
 ) -> Result<(), PortError> {
     use ideapot_application::DomainEvent;
-    let topic_id =
-        match event {
-            DomainEvent::TopicOpened(event) => event.topic_id,
-            DomainEvent::TopicMemberAdmitted(event) => event.topic_id,
-            DomainEvent::TopicMemberRemoved(event) => event.topic_id,
-            DomainEvent::TopicMemberRelated(event) => event.topic_id,
-            DomainEvent::TopicPurposeRevised(event) => {
+    let topic_id = match ideapot_application::ports::workbench_topic_of(event) {
+        Some(topic_id) => {
+            if let DomainEvent::TopicPurposeRevised(event) = event {
                 sqlx::query(
                 "UPDATE topic_list_projection SET purpose_content_id = $2, purpose_version = $3 \
                  WHERE topic_id = $1 AND purpose_version < $3",
             ).bind(event.topic_id.to_string()).bind(event.purpose.content_id.to_string())
                 .bind(i64::try_from(event.purpose.version).map_err(storage_error)?)
                 .execute(&mut **tx).await.map_err(database_error)?;
-                event.topic_id
             }
-            DomainEvent::TopicInvariantProposed(event) => event.topic_id,
-            DomainEvent::TopicInvariantRevised(event) => event.topic_id,
-            DomainEvent::TopicKeyQuestionPosed(event) => event.topic_id,
-            DomainEvent::AlignmentRecorded(event) => event.topic_id,
-            DomainEvent::AlignmentInvalidated(event) => event.topic_id,
-            DomainEvent::TopicContextAdvanced(event) => event.topic_id,
-            DomainEvent::MaterialRevised(event) => event.topic_id,
-            DomainEvent::StanceRecorded(event) => event.topic_id,
-            DomainEvent::DecisionProposed(event) => event.topic_id,
-            DomainEvent::DecisionRevised(event) => event.topic_id,
-            DomainEvent::DecisionStatementRecorded(event) => event.topic_id,
-            DomainEvent::MaterialRegistered(event) => event.topic_id,
-            DomainEvent::ItemShared(event) => event.topic_id,
-            DomainEvent::ShareStopped(event) => event.topic_id,
-            DomainEvent::ClaimRecorded(event) => event.topic_id,
-            DomainEvent::ClaimReviewed(event) => event.topic_id,
-            DomainEvent::ClaimRelated(event) => event.topic_id,
-            DomainEvent::AiSession(_)
-            | DomainEvent::AnchorReceiptRecorded(_)
-            | DomainEvent::ArtifactImported(_)
-            | DomainEvent::ArtifactVersionCreated(_)
-            | DomainEvent::CommentAdded(_)
-            | DomainEvent::CommentAnchored(_)
-            | DomainEvent::ConstitutionAmended(_)
-            | DomainEvent::ConstitutionGenesis(_)
-            | DomainEvent::DataProcessingApproved(_)
-            | DomainEvent::RoundOpened(_) => return Ok(()),
-        };
+            topic_id
+        }
+        None => return Ok(()),
+    };
     sqlx::query(
         "INSERT INTO topic_workbench_stream_projection(stream_id, topic_id, ledger_position) \
          VALUES ($1, $2, $3) ON CONFLICT (stream_id) DO UPDATE SET \

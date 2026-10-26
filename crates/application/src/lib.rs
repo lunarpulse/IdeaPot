@@ -112,7 +112,7 @@ pub use ports::notification::{
 pub use ports::persistence::{
     CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
     ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
-    ProjectionStorePort, ProjectionVersion, ProjectionWrite,
+    ProjectionStorePort, ProjectionVersion, ProjectionWrite, TopicSnapshotGuard,
 };
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,

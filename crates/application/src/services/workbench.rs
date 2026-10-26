@@ -1410,6 +1410,7 @@ async fn handle_workbench_inner(
         .collect();
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: expected
                 .into_iter()
                 .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })

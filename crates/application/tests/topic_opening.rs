@@ -192,6 +192,7 @@ async fn version_mismatch_rejects_multi_stream_batch_without_partial_commit() {
         .collect();
     let error = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: first_stream,

@@ -429,6 +429,7 @@ impl ContentStorePort for RemoveOwnerOnRead {
             });
             self.commit
                 .commit(CommitBatch {
+                    topic_guard: None,
                     expected_versions: vec![ExpectedStreamVersion {
                         stream_id: self.topic,
                         version: 0,
@@ -645,6 +646,7 @@ async fn append_summary_fixture(
 ) {
     store
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: stream,
                 version: 0,
@@ -1829,6 +1831,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
     });
     commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: topic,
                 version: 0,

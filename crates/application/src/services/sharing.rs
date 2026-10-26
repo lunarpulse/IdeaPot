@@ -887,6 +887,7 @@ pub async fn handle_share_items(
     }
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: expected
                 .into_iter()
                 .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
@@ -954,6 +955,7 @@ pub async fn handle_stop_sharing(
     let result = vec![request.share_id];
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: request.topic_id,

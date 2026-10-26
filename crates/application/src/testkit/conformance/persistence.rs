@@ -82,6 +82,7 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
         }
     }
     CommitBatch {
+        topic_guard: None,
         expected_versions: streams
             .iter()
             .map(|(stream_id, version, _)| ExpectedStreamVersion {
@@ -807,6 +808,231 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             );
         }
         transcript.push_str(&format!("fault_{stage:?}: unavailable atomic recovered\n"));
+    }
+
+    // AD-2 topic-scoped commit guard (epic-backend-parity entry 4): the
+    // same concurrent topic history must produce the same order and the
+    // same conflict outcomes on every backend.
+    {
+        let attributed = |owner: Uuid, identity: u128, topic: Uuid, stream: Uuid| {
+            let mut candidate = batch(owner, identity, &[(stream, 0, 1)]);
+            let reference = ContentRef {
+                content_id: Uuid::from_u128(identity + 20_000),
+                version: 1,
+            };
+            let event = DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                schema_version: 1,
+                material_id: Uuid::from_u128(identity + 21_000),
+                topic_id: topic,
+                title: reference.clone(),
+                body: reference,
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: crate::MaterialAudience::TopicMembers,
+                registered_by: owner,
+            });
+            candidate.events[0].header.payload = canonicalize(&event);
+            candidate.events[0].event = event;
+            candidate
+        };
+        let open_topic = |owner: Uuid, identity: u128, topic: Uuid| {
+            let mut candidate = batch(owner, identity, &[(topic, 0, 1)]);
+            let title = candidate.content_writes[0].reference.clone();
+            let event = DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: topic,
+                owner_id: owner,
+                title: title.clone(),
+                purpose: title,
+            }));
+            candidate.events[0].header.payload = canonicalize(&event);
+            candidate.events[0].event = event;
+            candidate
+        };
+
+        let p = h.fresh().await;
+        let topic = Uuid::from_u128(300);
+        p.commit
+            .commit(open_topic(owner, 299, topic))
+            .await
+            .expect("topic_guard: open");
+        let seed = attributed(owner, 300, topic, Uuid::from_u128(301));
+        let head = p
+            .commit
+            .commit(seed)
+            .await
+            .expect("topic_guard: seed")
+            .sequence_numbers[0];
+        let mut current = attributed(owner, 301, topic, Uuid::from_u128(302));
+        current.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: topic,
+            snapshot_position: head,
+        });
+        let current_receipt = p
+            .commit
+            .commit(current)
+            .await
+            .expect("topic_guard_current: fresh stream with current snapshot must commit");
+        let mut stale = attributed(owner, 302, topic, Uuid::from_u128(303));
+        stale.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: topic,
+            snapshot_position: head,
+        });
+        assert_eq!(
+            p.commit.commit(stale.clone()).await,
+            Err(PortError::Conflict),
+            "topic_guard_stale: matching stream versions must still conflict on the topic guard"
+        );
+        assert!(
+            p.reader
+                .load_events(Uuid::from_u128(303))
+                .await
+                .expect("topic_guard_stale: stream read")
+                .is_empty(),
+            "topic_guard_stale: conflicting stream must stay empty"
+        );
+        assert!(
+            p.commit
+                .lookup_idempotent(&stale.idempotency.key, stale.idempotency.request_digest)
+                .await
+                .expect("topic_guard_stale: receipt lookup")
+                .is_none(),
+            "topic_guard_stale: rejected batch must leave no receipt"
+        );
+        let mut other_topic = attributed(owner, 303, topic, Uuid::from_u128(304));
+        other_topic.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: Uuid::from_u128(399),
+            snapshot_position: LedgerPosition::ZERO,
+        });
+        p.commit
+            .commit(other_topic)
+            .await
+            .expect("topic_guard_other_topic: a foreign topic guard must ignore this history");
+        assert_eq!(
+            replay(&p, "topic_guard").await.events.len(),
+            4,
+            "topic_guard: conflict must not append events"
+        );
+        assert_eq!(
+            current_receipt.sequence_numbers[0].0,
+            head.0 + 1,
+            "topic_guard: identical global order"
+        );
+        transcript.push_str(
+            "topic_guard_stale: conflict atomic\ntopic_guard_current: ok order_identical\n\
+             topic_guard_other_topic: scoped\n",
+        );
+
+        let p = h.fresh().await;
+        let topic = Uuid::from_u128(310);
+        p.commit
+            .commit(open_topic(owner, 309, topic))
+            .await
+            .expect("topic_guard_concurrent: open");
+        let seed = attributed(owner, 310, topic, Uuid::from_u128(311));
+        let head = p
+            .commit
+            .commit(seed)
+            .await
+            .expect("topic_guard_concurrent: seed")
+            .sequence_numbers[0];
+        let start = Arc::new(tokio::sync::Barrier::new(9));
+        let mut tasks = Vec::new();
+        for index in 0..8 {
+            let commit = p.commit.clone();
+            let start = start.clone();
+            let mut candidate = attributed(owner, 320 + index, topic, Uuid::from_u128(320 + index));
+            candidate.topic_guard = Some(TopicSnapshotGuard {
+                topic_id: topic,
+                snapshot_position: head,
+            });
+            tasks.push(tokio::spawn(async move {
+                start.wait().await;
+                commit.commit(candidate).await
+            }));
+        }
+        start.wait().await;
+        let mut receipts = 0;
+        let mut conflicts = 0;
+        for task in tasks {
+            match task.await.expect("topic_guard_concurrent") {
+                Ok(_) => receipts += 1,
+                Err(PortError::Conflict) => conflicts += 1,
+                Err(PortError::Unavailable(message)) => {
+                    panic!("topic_guard_concurrent: unavailable {message}")
+                }
+                Err(PortError::Denied) => panic!("topic_guard_concurrent: denied"),
+                Err(PortError::NotFound) => panic!("topic_guard_concurrent: not found"),
+            }
+        }
+        assert_eq!(
+            (receipts, conflicts),
+            (1, 7),
+            "topic_guard_concurrent: exactly one snapshot survives"
+        );
+        let read = replay(&p, "topic_guard_concurrent").await;
+        read.validate_gap_free()
+            .expect("topic_guard_concurrent: gap free");
+        assert_eq!(
+            read.events.len(),
+            3,
+            "topic_guard_concurrent: open seed plus winner"
+        );
+        transcript.push_str("topic_guard_concurrent: ok=1 conflict=7 gap_free\n");
+        // First attribution is immutable: one stream attributed to two
+        // topics must keep its FIRST topic on every backend (AD-2 parity).
+        let p = h.fresh().await;
+        let topic_a = Uuid::from_u128(330);
+        let topic_b = Uuid::from_u128(331);
+        let stream = Uuid::from_u128(332);
+        p.commit
+            .commit(open_topic(owner, 329, topic_a))
+            .await
+            .expect("topic_guard_first_attribution: open a");
+        p.commit
+            .commit(open_topic(owner, 328, topic_b))
+            .await
+            .expect("topic_guard_first_attribution: open b");
+        let head = p
+            .commit
+            .commit(attributed(owner, 327, topic_a, stream))
+            .await
+            .expect("topic_guard_first_attribution: first topic event")
+            .sequence_numbers[0];
+        let mut reassigned = attributed(owner, 326, topic_b, stream);
+        reassigned.expected_versions[0].version = 1;
+        p.commit
+            .commit(reassigned)
+            .await
+            .expect("topic_guard_first_attribution: unguarded second topic event");
+        let mut guard_a = attributed(owner, 325, topic_a, Uuid::from_u128(333));
+        guard_a.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: topic_a,
+            snapshot_position: LedgerPosition(head.0 - 1),
+        });
+        assert_eq!(
+            p.commit.commit(guard_a.clone()).await,
+            Err(PortError::Conflict),
+            "topic_guard_first_attribution: the stream keeps its first topic for the guard"
+        );
+        let mut guard_b = attributed(owner, 324, topic_b, Uuid::from_u128(334));
+        guard_b.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: topic_b,
+            snapshot_position: LedgerPosition(head.0 - 1),
+        });
+        p.commit
+            .commit(guard_b.clone())
+            .await
+            .expect("topic_guard_first_attribution: a later topic must not own the stream");
+        assert!(
+            p.commit
+                .lookup_idempotent(&guard_a.idempotency.key, guard_a.idempotency.request_digest)
+                .await
+                .expect("topic_guard_first_attribution: receipt lookup")
+                .is_none(),
+            "topic_guard_first_attribution: conflicting batch leaves no receipt"
+        );
+        transcript.push_str("topic_guard_first_attribution: first_topic_wins\n");
     }
 
     concurrent_reads(h, owner, &mut transcript).await;

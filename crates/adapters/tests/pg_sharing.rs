@@ -70,6 +70,7 @@ async fn append(
     writes: Vec<ContentWrite>,
 ) {
     let batch = CommitBatch {
+        topic_guard: None,
         expected_versions: vec![ExpectedStreamVersion { stream_id, version }],
         events: vec![RecordedDomainEvent {
             header: EventHeader {

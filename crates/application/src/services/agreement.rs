@@ -2,8 +2,8 @@
 //! Versioned decision wording, explicit statements, and access-filtered consensus reads.
 use super::workbench::{content, domain_error, handle, required, Fold, WorkbenchError};
 use crate::{
-    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    ports::TopicSnapshotGuard, AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort,
+    ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
     IdempotencyRecord, Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort,
 };
 use ideapot_domain::{agreement, alignment};
@@ -641,6 +641,10 @@ async fn handle_agreement_inner(
     };
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: Some(TopicSnapshotGuard {
+                topic_id: request.topic_id,
+                snapshot_position: snapshot.access.authorization_position,
+            }),
             expected_versions: expected,
             events: vec![recorded],
             content_writes: writes,

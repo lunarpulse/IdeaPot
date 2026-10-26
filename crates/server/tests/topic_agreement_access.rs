@@ -152,6 +152,7 @@ async fn relate(store: &MemoryCommitPort, owner: Uuid, topic: Uuid, member: Uuid
     });
     store
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: topic,
                 version,

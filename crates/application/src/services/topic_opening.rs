@@ -109,6 +109,7 @@ pub async fn handle_open_topic(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| OpenTopicError::Storage)?;
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: topic_id,
                 version: 0,

@@ -151,6 +151,7 @@ pub async fn handle_membership(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| MembershipError::Unavailable)?;
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: request.topic_id,
                 version: snapshot.facts.version,

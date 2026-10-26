@@ -91,6 +91,7 @@ pub async fn approve_data_processing(
     );
     commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id,
                 version: 0,
@@ -205,6 +206,7 @@ pub async fn open_ai_session(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: topic_id,
@@ -562,6 +564,7 @@ pub async fn ask_question(
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: view.state.topic_id,
@@ -674,6 +677,7 @@ pub async fn record_insight(
     };
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: state.topic_id,
@@ -1027,6 +1031,7 @@ pub async fn compose_summary(
     };
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions,
             events: events
                 .into_iter()
@@ -1103,6 +1108,7 @@ pub async fn raise_question_limit(
         .ok_or(AiSessionCommandError::Storage)?;
     commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: session_id,
                 version,
@@ -1187,6 +1193,7 @@ pub async fn resume_ai_session(
         .ok_or(AiSessionCommandError::Storage)?;
     commit
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: view.state.topic_id,

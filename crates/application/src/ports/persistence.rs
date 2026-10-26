@@ -55,11 +55,22 @@ pub struct IdempotencyRecord {
     pub request_digest: [u8; 32],
     pub result_bytes: Vec<u8>,
 }
+/// AD-2 topic-scoped commit guard: the command judged topic `topic_id` from
+/// the ledger state as of `snapshot_position`. A commit carrying this guard
+/// must fail with [`PortError::Conflict`] when any event belonging to that
+/// topic was committed after the position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicSnapshotGuard {
+    pub topic_id: Uuid,
+    pub snapshot_position: LedgerPosition,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitBatch {
     /// Expected versions for every stream read or written by the command.
     pub expected_versions: Vec<ExpectedStreamVersion>,
+    /// Topic-scoped snapshot guard (AD-2): `None` opts out.
+    pub topic_guard: Option<TopicSnapshotGuard>,
     pub events: Vec<RecordedDomainEvent>,
     pub content_writes: Vec<ContentWrite>,
     pub idempotency: IdempotencyRecord,
@@ -143,4 +154,46 @@ pub trait ProjectionStorePort: Send + Sync {
         next: ProjectionVersion,
         states: BTreeMap<String, Vec<u8>>,
     ) -> Result<(), PortError>;
+}
+
+/// The workbench topic an event's own payload names, if any. Every backend
+/// maps the whole stream of an attributed event to that topic; the same rule
+/// feeds workbench reads, PG `topic_workbench_stream_projection`, and the
+/// topic-scoped commit guard.
+pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
+    use crate::DomainEvent;
+    match event {
+        DomainEvent::TopicOpened(event) => Some(event.topic_id),
+        DomainEvent::TopicMemberAdmitted(event) => Some(event.topic_id),
+        DomainEvent::TopicMemberRemoved(event) => Some(event.topic_id),
+        DomainEvent::TopicMemberRelated(event) => Some(event.topic_id),
+        DomainEvent::TopicPurposeRevised(event) => Some(event.topic_id),
+        DomainEvent::TopicInvariantProposed(event) => Some(event.topic_id),
+        DomainEvent::TopicInvariantRevised(event) => Some(event.topic_id),
+        DomainEvent::TopicKeyQuestionPosed(event) => Some(event.topic_id),
+        DomainEvent::AlignmentRecorded(event) => Some(event.topic_id),
+        DomainEvent::AlignmentInvalidated(event) => Some(event.topic_id),
+        DomainEvent::TopicContextAdvanced(event) => Some(event.topic_id),
+        DomainEvent::MaterialRevised(event) => Some(event.topic_id),
+        DomainEvent::StanceRecorded(event) => Some(event.topic_id),
+        DomainEvent::DecisionProposed(event) => Some(event.topic_id),
+        DomainEvent::DecisionRevised(event) => Some(event.topic_id),
+        DomainEvent::DecisionStatementRecorded(event) => Some(event.topic_id),
+        DomainEvent::MaterialRegistered(event) => Some(event.topic_id),
+        DomainEvent::ItemShared(event) => Some(event.topic_id),
+        DomainEvent::ShareStopped(event) => Some(event.topic_id),
+        DomainEvent::ClaimRecorded(event) => Some(event.topic_id),
+        DomainEvent::ClaimReviewed(event) => Some(event.topic_id),
+        DomainEvent::ClaimRelated(event) => Some(event.topic_id),
+        DomainEvent::AiSession(_)
+        | DomainEvent::AnchorReceiptRecorded(_)
+        | DomainEvent::ArtifactImported(_)
+        | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::CommentAdded(_)
+        | DomainEvent::CommentAnchored(_)
+        | DomainEvent::ConstitutionAmended(_)
+        | DomainEvent::ConstitutionGenesis(_)
+        | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::RoundOpened(_) => None,
+    }
 }

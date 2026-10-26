@@ -2,8 +2,8 @@
 //! Version-pinned private understanding checks, authorized invalidation causes, and personal stances.
 use super::workbench::{content, domain_error, handle, required, WorkbenchError};
 use crate::{
-    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    ports::TopicSnapshotGuard, AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort,
+    ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
     IdempotencyRecord, Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort,
 };
 use ideapot_domain::{alignment, stance, topic};
@@ -458,6 +458,10 @@ async fn handle_understanding_inner(
     };
     let receipt = commit
         .commit(CommitBatch {
+            topic_guard: Some(TopicSnapshotGuard {
+                topic_id: request.topic_id,
+                snapshot_position: snapshot.access.authorization_position,
+            }),
             expected_versions: expected,
             events: vec![recorded],
             content_writes: writes,

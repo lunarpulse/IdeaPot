@@ -68,6 +68,7 @@ fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
         })
         .collect();
     CommitBatch {
+        topic_guard: None,
         expected_versions: vec![ExpectedStreamVersion {
             stream_id: stream,
             version,

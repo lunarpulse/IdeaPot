@@ -74,6 +74,7 @@ async fn append(
     let actor = principal(Uuid::from_u128(1));
     store
         .commit(CommitBatch {
+            topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: stream,
                 version,

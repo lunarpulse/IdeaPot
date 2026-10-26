@@ -411,6 +411,7 @@ fn denied_commit_batch(owner: Uuid) -> CommitBatch {
         visibility: CommentVisibility::Public,
     });
     CommitBatch {
+        topic_guard: None,
         expected_versions: vec![ExpectedStreamVersion {
             stream_id,
             version: 0,

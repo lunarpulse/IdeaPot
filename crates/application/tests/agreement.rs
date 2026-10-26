@@ -13,6 +13,7 @@ use ideapot_application::{
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
+use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader};
 use ideapot_wire::{agreement::*, understanding::*, workbench::WorkbenchResultWire};
 use parking_lot::Mutex;
 use std::sync::{
@@ -879,6 +880,71 @@ async fn concurrent_topic_membership_and_wording_changes_reject_whole_batches() 
             assert!(f.view().await.history.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn held_command_conflicts_when_a_fresh_stream_event_lands_on_the_topic() {
+    let f = Arc::new(Fixture::new().await);
+    let version = f.version().await;
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let writer = f.clone();
+    let pending =
+        tokio::spawn(async move { writer.execute(writer.member, propose(version)).await });
+    hold.wait_held().await;
+    // Same-topic event on a fresh, undeclared stream: no expected version in
+    // the held batch changes, so only the topic guard can reject the batch.
+    let stream = Uuid::from_u128(9000);
+    let event = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: f.topic,
+        material_id: Uuid::from_u128(9001),
+        material_version: 1,
+        advanced_by: f.owner,
+    });
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: Uuid::from_u128(9002),
+                    correlation_id: Uuid::from_u128(9002),
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: f.owner.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![],
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: f.owner,
+                    command_type: "FreshStreamRace".into(),
+                    scope_marker: f.topic.to_string(),
+                    key: f.ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .unwrap();
+    let before = f.store.event_count();
+    hold.release();
+    assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+    assert_eq!(f.store.event_count(), before);
+    let view = f.view().await;
+    assert!(view.decision.is_none());
+    assert!(view.history.is_empty());
 }
 
 #[tokio::test]
