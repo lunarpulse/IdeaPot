@@ -59,7 +59,7 @@ fn assert_status(out: &Output, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Run both real backend entrypoints, then compare normalized scenario evidence.
+/// Run every backend entrypoint, then compare normalized scenario evidence.
 fn cmd_conformance() -> i32 {
     let directory = env::temp_dir().join(format!("ideapot-conformance-{}", std::process::id()));
     if let Err(error) = std::fs::create_dir(&directory) {
@@ -67,7 +67,7 @@ fn cmd_conformance() -> i32 {
         return 1;
     }
     let result = (|| -> Result<(), String> {
-        let mut reports = Vec::new();
+        let mut reports: Vec<(&str, Vec<u8>)> = Vec::new();
         for (backend, args) in [
             (
                 "memory",
@@ -96,6 +96,20 @@ fn cmd_conformance() -> i32 {
                     "--nocapture",
                 ],
             ),
+            (
+                "turso",
+                vec![
+                    "test",
+                    "-p",
+                    "ideapot-adapters",
+                    "--features",
+                    "turso",
+                    "--test",
+                    "turso_persistence_conformance",
+                    "--",
+                    "--nocapture",
+                ],
+            ),
         ] {
             let report = directory.join(format!("{backend}.txt"));
             let output = Command::new("cargo")
@@ -107,26 +121,39 @@ fn cmd_conformance() -> i32 {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             eprint!("{}", String::from_utf8_lossy(&output.stderr));
             assert_status(&output, backend)?;
-            reports.push(
-                std::fs::read(report)
+            reports.push((
+                backend,
+                std::fs::read(&report)
                     .map_err(|error| format!("{backend}: missing transcript: {error}"))?,
-            );
+            ));
         }
-        if reports[0] != reports[1] {
-            let left = String::from_utf8_lossy(&reports[0]);
-            let right = String::from_utf8_lossy(&reports[1]);
-            let left_lines: Vec<_> = left.lines().collect();
-            let right_lines: Vec<_> = right.lines().collect();
-            for index in 0..left_lines.len().max(right_lines.len()) {
-                let memory = left_lines.get(index).copied().unwrap_or("<missing>");
-                let postgres = right_lines.get(index).copied().unwrap_or("<missing>");
-                if memory != postgres {
-                    return Err(format!("first differing scenario at line {}: memory={memory:?}; postgres={postgres:?}", index + 1));
+        // The memory fake is the reference transcript every backend must
+        // reproduce byte for byte.
+        for (backend, report) in &reports[1..] {
+            if &reports[0].1 != report {
+                let reference = String::from_utf8_lossy(&reports[0].1);
+                let candidate = String::from_utf8_lossy(report);
+                let left: Vec<_> = reference.lines().collect();
+                let right: Vec<_> = candidate.lines().collect();
+                for index in 0..left.len().max(right.len()) {
+                    let memory = left.get(index).copied().unwrap_or("<missing>");
+                    let other = right.get(index).copied().unwrap_or("<missing>");
+                    if memory != other {
+                        return Err(format!(
+                            "first differing scenario at line {}: memory={memory:?}; {backend}={other:?}",
+                            index + 1
+                        ));
+                    }
                 }
+                return Err(format!(
+                    "{backend}: transcript bytes differ from memory (line endings or trailing bytes)"
+                ));
             }
-            return Err("transcript bytes differ (line endings or trailing bytes)".into());
         }
-        println!("conformance: both backends passed; normalized transcripts identical");
+        println!(
+            "conformance: all {} backends passed; normalized transcripts identical",
+            reports.len()
+        );
         Ok(())
     })();
     if let Err(error) = std::fs::remove_dir_all(&directory) {
