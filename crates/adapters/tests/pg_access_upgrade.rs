@@ -319,21 +319,27 @@ async fn upgrade_existing_data(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
+    // 0010 must observe the fixture; 0011-0014 (incl. the 0014 uuid→TEXT
+    // conversion) run here so the current adapter can host on the result.
+    migrate_through(pool, 14).await;
+
+    // A caught-up checkpoint prevents replay from hiding a missing migration
+    // backfill. Set it through the unified projection version store (0015)
+    // after the migrations that create it.
     let head: i64 = sqlx::query_scalar("SELECT MAX(sequence_number) FROM events")
         .fetch_one(pool)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE topic_projection_checkpoint SET ledger_position = $1 WHERE singleton = TRUE",
+        "INSERT INTO projection_state_versions (projection_name, generation, checkpoint) \
+         VALUES ('topic_projection', 0, $1) \
+         ON CONFLICT (projection_name) DO UPDATE SET checkpoint = EXCLUDED.checkpoint",
     )
     .bind(head)
     .execute(pool)
     .await
     .unwrap();
 
-    // 0010 must observe the fixture; 0011-0014 (incl. the 0014 uuid→TEXT
-    // conversion) run here so the current adapter can host on the result.
-    migrate_through(pool, 14).await;
     let store = Arc::new(PgTopicStore::new(pool.clone(), [7; 32]));
     let access = AccessService::new(store.clone());
     assert_eq!(
@@ -391,7 +397,8 @@ async fn upgrade_existing_data(pool: &PgPool) {
     assert_eq!(topics.len(), 1);
     assert_eq!(topics[0].0.title, "Existing title");
     let checkpoint: i64 = sqlx::query_scalar(
-        "SELECT ledger_position FROM topic_projection_checkpoint WHERE singleton = TRUE",
+        "SELECT checkpoint FROM projection_state_versions \
+         WHERE projection_name = 'topic_projection'",
     )
     .fetch_one(pool)
     .await
@@ -453,4 +460,148 @@ async fn upgrade_existing_data(pool: &PgPool) {
             .unwrap()
             .allowed
     );
+}
+
+/// Story 2.7 patch pass: exercise migration 0015 itself against a published
+/// legacy `topic_projection_checkpoint`. A tracer-era deployment whose
+/// checkpoint actually advanced must carry it into the unified version store
+/// under the reserved name, retire the singleton, and stay stable on rerun.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL with schema CREATE permission"]
+async fn pg_0015_carries_published_legacy_checkpoint() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
+    let options = PgConnectOptions::from_str(&url).expect("valid DATABASE_URL");
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone())
+        .await
+        .expect("PostgreSQL connection");
+    let schema = format!("ideapot_checkpoint_upgrade_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(&admin)
+        .await
+        .expect("create isolated upgrade schema");
+    let scenario_options = options.options([("search_path", schema.clone())]);
+    let outcome = tokio::spawn(async move {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(scenario_options)
+            .await
+            .expect("isolated schema pool");
+        migrate_through(&pool, 14).await;
+        // A published checkpoint: the tracer projection had advanced past 0.
+        let updated = sqlx::query(
+            "UPDATE topic_projection_checkpoint SET ledger_position = 7 \
+             WHERE singleton = TRUE",
+        )
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(updated, 1, "0007 seeds the legacy singleton at zero");
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let carried: (i64, i64) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT generation::bigint, checkpoint FROM projection_state_versions \
+             WHERE projection_name = 'topic_projection'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            carried,
+            (0, 7),
+            "0015 must carry the published legacy checkpoint verbatim"
+        );
+        let legacy: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('topic_projection_checkpoint')::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(legacy, None, "0015 must retire the legacy singleton table");
+        // Re-running the migration entry point is stable.
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let reread: (i64, i64) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT generation::bigint, checkpoint FROM projection_state_versions \
+             WHERE projection_name = 'topic_projection'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reread, (0, 7));
+        pool.close().await;
+    })
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA \"{schema}\" CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop only this test's schema");
+    admin.close().await;
+    if let Err(error) = outcome {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("checkpoint upgrade scenario task failed: {error}");
+    }
+}
+
+/// A never-published (zero) legacy checkpoint stays unseeded: (0, 0) equals
+/// the adapter's materialized unpublished version, so 0015 must not insert.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL with schema CREATE permission"]
+async fn pg_0015_leaves_zero_checkpoint_unseeded() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
+    let options = PgConnectOptions::from_str(&url).expect("valid DATABASE_URL");
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone())
+        .await
+        .expect("PostgreSQL connection");
+    let schema = format!("ideapot_checkpoint_zero_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(&admin)
+        .await
+        .expect("create isolated upgrade schema");
+    let scenario_options = options.options([("search_path", schema.clone())]);
+    let outcome = tokio::spawn(async move {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(scenario_options)
+            .await
+            .expect("isolated schema pool");
+        migrate_through(&pool, 15).await;
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM projection_state_versions \
+             WHERE projection_name = 'topic_projection'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded, 0,
+            "a zero legacy checkpoint must remain unseeded for the adapter to materialize"
+        );
+        let legacy: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('topic_projection_checkpoint')::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(legacy, None);
+        pool.close().await;
+    })
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA \"{schema}\" CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop only this test's schema");
+    admin.close().await;
+    if let Err(error) = outcome {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("zero-checkpoint scenario task failed: {error}");
+    }
 }

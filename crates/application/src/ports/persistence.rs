@@ -128,6 +128,14 @@ pub struct ProjectionSnapshot {
     pub states: BTreeMap<String, Vec<u8>>,
 }
 
+/// Reserved `ProjectionStorePort` name for the disposable topic·access·AI
+/// read projections (story 2.7, Q1=C). Its `ProjectionVersion::checkpoint` is
+/// the global ledger position through which the projection family has been
+/// folded; the keyed-state entries stay empty because the family's states are
+/// the backend's relational projection tables. A rebuild resets the
+/// checkpoint and refolds exclusively from hash-verified recorded rows.
+pub const TOPIC_PROJECTION_NAME: &str = "topic_projection";
+
 /// Version and keyed states are read and published atomically. An unpublished
 /// name has version (0, 0). Invalid transitions leave all state unchanged.
 /// Incremental publication preserves generation and strictly advances checkpoint;

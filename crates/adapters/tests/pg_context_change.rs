@@ -296,10 +296,14 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE topic_projection_checkpoint SET ledger_position = 0")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO projection_state_versions (projection_name, generation, checkpoint) \
+         VALUES ('topic_projection', 0, 0) \
+         ON CONFLICT (projection_name) DO UPDATE SET checkpoint = 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(workbench.read(owner, topic.topic_id).await.unwrap(), before);
     assert_eq!(
         understanding.read(owner, topic.topic_id).await.unwrap(),

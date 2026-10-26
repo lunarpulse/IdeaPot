@@ -358,10 +358,14 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE topic_projection_checkpoint SET ledger_position = 0")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO projection_state_versions (projection_name, generation, checkpoint) \
+         VALUES ('topic_projection', 0, 0) \
+         ON CONFLICT (projection_name) DO UPDATE SET checkpoint = 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let rebuilt = store
         .workbench_snapshot(topic.topic_id)
         .await
@@ -394,10 +398,14 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE topic_projection_checkpoint SET ledger_position = 0")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO projection_state_versions (projection_name, generation, checkpoint) \
+         VALUES ('topic_projection', 0, 0) \
+         ON CONFLICT (projection_name) DO UPDATE SET checkpoint = 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let rebuilt = PgTopicStore::new(pool.clone(), [7; 32])
         .workbench_snapshot(topic.topic_id)
         .await

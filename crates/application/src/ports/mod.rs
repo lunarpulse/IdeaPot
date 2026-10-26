@@ -49,7 +49,7 @@ pub use persistence::{
     workbench_topic_of, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
     ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
     PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
-    TopicSnapshotGuard,
+    TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
 pub use projection::{

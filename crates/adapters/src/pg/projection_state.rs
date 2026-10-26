@@ -26,38 +26,86 @@ impl PgProjectionStateStore {
         expected: ProjectionVersion,
         next: ProjectionVersion,
     ) -> Result<Transaction<'_, Postgres>, PortError> {
-        let expected_checkpoint = i64::try_from(expected.checkpoint)
-            .map_err(|error| PortError::Unavailable(error.to_string()))?;
-        let next_checkpoint = i64::try_from(next.checkpoint)
-            .map_err(|error| PortError::Unavailable(error.to_string()))?;
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         // The unique name also serializes competing first publications. If CAS
         // fails, rollback removes this initial row along with every other write.
-        sqlx::query(
-            "INSERT INTO projection_state_versions (projection_name) VALUES ($1) \
-             ON CONFLICT (projection_name) DO NOTHING",
-        )
-        .bind(name)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_error)?;
-        let updated = sqlx::query(
-            "UPDATE projection_state_versions SET generation = $2::text::numeric, checkpoint = $3 \
-             WHERE projection_name = $1 AND generation = $4::text::numeric AND checkpoint = $5",
-        )
-        .bind(name)
-        .bind(next.generation.to_string())
-        .bind(next_checkpoint)
-        .bind(expected.generation.to_string())
-        .bind(expected_checkpoint)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_error)?;
-        if updated.rows_affected() != 1 {
-            return Err(PortError::Conflict);
-        }
+        ensure_projection_version_row(&mut tx, name).await?;
+        advance_projection_version(&mut tx, name, expected, next).await?;
         Ok(tx)
     }
+}
+
+/// Create the version row for a first publication; existing rows are untouched.
+/// Shared by the `ProjectionStorePort` publication path and the topic·access·AI
+/// projection family's checkpoint (story 2.7, Q1=C): both ride the same
+/// version/checkpoint compare-and-swap contract.
+pub(super) async fn ensure_projection_version_row(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &str,
+) -> Result<(), PortError> {
+    sqlx::query(
+        "INSERT INTO projection_state_versions (projection_name) VALUES ($1) \
+         ON CONFLICT (projection_name) DO NOTHING",
+    )
+    .bind(name)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
+/// Read the published version of `name`; the row must already exist.
+pub(super) async fn read_projection_version(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &str,
+) -> Result<ProjectionVersion, PortError> {
+    let row = sqlx::query(
+        "SELECT generation::text AS generation, checkpoint FROM projection_state_versions \
+         WHERE projection_name = $1",
+    )
+    .bind(name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    let generation: String = row.try_get("generation").map_err(storage_error)?;
+    let checkpoint: i64 = row.try_get("checkpoint").map_err(storage_error)?;
+    Ok(ProjectionVersion {
+        generation: generation
+            .parse()
+            .map_err(|error: std::num::ParseIntError| PortError::Unavailable(error.to_string()))?,
+        checkpoint: LedgerPosition::try_from(checkpoint)
+            .map_err(|error| PortError::Unavailable(error.to_string()))?,
+    })
+}
+
+/// Compare-and-swap the published version. A mismatch fails with
+/// `PortError::Conflict` and leaves the stored version untouched.
+pub(super) async fn advance_projection_version(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &str,
+    expected: ProjectionVersion,
+    next: ProjectionVersion,
+) -> Result<(), PortError> {
+    let expected_checkpoint = i64::try_from(expected.checkpoint)
+        .map_err(|error| PortError::Unavailable(error.to_string()))?;
+    let next_checkpoint = i64::try_from(next.checkpoint)
+        .map_err(|error| PortError::Unavailable(error.to_string()))?;
+    let updated = sqlx::query(
+        "UPDATE projection_state_versions SET generation = $2::text::numeric, checkpoint = $3 \
+         WHERE projection_name = $1 AND generation = $4::text::numeric AND checkpoint = $5",
+    )
+    .bind(name)
+    .bind(next.generation.to_string())
+    .bind(next_checkpoint)
+    .bind(expected.generation.to_string())
+    .bind(expected_checkpoint)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(PortError::Conflict);
+    }
+    Ok(())
 }
 
 #[async_trait]

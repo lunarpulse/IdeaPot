@@ -9,12 +9,11 @@ use ideapot_application::{
         AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
         PortError, TopicAccessSnapshot,
     },
-    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId,
+    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
-use serde::Deserialize;
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 
@@ -147,7 +146,6 @@ impl CommitPort for PgTopicStore {
     ) -> Result<ideapot_application::CommitReceipt, PortError> {
         use std::collections::HashMap;
 
-        use ideapot_application::DomainEvent;
         use ideapot_kernel::hashchain::{event_hash, genesis_prev_hash};
 
         let mut tx = self.pool.begin().await.map_err(database_error)?;
@@ -327,195 +325,8 @@ impl CommitPort for PgTopicStore {
             let position: i64 = row.get("sequence_number");
             LedgerPosition::try_from(position).map_err(storage_error)?;
             sequence_numbers.push(position);
-            project_workbench_event(&mut tx, &event.event, stream_id, position).await?;
-
-            if let DomainEvent::TopicOpened(opened) = &event.event {
-                sqlx::query(
-                    "INSERT INTO topic_list_projection \
-                     (topic_id, owner_id, title_content_id, title_version, \
-                      purpose_content_id, purpose_version, ledger_position) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                )
-                .bind(opened.topic_id.to_string())
-                .bind(opened.owner_id.to_string())
-                .bind(opened.title.content_id.to_string())
-                .bind(i64::try_from(opened.title.version).map_err(storage_error)?)
-                .bind(opened.purpose.content_id.to_string())
-                .bind(i64::try_from(opened.purpose.version).map_err(storage_error)?)
-                .bind(position)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
-                sqlx::query(
-                    "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
-                     VALUES ($1, $2, $3)",
-                )
-                .bind(opened.topic_id.to_string())
-                .bind(opened.owner_id.to_string())
-                .bind(position)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
-            }
-            match &event.event {
-                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
-                    session_id,
-                    topic_id,
-                    owner_id,
-                    title,
-                    purpose,
-                    question_limit,
-                }) => {
-                    sqlx::query(
-                        "INSERT INTO ai_session_projection \
-                         (session_id, topic_id, owner_id, title_content_id, title_version, \
-                          purpose_content_id, purpose_version, question_limit, ledger_position) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                    )
-                    .bind(session_id.to_string())
-                    .bind(topic_id.to_string())
-                    .bind(owner_id.to_string())
-                    .bind(title.content_id.to_string())
-                    .bind(i64::try_from(title.version).map_err(storage_error)?)
-                    .bind(purpose.content_id.to_string())
-                    .bind(i64::try_from(purpose.version).map_err(storage_error)?)
-                    .bind(i32::try_from(*question_limit).map_err(storage_error)?)
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                DomainEvent::AiSession(session_event) => {
-                    update_ai_session_projection(&mut tx, session_event, position).await?;
-                }
-                DomainEvent::DataProcessingApproved(approval) => {
-                    sqlx::query(
-                        "INSERT INTO data_processing_approval \
-                         (approval_id, provider, model_id, purpose, store_responses, hosted_tools, \
-                          approver_id, approved_topic_ids, ledger_position) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                    )
-                    .bind(event.header.stream_id.to_string())
-                    .bind(&approval.provider)
-                    .bind(&approval.model_id)
-                    .bind(&approval.purpose)
-                    .bind(approval.store_responses)
-                    .bind(Json(&approval.hosted_tools))
-                    .bind(approval.approver_id.to_string())
-                    .bind(
-                        approval
-                            .approved_topic_ids
-                            .iter()
-                            .map(|id| id.to_string())
-                            .collect::<Vec<_>>(),
-                    )
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                DomainEvent::TopicMemberAdmitted(event) => {
-                    sqlx::query(
-                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
-                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) \
-                         DO UPDATE SET ledger_position = EXCLUDED.ledger_position",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                DomainEvent::TopicMemberRemoved(event) => {
-                    sqlx::query(
-                        "DELETE FROM topic_member_projection WHERE topic_id = $1 AND member_id = $2",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    sqlx::query(
-                        "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                DomainEvent::TopicMemberRelated(event) => {
-                    sqlx::query(
-                        "INSERT INTO topic_related_projection \
-                         (topic_id, member_id, reason_content_id, reason_version, ledger_position) \
-                         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (topic_id, member_id) \
-                         DO UPDATE SET reason_content_id = EXCLUDED.reason_content_id, \
-                         reason_version = EXCLUDED.reason_version, ledger_position = EXCLUDED.ledger_position",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .bind(event.reason.content_id.to_string())
-                    .bind(i64::try_from(event.reason.version).map_err(storage_error)?)
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                DomainEvent::TopicOpened(_)
-                | DomainEvent::TopicPurposeRevised(_)
-                | DomainEvent::TopicInvariantProposed(_)
-                | DomainEvent::TopicInvariantRevised(_)
-                | DomainEvent::TopicKeyQuestionPosed(_)
-                | DomainEvent::AlignmentRecorded(_)
-                | DomainEvent::AlignmentInvalidated(_)
-                | DomainEvent::TopicContextAdvanced(_)
-                | DomainEvent::MaterialRevised(_)
-                | DomainEvent::StanceRecorded(_)
-                | DomainEvent::DecisionProposed(_)
-                | DomainEvent::DecisionRevised(_)
-                | DomainEvent::DecisionStatementRecorded(_)
-                | DomainEvent::MaterialRegistered(_)
-                | DomainEvent::ItemShared(_)
-                | DomainEvent::ShareStopped(_)
-                | DomainEvent::ClaimRecorded(_)
-                | DomainEvent::ClaimReviewed(_)
-                | DomainEvent::ClaimRelated(_)
-                | DomainEvent::AnchorReceiptRecorded(_)
-                | DomainEvent::ArtifactImported(_)
-                | DomainEvent::ArtifactVersionCreated(_)
-                | DomainEvent::CommentAdded(_)
-                | DomainEvent::CommentAnchored(_)
-                | DomainEvent::ConstitutionAmended(_)
-                | DomainEvent::ConstitutionGenesis(_)
-                | DomainEvent::RoundOpened(_) => {}
-            }
-            if matches!(
-                &event.event,
-                DomainEvent::TopicOpened(_)
-                    | DomainEvent::TopicMemberAdmitted(_)
-                    | DomainEvent::TopicMemberRemoved(_)
-                    | DomainEvent::TopicMemberRelated(_)
-                    | DomainEvent::TopicPurposeRevised(_)
-                    | DomainEvent::TopicInvariantProposed(_)
-                    | DomainEvent::TopicInvariantRevised(_)
-                    | DomainEvent::TopicKeyQuestionPosed(_)
-                    | DomainEvent::TopicContextAdvanced(_)
-            ) {
-                sqlx::query(
-                    "INSERT INTO topic_access_version_projection \
-                     (topic_id, stream_version, ledger_position) VALUES ($1, $2, $3) \
-                     ON CONFLICT (topic_id) DO UPDATE SET \
-                     stream_version = EXCLUDED.stream_version, \
-                     ledger_position = EXCLUDED.ledger_position",
-                )
-                .bind(stream_id.to_string())
-                .bind(i64::try_from(*stream_version).map_err(storage_error)?)
-                .bind(position)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
-            }
+            apply_topic_projection(&mut tx, &event.event, stream_id, *stream_version, position)
+                .await?;
         }
         let cursor_tokens = sequence_numbers
             .iter()
@@ -585,14 +396,34 @@ impl AiSessionReadPort for PgTopicStore {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(database_error)?;
-        let events = sqlx::query("SELECT metadata FROM events WHERE stream_id = $1 AND event_type = 'AiSession' ORDER BY stream_version")
-            .bind(session_id.to_string()).fetch_all(&mut *tx).await.map_err(database_error)?;
+        // Story 2.7: the AI view is reconstructed exclusively from verified
+        // recorded rows — `decode_recorded_row` re-canonicalizes the metadata
+        // event and matches it against the hash-bound payload before use.
+        let events = sqlx::query(
+            "SELECT stream_id, stream_version, schema_version, event_type, actor_kind, actor_id, \
+                    payload, metadata, event_hash, prev_hash, \
+                    event_id, causation_id, correlation_id, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+             FROM events WHERE stream_id = $1 AND event_type = 'AiSession' \
+             ORDER BY stream_version",
+        )
+        .bind(session_id.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
         let mut turns = Vec::new();
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
         for row in events {
-            let metadata: Json<AiSessionEventMetadata> = row.get("metadata");
-            match metadata.0.event {
+            let recorded = super::ledger::decode_recorded_row(&row)?;
+            let ideapot_application::DomainEvent::AiSession(event) = recorded.event else {
+                return Err(storage_error(
+                    "AiSession stream holds a non-AiSession event",
+                ));
+            };
+            let event_id = recorded.header.event_id;
+            match event {
                 AiSessionEvent::QuestionAnswered {
                     question, answer, ..
                 } => {
@@ -603,7 +434,7 @@ impl AiSessionReadPort for PgTopicStore {
                         answer: answer_text,
                         question_ref: question,
                         answer_ref: answer,
-                        event_id: metadata.0.event_id,
+                        event_id,
                     });
                 }
                 AiSessionEvent::InsightRecorded {
@@ -831,15 +662,210 @@ async fn update_ai_session_projection(
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct AiSessionEventMetadata {
-    event: AiSessionEvent,
-    event_id: EventId,
-}
+/// Fold one event into the disposable topic·access·AI projections (Q1=C: one
+/// projection family behind one `ProjectionStorePort` checkpoint). Shared by
+/// the commit path and the hash-verified rebuild so the two can never produce
+/// different projection state. Every statement is idempotent, so resetting the
+/// checkpoint refolds safely.
+async fn apply_topic_projection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &ideapot_application::DomainEvent,
+    stream_id: Uuid,
+    stream_version: u64,
+    position: i64,
+) -> Result<(), PortError> {
+    use ideapot_application::DomainEvent;
 
-#[derive(Deserialize)]
-struct TopicEventMetadata<T> {
-    event: T,
+    project_workbench_event(tx, event, stream_id, position).await?;
+    match event {
+        DomainEvent::TopicOpened(opened) => {
+            sqlx::query(
+                "INSERT INTO topic_list_projection \
+                 (topic_id, owner_id, title_content_id, title_version, \
+                  purpose_content_id, purpose_version, ledger_position) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (topic_id) DO NOTHING",
+            )
+            .bind(opened.topic_id.to_string())
+            .bind(opened.owner_id.to_string())
+            .bind(opened.title.content_id.to_string())
+            .bind(i64::try_from(opened.title.version).map_err(storage_error)?)
+            .bind(opened.purpose.content_id.to_string())
+            .bind(i64::try_from(opened.purpose.version).map_err(storage_error)?)
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+            sqlx::query(
+                "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                 VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) DO NOTHING",
+            )
+            .bind(opened.topic_id.to_string())
+            .bind(opened.owner_id.to_string())
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::TopicMemberAdmitted(event) => {
+            sqlx::query(
+                "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
+                 VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) \
+                 DO UPDATE SET ledger_position = EXCLUDED.ledger_position",
+            )
+            .bind(event.topic_id.to_string())
+            .bind(event.member_id.to_string())
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::TopicMemberRemoved(event) => {
+            sqlx::query(
+                "DELETE FROM topic_member_projection WHERE topic_id = $1 AND member_id = $2",
+            )
+            .bind(event.topic_id.to_string())
+            .bind(event.member_id.to_string())
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+            sqlx::query(
+                "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
+            )
+            .bind(event.topic_id.to_string())
+            .bind(event.member_id.to_string())
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::TopicMemberRelated(event) => {
+            sqlx::query(
+                "INSERT INTO topic_related_projection \
+                 (topic_id, member_id, reason_content_id, reason_version, ledger_position) \
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (topic_id, member_id) \
+                 DO UPDATE SET reason_content_id = EXCLUDED.reason_content_id, \
+                 reason_version = EXCLUDED.reason_version, ledger_position = EXCLUDED.ledger_position",
+            )
+            .bind(event.topic_id.to_string())
+            .bind(event.member_id.to_string())
+            .bind(event.reason.content_id.to_string())
+            .bind(i64::try_from(event.reason.version).map_err(storage_error)?)
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+            session_id,
+            topic_id,
+            owner_id,
+            title,
+            purpose,
+            question_limit,
+        }) => {
+            sqlx::query(
+                "INSERT INTO ai_session_projection \
+                 (session_id, topic_id, owner_id, title_content_id, title_version, \
+                  purpose_content_id, purpose_version, question_limit, ledger_position) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 ON CONFLICT (session_id) DO NOTHING",
+            )
+            .bind(session_id.to_string())
+            .bind(topic_id.to_string())
+            .bind(owner_id.to_string())
+            .bind(title.content_id.to_string())
+            .bind(i64::try_from(title.version).map_err(storage_error)?)
+            .bind(purpose.content_id.to_string())
+            .bind(i64::try_from(purpose.version).map_err(storage_error)?)
+            .bind(i32::try_from(*question_limit).map_err(storage_error)?)
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::AiSession(session_event) => {
+            update_ai_session_projection(tx, session_event, position).await?;
+        }
+        DomainEvent::DataProcessingApproved(approval) => {
+            sqlx::query(
+                "INSERT INTO data_processing_approval \
+                 (approval_id, provider, model_id, purpose, store_responses, hosted_tools, \
+                  approver_id, approved_topic_ids, ledger_position) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 ON CONFLICT (approval_id) DO NOTHING",
+            )
+            .bind(stream_id.to_string())
+            .bind(&approval.provider)
+            .bind(&approval.model_id)
+            .bind(&approval.purpose)
+            .bind(approval.store_responses)
+            .bind(Json(&approval.hosted_tools))
+            .bind(approval.approver_id.to_string())
+            .bind(
+                approval
+                    .approved_topic_ids
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::TopicPurposeRevised(_)
+        | DomainEvent::TopicInvariantProposed(_)
+        | DomainEvent::TopicInvariantRevised(_)
+        | DomainEvent::TopicKeyQuestionPosed(_)
+        | DomainEvent::AlignmentRecorded(_)
+        | DomainEvent::AlignmentInvalidated(_)
+        | DomainEvent::TopicContextAdvanced(_)
+        | DomainEvent::MaterialRevised(_)
+        | DomainEvent::StanceRecorded(_)
+        | DomainEvent::DecisionProposed(_)
+        | DomainEvent::DecisionRevised(_)
+        | DomainEvent::DecisionStatementRecorded(_)
+        | DomainEvent::MaterialRegistered(_)
+        | DomainEvent::ItemShared(_)
+        | DomainEvent::ShareStopped(_)
+        | DomainEvent::ClaimRecorded(_)
+        | DomainEvent::ClaimReviewed(_)
+        | DomainEvent::ClaimRelated(_)
+        | DomainEvent::AnchorReceiptRecorded(_)
+        | DomainEvent::ArtifactImported(_)
+        | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::CommentAdded(_)
+        | DomainEvent::CommentAnchored(_)
+        | DomainEvent::ConstitutionAmended(_)
+        | DomainEvent::ConstitutionGenesis(_)
+        | DomainEvent::RoundOpened(_) => {}
+    }
+    if matches!(
+        event,
+        DomainEvent::TopicOpened(_)
+            | DomainEvent::TopicMemberAdmitted(_)
+            | DomainEvent::TopicMemberRemoved(_)
+            | DomainEvent::TopicMemberRelated(_)
+            | DomainEvent::TopicPurposeRevised(_)
+            | DomainEvent::TopicInvariantProposed(_)
+            | DomainEvent::TopicInvariantRevised(_)
+            | DomainEvent::TopicKeyQuestionPosed(_)
+            | DomainEvent::TopicContextAdvanced(_)
+    ) {
+        sqlx::query(
+            "INSERT INTO topic_access_version_projection \
+             (topic_id, stream_version, ledger_position) VALUES ($1, $2, $3) \
+             ON CONFLICT (topic_id) DO UPDATE SET \
+             stream_version = EXCLUDED.stream_version, \
+             ledger_position = EXCLUDED.ledger_position",
+        )
+        .bind(stream_id.to_string())
+        .bind(i64::try_from(stream_version).map_err(storage_error)?)
+        .bind(position)
+        .execute(&mut **tx)
+        .await
+        .map_err(database_error)?;
+    }
+    Ok(())
 }
 
 impl PgTopicStore {
@@ -859,199 +885,121 @@ impl PgTopicStore {
             .execute(&mut *tx)
             .await
             .map_err(database_error)?;
-        let checkpoint: i64 = sqlx::query_scalar(
-            "SELECT ledger_position FROM topic_projection_checkpoint WHERE singleton = TRUE",
+        // Q1=C: the topic·access·AI projection family rides the unified
+        // `ProjectionStorePort` version/checkpoint contract; the fold below is
+        // its incremental publication.
+        super::projection_state::ensure_projection_version_row(
+            &mut tx,
+            ideapot_application::TOPIC_PROJECTION_NAME,
         )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(database_error)?;
+        .await?;
+        let current = super::projection_state::read_projection_version(
+            &mut tx,
+            ideapot_application::TOPIC_PROJECTION_NAME,
+        )
+        .await?;
         let head: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
             .fetch_one(&mut *tx)
             .await
             .map_err(database_error)?;
         let rows = sqlx::query(
-            "SELECT sequence_number, stream_id, stream_version, event_type, metadata FROM events \
-             WHERE sequence_number > $1 AND sequence_number <= $2 AND event_type IN \
-             ('TopicOpened', 'TopicMemberAdmitted', 'TopicMemberRemoved', 'TopicMemberRelated', \
-              'TopicPurposeRevised', 'TopicInvariantProposed', 'TopicInvariantRevised', \
-              'MaterialRegistered', 'ClaimRecorded', 'ClaimReviewed', 'ClaimRelated', \
-              'ItemShared', 'ShareStopped', 'TopicKeyQuestionPosed', \
-              'AlignmentRecorded', 'StanceRecorded', 'DecisionProposed', \
-              'AlignmentInvalidated', 'TopicContextAdvanced', 'MaterialRevised', \
-              'DecisionRevised', 'DecisionStatementRecorded') \
+            "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
+                    actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+                    event_id, causation_id, correlation_id, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+             FROM events WHERE sequence_number > $1 AND sequence_number <= $2 \
              ORDER BY sequence_number",
         )
-        .bind(checkpoint)
+        .bind(i64::try_from(current.checkpoint).map_err(storage_error)?)
         .bind(head)
         .fetch_all(&mut *tx)
         .await
         .map_err(database_error)?;
+        // Story 2.7 patch pass: anchor every stream at its first row inside
+        // the replay window, or a self-consistent rewrite of that row's
+        // prev_hash + event_hash would fold unchecked. Version 1 must link
+        // to genesis_prev_hash(); a later version must link the ACTUAL
+        // stored predecessor's event_hash (one indexed query per anchored
+        // stream, never per row).
+        let mut chain = super::ledger::ProjectionRebuildChain::default();
+        let mut first_in_window: HashMap<Uuid, (i64, i64)> = HashMap::new();
+        for row in &rows {
+            let stream_id: &str = row.get("stream_id");
+            let stream_id = Uuid::parse_str(stream_id).map_err(|_| {
+                PortError::Unavailable("malformed stream_id identity (rebuild)".to_owned())
+            })?;
+            let sequence: i64 = row.get("sequence_number");
+            first_in_window
+                .entry(stream_id)
+                .or_insert((sequence, row.get("stream_version")));
+        }
+        for (stream_id, (sequence, stored_version)) in first_in_window {
+            let version = u64::try_from(stored_version)
+                .map_err(|_| PortError::Unavailable("negative stream version".to_owned()))?;
+            if version == 0 {
+                return Err(PortError::Unavailable(format!(
+                    "event hash chain integrity at sequence {sequence}: \
+                     stream version must be positive"
+                )));
+            }
+            if version == 1 {
+                chain.anchor(stream_id, 0, ideapot_kernel::hashchain::genesis_prev_hash());
+                continue;
+            }
+            let predecessor: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT event_hash FROM events WHERE stream_id = $1 AND stream_version = $2",
+            )
+            .bind(stream_id.to_string())
+            .bind(stored_version - 1)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            let bytes = predecessor.ok_or_else(|| {
+                PortError::Unavailable(format!(
+                    "event hash chain integrity at sequence {sequence}: \
+                     no stored predecessor at stream version {}",
+                    version - 1
+                ))
+            })?;
+            if bytes.len() != 32 {
+                return Err(PortError::Unavailable(format!(
+                    "event hash chain integrity at sequence {sequence}: \
+                     predecessor event_hash must be exactly 32 bytes"
+                )));
+            }
+            let mut raw = [0_u8; 32];
+            raw.copy_from_slice(&bytes);
+            chain.anchor(
+                stream_id,
+                version - 1,
+                ideapot_kernel::canonical::Hash::from_bytes(raw),
+            );
+        }
         for row in rows {
             let position: i64 = row.get("sequence_number");
-            let event_type: String = row.get("event_type");
-            let stream_id: Uuid = get_uuid(&row, "stream_id")?;
-            let stream_version: i64 = row.get("stream_version");
-            let event = super::ledger::reconstruct_row_event(&row)?;
-            project_workbench_event(&mut tx, &event, stream_id, position).await?;
-            match event_type.as_str() {
-                "TopicOpened" => {
-                    let event = row
-                        .get::<Json<TopicEventMetadata<ideapot_application::TopicOpened>>, _>(
-                            "metadata",
-                        )
-                        .0
-                        .event;
-                    sqlx::query(
-                        "INSERT INTO topic_list_projection \
-                         (topic_id, owner_id, title_content_id, title_version, \
-                          purpose_content_id, purpose_version, ledger_position) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (topic_id) DO NOTHING",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.owner_id.to_string())
-                    .bind(event.title.content_id.to_string())
-                    .bind(i64::try_from(event.title.version).map_err(storage_error)?)
-                    .bind(event.purpose.content_id.to_string())
-                    .bind(i64::try_from(event.purpose.version).map_err(storage_error)?)
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    sqlx::query(
-                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
-                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) DO NOTHING",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.owner_id.to_string())
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                "TopicMemberAdmitted" => {
-                    let event = row
-                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberAdmitted>>, _>(
-                            "metadata",
-                        )
-                        .0
-                        .event;
-                    sqlx::query(
-                        "INSERT INTO topic_member_projection (topic_id, member_id, ledger_position) \
-                         VALUES ($1, $2, $3) ON CONFLICT (topic_id, member_id) \
-                         DO UPDATE SET ledger_position = EXCLUDED.ledger_position",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                "TopicMemberRemoved" => {
-                    let event = row
-                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberRemoved>>, _>(
-                            "metadata",
-                        )
-                        .0
-                        .event;
-                    sqlx::query(
-                        "DELETE FROM topic_member_projection WHERE topic_id = $1 AND member_id = $2",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    sqlx::query(
-                        "DELETE FROM topic_related_projection WHERE topic_id = $1 AND member_id = $2",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                "TopicMemberRelated" => {
-                    let event = row
-                        .get::<Json<TopicEventMetadata<ideapot_application::TopicMemberRelated>>, _>(
-                            "metadata",
-                        )
-                        .0
-                        .event;
-                    sqlx::query(
-                        "INSERT INTO topic_related_projection \
-                         (topic_id, member_id, reason_content_id, reason_version, ledger_position) \
-                         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (topic_id, member_id) \
-                         DO UPDATE SET reason_content_id = EXCLUDED.reason_content_id, \
-                         reason_version = EXCLUDED.reason_version, ledger_position = EXCLUDED.ledger_position",
-                    )
-                    .bind(event.topic_id.to_string())
-                    .bind(event.member_id.to_string())
-                    .bind(event.reason.content_id.to_string())
-                    .bind(i64::try_from(event.reason.version).map_err(storage_error)?)
-                    .bind(position)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                }
-                "TopicPurposeRevised"
-                | "TopicInvariantProposed"
-                | "TopicInvariantRevised"
-                | "TopicKeyQuestionPosed"
-                | "AlignmentRecorded"
-                | "AlignmentInvalidated"
-                | "TopicContextAdvanced"
-                | "MaterialRevised"
-                | "StanceRecorded"
-                | "DecisionProposed"
-                | "DecisionRevised"
-                | "DecisionStatementRecorded"
-                | "MaterialRegistered"
-                | "ClaimRecorded"
-                | "ClaimReviewed"
-                | "ItemShared"
-                | "ShareStopped"
-                | "ClaimRelated" => {}
-                unexpected => {
-                    return Err(storage_error(format!(
-                        "unexpected topic event: {unexpected}"
-                    )))
-                }
-            }
-            if matches!(
-                event_type.as_str(),
-                "TopicOpened"
-                    | "TopicMemberAdmitted"
-                    | "TopicMemberRemoved"
-                    | "TopicMemberRelated"
-                    | "TopicPurposeRevised"
-                    | "TopicInvariantProposed"
-                    | "TopicInvariantRevised"
-                    | "TopicKeyQuestionPosed"
-                    | "TopicContextAdvanced"
-            ) {
-                sqlx::query(
-                    "INSERT INTO topic_access_version_projection \
-                     (topic_id, stream_version, ledger_position) VALUES ($1, $2, $3) \
-                     ON CONFLICT (topic_id) DO UPDATE SET \
-                     stream_version = EXCLUDED.stream_version, \
-                     ledger_position = EXCLUDED.ledger_position",
-                )
-                .bind(stream_id.to_string())
-                .bind(stream_version)
-                .bind(position)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
-            }
+            let stream_version = u64::try_from(row.get::<i64, _>("stream_version"))
+                .map_err(|_| PortError::Unavailable("negative stream version".to_owned()))?;
+            let recorded = super::ledger::decode_rebuild_row(&row, &mut chain)?;
+            apply_topic_projection(
+                &mut tx,
+                &recorded.event,
+                recorded.header.stream_id,
+                stream_version,
+                position,
+            )
+            .await?;
         }
-        sqlx::query(
-            "UPDATE topic_projection_checkpoint SET ledger_position = $1 WHERE singleton = TRUE",
+        super::projection_state::advance_projection_version(
+            &mut tx,
+            ideapot_application::TOPIC_PROJECTION_NAME,
+            current,
+            ideapot_application::ports::ProjectionVersion {
+                generation: current.generation,
+                checkpoint: LedgerPosition::try_from(head).map_err(storage_error)?,
+            },
         )
-        .bind(head)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?;
+        .await?;
         Ok(tx)
     }
 }

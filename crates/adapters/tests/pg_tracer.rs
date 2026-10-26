@@ -327,7 +327,9 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
             .await
             .unwrap();
         sqlx::query(
-            "UPDATE topic_projection_checkpoint SET ledger_position = 0 WHERE singleton = TRUE",
+            "INSERT INTO projection_state_versions (projection_name, generation, checkpoint) \
+             VALUES ('topic_projection', 0, 0) \
+             ON CONFLICT (projection_name) DO UPDATE SET checkpoint = 0",
         )
         .execute(&pool)
         .await

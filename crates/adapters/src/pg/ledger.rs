@@ -16,7 +16,7 @@
 use async_trait::async_trait;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use tracing::instrument;
 
 use crate::event_wire::{domain_event_payload, event_type_name};
@@ -28,11 +28,11 @@ use ideapot_application::{
         persistence::PortError,
         realtime::{EventScope, ReplayBatch, SequencedEvent},
     },
-    DomainEvent, EventWithMeta, RecordedDomainEvent,
+    EventWithMeta, RecordedDomainEvent,
 };
 use ideapot_kernel::LedgerPosition;
 use ideapot_kernel::{
-    canonical::CanonicalBytes,
+    canonical::{CanonicalBytes, Hash},
     hashchain::{event_hash, genesis_prev_hash, Actor, ActorKind, EventHeader},
     Uuid,
 };
@@ -726,6 +726,79 @@ pub(crate) fn decode_recorded_row(row: &PgRow) -> Result<RecordedDomainEvent, Po
     })
 }
 
+/// Per-stream hash-chain state accumulated across one rebuild window. Rows
+/// are folded strictly in global sequence order; a stream's first in-window
+/// row is anchored to its true predecessor (see [`anchor`]) before the row
+/// decodes, so consecutive rows of a stream always link, including across
+/// the window boundary.
+#[derive(Default)]
+pub(super) struct ProjectionRebuildChain {
+    streams: HashMap<Uuid, (u64, Hash)>,
+}
+impl ProjectionRebuildChain {
+    /// Seed the expected predecessor for a stream's FIRST row inside the
+    /// replay window (story 2.7 patch pass). Without an anchor, that row's
+    /// stored `prev_hash` would only ever be checked against itself — a
+    /// self-consistent rewrite of `prev_hash` + `event_hash` would fold.
+    /// Version 1 anchors to `genesis_prev_hash()`; a later version anchors
+    /// to the actual stored predecessor row's `event_hash`.
+    pub(super) fn anchor(&mut self, stream_id: Uuid, previous_version: u64, previous_hash: Hash) {
+        self.streams
+            .insert(stream_id, (previous_version, previous_hash));
+    }
+}
+
+/// Decode an `events` row for a projection rebuild (story 2.7): everything
+/// [`decode_recorded_row`] verifies — the metadata-reconstructed event must
+/// canonicalize to the hash-bound `payload` bytes — plus the stored chain
+/// columns. The row's own `event_hash` must equal `event_hash(prev_hash,
+/// header)`, and a stream's consecutive rows inside the window must link. A
+/// divergent or tampered row is rejected loudly, never silently skipped
+/// (retro action 3 / audit #5).
+pub(super) fn decode_rebuild_row(
+    row: &PgRow,
+    chain: &mut ProjectionRebuildChain,
+) -> Result<RecordedDomainEvent, PortError> {
+    let recorded = decode_recorded_row(row)?;
+    let event_type: String = row.get("event_type");
+    let sequence: i64 = row.get("sequence_number");
+    let stream_version = u64::try_from(row.get::<i64, _>("stream_version"))
+        .map_err(|_| PortError::Unavailable("negative stream version".to_owned()))?;
+    let parse_hash = |column: &str, bytes: &[u8]| -> Result<Hash, PortError> {
+        let mut raw = [0_u8; 32];
+        if bytes.len() != raw.len() {
+            return Err(PortError::Unavailable(format!(
+                "event hash chain integrity ({event_type}) at sequence {sequence}: \
+                 {column} must be exactly 32 bytes"
+            )));
+        }
+        raw.copy_from_slice(bytes);
+        Ok(Hash::from_bytes(raw))
+    };
+    let stored_event_hash = parse_hash("event_hash", row.get("event_hash"))?;
+    let prev_hash = parse_hash("prev_hash", row.get("prev_hash"))?;
+    if event_hash(&prev_hash, &recorded.header) != stored_event_hash {
+        return Err(PortError::Unavailable(format!(
+            "event hash chain integrity ({event_type}) at sequence {sequence}: \
+             stored event_hash does not match hash(prev_hash, header)"
+        )));
+    }
+    if let Some(&(previous_version, previous_hash)) = chain.streams.get(&recorded.header.stream_id)
+    {
+        if stream_version != previous_version + 1 || prev_hash != previous_hash {
+            return Err(PortError::Unavailable(format!(
+                "event hash chain integrity ({event_type}) at sequence {sequence}: \
+                 prev_hash does not link the preceding event of the stream"
+            )));
+        }
+    }
+    chain.streams.insert(
+        recorded.header.stream_id,
+        (stream_version, stored_event_hash),
+    );
+    Ok(recorded)
+}
+
 // ── Private helpers ───────────────────────────────────────────────────────────
 
 fn actor_kind_str(kind: &ActorKind) -> &'static str {
@@ -774,13 +847,6 @@ fn build_metadata(
         }
     }
     Ok(metadata)
-}
-
-/// Reconstruct the `DomainEvent` of an `events` row selecting `event_type` and `metadata`.
-pub(super) fn reconstruct_row_event(row: &PgRow) -> Result<DomainEvent, PortError> {
-    let event_type: String = row.get("event_type");
-    let metadata: serde_json::Value = row.get("metadata");
-    reconstruct_event(&event_type, &metadata).map_err(PortError::Unavailable)
 }
 
 #[cfg(test)]
