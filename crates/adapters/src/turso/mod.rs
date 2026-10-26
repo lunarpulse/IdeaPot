@@ -1,11 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Single-process local development backend. Construct readers from the commit
-//! adapter so every participant shares the same commit-safe ordering barrier.
 mod commit;
 mod ledger;
+mod projection_state;
 pub use commit::TursoCommit;
 use ideapot_application::ports::{workbench_topic_of, PortError};
 pub use ledger::TursoLedger;
+pub use projection_state::TursoProjectionStateStore;
 use std::time::Duration;
 
 pub fn connect(database: &::turso::Database) -> Result<::turso::Connection, PortError> {
@@ -27,6 +28,12 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
     connect(database)?
         .execute_batch(include_str!(
             "../../../../migrations-turso/0002_topic_workbench.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0003_projection_state.sql"
         ))
         .await
         .map_err(commit::storage_error)?;

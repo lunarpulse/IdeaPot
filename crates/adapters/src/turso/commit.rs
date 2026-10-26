@@ -109,6 +109,9 @@ impl TursoCommit {
     pub fn ledger(&self) -> super::TursoLedger {
         super::TursoLedger::new(self)
     }
+    pub fn projections(&self) -> super::TursoProjectionStateStore {
+        super::TursoProjectionStateStore::from_commit(self)
+    }
 }
 fn key_params(key: &IdempotencyKey) -> Vec<Cell> {
     vec![

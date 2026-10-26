@@ -15,11 +15,8 @@ use async_trait::async_trait;
 use ideapot_adapters::turso::{connect, migrate, TursoCommit};
 use ideapot_application::{
     ports::{CommandExecutionGuard, CommitPort, PortError, TopicSnapshotGuard},
-    testkit::{
-        commit_memory::MemoryCommitPort,
-        conformance::persistence::{
-            self, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
-        },
+    testkit::conformance::persistence::{
+        self, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
     },
     CommitBatch, CommitReceipt, ContentRef, DomainEvent, ExpectedStreamVersion, IdempotencyKey,
     IdempotencyRecord, RecordedDomainEvent,
@@ -117,11 +114,10 @@ impl PersistenceHarness for TursoHarness {
             content: Arc::new(commit.clone())
                 as Arc<dyn ideapot_application::ports::ContentStorePort>,
             reader: Arc::new(commit.ledger()),
-            // Interim until entry 8 lands the Turso projection contract:
-            // the shared persistence suite exercises ProjectionStorePort in
-            // isolation, so the reference in-memory store supplies it. The
-            // commit, content, and reader ports are the real Turso adapter.
-            projections: Arc::new(MemoryCommitPort::default()),
+            // The projection store is the real Turso adapter (story 2.8),
+            // sharing the commit adapter's single-writer barrier so
+            // publications and commits serialize on one engine ordering.
+            projections: Arc::new(commit.projections()),
         }
     }
 
