@@ -780,3 +780,531 @@ async fn projection_rebuild_failure_rolls_back_deletion_and_entries() {
         ])
     );
 }
+
+// ── Epic 2 retro A3: in-place upgrade of first-adapter (f003219) files ──────
+
+/// The f003219 canonical encoders: UUIDs were `u` + the ASCII decimal of the
+/// u128, everything else matches the frozen codec format.
+mod f003219_canonical {
+    use ideapot_kernel::Uuid;
+
+    fn tagged(tag: u8, ascii: &str) -> Vec<u8> {
+        let mut out = vec![tag];
+        out.extend_from_slice(&(ascii.len() as u64).to_be_bytes());
+        out.extend_from_slice(ascii.as_bytes());
+        out
+    }
+    pub fn u64(value: u64) -> Vec<u8> {
+        tagged(b'u', &value.to_string())
+    }
+    pub fn i64(value: i64) -> Vec<u8> {
+        tagged(b'i', &value.to_string())
+    }
+    pub fn string(value: &str) -> Vec<u8> {
+        tagged(b's', value)
+    }
+    pub fn uuid(value: Uuid) -> Vec<u8> {
+        tagged(b'u', &value.as_u128().to_string())
+    }
+    pub fn array(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![b'a'];
+        out.extend_from_slice(&(items.len() as u64).to_be_bytes());
+        for item in items {
+            out.extend_from_slice(&(item.len() as u64).to_be_bytes());
+            out.extend_from_slice(item);
+        }
+        out
+    }
+    pub fn map(mut fields: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
+        fields.sort_by(|a, b| a.0.cmp(b.0));
+        let mut out = vec![b'm'];
+        out.extend_from_slice(&(fields.len() as u64).to_be_bytes());
+        for (key, value) in fields {
+            out.extend_from_slice(&(key.len() as u64).to_be_bytes());
+            out.extend_from_slice(key.as_bytes());
+            out.extend_from_slice(&(value.len() as u64).to_be_bytes());
+            out.extend_from_slice(&value);
+        }
+        out
+    }
+    pub fn content_ref(content_id: Uuid, version: u64) -> Vec<u8> {
+        map(vec![
+            ("content_id", uuid(content_id)),
+            ("version", u64(version)),
+        ])
+    }
+    pub fn root(inner: Vec<u8>) -> Vec<u8> {
+        let mut out = vec![ideapot_kernel::canonical::CANONICAL_VERSION];
+        out.extend_from_slice(&inner);
+        out
+    }
+}
+
+struct LegacyFile {
+    owner: Uuid,
+    member: Uuid,
+    topic: Uuid,
+    open_command: Uuid,
+    admit_command: Uuid,
+    /// A second topic, owned by someone else, whose legacy ids overlap the
+    /// first topic's (1) — its chain must restart at genesis on its own.
+    other_topic: Uuid,
+    /// An AI session stream whose `EvidenceUsed` (legacy id 0, the same as
+    /// the first topic's `TopicOpened`) references legacy event 0.
+    session: Uuid,
+}
+
+async fn legacy_execute(connection: &turso::Connection, sql: &str, params: Vec<turso::Value>) {
+    connection
+        .execute(sql, params)
+        .await
+        .expect("write f003219 fixture row");
+}
+
+/// Build a database exactly as the f003219 adapter left it: only 0001's
+/// schema, numeric `metadata.event_id` (the process-local counter),
+/// idempotency-key envelope ids, old-encoding payloads, and a chain the
+/// current header encoding cannot verify; plus the seeded TopicMember
+/// receipt with its numeric `event_id`.
+#[allow(clippy::disallowed_types)] // legacy metadata JSON is genuine fixture input
+async fn write_f003219_file(database: &turso::Database, receipt_event_id: u64) -> LegacyFile {
+    use sha2::{Digest, Sha256};
+    let connection = connect(database).expect("fixture connection");
+    connection
+        .execute_batch(include_str!(
+            "../../../migrations-turso/0001_commit_ledger.sql"
+        ))
+        .await
+        .expect("f003219 schema");
+    let file = LegacyFile {
+        owner: Uuid::new_v4(),
+        member: Uuid::new_v4(),
+        topic: Uuid::new_v4(),
+        open_command: Uuid::new_v4(),
+        admit_command: Uuid::new_v4(),
+        other_topic: Uuid::new_v4(),
+        session: Uuid::new_v4(),
+    };
+    let other_owner = Uuid::new_v4();
+    let title = ContentRef {
+        content_id: Uuid::new_v4(),
+        version: 1,
+    };
+    let purpose = ContentRef {
+        content_id: Uuid::new_v4(),
+        version: 1,
+    };
+    for (reference, body) in [(&title, "Legacy topic"), (&purpose, "Legacy purpose")] {
+        legacy_execute(
+            &connection,
+            "INSERT INTO topic_content(content_id,version,body) VALUES (?,?,?)",
+            vec![
+                turso::Value::Text(reference.content_id.to_string()),
+                turso::Value::Integer(1),
+                turso::Value::Text(body.into()),
+            ],
+        )
+        .await;
+    }
+    let opened = |topic: Uuid, owner: Uuid| {
+        let event = ideapot_application::TopicOpened {
+            schema_version: 1,
+            topic_id: topic,
+            owner_id: owner,
+            title: title.clone(),
+            purpose: purpose.clone(),
+        };
+        let payload = f003219_canonical::root(f003219_canonical::map(vec![
+            ("owner_id", f003219_canonical::uuid(owner)),
+            (
+                "purpose",
+                f003219_canonical::content_ref(purpose.content_id, 1),
+            ),
+            ("schema_version", f003219_canonical::u64(1)),
+            ("title", f003219_canonical::content_ref(title.content_id, 1)),
+            ("topic_id", f003219_canonical::uuid(topic)),
+        ]));
+        (payload, serde_json::to_value(&event).unwrap())
+    };
+    let admitted = |topic: Uuid| {
+        let event = ideapot_application::TopicMemberAdmitted {
+            schema_version: 1,
+            topic_id: topic,
+            member_id: file.member,
+        };
+        let payload = f003219_canonical::root(f003219_canonical::map(vec![
+            ("member_id", f003219_canonical::uuid(file.member)),
+            ("schema_version", f003219_canonical::u64(1)),
+            ("topic_id", f003219_canonical::uuid(topic)),
+        ]));
+        (payload, serde_json::to_value(&event).unwrap())
+    };
+    let evidence = {
+        let output = ContentRef {
+            content_id: Uuid::new_v4(),
+            version: 1,
+        };
+        let recipient = file.owner;
+        let event = ideapot_application::AiSessionEvent::EvidenceUsed {
+            output_id: output.clone(),
+            purpose: "answer-assembly".to_owned(),
+            recipient_id: recipient,
+            model_id: "test-model".to_owned(),
+            assembly_version: "1".to_owned(),
+            used_content: vec![],
+            used_event_ids: vec![],
+            authorization_position: 1,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        };
+        let payload = f003219_canonical::root(f003219_canonical::map(vec![
+            ("assembly_version", f003219_canonical::string("1")),
+            ("authorization_position", f003219_canonical::i64(1)),
+            ("event_type", f003219_canonical::string("EvidenceUsed")),
+            ("excluded_count", f003219_canonical::u64(0)),
+            ("excluded_reason", f003219_canonical::string("")),
+            ("model_id", f003219_canonical::string("test-model")),
+            (
+                "output_id",
+                f003219_canonical::content_ref(output.content_id, 1),
+            ),
+            ("purpose", f003219_canonical::string("answer-assembly")),
+            ("recipient_id", f003219_canonical::uuid(recipient)),
+            ("used_content", f003219_canonical::array(&[])),
+            (
+                "used_event_ids",
+                f003219_canonical::array(&[f003219_canonical::u64(0)]),
+            ),
+        ]));
+        let mut json = serde_json::to_value(&event).unwrap();
+        // f003219 wire form: numeric event ids (pre-patch `EventId = u64`).
+        json["EvidenceUsed"]["used_event_ids"] = serde_json::json!([0u64]);
+        (payload, json)
+    };
+    // (stream, version, type, command, actor, (payload, event JSON), legacy id)
+    let rows = [
+        (
+            file.topic,
+            1i64,
+            "TopicOpened",
+            file.open_command,
+            file.owner,
+            opened(file.topic, file.owner),
+            0u64,
+        ),
+        (
+            file.topic,
+            2,
+            "TopicMemberAdmitted",
+            file.admit_command,
+            file.owner,
+            admitted(file.topic),
+            1,
+        ),
+        (
+            file.other_topic,
+            1,
+            "TopicOpened",
+            Uuid::new_v4(),
+            other_owner,
+            opened(file.other_topic, other_owner),
+            1,
+        ),
+        (
+            file.other_topic,
+            2,
+            "TopicMemberAdmitted",
+            Uuid::new_v4(),
+            other_owner,
+            admitted(file.other_topic),
+            3,
+        ),
+        (
+            file.session,
+            1,
+            "AiSession",
+            Uuid::new_v4(),
+            file.owner,
+            evidence,
+            0,
+        ),
+    ];
+    for (index, (stream, version, event_type, command, actor, (payload, event), legacy_id)) in
+        rows.into_iter().enumerate()
+    {
+        let metadata = serde_json::json!({
+            "event": event,
+            "event_id": legacy_id,
+            "causation_id": command,
+            "correlation_id": command,
+            "recorded_at_micros": true,
+        });
+        legacy_execute(
+            &connection,
+            "INSERT INTO events(stream_id,stream_version,schema_version,event_type,command_id,\
+             actor_kind,actor_id,payload,metadata,event_hash,prev_hash,recorded_at) \
+             VALUES (?,?,1,?,?,'Human',?,?,?,?,?,?)",
+            vec![
+                turso::Value::Text(stream.to_string()),
+                turso::Value::Integer(version),
+                turso::Value::Text(event_type.into()),
+                turso::Value::Text(command.to_string()),
+                turso::Value::Text(actor.to_string()),
+                turso::Value::Blob(payload),
+                turso::Value::Text(metadata.to_string()),
+                // The old header encoding is gone; these opaque links stand in
+                // for the old chain, which the upgrade never trusts.
+                turso::Value::Blob(vec![index as u8 + 1; 32]),
+                turso::Value::Blob(vec![index as u8; 32]),
+                turso::Value::Integer(1_792_800_000_000_000 + index as i64),
+            ],
+        )
+        .await;
+    }
+    let request = ideapot_application::MembershipRequest {
+        command_id: file.admit_command,
+        topic_id: file.topic,
+        member_id: file.member,
+        action: ideapot_application::MembershipAction::Admit,
+    };
+    let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&request).unwrap()).into();
+    let receipt = serde_json::json!({
+        "topic_id": file.topic,
+        "member_id": file.member,
+        "event_id": receipt_event_id,
+    });
+    legacy_execute(
+        &connection,
+        "INSERT INTO command_idempotency(principal_id,command_type,scope_marker,idempotency_key,\
+         request_digest,result_bytes,sequence_numbers,cursor_tokens) \
+         VALUES (?,'TopicMember',?,?,?,?,'[2]','[\"turso:2\"]')",
+        vec![
+            turso::Value::Text(file.owner.to_string()),
+            turso::Value::Text(file.topic.to_string()),
+            turso::Value::Text(file.admit_command.to_string()),
+            turso::Value::Blob(digest.to_vec()),
+            turso::Value::Blob(serde_json::to_vec(&receipt).unwrap()),
+        ],
+    )
+    .await;
+    file
+}
+
+/// Every stored event and receipt byte, for rollback / rerun comparisons.
+async fn legacy_file_bytes(database: &turso::Database) -> Vec<Vec<u8>> {
+    let connection = connect(database).expect("snapshot connection");
+    let mut out = Vec::new();
+    let mut rows = connection
+        .query(
+            "SELECT payload, metadata, event_hash, prev_hash FROM events ORDER BY sequence_number",
+            (),
+        )
+        .await
+        .expect("event snapshot");
+    while let Some(row) = rows.next().await.expect("event row") {
+        out.push(row.get::<Vec<u8>>(0).expect("payload"));
+        out.push(row.get::<String>(1).expect("metadata").into_bytes());
+        out.push(row.get::<Vec<u8>>(2).expect("event_hash"));
+        out.push(row.get::<Vec<u8>>(3).expect("prev_hash"));
+    }
+    let mut rows = connection
+        .query(
+            "SELECT result_bytes FROM command_idempotency ORDER BY idempotency_key",
+            (),
+        )
+        .await
+        .expect("receipt snapshot");
+    while let Some(row) = rows.next().await.expect("receipt row") {
+        out.push(row.get::<Vec<u8>>(0).expect("result_bytes"));
+    }
+    out
+}
+
+fn legacy_store(commit: TursoCommit) -> ideapot_adapters::turso::TursoTopicStore {
+    // The topic store reads its cursor key from the runtime environment.
+    std::env::set_var("CURSOR_KEY", hex::encode([9u8; 32]));
+    ideapot_adapters::turso::TursoTopicStore::new(commit).expect("topic store")
+}
+
+#[tokio::test]
+async fn f003219_file_upgrades_in_place_and_replays_membership() {
+    use ideapot_adapters::{
+        determinism::{SystemClock, UuidV7Id},
+        legacy_identity::legacy_event_uuid,
+    };
+    use ideapot_application::{
+        handle_membership,
+        ports::{AccessReadPort, LedgerReaderPort, TopicListPort},
+        MembershipAction, MembershipRequest, MembershipResult, Principal,
+    };
+
+    let (_file, database) = UpgradeDb::open().await;
+    let legacy = write_f003219_file(&database, 1).await;
+    migrate(&database).await.expect("upgrade f003219 file");
+
+    // The current reader decodes the original events with durable ids.
+    let commit = TursoCommit::new(database.clone());
+    let events = commit
+        .ledger()
+        .load_events(legacy.topic)
+        .await
+        .expect("current reader decodes upgraded events");
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].header.event_id,
+        legacy_event_uuid(legacy.topic, 0)
+    );
+    assert_eq!(events[0].header.causation_id, legacy.open_command);
+    assert_eq!(
+        events[1].header.event_id,
+        legacy_event_uuid(legacy.topic, 1)
+    );
+    assert_eq!(events[1].header.correlation_id, legacy.admit_command);
+    let other = commit
+        .ledger()
+        .load_events(legacy.other_topic)
+        .await
+        .expect("second legacy stream decodes");
+    assert_eq!(
+        other
+            .iter()
+            .map(|event| event.header.event_id)
+            .collect::<Vec<_>>(),
+        vec![
+            legacy_event_uuid(legacy.other_topic, 1),
+            legacy_event_uuid(legacy.other_topic, 3)
+        ]
+    );
+    // The cross-stream evidence reference resolves to the source row (the
+    // first topic's TopicOpened), not to the session row sharing its id.
+    let session = commit
+        .ledger()
+        .load_events(legacy.session)
+        .await
+        .expect("session stream decodes");
+    let DomainEvent::AiSession(ideapot_application::AiSessionEvent::EvidenceUsed {
+        used_event_ids,
+        ..
+    }) = &session[0].event
+    else {
+        panic!("expected EvidenceUsed");
+    };
+    assert_eq!(*used_event_ids, vec![events[0].header.event_id]);
+
+    // Every upgraded stream's chain restarts at genesis and links row by
+    // row, with each stored hash recomputed from the decoded header.
+    let connection = connect(&database).expect("chain connection");
+    for (stream, decoded) in [
+        (legacy.topic, &events),
+        (legacy.other_topic, &other),
+        (legacy.session, &session),
+    ] {
+        let mut rows = connection
+            .query(
+                "SELECT event_hash, prev_hash FROM events WHERE stream_id = ? \
+                 ORDER BY stream_version",
+                vec![turso::Value::Text(stream.to_string())],
+            )
+            .await
+            .expect("chain rows");
+        let mut prev = ideapot_kernel::hashchain::genesis_prev_hash();
+        let mut seen = 0;
+        while let Some(row) = rows.next().await.expect("chain row") {
+            let stored_hash = row.get::<Vec<u8>>(0).expect("event_hash");
+            let stored_prev = row.get::<Vec<u8>>(1).expect("prev_hash");
+            let expected = ideapot_kernel::hashchain::event_hash(&prev, &decoded[seen].header);
+            assert_eq!(
+                stored_prev.as_slice(),
+                prev.as_bytes().as_slice(),
+                "{stream}"
+            );
+            assert_eq!(
+                stored_hash.as_slice(),
+                expected.as_bytes().as_slice(),
+                "{stream}"
+            );
+            prev = expected;
+            seen += 1;
+        }
+        assert_eq!(seen, decoded.len(), "{stream}");
+    }
+
+    // The hash-verified topic projection replays and serves the topic.
+    let store = Arc::new(legacy_store(commit.clone()));
+    let access = store
+        .topic_access_snapshot(legacy.topic)
+        .await
+        .expect("hash-verified catch-up")
+        .expect("upgraded topic exists");
+    assert!(access.facts.members.contains(&legacy.member));
+    assert_eq!(access.facts.version, 2);
+    let other_access = store
+        .topic_access_snapshot(legacy.other_topic)
+        .await
+        .expect("hash-verified catch-up of the second stream")
+        .expect("second upgraded topic exists");
+    assert!(other_access.facts.members.contains(&legacy.member));
+    let (topics, _) = store.list_topics(legacy.owner).await.expect("topic list");
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].0.title, "Legacy topic");
+
+    // The seeded TopicMember command replays its rewritten receipt.
+    let principal = Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: legacy.owner.to_string(),
+        },
+    };
+    let replayed = handle_membership(
+        &commit,
+        store.clone(),
+        &UuidV7Id,
+        &SystemClock::default(),
+        &principal,
+        MembershipRequest {
+            command_id: legacy.admit_command,
+            topic_id: legacy.topic,
+            member_id: legacy.member,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("seed replay succeeds");
+    assert_eq!(
+        replayed,
+        MembershipResult {
+            topic_id: legacy.topic,
+            member_id: legacy.member,
+            event_id: legacy_event_uuid(legacy.topic, 1),
+        }
+    );
+    let connection = connect(&database).expect("count connection");
+    assert_eq!(
+        upgrade_scalar(&connection, "SELECT COUNT(*) FROM events").await,
+        5,
+        "replay must not append"
+    );
+
+    // A rerun on the now-current file changes no byte.
+    let before = legacy_file_bytes(&database).await;
+    migrate(&database).await.expect("rerun");
+    assert_eq!(legacy_file_bytes(&database).await, before);
+}
+
+#[tokio::test]
+async fn f003219_upgrade_failure_rolls_back_every_row() {
+    let (_file, database) = UpgradeDb::open().await;
+    // The receipt claims legacy id 7, but its committed event carried 1: the
+    // receipt pass fails after the event rewrites ran in the same transaction.
+    write_f003219_file(&database, 7).await;
+    let before = legacy_file_bytes(&database).await;
+    let error = migrate(&database)
+        .await
+        .expect_err("mismatching receipt must fail the upgrade");
+    assert!(format!("{error:?}").contains("does not match"), "{error:?}");
+    assert_eq!(
+        legacy_file_bytes(&database).await,
+        before,
+        "a failed upgrade leaves the original file rows"
+    );
+}

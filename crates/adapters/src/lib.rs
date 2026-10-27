@@ -10,6 +10,9 @@ pub mod determinism;
 pub mod event_wire;
 pub mod ledger_codec;
 
+#[cfg(any(feature = "pg", feature = "turso"))]
+pub mod legacy_identity;
+
 #[cfg(feature = "turso")]
 pub mod turso;
 

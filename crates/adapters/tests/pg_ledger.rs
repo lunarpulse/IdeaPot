@@ -575,7 +575,7 @@ async fn regress_to_legacy_row(
 #[tokio::test]
 #[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_durable_identity_migration_backfills_legacy_rows() {
-    use ideapot_adapters::pg::migrate::{legacy_event_uuid, migrate};
+    use ideapot_adapters::{legacy_identity::legacy_event_uuid, pg::migrate::migrate};
 
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, _reader) = make_pg_ledger(pool.clone());
@@ -902,7 +902,7 @@ async fn insert_legacy_row(
 #[tokio::test]
 #[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
-    use ideapot_adapters::pg::migrate::{legacy_event_uuid, migrate};
+    use ideapot_adapters::{legacy_identity::legacy_event_uuid, pg::migrate::migrate};
     use ideapot_application::{AiSessionEvent, ContentRef, TopicOpened};
 
     let (_container, pool) = start_pg_and_migrate().await;
@@ -949,7 +949,22 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
         1,
         "TopicOpened",
         &legacy_topic_payload,
-        topic_metadata,
+        topic_metadata.clone(),
+    )
+    .await;
+    // A second legacy source in ANOTHER stream carries legacy id 6, so both
+    // evidence references resolve to events outside the session stream.
+    let second_topic_stream = Uuid::new_v4();
+    let mut second_topic_metadata = topic_metadata;
+    second_topic_metadata["event_id"] = serde_json::json!(6u64);
+    insert_legacy_row(
+        &pool,
+        second_topic_stream,
+        Uuid::new_v4(),
+        1,
+        "TopicOpened",
+        &legacy_topic_payload,
+        second_topic_metadata,
     )
     .await;
 
@@ -1049,11 +1064,12 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
     else {
         panic!("expected EvidenceUsed");
     };
+    // References map through the ORIGINAL event's stream, not the session's.
     assert_eq!(
         *used_event_ids,
         vec![
-            legacy_event_uuid(session_stream, 5),
-            legacy_event_uuid(session_stream, 6)
+            legacy_event_uuid(topic_stream, 5),
+            legacy_event_uuid(second_topic_stream, 6)
         ]
     );
     let stored_session_payload: Vec<u8> = sqlx::query_scalar(
@@ -1067,6 +1083,45 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
         stored_session_payload,
         *canonicalize(&session_events[0].event).as_bytes()
     );
+
+    // Every migrated stream's chain restarts at genesis and recomputes link by
+    // link from the decoded headers (load_events alone never checks hashes).
+    for stream in [topic_stream, second_topic_stream, session_stream] {
+        assert_stored_chain_verifies(&pool, stream).await;
+    }
+}
+
+/// Walk a stream's stored `event_hash`/`prev_hash` from `genesis_prev_hash()`
+/// against hashes recomputed from the decoded headers.
+async fn assert_stored_chain_verifies(pool: &sqlx::PgPool, stream: Uuid) {
+    let (_writer, reader) = make_pg_ledger(pool.clone());
+    let events = reader.load_events(stream).await.expect("load_events");
+    assert!(!events.is_empty(), "stream {stream} has events");
+    let mut prev = genesis_prev_hash();
+    for (version, event) in events.iter().enumerate() {
+        let row = sqlx::query(
+            "SELECT event_hash, prev_hash FROM events WHERE stream_id = $1 AND stream_version = $2",
+        )
+        .bind(stream.to_string())
+        .bind(version as i64 + 1)
+        .fetch_one(pool)
+        .await
+        .expect("select stored chain row");
+        let stored_hash: Vec<u8> = row.get("event_hash");
+        let stored_prev: Vec<u8> = row.get("prev_hash");
+        let expected = event_hash(&prev, &event.header);
+        assert_eq!(
+            stored_prev.as_slice(),
+            prev.as_bytes().as_slice(),
+            "{stream}"
+        );
+        assert_eq!(
+            stored_hash.as_slice(),
+            expected.as_bytes().as_slice(),
+            "{stream}"
+        );
+        prev = expected;
+    }
 }
 
 /// Fresh databases complete migration with the identity constraints installed
@@ -1148,7 +1203,7 @@ async fn pg_durable_identity_migration_finalizes_constraints_on_fresh_database()
 #[tokio::test]
 #[ignore = "requires DATABASE_URL or Docker when run explicitly"]
 async fn pg_durable_identity_migration_is_atomic_across_failure_and_restart() {
-    use ideapot_adapters::pg::migrate::{legacy_event_uuid, migrate};
+    use ideapot_adapters::{legacy_identity::legacy_event_uuid, pg::migrate::migrate};
 
     let (_container, pool) = start_pg_and_migrate().await;
     let (writer, _reader) = make_pg_ledger(pool.clone());
@@ -1350,17 +1405,400 @@ async fn pg_durable_identity_migration_disambiguates_repeated_legacy_ids() {
     assert_eq!(events.len(), 3);
     assert_eq!(
         events[0].header.event_id,
-        ideapot_adapters::pg::migrate::legacy_event_uuid_at_position(stream, 77, 1)
+        ideapot_adapters::legacy_identity::legacy_event_uuid_at_position(stream, 77, 1)
     );
     assert_eq!(
         events[1].header.event_id,
-        ideapot_adapters::pg::migrate::legacy_event_uuid_at_position(stream, 77, 2)
+        ideapot_adapters::legacy_identity::legacy_event_uuid_at_position(stream, 77, 2)
     );
     assert_eq!(
         events[2].header.event_id,
-        ideapot_adapters::pg::migrate::legacy_event_uuid(stream, 9)
+        ideapot_adapters::legacy_identity::legacy_event_uuid(stream, 9)
     );
     let distinct: std::collections::HashSet<_> =
         events.iter().map(|event| event.header.event_id).collect();
     assert_eq!(distinct.len(), 3, "ambiguous rows must map to distinct ids");
+}
+
+// ── Epic 2 retro A1/A2: source-stream references and membership receipts ────
+
+/// Insert a genuine legacy `TopicOpened` row carrying `legacy_id` and return
+/// its ledger sequence number.
+async fn insert_legacy_topic_opened(
+    pool: &sqlx::PgPool,
+    stream_id: Uuid,
+    command_id: Uuid,
+    stream_version: i64,
+    legacy_id: u64,
+) -> i64 {
+    use ideapot_application::{ContentRef, TopicOpened};
+    let title = ContentRef {
+        content_id: Uuid::new_v4(),
+        version: 1,
+    };
+    let purpose = ContentRef {
+        content_id: Uuid::new_v4(),
+        version: 1,
+    };
+    let topic_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let payload = legacy_canonical::root(legacy_canonical::map(vec![
+        ("owner_id", legacy_canonical::uuid(owner_id)),
+        (
+            "purpose",
+            legacy_canonical::content_ref(purpose.content_id, purpose.version),
+        ),
+        ("schema_version", legacy_canonical::u64(1)),
+        (
+            "title",
+            legacy_canonical::content_ref(title.content_id, title.version),
+        ),
+        ("topic_id", legacy_canonical::uuid(topic_id)),
+    ]));
+    let mut metadata = serde_json::json!({ "event": TopicOpened {
+        schema_version: 1,
+        topic_id,
+        owner_id,
+        title,
+        purpose,
+    } });
+    metadata["event_id"] = serde_json::json!(legacy_id);
+    insert_legacy_row(
+        pool,
+        stream_id,
+        command_id,
+        stream_version,
+        "TopicOpened",
+        &payload,
+        metadata,
+    )
+    .await;
+    sqlx::query_scalar(
+        "SELECT sequence_number FROM events WHERE stream_id = $1 AND stream_version = $2",
+    )
+    .bind(stream_id.to_string())
+    .bind(stream_version)
+    .fetch_one(pool)
+    .await
+    .expect("legacy topic sequence")
+}
+
+/// Insert a genuine legacy `EvidenceUsed` row referencing `references`.
+async fn insert_legacy_evidence(
+    pool: &sqlx::PgPool,
+    stream_id: Uuid,
+    command_id: Uuid,
+    stream_version: i64,
+    legacy_id: u64,
+    references: &[u64],
+) {
+    use ideapot_application::{AiSessionEvent, ContentRef};
+    let output = ContentRef {
+        content_id: Uuid::new_v4(),
+        version: 1,
+    };
+    let recipient = Uuid::new_v4();
+    let payload = legacy_canonical::root(legacy_canonical::map(vec![
+        ("assembly_version", legacy_canonical::string("1")),
+        ("authorization_position", legacy_canonical::i64(1)),
+        ("event_type", legacy_canonical::string("EvidenceUsed")),
+        ("excluded_count", legacy_canonical::u64(0)),
+        ("excluded_reason", legacy_canonical::string("")),
+        ("model_id", legacy_canonical::string("test-model")),
+        (
+            "output_id",
+            legacy_canonical::content_ref(output.content_id, output.version),
+        ),
+        ("purpose", legacy_canonical::string("answer-assembly")),
+        ("recipient_id", legacy_canonical::uuid(recipient)),
+        ("used_content", legacy_canonical::array(&[])),
+        (
+            "used_event_ids",
+            legacy_canonical::array(
+                &references
+                    .iter()
+                    .map(|id| legacy_canonical::u64(*id))
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+    ]));
+    let mut metadata = serde_json::json!({ "event": AiSessionEvent::EvidenceUsed {
+        output_id: output,
+        purpose: "answer-assembly".to_owned(),
+        recipient_id: recipient,
+        model_id: "test-model".to_owned(),
+        assembly_version: "1".to_owned(),
+        used_content: vec![],
+        used_event_ids: vec![],
+        authorization_position: 1,
+        excluded_count: 0,
+        excluded_reason: String::new(),
+    } });
+    metadata["event"]["EvidenceUsed"]["used_event_ids"] = serde_json::json!(references);
+    metadata["event_id"] = serde_json::json!(legacy_id);
+    insert_legacy_row(
+        pool,
+        stream_id,
+        command_id,
+        stream_version,
+        "AiSession",
+        &payload,
+        metadata,
+    )
+    .await;
+}
+
+async fn evidence_references(pool: &sqlx::PgPool, stream_id: Uuid) -> Vec<Uuid> {
+    use ideapot_application::AiSessionEvent;
+    let (_writer, reader) = make_pg_ledger(pool.clone());
+    let events = reader.load_events(stream_id).await.expect("session load");
+    let DomainEvent::AiSession(AiSessionEvent::EvidenceUsed { used_event_ids, .. }) =
+        &events[0].event
+    else {
+        panic!("expected EvidenceUsed");
+    };
+    used_event_ids.clone()
+}
+
+/// Full byte snapshot of every event row and receipt.
+async fn ledger_bytes(
+    pool: &sqlx::PgPool,
+) -> Vec<(i64, Option<String>, Vec<u8>, String, Vec<u8>, Vec<u8>)> {
+    sqlx::query(
+        "SELECT sequence_number, event_id, payload, metadata::text, event_hash, prev_hash \
+         FROM events ORDER BY sequence_number",
+    )
+    .map(|row: sqlx::postgres::PgRow| {
+        (
+            row.get(0),
+            row.get(1),
+            row.get(2),
+            row.get(3),
+            row.get(4),
+            row.get(5),
+        )
+    })
+    .fetch_all(pool)
+    .await
+    .expect("ledger snapshot")
+}
+
+async fn receipt_bytes(pool: &sqlx::PgPool) -> Vec<Vec<u8>> {
+    sqlx::query_scalar(
+        "SELECT result_bytes FROM command_idempotency ORDER BY principal_id, idempotency_key",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("receipt snapshot")
+}
+
+/// A batch whose evidence references a LATER row of the same batch resolves to
+/// that row; a later batch re-using the legacy id is not a candidate.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_legacy_references_resolve_same_batch_and_skip_later_batches() {
+    use ideapot_adapters::{legacy_identity::legacy_event_uuid, pg::migrate::migrate};
+
+    let (_container, pool) = start_pg_and_migrate().await;
+    let batch = Uuid::new_v4();
+    let session_stream = Uuid::new_v4();
+    let answer_stream = Uuid::new_v4();
+    let later_stream = Uuid::new_v4();
+    insert_legacy_evidence(&pool, session_stream, batch, 1, 8, &[9]).await;
+    insert_legacy_topic_opened(&pool, answer_stream, batch, 1, 9).await;
+    insert_legacy_topic_opened(&pool, later_stream, Uuid::new_v4(), 1, 9).await;
+
+    migrate(&pool).await.expect("durable-identity migration");
+
+    assert_eq!(
+        evidence_references(&pool, session_stream).await,
+        vec![legacy_event_uuid(answer_stream, 9)]
+    );
+    for stream in [session_stream, answer_stream, later_stream] {
+        assert_stored_chain_verifies(&pool, stream).await;
+    }
+}
+
+/// An ambiguous reference (two earlier sources) and an unresolvable one (no
+/// source) each fail the migration and leave every row untouched.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_legacy_ambiguous_or_unresolvable_references_roll_back() {
+    use ideapot_adapters::pg::migrate::migrate;
+
+    for references in [&[5u64][..], &[6u64][..]] {
+        let (_container, pool) = start_pg_and_migrate().await;
+        insert_legacy_topic_opened(&pool, Uuid::new_v4(), Uuid::new_v4(), 1, 5).await;
+        insert_legacy_topic_opened(&pool, Uuid::new_v4(), Uuid::new_v4(), 1, 5).await;
+        let session_stream = Uuid::new_v4();
+        insert_legacy_evidence(&pool, session_stream, Uuid::new_v4(), 1, 7, references).await;
+        let before = ledger_bytes(&pool).await;
+
+        let error = migrate(&pool)
+            .await
+            .expect_err("unresolved legacy reference must fail the migration")
+            .to_string();
+        let expected = if references == [5] {
+            "ambiguous"
+        } else {
+            "unresolvable"
+        };
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains(&session_stream.to_string()), "{error}");
+        assert_eq!(
+            ledger_bytes(&pool).await,
+            before,
+            "migration must roll back"
+        );
+    }
+}
+
+#[allow(clippy::disallowed_types)] // legacy receipt JSON is genuine fixture input
+async fn insert_membership_receipt(
+    pool: &sqlx::PgPool,
+    key: &ideapot_application::IdempotencyKey,
+    digest: [u8; 32],
+    result: &serde_json::Value,
+    sequence: i64,
+) {
+    sqlx::query(
+        "INSERT INTO command_idempotency (principal_id, command_type, scope_marker, \
+                idempotency_key, request_digest, result_bytes, sequence_numbers, cursor_tokens) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(key.principal_id.to_string())
+    .bind(&key.command_type)
+    .bind(&key.scope_marker)
+    .bind(key.key.to_string())
+    .bind(digest.as_slice())
+    .bind(serde_json::to_vec(result).unwrap())
+    .bind(vec![sequence])
+    .bind(vec![format!("pg:{sequence}")])
+    .execute(pool)
+    .await
+    .expect("insert legacy receipt");
+}
+
+fn membership_key(topic_stream: Uuid) -> ideapot_application::IdempotencyKey {
+    ideapot_application::IdempotencyKey {
+        principal_id: Uuid::new_v4(),
+        command_type: "TopicMember".to_owned(),
+        scope_marker: topic_stream.to_string(),
+        key: Uuid::new_v4(),
+    }
+}
+
+/// A pre-patch TopicMember receipt with a numeric `event_id` is rewritten to
+/// the committed event's durable UUID, replays through the commit port with
+/// the same key/digest, and a rerun changes no event or receipt byte.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_legacy_membership_receipt_is_rewritten_and_replays() {
+    use ideapot_adapters::{
+        legacy_identity::legacy_event_uuid,
+        pg::{migrate::migrate, topic_store::PgTopicStore},
+    };
+    use ideapot_application::{ports::CommitPort, MembershipResult};
+
+    let (_container, pool) = start_pg_and_migrate().await;
+    let topic_stream = Uuid::new_v4();
+    let sequence = insert_legacy_topic_opened(&pool, topic_stream, Uuid::new_v4(), 1, 5).await;
+    let key = membership_key(topic_stream);
+    let member_id = Uuid::new_v4();
+    let digest = [7u8; 32];
+    insert_membership_receipt(
+        &pool,
+        &key,
+        digest,
+        &serde_json::json!({ "topic_id": topic_stream, "member_id": member_id, "event_id": 5 }),
+        sequence,
+    )
+    .await;
+
+    migrate(&pool).await.expect("durable-identity migration");
+
+    let expected = MembershipResult {
+        topic_id: topic_stream,
+        member_id,
+        event_id: legacy_event_uuid(topic_stream, 5),
+    };
+    assert_eq!(
+        receipt_bytes(&pool).await,
+        vec![serde_json::to_vec(&expected).unwrap()]
+    );
+    let store = PgTopicStore::new(pool.clone(), [3u8; 32]);
+    let receipt = store
+        .lookup_idempotent(&key, digest)
+        .await
+        .expect("replay lookup")
+        .expect("receipt present");
+    let replayed: MembershipResult =
+        serde_json::from_slice(&receipt.result_bytes).expect("current MembershipResult");
+    assert_eq!(replayed, expected);
+
+    let (events, receipts) = (ledger_bytes(&pool).await, receipt_bytes(&pool).await);
+    migrate(&pool).await.expect("rerun");
+    assert_eq!(ledger_bytes(&pool).await, events, "rerun must be a no-op");
+    assert_eq!(
+        receipt_bytes(&pool).await,
+        receipts,
+        "rerun must be a no-op"
+    );
+}
+
+/// On an already-migrated database (UUID events, numeric receipt) the
+/// receipt is rewritten only when the event really carries the mapped legacy
+/// id; a mismatching receipt fails and is left as it was.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL or Docker when run explicitly"]
+async fn pg_numeric_receipt_on_migrated_events_is_verified_then_rewritten() {
+    use ideapot_adapters::{legacy_identity::legacy_event_uuid, pg::migrate::migrate};
+    use ideapot_application::MembershipResult;
+
+    let (_container, pool) = start_pg_and_migrate().await;
+    let topic_stream = Uuid::new_v4();
+    let sequence = insert_legacy_topic_opened(&pool, topic_stream, Uuid::new_v4(), 1, 5).await;
+    migrate(&pool).await.expect("event migration");
+
+    let member_id = Uuid::new_v4();
+    let mismatch = membership_key(topic_stream);
+    insert_membership_receipt(
+        &pool,
+        &mismatch,
+        [1u8; 32],
+        &serde_json::json!({ "topic_id": topic_stream, "member_id": member_id, "event_id": 6 }),
+        sequence,
+    )
+    .await;
+    let before = receipt_bytes(&pool).await;
+    let error = migrate(&pool)
+        .await
+        .expect_err("mismatching receipt must fail")
+        .to_string();
+    assert!(error.contains("does not match"), "{error}");
+    assert_eq!(receipt_bytes(&pool).await, before);
+
+    sqlx::query("DELETE FROM command_idempotency WHERE idempotency_key = $1")
+        .bind(mismatch.key.to_string())
+        .execute(&pool)
+        .await
+        .expect("drop mismatching fixture");
+    insert_membership_receipt(
+        &pool,
+        &membership_key(topic_stream),
+        [2u8; 32],
+        &serde_json::json!({ "topic_id": topic_stream, "member_id": member_id, "event_id": 5 }),
+        sequence,
+    )
+    .await;
+    migrate(&pool).await.expect("receipt migration");
+    assert_eq!(
+        receipt_bytes(&pool).await,
+        vec![serde_json::to_vec(&MembershipResult {
+            topic_id: topic_stream,
+            member_id,
+            event_id: legacy_event_uuid(topic_stream, 5),
+        })
+        .unwrap()]
+    );
 }

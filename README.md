@@ -315,6 +315,26 @@ that command needs neither Docker nor a database; the memory suite is always on.
 `IDEAPOT_CONFORMANCE_REPORT` optionally selects the transcript output file when
 running a backend test directly (the xtask sets separate files automatically).
 
+The conformance CI job also runs the ignored existing-database migration
+regressions on the same PostgreSQL 18.6 service, because fresh-database
+conformance cannot catch an upgrade regression: `pg_ledger` (legacy event
+identity, source-stream evidence references, `TopicMember` receipt rewrite,
+rollback and rerun no-op) and `pg_access_upgrade` (0010 access/command-version
+backfill and 0015 checkpoint carryover), next to the `pg_workbench` rebuild
+scenarios. All three need `DATABASE_URL`:
+
+```bash
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
+  cargo test -p ideapot-adapters --features pg --test pg_workbench -- --ignored
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
+  cargo test -p ideapot-adapters --features pg --test pg_ledger \
+  --test pg_access_upgrade -- --ignored
+```
+
+Files written by the first Turso adapter (numeric event ids) are upgraded in
+place by the Turso `migrate` step in one `BEGIN IMMEDIATE` transaction; a
+failed upgrade rolls back and leaves the event and receipt rows unchanged.
+
 PostgreSQL tests that accept `DATABASE_URL` (a role with `CREATEDB`; each creates its own
 throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`,
 `pg_understanding`, `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,

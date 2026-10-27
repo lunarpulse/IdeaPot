@@ -4,6 +4,7 @@ mod accounts;
 mod commit;
 mod ledger;
 mod ledger_writer;
+mod legacy_upgrade;
 mod projection_state;
 mod topic_store;
 pub use accounts::{TursoAccounts, TursoSessions};
@@ -50,6 +51,10 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    // Files written by the first adapter (f003219) still carry numeric event
+    // ids and the old payload/hash encoding; upgrade them atomically before
+    // the attribution backfill reads `events` through the current codec.
+    legacy_upgrade::upgrade(database).await?;
     backfill_topic_attribution(database).await?;
     Ok(())
 }

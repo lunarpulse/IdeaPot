@@ -8,17 +8,17 @@ use ideapot_kernel::Uuid;
 use sqlx::Connection;
 use sqlx::Row;
 use sqlx::{migrate::Migrator, PgPool};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 use crate::ledger_codec::reconstruct_event;
+use crate::legacy_identity::{
+    legacy_membership_receipt_id, migrate_membership_receipt, plan_legacy_identity, LegacyEventRow,
+    ReceiptEvent,
+};
 
 static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 const MIGRATION_LOCK: i64 = 0x4944_4541_504f_5401;
-
-/// Dedicated v5 namespace for the legacy u64 → UUID mapping so mapped ids can
-/// never collide with `Uuid::now_v7()` production ids or other namespaces.
-const LEGACY_EVENT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x6f9c_21d4_3b87_4e15_9a30_5c62_8e0f_1a7d);
 
 /// Apply all repository migrations while holding a database-wide advisory lock.
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
@@ -57,80 +57,44 @@ fn migration_error(message: String) -> sqlx::migrate::MigrateError {
     sqlx::migrate::MigrateError::Execute(sqlx::Error::Configuration(message.into()))
 }
 
-/// Deterministic v5 mapping for a legacy u64 event id: never collides with
-/// production UUIDv7 ids and is stable across reruns.
-pub fn legacy_event_uuid(stream_id: Uuid, legacy: u64) -> Uuid {
-    Uuid::new_v5(
-        &LEGACY_EVENT_ID_NAMESPACE,
-        format!("{stream_id}:{legacy}").as_bytes(),
-    )
-}
-
-/// Disambiguated mapping for legacy ids that repeat within one stream (possible
-/// pre-patch: the old schema only enforced uniqueness of (stream_id,
-/// stream_version)). The row's authoritative stream position is folded into the
-/// v5 input so every row still gets a distinct, deterministic, restart-stable
-/// UUID instead of failing at unique-index creation.
-pub fn legacy_event_uuid_at_position(stream_id: Uuid, legacy: u64, stream_version: u64) -> Uuid {
-    Uuid::new_v5(
-        &LEGACY_EVENT_ID_NAMESPACE,
-        format!("{stream_id}:{legacy}:{stream_version}").as_bytes(),
-    )
-}
-
-/// Rewrite legacy numeric `used_event_ids` references (pre-patch `EventId =
-/// u64`) to their mapped UUID text form anywhere they appear in the stored
-/// event JSON (e.g. `AiSessionEvent::EvidenceUsed`, nested
-/// `ComposeSummary.generation`).
-#[allow(clippy::disallowed_types)] // metadata JSON is the storage format here
-fn migrate_legacy_event_references(event_json: Option<&mut serde_json::Value>, stream_id: Uuid) {
-    let Some(event_json) = event_json else {
-        return;
-    };
-    let serde_json::Value::Object(fields) = event_json else {
-        return;
-    };
-    for (key, value) in fields.iter_mut() {
-        if key == "used_event_ids" {
-            if let serde_json::Value::Array(items) = value {
-                for item in items.iter_mut() {
-                    if let Some(legacy) = item.as_u64() {
-                        *item = serde_json::Value::String(
-                            legacy_event_uuid(stream_id, legacy).to_string(),
-                        );
-                    }
-                }
-            }
-        } else {
-            migrate_legacy_event_references(Some(value), stream_id);
-        }
-    }
+fn parse_uuid(
+    column: &str,
+    sequence_number: i64,
+    raw: &str,
+) -> Result<Uuid, sqlx::migrate::MigrateError> {
+    raw.parse::<Uuid>().map_err(|_| {
+        migration_error(format!(
+            "malformed {column} at sequence {sequence_number}: {raw}"
+        ))
+    })
 }
 
 /// One-shot, idempotent data migration for durable event identity (0013).
 ///
-/// For every stream that still has rows with a NULL `event_id`:
-/// 1. map each legacy u64 id (metadata.event_id, else stream_version) to a
-///    deterministic v5 UUID and fill `causation_id`/`correlation_id` with the
-///    row's `command_id`; legacy ids repeated within a stream are
-///    disambiguated by stream position
-///    ([`legacy_event_uuid_at_position`]);
-/// 2. re-encode each legacy payload under the current canonical encoding
-///    (pre-patch payloads canonicalized UUIDs numerically and stored
-///    `used_event_ids` as JSON numbers): the event is reconstructed from the
-///    migrated metadata JSON, embedded legacy event-id references are mapped,
-///    and canonical payload bytes + metadata are regenerated;
-/// 3. recompute the whole per-stream hash chain under the new header encoding;
-/// 4. update the metadata copies to the text form.
+/// Pass 1 (only when rows with a NULL `event_id` exist):
+/// 1. every row of every affected stream is handed to the shared
+///    [`plan_legacy_identity`] planner, which maps each legacy u64 id
+///    (metadata.event_id, else stream_version) to its deterministic v5 UUID
+///    (position-disambiguated when it repeats within a stream), fills the
+///    envelope (column → metadata → `command_id`), and resolves embedded
+///    legacy `used_event_ids` against the ORIGINAL event's stream — an
+///    ambiguous or unresolvable reference fails the whole migration;
+/// 2. each legacy payload is re-encoded under the current canonical encoding
+///    from the planned metadata;
+/// 3. the whole per-stream hash chain is recomputed under the new header
+///    encoding and the metadata copies are updated to the text form.
 ///
-/// The entire backfill plus constraint installation runs in ONE transaction
-/// guarded by the writers' ledger advisory barrier (`PG_ADVISORY_LEDGER_NS` /
+/// Pass 2 (always): pre-patch `TopicMember` receipts whose stored
+/// `MembershipResult.event_id` is still numeric are rewritten to the durable
+/// UUID of the one event they committed, after checking that event really
+/// carried that legacy id; current receipts are left untouched.
+///
+/// Both passes plus constraint installation run in ONE transaction guarded by
+/// the writers' ledger advisory barrier (`PG_ADVISORY_LEDGER_NS` /
 /// `PG_ADVISORY_LEDGER_BARRIER`), so appends cannot interleave with the chain
 /// rewrite and an interrupted run rolls back cleanly and can simply be rerun.
-///
-/// The data-backfill loop is skipped when no rows are pending, but the
-/// NOT NULL/UNIQUE finalization always runs so fresh databases and reruns end
-/// with the identity constraints installed.
+/// The NOT NULL/UNIQUE finalization always runs so fresh databases and reruns
+/// end with the identity constraints installed.
 #[allow(clippy::disallowed_types)] // metadata JSON is the storage format here
 async fn migrate_durable_identity(
     connection: &mut sqlx::PgConnection,
@@ -152,209 +116,139 @@ async fn migrate_durable_identity(
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;
 
+    // sequence_number → legacy id of every row planned in this run.
+    let mut planned_legacy: HashMap<i64, u64> = HashMap::new();
+
     let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE event_id IS NULL")
         .fetch_one(&mut *tx)
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;
 
     if pending > 0 {
-        // Preflight legacy ids that repeat within one stream so mapping is
-        // collision-free by construction; ambiguity must never be discovered
-        // only at unique-index creation. Only well-formed numeric metadata
-        // ids participate; malformed ones keep falling back to stream_version
-        // here and fail loudly in the validation loop below.
-        let repeated: HashSet<(Uuid, u64)> = sqlx::query_as::<_, (String, i64, i64)>(
-            "SELECT stream_id, legacy_id, COUNT(*) FROM ( \
-                    SELECT stream_id, \
-                        CASE WHEN jsonb_typeof(metadata->'event_id') = 'number' \
-                                  AND (metadata->>'event_id') ~ '^[0-9]+$' \
-                             THEN (metadata->>'event_id')::bigint \
-                             ELSE stream_version END AS legacy_id \
-                    FROM events WHERE event_id IS NULL) mapped \
-             GROUP BY stream_id, legacy_id HAVING COUNT(*) > 1",
+        let rows = sqlx::query(
+            "SELECT sequence_number, stream_id, stream_version, schema_version, event_type, \
+                    command_id, actor_kind, actor_id, metadata, event_id, causation_id, \
+                    correlation_id, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+             FROM events WHERE stream_id IN \
+                 (SELECT DISTINCT stream_id FROM events WHERE event_id IS NULL) \
+             ORDER BY stream_id, stream_version ASC",
         )
         .fetch_all(&mut *tx)
         .await
-        .map_err(sqlx::migrate::MigrateError::Execute)?
-        .into_iter()
-        .map(|(stream, legacy, _count)| {
-            let stream = stream.parse().map_err(|_| {
-                migration_error(format!("malformed stream_id text in events: {stream}"))
-            })?;
-            u64::try_from(legacy).map_or_else(
-                |_| {
-                    Err(migration_error(format!(
-                        "legacy id out of u64 range in stream {stream}"
-                    )))
-                },
-                |legacy| Ok((stream, legacy)),
-            )
-        })
-        .collect::<Result<HashSet<_>, _>>()?;
+        .map_err(sqlx::migrate::MigrateError::Execute)?;
 
-        let affected = sqlx::query_scalar(
-            "SELECT DISTINCT stream_id FROM events WHERE event_id IS NULL ORDER BY stream_id",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(sqlx::migrate::MigrateError::Execute)?
-        .into_iter()
-        .map(|stream: String| {
-            stream.parse::<Uuid>().map_err(|_| {
-                migration_error(format!("malformed stream_id text in events: {stream}"))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        let mut inputs = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let sequence_number: i64 = row.get("sequence_number");
+            let optional = |column: &str| -> Result<Option<Uuid>, sqlx::migrate::MigrateError> {
+                row.get::<Option<String>, _>(column)
+                    .map(|raw| parse_uuid(column, sequence_number, &raw))
+                    .transpose()
+            };
+            inputs.push(LegacyEventRow {
+                sequence_number,
+                stream_id: parse_uuid(
+                    "stream_id",
+                    sequence_number,
+                    &row.get::<String, _>("stream_id"),
+                )?,
+                stream_version: u64::try_from(row.get::<i64, _>("stream_version")).map_err(
+                    |_| {
+                        migration_error(format!(
+                            "negative stream version at sequence {sequence_number}"
+                        ))
+                    },
+                )?,
+                command_id: parse_uuid(
+                    "command_id",
+                    sequence_number,
+                    &row.get::<String, _>("command_id"),
+                )?,
+                metadata: row.get("metadata"),
+                event_id: optional("event_id")?,
+                causation_id: optional("causation_id")?,
+                correlation_id: optional("correlation_id")?,
+            });
+        }
+        let stream_of: Vec<Uuid> = inputs.iter().map(|input| input.stream_id).collect();
+        let planned = plan_legacy_identity(inputs).map_err(migration_error)?;
 
-        for stream_id in affected {
-            let rows = sqlx::query(
-                "SELECT sequence_number, stream_version, schema_version, event_type, command_id, \
-                        actor_kind, actor_id, payload, metadata, event_id, causation_id, correlation_id, \
-                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
-                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
-                 FROM events WHERE stream_id = $1 ORDER BY stream_version ASC",
+        let mut prev = genesis_prev_hash();
+        let mut current_stream: Option<Uuid> = None;
+        for ((row, plan), stream_id) in rows.iter().zip(planned).zip(stream_of) {
+            if current_stream != Some(stream_id) {
+                current_stream = Some(stream_id);
+                prev = genesis_prev_hash();
+            }
+            let sequence_number = plan.sequence_number;
+            if let Some(legacy) = plan.legacy_id {
+                planned_legacy.insert(sequence_number, legacy);
+            }
+            let metadata = plan.metadata;
+            let event_type: String = row.get("event_type");
+
+            // Regenerate the canonical payload under the current encoding:
+            // legacy rows predate both the hyphenated-text UUID encoding and
+            // the EventId UUID type. Rebuild the event from the planned
+            // metadata JSON and re-canonicalize, mirroring the read path.
+            let event: DomainEvent =
+                reconstruct_event(&event_type, &metadata).map_err(migration_error)?;
+            let payload = canonicalize(&event);
+
+            let actor_kind: String = row.get("actor_kind");
+            let actor_id: String = row.get("actor_id");
+            let schema_version: i32 = row.get("schema_version");
+            let kind = match actor_kind.as_str() {
+                "Agent" => ActorKind::Agent,
+                "System" => ActorKind::System,
+                _ => ActorKind::Human,
+            };
+            let recorded_at: i64 =
+                if metadata.get("recorded_at_micros") == Some(&serde_json::Value::Bool(true)) {
+                    row.get("recorded_at_micros")
+                } else {
+                    row.get("recorded_at_millis")
+                };
+            let header = EventHeader {
+                schema_version: u32::try_from(schema_version).map_err(|_| {
+                    migration_error(format!(
+                        "negative schema version at sequence {sequence_number}"
+                    ))
+                })?,
+                event_id: plan.event_id,
+                causation_id: plan.causation_id,
+                correlation_id: plan.correlation_id,
+                actor: Actor { kind, id: actor_id },
+                recorded_at,
+                stream_id,
+                payload: CanonicalBytes::from_storage(payload.as_bytes().to_vec()),
+            };
+            let current = event_hash(&prev, &header);
+
+            sqlx::query(
+                "UPDATE events SET event_id = $1, causation_id = $2, correlation_id = $3, \
+                        event_hash = $4, prev_hash = $5, payload = $6, metadata = $7 \
+                 WHERE sequence_number = $8",
             )
-            .bind(stream_id.to_string())
-            .fetch_all(&mut *tx)
+            .bind(plan.event_id.to_string())
+            .bind(plan.causation_id.to_string())
+            .bind(plan.correlation_id.to_string())
+            .bind(current.as_bytes().as_slice())
+            .bind(prev.as_bytes().as_slice())
+            .bind(payload.as_bytes())
+            .bind(metadata)
+            .bind(sequence_number)
+            .execute(&mut *tx)
             .await
             .map_err(sqlx::migrate::MigrateError::Execute)?;
 
-            let mut prev = genesis_prev_hash();
-            for row in &rows {
-                let sequence_number: i64 = row.get("sequence_number");
-                let stream_version: i64 = row.get("stream_version");
-                let command_id: Uuid = row
-                    .get::<String, _>("command_id")
-                    .parse()
-                    .map_err(|_| migration_error("malformed command_id text in events".into()))?;
-                let mut metadata: serde_json::Value = row.get("metadata");
-                let event_type: String = row.get("event_type");
-
-                let event_id: Option<String> = row.get("event_id");
-                let causation_id: Option<String> = row.get("causation_id");
-                let correlation_id: Option<String> = row.get("correlation_id");
-
-                // Legacy id resolution: metadata.event_id when numeric, else the
-                // historic stream_version. Malformed metadata fails loudly.
-                let legacy = match metadata.get("event_id") {
-                    None | Some(serde_json::Value::Null) => {
-                        u64::try_from(stream_version).map_err(|_| {
-                            migration_error(format!(
-                                "negative stream version at sequence {sequence_number}"
-                            ))
-                        })?
-                    }
-                    Some(value) => value.as_u64().ok_or_else(|| {
-                        migration_error(format!(
-                            "metadata event_id is not numeric at sequence {sequence_number}: {value}"
-                        ))
-                    })?,
-                };
-
-                let parse_existing =
-                    |column: &str, raw: String| -> Result<Uuid, sqlx::migrate::MigrateError> {
-                        raw.parse::<Uuid>().map_err(|_| {
-                            migration_error(format!(
-                                "malformed {column} at sequence {sequence_number}: {raw}"
-                            ))
-                        })
-                    };
-                let event_id = match event_id {
-                    Some(raw) => parse_existing("event_id", raw)?,
-                    None => {
-                        if repeated.contains(&(stream_id, legacy)) {
-                            legacy_event_uuid_at_position(
-                                stream_id,
-                                legacy,
-                                u64::try_from(stream_version).map_err(|_| {
-                                    migration_error(format!(
-                                        "negative stream version at sequence {sequence_number}"
-                                    ))
-                                })?,
-                            )
-                        } else {
-                            legacy_event_uuid(stream_id, legacy)
-                        }
-                    }
-                };
-                let causation_id = match causation_id {
-                    Some(raw) => parse_existing("causation_id", raw)?,
-                    None => command_id,
-                };
-                let correlation_id = match correlation_id {
-                    Some(raw) => parse_existing("correlation_id", raw)?,
-                    None => command_id,
-                };
-
-                // Regenerate the canonical payload under the current encoding:
-                // legacy rows predate both the hyphenated-text UUID encoding
-                // and the EventId UUID type (numeric used_event_ids). Rebuild
-                // the event from the migrated metadata JSON and re-canonicalize,
-                // exactly mirroring the read path's verification.
-                migrate_legacy_event_references(
-                    metadata.get_mut("event").map(|value| &mut *value),
-                    stream_id,
-                );
-                metadata["event_id"] = serde_json::Value::String(event_id.to_string());
-                metadata["causation_id"] = serde_json::Value::String(causation_id.to_string());
-                metadata["correlation_id"] = serde_json::Value::String(correlation_id.to_string());
-                let event: DomainEvent =
-                    reconstruct_event(&event_type, &metadata).map_err(migration_error)?;
-                let payload = canonicalize(&event);
-
-                // Rebuild the header exactly as the read path does, then recompute
-                // the chain link under the new encoding.
-                let actor_kind: String = row.get("actor_kind");
-                let actor_id: String = row.get("actor_id");
-                let schema_version: i32 = row.get("schema_version");
-                let kind = match actor_kind.as_str() {
-                    "Agent" => ActorKind::Agent,
-                    "System" => ActorKind::System,
-                    _ => ActorKind::Human,
-                };
-                let recorded_at: i64 =
-                    if metadata.get("recorded_at_micros") == Some(&serde_json::Value::Bool(true)) {
-                        row.get("recorded_at_micros")
-                    } else {
-                        row.get("recorded_at_millis")
-                    };
-                let header = EventHeader {
-                    schema_version: u32::try_from(schema_version).map_err(|_| {
-                        migration_error(format!(
-                            "negative schema version at sequence {sequence_number}"
-                        ))
-                    })?,
-                    event_id,
-                    causation_id,
-                    correlation_id,
-                    actor: Actor { kind, id: actor_id },
-                    recorded_at,
-                    stream_id,
-                    payload: CanonicalBytes::from_storage(payload.as_bytes().to_vec()),
-                };
-                let current = event_hash(&prev, &header);
-
-                sqlx::query(
-                    "UPDATE events SET event_id = $1, causation_id = $2, correlation_id = $3, \
-                            event_hash = $4, prev_hash = $5, payload = $6, metadata = $7 \
-                     WHERE sequence_number = $8",
-                )
-                .bind(event_id.to_string())
-                .bind(causation_id.to_string())
-                .bind(correlation_id.to_string())
-                .bind(current.as_bytes().as_slice())
-                .bind(prev.as_bytes().as_slice())
-                .bind(payload.as_bytes())
-                .bind(metadata)
-                .bind(sequence_number)
-                .execute(&mut *tx)
-                .await
-                .map_err(sqlx::migrate::MigrateError::Execute)?;
-
-                prev = current;
-            }
+            prev = current;
         }
     }
+
+    migrate_membership_receipts(&mut tx, &planned_legacy).await?;
 
     // Constraint finalization always runs — including on fresh databases with
     // zero pending rows — so the identity columns are authoritative everywhere.
@@ -374,5 +268,89 @@ async fn migrate_durable_identity(
     tx.commit()
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;
+    Ok(())
+}
+
+/// Rewrite pre-patch numeric `TopicMember` receipts (see
+/// [`migrate_membership_receipt`]). Runs on every migration; current receipts
+/// cost one JSON parse each and are never rewritten.
+async fn migrate_membership_receipts(
+    tx: &mut sqlx::PgConnection,
+    planned_legacy: &HashMap<i64, u64>,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    let receipts = sqlx::query(
+        "SELECT principal_id, scope_marker, idempotency_key, result_bytes, sequence_numbers \
+         FROM command_idempotency WHERE command_type = 'TopicMember'",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(sqlx::migrate::MigrateError::Execute)?;
+    for receipt in receipts {
+        let bytes: Vec<u8> = receipt.get("result_bytes");
+        if legacy_membership_receipt_id(&bytes)
+            .map_err(migration_error)?
+            .is_none()
+        {
+            continue;
+        }
+        let sequences: Vec<i64> = receipt.get("sequence_numbers");
+        let committed = sqlx::query(
+            "SELECT sequence_number, event_id, stream_id, stream_version FROM events \
+             WHERE sequence_number = ANY($1) ORDER BY sequence_number",
+        )
+        .bind(&sequences)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(sqlx::migrate::MigrateError::Execute)?
+        .iter()
+        .map(|row| {
+            let sequence_number: i64 = row.get("sequence_number");
+            let event_id: Option<String> = row.get("event_id");
+            let event_id = event_id.ok_or_else(|| {
+                migration_error(format!(
+                    "receipt event at sequence {sequence_number} has no durable id"
+                ))
+            })?;
+            Ok(ReceiptEvent {
+                event_id: parse_uuid("event_id", sequence_number, &event_id)?,
+                stream_id: parse_uuid(
+                    "stream_id",
+                    sequence_number,
+                    &row.get::<String, _>("stream_id"),
+                )?,
+                stream_version: u64::try_from(row.get::<i64, _>("stream_version")).map_err(
+                    |_| {
+                        migration_error(format!(
+                            "negative stream version at sequence {sequence_number}"
+                        ))
+                    },
+                )?,
+                legacy_id: planned_legacy.get(&sequence_number).copied(),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::migrate::MigrateError>>()?;
+        let principal_id: String = receipt.get("principal_id");
+        let scope_marker: String = receipt.get("scope_marker");
+        let idempotency_key: String = receipt.get("idempotency_key");
+        let rewritten = migrate_membership_receipt(&bytes, &committed).map_err(|error| {
+            migration_error(format!(
+                "TopicMember receipt {principal_id}/{scope_marker}/{idempotency_key}: {error}"
+            ))
+        })?;
+        if let Some(rewritten) = rewritten {
+            sqlx::query(
+                "UPDATE command_idempotency SET result_bytes = $1 \
+                 WHERE principal_id = $2 AND command_type = 'TopicMember' \
+                   AND scope_marker = $3 AND idempotency_key = $4",
+            )
+            .bind(rewritten)
+            .bind(principal_id)
+            .bind(scope_marker)
+            .bind(idempotency_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(sqlx::migrate::MigrateError::Execute)?;
+        }
+    }
     Ok(())
 }

@@ -1,0 +1,486 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Legacy event-identity planning shared by the PostgreSQL and Turso upgrade
+//! paths.
+//!
+//! Pre-2.2 writers stamped events with a process-local `u64` counter that
+//! restarted at zero, so a legacy id is only meaningful together with the
+//! row that carried it. The planner maps every pending row to its durable
+//! UUID and resolves embedded legacy references (`used_event_ids`) against
+//! the ORIGINAL event's stream, never the referencing stream. A reference is
+//! rewritten only when exactly one pending row can be its source; anything
+//! else is rejected so the caller rolls the whole upgrade back.
+
+// Stored ledger metadata is open JSON shared with ledger_codec; same scoped
+// allow as there.
+#![allow(clippy::disallowed_types)]
+
+use std::collections::HashMap;
+
+use ideapot_application::MembershipResult;
+use ideapot_kernel::Uuid;
+use serde_json::Value;
+
+/// Dedicated v5 namespace for the legacy u64 → UUID mapping so mapped ids can
+/// never collide with `Uuid::now_v7()` production ids or other namespaces.
+const LEGACY_EVENT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x6f9c_21d4_3b87_4e15_9a30_5c62_8e0f_1a7d);
+
+/// Deterministic v5 mapping for a legacy u64 event id: never collides with
+/// production UUIDv7 ids and is stable across reruns.
+pub fn legacy_event_uuid(stream_id: Uuid, legacy: u64) -> Uuid {
+    Uuid::new_v5(
+        &LEGACY_EVENT_ID_NAMESPACE,
+        format!("{stream_id}:{legacy}").as_bytes(),
+    )
+}
+
+/// Disambiguated mapping for legacy ids that repeat within one stream (possible
+/// pre-patch: the old schema only enforced uniqueness of (stream_id,
+/// stream_version)). The row's authoritative stream position is folded into the
+/// v5 input so every row still gets a distinct, deterministic, restart-stable
+/// UUID instead of failing at unique-index creation.
+pub fn legacy_event_uuid_at_position(stream_id: Uuid, legacy: u64, stream_version: u64) -> Uuid {
+    Uuid::new_v5(
+        &LEGACY_EVENT_ID_NAMESPACE,
+        format!("{stream_id}:{legacy}:{stream_version}").as_bytes(),
+    )
+}
+
+/// One stored event row as the upgrade sees it. `event_id == None` marks a
+/// pending (legacy) row; the envelope ids are the authoritative columns when
+/// the backend has them.
+pub(crate) struct LegacyEventRow {
+    pub sequence_number: i64,
+    pub stream_id: Uuid,
+    pub stream_version: u64,
+    pub command_id: Uuid,
+    pub metadata: Value,
+    pub event_id: Option<Uuid>,
+    pub causation_id: Option<Uuid>,
+    pub correlation_id: Option<Uuid>,
+}
+
+/// The planned identity of one row; `metadata` carries the text ids and the
+/// rewritten references. `legacy_id` is set only for rows that were pending.
+pub(crate) struct PlannedEvent {
+    pub sequence_number: i64,
+    pub event_id: Uuid,
+    pub causation_id: Uuid,
+    pub correlation_id: Uuid,
+    pub metadata: Value,
+    pub legacy_id: Option<u64>,
+}
+
+/// A committed event a stored receipt points at.
+pub(crate) struct ReceiptEvent {
+    pub event_id: Uuid,
+    pub stream_id: Uuid,
+    pub stream_version: u64,
+    /// The row's legacy id when this upgrade run planned it.
+    pub legacy_id: Option<u64>,
+}
+
+fn legacy_id_of(row: &LegacyEventRow) -> Result<u64, String> {
+    match row.metadata.get("event_id") {
+        None | Some(Value::Null) => Ok(row.stream_version),
+        Some(value) => value.as_u64().ok_or_else(|| {
+            format!(
+                "metadata event_id is not numeric at sequence {}: {value}",
+                row.sequence_number
+            )
+        }),
+    }
+}
+
+fn envelope_id(row: &LegacyEventRow, column: Option<Uuid>, field: &str) -> Result<Uuid, String> {
+    if let Some(id) = column {
+        return Ok(id);
+    }
+    match row.metadata.get(field) {
+        Some(Value::String(raw)) => raw.parse().map_err(|_| {
+            format!(
+                "malformed {field} at sequence {}: {raw}",
+                row.sequence_number
+            )
+        }),
+        _ => Ok(row.command_id),
+    }
+}
+
+/// Plan durable identities for `rows` (any order) and return them in input
+/// order. Only pending rows receive new ids and reference rewrites; current
+/// rows pass through with their stored ids.
+pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<PlannedEvent>, String> {
+    let legacy_ids = rows
+        .iter()
+        .map(|row| {
+            row.event_id
+                .is_none()
+                .then(|| legacy_id_of(row))
+                .transpose()
+        })
+        .collect::<Result<Vec<Option<u64>>, String>>()?;
+
+    let mut per_stream: HashMap<(Uuid, u64), usize> = HashMap::new();
+    for (row, legacy) in rows.iter().zip(&legacy_ids) {
+        if let Some(legacy) = legacy {
+            *per_stream.entry((row.stream_id, *legacy)).or_default() += 1;
+        }
+    }
+    let event_ids: Vec<Uuid> = rows
+        .iter()
+        .zip(&legacy_ids)
+        .map(|(row, legacy)| match (row.event_id, legacy) {
+            (Some(id), _) => id,
+            (None, Some(legacy)) if per_stream[&(row.stream_id, *legacy)] > 1 => {
+                legacy_event_uuid_at_position(row.stream_id, *legacy, row.stream_version)
+            }
+            (None, Some(legacy)) => legacy_event_uuid(row.stream_id, *legacy),
+            (None, None) => unreachable!("pending rows always carry a legacy id"),
+        })
+        .collect();
+
+    // Source candidates by legacy id: (sequence, command, row index).
+    let mut sources: HashMap<u64, Vec<(i64, Uuid, usize)>> = HashMap::new();
+    for (index, (row, legacy)) in rows.iter().zip(&legacy_ids).enumerate() {
+        if let Some(legacy) = legacy {
+            sources
+                .entry(*legacy)
+                .or_default()
+                .push((row.sequence_number, row.command_id, index));
+        }
+    }
+
+    let mut planned = Vec::with_capacity(rows.len());
+    for (index, row) in rows.into_iter().enumerate() {
+        let causation_id = envelope_id(&row, row.causation_id, "causation_id")?;
+        let correlation_id = envelope_id(&row, row.correlation_id, "correlation_id")?;
+        let event_id = event_ids[index];
+        let mut metadata = row.metadata;
+        if legacy_ids[index].is_some() {
+            if let Some(event) = metadata.get_mut("event") {
+                rewrite_references(event, &mut |legacy| {
+                    let matches: Vec<&(i64, Uuid, usize)> = sources
+                        .get(&legacy)
+                        .map(|candidates| {
+                            candidates
+                                .iter()
+                                // The referencing row is never its own source.
+                                .filter(|(sequence, command, source)| {
+                                    *source != index
+                                        && (*sequence < row.sequence_number
+                                            || *command == row.command_id)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    match matches.as_slice() {
+                        [(_, _, source)] => Ok(event_ids[*source]),
+                        [] => Err(format!(
+                            "unresolvable legacy event reference {legacy} in stream {} at sequence {}: no candidate source event",
+                            row.stream_id, row.sequence_number
+                        )),
+                        many => Err(format!(
+                            "ambiguous legacy event reference {legacy} in stream {} at sequence {}: candidate sequences {:?}",
+                            row.stream_id,
+                            row.sequence_number,
+                            many.iter().map(|(sequence, _, _)| *sequence).collect::<Vec<_>>()
+                        )),
+                    }
+                })?;
+            }
+        }
+        metadata["event_id"] = Value::String(event_id.to_string());
+        metadata["causation_id"] = Value::String(causation_id.to_string());
+        metadata["correlation_id"] = Value::String(correlation_id.to_string());
+        planned.push(PlannedEvent {
+            sequence_number: row.sequence_number,
+            event_id,
+            causation_id,
+            correlation_id,
+            metadata,
+            legacy_id: legacy_ids[index],
+        });
+    }
+    Ok(planned)
+}
+
+/// Rewrite numeric `used_event_ids` items (pre-patch `EventId = u64`) anywhere
+/// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
+/// `ComposeSummary.generation`).
+fn rewrite_references(
+    value: &mut Value,
+    resolve: &mut dyn FnMut(u64) -> Result<Uuid, String>,
+) -> Result<(), String> {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                if key == "used_event_ids" {
+                    if let Value::Array(items) = value {
+                        for item in items.iter_mut() {
+                            if let Some(legacy) = item.as_u64() {
+                                *item = Value::String(resolve(legacy)?.to_string());
+                            }
+                        }
+                    }
+                } else {
+                    rewrite_references(value, resolve)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .try_for_each(|item| rewrite_references(item, resolve)),
+        _ => Ok(()),
+    }
+}
+
+/// The numeric `event_id` of a pre-patch `TopicMember` receipt, or `None`
+/// when the receipt already carries a UUID.
+pub(crate) fn legacy_membership_receipt_id(bytes: &[u8]) -> Result<Option<u64>, String> {
+    let receipt: Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("malformed TopicMember receipt: {error}"))?;
+    match receipt.get("event_id") {
+        Some(Value::String(_)) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("TopicMember receipt event_id is not an id: {value}")),
+        None => Err("TopicMember receipt has no event_id".to_owned()),
+    }
+}
+
+/// Re-encode a pre-patch `TopicMember` receipt with the durable id of the one
+/// event it committed, byte-identical to the current `MembershipResult`
+/// serialization. `Ok(None)` means the receipt is already current.
+pub(crate) fn migrate_membership_receipt(
+    bytes: &[u8],
+    committed: &[ReceiptEvent],
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(legacy) = legacy_membership_receipt_id(bytes)? else {
+        return Ok(None);
+    };
+    let [event] = committed else {
+        return Err(format!(
+            "TopicMember receipt must reference exactly one committed event, found {}",
+            committed.len()
+        ));
+    };
+    let matches = match event.legacy_id {
+        Some(planned) => planned == legacy,
+        None => {
+            event.event_id == legacy_event_uuid(event.stream_id, legacy)
+                || event.event_id
+                    == legacy_event_uuid_at_position(event.stream_id, legacy, event.stream_version)
+        }
+    };
+    if !matches {
+        return Err(format!(
+            "TopicMember receipt event_id {legacy} does not match committed event {} in stream {}",
+            event.event_id, event.stream_id
+        ));
+    }
+    let mut receipt: Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("malformed TopicMember receipt: {error}"))?;
+    receipt["event_id"] = Value::String(event.event_id.to_string());
+    let result: MembershipResult = serde_json::from_value(receipt)
+        .map_err(|error| format!("malformed TopicMember receipt: {error}"))?;
+    serde_json::to_vec(&result)
+        .map(Some)
+        .map_err(|error| format!("TopicMember receipt encoding failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(
+        sequence: i64,
+        stream: Uuid,
+        version: u64,
+        command: Uuid,
+        metadata: Value,
+    ) -> LegacyEventRow {
+        LegacyEventRow {
+            sequence_number: sequence,
+            stream_id: stream,
+            stream_version: version,
+            command_id: command,
+            metadata,
+            event_id: None,
+            causation_id: None,
+            correlation_id: None,
+        }
+    }
+
+    fn evidence(ids: Value, legacy: u64) -> Value {
+        json!({ "event": { "EvidenceUsed": { "used_event_ids": ids } }, "event_id": legacy })
+    }
+
+    #[test]
+    fn cross_stream_reference_maps_to_source_stream() {
+        let (topic, session) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let planned = plan_legacy_identity(vec![
+            row(1, topic, 1, Uuid::from_u128(10), json!({ "event_id": 5 })),
+            row(2, session, 1, Uuid::from_u128(11), evidence(json!([5]), 7)),
+        ])
+        .unwrap();
+        assert_eq!(planned[0].event_id, legacy_event_uuid(topic, 5));
+        assert_eq!(
+            planned[1].metadata["event"]["EvidenceUsed"]["used_event_ids"],
+            json!([legacy_event_uuid(topic, 5).to_string()])
+        );
+        assert_eq!(planned[1].legacy_id, Some(7));
+    }
+
+    #[test]
+    fn same_batch_later_row_and_later_batch_rules() {
+        let stream = Uuid::from_u128(3);
+        let (batch, later) = (Uuid::from_u128(20), Uuid::from_u128(21));
+        let planned = plan_legacy_identity(vec![
+            row(1, stream, 1, batch, evidence(json!([9]), 8)),
+            row(2, stream, 2, batch, json!({ "event_id": 9 })),
+            row(3, stream, 3, later, json!({ "event_id": 9 })),
+        ])
+        .unwrap();
+        assert_eq!(
+            planned[0].metadata["event"]["EvidenceUsed"]["used_event_ids"],
+            json!([planned[1].event_id.to_string()])
+        );
+    }
+
+    #[test]
+    fn ambiguous_and_unresolvable_references_fail() {
+        let (a, b, s) = (Uuid::from_u128(4), Uuid::from_u128(5), Uuid::from_u128(6));
+        let ambiguous = plan_legacy_identity(vec![
+            row(1, a, 1, Uuid::from_u128(30), json!({ "event_id": 5 })),
+            row(2, b, 1, Uuid::from_u128(31), json!({ "event_id": 5 })),
+            row(3, s, 1, Uuid::from_u128(32), evidence(json!([5]), 7)),
+        ]);
+        let error = ambiguous.err().unwrap();
+        assert!(
+            error.contains("ambiguous") && error.contains("[1, 2]"),
+            "{error}"
+        );
+        let missing = plan_legacy_identity(vec![row(
+            1,
+            s,
+            1,
+            Uuid::from_u128(33),
+            evidence(json!([6]), 7),
+        )]);
+        assert!(missing.err().unwrap().contains("unresolvable"));
+    }
+
+    #[test]
+    fn membership_receipt_rewrites_and_validates() {
+        let (topic, member, stream) = (Uuid::from_u128(7), Uuid::from_u128(8), Uuid::from_u128(9));
+        let legacy =
+            serde_json::to_vec(&json!({ "topic_id": topic, "member_id": member, "event_id": 5 }))
+                .unwrap();
+        let event_id = legacy_event_uuid(stream, 5);
+        let committed = [ReceiptEvent {
+            event_id,
+            stream_id: stream,
+            stream_version: 1,
+            legacy_id: None,
+        }];
+        let rewritten = migrate_membership_receipt(&legacy, &committed)
+            .unwrap()
+            .unwrap();
+        let expected = serde_json::to_vec(&MembershipResult {
+            topic_id: topic,
+            member_id: member,
+            event_id,
+        })
+        .unwrap();
+        assert_eq!(rewritten, expected);
+        assert_eq!(
+            migrate_membership_receipt(&rewritten, &committed).unwrap(),
+            None
+        );
+        let wrong = [ReceiptEvent {
+            legacy_id: Some(6),
+            ..committed[0]
+        }];
+        assert!(migrate_membership_receipt(&legacy, &wrong).is_err());
+        assert!(migrate_membership_receipt(&legacy, &[]).is_err());
+    }
+
+    #[test]
+    fn referencing_row_with_the_same_legacy_id_is_not_its_own_source() {
+        // A counter restart gave the referencing row the same legacy id (5)
+        // as the earlier source it references in another stream.
+        let (topic, session) = (Uuid::from_u128(40), Uuid::from_u128(41));
+        let planned = plan_legacy_identity(vec![
+            row(1, topic, 1, Uuid::from_u128(42), json!({ "event_id": 5 })),
+            row(2, session, 1, Uuid::from_u128(43), evidence(json!([5]), 5)),
+        ])
+        .unwrap();
+        assert_eq!(
+            planned[1].metadata["event"]["EvidenceUsed"]["used_event_ids"],
+            json!([legacy_event_uuid(topic, 5).to_string()])
+        );
+    }
+
+    fn receipt(event_id: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "topic_id": Uuid::from_u128(50),
+            "member_id": Uuid::from_u128(51),
+            "event_id": event_id,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn migrated_receipt_event_at_position_is_accepted() {
+        let stream = Uuid::from_u128(52);
+        let event_id = legacy_event_uuid_at_position(stream, 5, 3);
+        let committed = [ReceiptEvent {
+            event_id,
+            stream_id: stream,
+            stream_version: 3,
+            legacy_id: None,
+        }];
+        let rewritten = migrate_membership_receipt(&receipt(json!(5)), &committed)
+            .unwrap()
+            .unwrap();
+        let result: MembershipResult = serde_json::from_slice(&rewritten).unwrap();
+        assert_eq!(result.event_id, event_id);
+    }
+
+    #[test]
+    fn receipt_without_committed_event_fails() {
+        let error = migrate_membership_receipt(&receipt(json!(5)), &[]).unwrap_err();
+        assert!(error.contains("exactly one committed event"), "{error}");
+    }
+
+    #[test]
+    fn receipt_with_missing_or_invalid_event_id_fails() {
+        let missing = serde_json::to_vec(&json!({
+            "topic_id": Uuid::from_u128(50),
+            "member_id": Uuid::from_u128(51),
+        }))
+        .unwrap();
+        let committed = [ReceiptEvent {
+            event_id: Uuid::from_u128(53),
+            stream_id: Uuid::from_u128(54),
+            stream_version: 1,
+            legacy_id: None,
+        }];
+        for bytes in [
+            missing,
+            receipt(json!(-1)),
+            receipt(json!(1.5)),
+            receipt(json!(true)),
+            receipt(Value::Null),
+        ] {
+            assert!(
+                migrate_membership_receipt(&bytes, &committed).is_err(),
+                "{}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+    }
+}

@@ -112,6 +112,12 @@ jobs:
         run: cargo xtask conformance
       - name: pg_workbench rebuild scenarios (ignored tests, PostgreSQL)
         run: cargo test -p ideapot-adapters --features pg --test pg_workbench -- --ignored --nocapture
+      - name: Existing-database migration regressions (ignored tests, PostgreSQL)
+        # Legacy identity/reference/receipt re-encoding (pg_ledger) plus the
+        # 0010 access/command-version backfill and 0015 checkpoint carryover
+        # (pg_access_upgrade); fresh-database conformance cannot catch an
+        # upgrade regression.
+        run: cargo test -p ideapot-adapters --features pg --test pg_ledger --test pg_access_upgrade -- --ignored --nocapture
 
   fmt:
     name: "Format check"

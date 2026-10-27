@@ -1023,3 +1023,353 @@ async fn dev_runtime_duplicate_workbench_command_replays_across_processes() {
         1
     );
 }
+
+// ── Epic 2 retro A4: runtime catch-up rejects tampered rows atomically ──────
+
+const TAMPER_PROJECTION_TABLES: [&str; 4] = [
+    "topic_list_projection",
+    "topic_member_projection",
+    "topic_related_projection",
+    "topic_access_version_projection",
+];
+
+async fn projection_counts(connection: &turso::Connection) -> Vec<i64> {
+    let mut counts = Vec::new();
+    for table in TAMPER_PROJECTION_TABLES {
+        counts.push(scalar(connection, &format!("SELECT COUNT(*) FROM {table}")).await);
+    }
+    counts
+}
+
+async fn topic_projection_version(connection: &turso::Connection) -> (i64, i64) {
+    (
+        scalar(
+            connection,
+            "SELECT generation FROM projection_state_versions WHERE projection_name = 'topic_projection'",
+        )
+        .await,
+        scalar(
+            connection,
+            "SELECT checkpoint FROM projection_state_versions WHERE projection_name = 'topic_projection'",
+        )
+        .await,
+    )
+}
+
+async fn row_blob(connection: &turso::Connection, column: &str, sequence: i64) -> Vec<u8> {
+    let mut rows = connection
+        .query(
+            &format!("SELECT {column} FROM events WHERE sequence_number = {sequence}"),
+            (),
+        )
+        .await
+        .unwrap();
+    rows.next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<Vec<u8>>(0)
+        .unwrap()
+}
+
+async fn set_row(connection: &turso::Connection, column: &str, sequence: i64, value: turso::Value) {
+    connection
+        .execute(
+            &format!("UPDATE events SET {column} = ? WHERE sequence_number = ?"),
+            vec![value, turso::Value::Integer(sequence)],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn runtime_catch_up_rejects_tampered_rows_and_preserves_projection_state() {
+    use ideapot_adapters::{
+        determinism::{SystemClock, UuidV7Id},
+        turso::TursoTopicStore,
+    };
+    use ideapot_application::{
+        handle_membership, handle_open_topic, ports::AccessReadPort, MembershipAction,
+        MembershipRequest, OpenTopicRequest, Principal,
+    };
+
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let commit = TursoCommit::new(database.clone());
+    // The topic store reads its cursor key from the runtime environment.
+    std::env::set_var("CURSOR_KEY", hex::encode([9u8; 32]));
+    let store = Arc::new(TursoTopicStore::new(commit.clone()).unwrap());
+    let owner = Uuid::new_v4();
+    let principal = Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let clock = SystemClock::default();
+    let topic = handle_open_topic(
+        &commit,
+        &UuidV7Id,
+        &clock,
+        &principal,
+        OpenTopicRequest {
+            command_id: Uuid::new_v4(),
+            title: "Tamper".into(),
+            purpose: "Initial purpose".into(),
+        },
+    )
+    .await
+    .unwrap();
+    handle_membership(
+        &commit,
+        store.clone(),
+        &UuidV7Id,
+        &clock,
+        &principal,
+        MembershipRequest {
+            command_id: Uuid::new_v4(),
+            topic_id: topic.topic_id,
+            member_id: Uuid::new_v4(),
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let baseline = store
+        .topic_access_snapshot(topic.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Lag the checkpoint behind the head while keeping the folded rows: a
+    // second admission commits after the handler's own catch-up, so the
+    // projections hold everything up to the first admission and the replay
+    // window is exactly the new terminal row.
+    let second_member = Uuid::new_v4();
+    handle_membership(
+        &commit,
+        store.clone(),
+        &UuidV7Id,
+        &clock,
+        &principal,
+        MembershipRequest {
+            command_id: Uuid::new_v4(),
+            topic_id: topic.topic_id,
+            member_id: second_member,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let connection = connect(&database).unwrap();
+    let locked_counts = projection_counts(&connection).await;
+    let locked_version = topic_projection_version(&connection).await;
+    let head = scalar(&connection, "SELECT MAX(sequence_number) FROM events").await;
+    assert!(
+        locked_counts.iter().take(2).all(|count| *count > 0),
+        "folded topic and member rows survive at the lagging checkpoint: {locked_counts:?}"
+    );
+    assert!(
+        locked_version.1 > 0 && locked_version.1 < head,
+        "checkpoint {locked_version:?} must lag the head {head}"
+    );
+
+    let terminal = scalar(
+        &connection,
+        &format!(
+            "SELECT MAX(sequence_number) FROM events WHERE stream_id = '{}'",
+            topic.topic_id
+        ),
+    )
+    .await;
+    let payload = row_blob(&connection, "payload", terminal).await;
+    let event_hash_bytes = row_blob(&connection, "event_hash", terminal).await;
+    let metadata: String = {
+        let mut rows = connection
+            .query(
+                &format!("SELECT metadata FROM events WHERE sequence_number = {terminal}"),
+                (),
+            )
+            .await
+            .unwrap();
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap()
+    };
+    let flip = |bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        *out.last_mut().unwrap() ^= 0x01;
+        out
+    };
+    let expect_rejected = |result: Result<_, PortError>, marker: &str| {
+        let Err(PortError::Unavailable(message)) = result else {
+            panic!("tampered row must fail loudly, got {result:?}");
+        };
+        assert!(message.contains(marker), "unexpected rejection: {message}");
+    };
+
+    // 1. Payload byte flip.
+    set_row(
+        &connection,
+        "payload",
+        terminal,
+        turso::Value::Blob(flip(&payload)),
+    )
+    .await;
+    expect_rejected(
+        store.topic_access_snapshot(topic.topic_id).await,
+        "diverges from stored canonical payload",
+    );
+    assert_eq!(projection_counts(&connection).await, locked_counts);
+    assert_eq!(topic_projection_version(&connection).await, locked_version);
+    set_row(
+        &connection,
+        "payload",
+        terminal,
+        turso::Value::Blob(payload.clone()),
+    )
+    .await;
+
+    // 2. Metadata swap that still deserializes.
+    #[allow(clippy::disallowed_types)] // stored metadata JSON is the tamper target
+    let swapped = {
+        let mut value: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        value["event"]["member_id"] = serde_json::json!(Uuid::new_v4());
+        value.to_string()
+    };
+    set_row(
+        &connection,
+        "metadata",
+        terminal,
+        turso::Value::Text(swapped),
+    )
+    .await;
+    expect_rejected(
+        store.topic_access_snapshot(topic.topic_id).await,
+        "diverges from stored canonical payload",
+    );
+    assert_eq!(projection_counts(&connection).await, locked_counts);
+    assert_eq!(topic_projection_version(&connection).await, locked_version);
+    set_row(
+        &connection,
+        "metadata",
+        terminal,
+        turso::Value::Text(metadata.clone()),
+    )
+    .await;
+
+    // 3. Stored hash flip.
+    set_row(
+        &connection,
+        "event_hash",
+        terminal,
+        turso::Value::Blob(flip(&event_hash_bytes)),
+    )
+    .await;
+    expect_rejected(
+        store.topic_access_snapshot(topic.topic_id).await,
+        "stored event_hash does not match",
+    );
+    assert_eq!(projection_counts(&connection).await, locked_counts);
+    assert_eq!(topic_projection_version(&connection).await, locked_version);
+    set_row(
+        &connection,
+        "event_hash",
+        terminal,
+        turso::Value::Blob(event_hash_bytes.clone()),
+    )
+    .await;
+
+    // 4. Self-consistent link forgery: the row verifies alone, but no longer
+    //    links its stream predecessor.
+    let events = commit.ledger().load_events(topic.topic_id).await.unwrap();
+    let header = events.last().unwrap().header.clone();
+    let prev_bytes = row_blob(&connection, "prev_hash", terminal).await;
+    let forged_prev = Hash::from_bytes([0xBB; 32]);
+    set_row(
+        &connection,
+        "prev_hash",
+        terminal,
+        turso::Value::Blob(forged_prev.as_bytes().to_vec()),
+    )
+    .await;
+    set_row(
+        &connection,
+        "event_hash",
+        terminal,
+        turso::Value::Blob(event_hash(&forged_prev, &header).as_bytes().to_vec()),
+    )
+    .await;
+    expect_rejected(
+        store.topic_access_snapshot(topic.topic_id).await,
+        "prev_hash does not link",
+    );
+    assert_eq!(projection_counts(&connection).await, locked_counts);
+    assert_eq!(topic_projection_version(&connection).await, locked_version);
+    set_row(
+        &connection,
+        "prev_hash",
+        terminal,
+        turso::Value::Blob(prev_bytes),
+    )
+    .await;
+    set_row(
+        &connection,
+        "event_hash",
+        terminal,
+        turso::Value::Blob(event_hash_bytes),
+    )
+    .await;
+
+    // Recovery: the honest terminal row folds on top of the preserved rows,
+    // giving exactly the baseline plus the second admission.
+    let mut expected = baseline;
+    expected.facts.members.insert(second_member);
+    expected.facts.version += 1;
+    expected.authorization_position = LedgerPosition(u64::try_from(head).unwrap());
+    assert_eq!(
+        store
+            .topic_access_snapshot(topic.topic_id)
+            .await
+            .unwrap()
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
+        topic_projection_version(&connection).await.1,
+        head,
+        "the checkpoint advances to the head once the row verifies"
+    );
+}
+
+// ── Epic 2 retro A5: real TursoSessions expiry boundary ─────────────────────
+
+#[tokio::test]
+async fn turso_sessions_expire_exactly_at_expires_at() {
+    use ideapot_adapters::{auth::SessionStore, turso::TursoSessions};
+
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let sessions = TursoSessions::new(database.clone());
+    let account = Uuid::new_v4();
+    let expires_at = 1_792_800_000_000_000i64;
+    let token = sessions.issue(account, expires_at).await.unwrap();
+    assert_eq!(
+        sessions.resolve(&token, expires_at - 1).await.unwrap(),
+        Some(account),
+        "E-1 is still valid"
+    );
+    assert_eq!(
+        sessions.resolve(&token, expires_at).await.unwrap(),
+        None,
+        "E is expired"
+    );
+    assert_eq!(
+        sessions.resolve(&token, expires_at + 1).await.unwrap(),
+        None,
+        "E+1 is expired"
+    );
+}
