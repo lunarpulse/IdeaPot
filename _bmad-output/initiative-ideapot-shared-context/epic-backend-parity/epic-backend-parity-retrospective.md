@@ -324,7 +324,8 @@ handler/저장 경로와 현재 타입 실행을 결합한 증거다. 고칠 때
 
 ## Action items
 
-**총 8개. 모두 제안이며 미적용이다.** 담당자는 개인 배정이 아닌 책임 역할이며
+**총 8개. 제안으로 작성되었으며 본문 표는 회고 시점 기준이다.** 적용 결과는
+아래 “Remediation follow-up (2026-10-27)” 절을 참조한다. 담당자는 개인 배정이 아닌 책임 역할이며
 실제 작업 시작 시 확정한다. 코드·spec·workflow·ticket 변경은 별도 사용자 지시가
 필요하다. 이번 회고는 아래 작업을 자동 실행하지 않는다.
 
@@ -344,38 +345,66 @@ A1/A2는 같은 identity 전환 경계의 교정 스토리로 함께 계획할 �
 복구된다고 약속하지 않는다. 데이터 수명/backup과 별도 보정 이관 계약을 먼저
 확정한다. 큰 store 파일의 전면 분리나 새 공통 DB 추상화는 제안 목록에 넣지 않았다.
 
+## Remediation follow-up (2026-10-27)
+
+A1–A8 remediation 커밋: `698f6f55f317498cb0b1d86c653c5fd70367d6fa`
+(브랜치 `feat/epic2-backend-parity`, baseline
+`3aa9e26b4b914c8f293905c351a69f466c08761b` = 이 회고를 기록한 commit).
+Plan: `../plan-epic2-retro-a1-a8-remediation.md`(status `built`). 사용자 결정:
+Q1 — pre-2.2 PG 데이터 없음(합성 legacy DB 사용), Q2 — Turso spike 파일 in-place
+이관 지원, Q3 — 미해결.
+
+| ID | 적용 상태 | 증거/비고 |
+| --- | --- | --- |
+| A1 | 적용 | 공유 `crates/adapters/src/legacy_identity.rs` 계획기가 각 legacy 참조를 원본 row(같은 legacy id, 앞선 sequence 또는 같은 command batch, 참조 row 제외, 후보 정확히 1개)로 대응. 모호/해결 불가 참조는 전체 rollback으로 거부 |
+| A2 | 적용 | 숫자 `TopicMember` 영수증을 같은 transaction에서 commit된 이벤트의 내구 ID로 재작성(계획된 legacy id 또는 `legacy_event_uuid*`로 검증). 현재 `MembershipResult` 직렬화와 byte 단위로 동일. 매 migrate 실행, 재실행은 no-op |
+| A3 | 적용(Q2) | `turso::migrate`가 f003219 형식 파일을 단일 `BEGIN IMMEDIATE` transaction에서 이관(identity·payload·stream별 hash chain·영수증). 실패 시 event/영수증 row 불변. 한계: 승인된 PG 2.2 backfill처럼 legacy metadata를 신뢰하며 legacy payload와 대조하지 않음(리뷰 B8, low, 미수정). 저장된 cursor token은 재인코딩하지 않음 |
+| A4 | 적용 | Turso runtime catch-up이 checkpoint가 뒤처지고 projection이 비어 있지 않을 때 payload/metadata/hash/link 변조를 거부하며 row와 (generation, checkpoint)를 보존. 복구는 baseline과 동일 |
+| A5 | 적용 | 실제 `TursoSessions`가 E−1에서 유효, E와 E+1에서 무효 |
+| A6 | 부분 적용 | CI conformance job이 ignored `pg_ledger`·`pg_access_upgrade`도 실행. 로컬 PostgreSQL 18.6에서 pg_ledger 22, pg_access_upgrade 3, pg_workbench 2 통과, `cargo xtask conformance`는 동일 transcript로 통과. **hosted CI 증거 없음(remote 없음) — F7 미해결** |
+| A7 | 적용(로컬) | `_bmad/custom/bmad-build.toml`과 `_bmad/custom/bmad-build-auto.toml` 모두: 전체 SHA baseline, commit 완결성 gate |
+| A8 | 적용(로컬) | `_bmad/custom/bmad-build.toml`과 `_bmad/custom/bmad-build-auto.toml` 모두: cargo metadata 식별자, 원 exit status, 단계별 log, ambient env preflight |
+
+- A7/A8 override는 `.gitignore:32` 정책으로 `_bmad/`가 추적되지 않아 commit되지 않은
+  로컬 설정이다.
+- 검증: fmt/clippy/`cargo test --workspace` exit 0. baseline에서 새 A1/A2 PG 테스트
+  5개와 A3 Turso 테스트가 행동 실패로 fail-before 확인. 실제 CLI smoke: PG는
+  migrate 전 F2 재현, seed 재실행 exit 0에 events 불변·seed JSON 동일; Turso는
+  f003219 파일 이관 후 두 이관 stream에서 hash 검증된 admit 성공.
+- 리뷰: Opus 렌즈 4개 + Sonnet docs/CI 렌즈 1개. 11건 패치, 1건 보류(기존 README
+  PGDATABASE 문장), 나머지는 근거와 함께 기각(plan의 Review Triage Log).
+
 ## Acceptance verdict
 
 **기계 판정: `rejected` — 아직 에픽 최종 수락 불가. 기준은 declared다.**
 
 | 선언된 Done when | 증거 판단 |
 | --- | --- |
-| 1. Turso 네 persistence port conformance | 현재 형식의 실제 네 port와 정규화된 세-backend 비교는 통과 기록이 있음. 이것이 F1/F2의 legacy 이관 정확성까지 증명하지는 않음 |
-| 2. 고정 DB 버전으로 CI suite 실행 | 미충족. 설정과 로컬 dry-run은 있지만 실제 CI 로그가 없음(F7) |
+| 1. Turso 네 persistence port conformance | 현재 형식의 실제 네 port와 정규화된 세-backend 비교는 통과 기록이 있음. 이후 F1/F2의 legacy 이관 정확성도 수정·검증됨(A1/A2, 커밋 `698f6f5`). 로컬 PostgreSQL 18.6에서 `cargo xtask conformance`가 동일 transcript로 통과 |
+| 2. 고정 DB 버전으로 CI suite 실행 | 미충족. CI job에 `pg_ledger`·`pg_access_upgrade`를 추가했고 로컬 통과는 확인했으나 실제 hosted CI 로그가 없음(F7) |
 | 3. 같은 동시 이력의 순서·충돌·snapshot 동등성 | 공통 suite의 순서/원자성/1-success·7-conflict/gap-free 불변식 범위에서 통과. backend scheduler가 같은 task를 승자로 고른다는 범위는 검증하지 않음 |
 | 4. Turso 개발 실행 데모 e2e | 같은 production source의 native 전체 suite와 직접 브라우저 관찰 근거가 있음 |
 
 `pending_tickets=[]`이므로 미완성 티켓 때문에 강제 거절된 것은 아니다.
-그러나 기준 2가 미충족이고, F1/F2는 구현된 migration의 실제 호환성/무결성
-결함이어서 단순한 “열린 개선 항목”으로 수락할 수 없다. 따라서
-`accepted-with-open-items`로 완화하지 않는다.
+2026-10-27 remediation으로 F1/F2는 수정·검증되어 더 이상 수락 차단 사유가
+아니다. 남은 유일한 차단 요인은 기준 2의 hosted CI 실행 증거(F7)이며, 에픽은
+hosted CI와 사용자 수락을 기다린다. 이 증거가 확보되기 전까지 판정은
+`rejected`를 유지하고 `accepted-with-open-items`로 완화하지 않는다.
 
-사람이 판정을 명시적으로 override할 수 있지만 이번 요청은 회고 실행이며
-CI 면제나 데이터 이관 결함 수락 지시는 없었다. 현재 3개 done/8개 built 상태는
-변경하지 않았고 에픽을 닫지 않았다.
+사람이 판정을 명시적으로 override할 수 있지만 CI 면제 지시는 없었다.
+현재 3개 done/8개 built 상태는 변경하지 않았고 에픽을 닫지 않았다.
 
-다음 권장 작업은 에픽 3 구현 착수가 아니라 **A1/A2의 identity 이관 교정
-스토리 계획**, A4/A5 검증 보강과 A6 CI 실행 증거 확보다. 적용·검증 후 이 회고를
-현재 증거로 갱신하고 사용자 수락을 받아 종료한다.
+남은 작업은 A6 hosted CI 증거 확보(Q3)와 사용자 수락이다. 그 후 이 회고를
+현재 증거로 갱신하고 종료한다.
 
 ## Open questions
 
-1. pre-2.2 PG 데이터가 실제 유지되는 환경이 있는가? 이미 잘못 이관된 참조가
-   있다면 원본/backup을 확보할 수 있는가? 답에 따라 보정 이관 범위가 달라진다.
-2. 초기 Turso spike 파일을 보존·이관할 지원 대상으로 보는가, 명시적 개발
-   실험 파일로 보는가? 어느 쪽도 승인 없이 삭제/reset하지 않는다.
+1. **답변됨 (2026-10-27):** pre-2.2 PG 데이터는 유지되지 않는다. 이미 이관된
+   참조의 보정은 범위 밖이며 검증은 합성 legacy DB로 한다.
+2. **답변됨 (2026-10-27):** 초기 Turso spike 파일은 지원 대상이며 in-place
+   migration으로 이관한다. 자동 삭제/reset은 하지 않는다.
 3. 어느 원격 저장소와 CI에서 기준 2의 실행 증거를 확보할 것인가?
-   현재 remote가 없으며 임의 원격 생성이나 push는 하지 않았다.
+   **미해결.** 현재 remote와 hosted CI가 없으며 임의 원격 생성이나 push는 하지 않았다.
 
 ### 한계와 기록 보존
 
