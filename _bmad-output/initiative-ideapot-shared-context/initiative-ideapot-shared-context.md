@@ -43,7 +43,10 @@ spec의 CAP-1–CAP-29를 그대로 쓴다. 두 epic이 나눠 맡는 capability
 spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Tracer path: 첫 epic의 KF-2 축약 흐름(로그인 → S-02 → S-03 → S-04 → 이해 확인 → S-08 → 최신 아님).
 
 - Touch point: OpenAI API(`gpt-6-luna`) — 데모 데이터 처리 결정 범위의 모델 호출; owner: epic-team-demo, 이후 epic-facilitation-depth
-- Touch point: 사용자 네트워크의 RustFS — 첨부 bucket 설정과 endpoint 주입; owner: epic-inputs-and-change
+- Touch point: 파일럿 배포 시 endpoint 주입(DF-8) — 사용자 네트워크 RustFS의 첨부 bucket 설정; owner: 아래 파일럿 배포 Open question
+- Touch point: Git 호스트 — connector 문서 가져오기·권한 확인; owner: epic-connector-inputs
+- Touch point: Slack/Teams API — 대화 가져오기·접근 경계 확인; owner: epic-connector-inputs
+- Touch point: 온라인 자료 출처 — 웹 자료 가져오기; owner: epic-connector-inputs
 - Touch point: 사설망 Docker 호스트 — 데모 compose 배포; owner: epic-team-demo
 
 ## References
@@ -59,6 +62,7 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Decision: 2주 데모가 첫 증분이며 파일럿 범위 CAP-1–29는 유지한다 (사용자 결정, 2026-10-14, D52).
 - Decision: epic 8개 구성과 데모 epic 스토리 14개를 승인했다 (사용자 결정, 2026-10-14, D59).
 - Decision: epic-audit-and-deletion은 epic-backend-parity에도 의존한다. 변조 탐지 해시를 두 backend가 같게 내야 하기 때문이다 (승인 뒤 BMad 보정, 2026-10-14).
-- Open question: DF-2 HTTPS 전환과 운영 envelope을 맡을 epic이 없다. 데모 뒤, 실제 팀 자료 전에 사용자와 정한다.
+- Decision: I2(MD 외 입력 채널)는 에픽 3(파일·오프라인: MD·PDF·DOCX·이미지·오프라인/직접 기록)과 새 에픽 11 `epic-connector-inputs`(Git·Slack/Teams·온라인)로 나눈다. 에픽 1은 첫 마일스톤을 전달했으므로 CAP-7 전제 탐색은 에픽 5, CAP-11 AI 평가는 에픽 4, CAP-15 기본값 관리는 에픽 3이 이어 맡는다 (사용자 결정, 2026-10-28).
+- Open question: 파일럿 배포(DF-8 사용자 네트워크 RustFS endpoint, DF-2 HTTPS·운영 envelope, DF-3 실자료 gate)를 맡을 epic이 없다. 첫 실제 팀 자료 파일럿 전에 소유 epic을 정한다 (사용자 결정, 2026-10-28).
 - Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전.
 - Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.

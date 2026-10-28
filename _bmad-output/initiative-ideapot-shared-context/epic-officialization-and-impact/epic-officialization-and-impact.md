@@ -28,7 +28,7 @@ risk: high
 
 ## Boundaries
 
-S-08 공식화, S-09 영향·재논의, 부분 실행 기록이다. 고객 중계와 산출물 갱신은 각각 epic-client-relay와 epic-artifacts-and-handoff다.
+S-08 공식화, S-09 영향·재논의, 부분 실행 기록이다. 고객 중계와 산출물 갱신은 각각 epic-client-relay와 epic-artifacts-and-handoff다. 근거 이의(CAP-6)는 epic-inputs-and-change다. 이 에픽의 이의는 참여 범위 이의(I6, OQ-11)다.
 
 ## References
 
@@ -39,6 +39,7 @@ S-08 공식화, S-09 영향·재논의, 부분 실행 기록이다. 고객 중�
 ## Notes
 
 - Waits on epic-team-demo because: alignment·agreement 모듈과 S-08을 이어 쓴다.
-- Waits on epic-inputs-and-change because: 입력 변경 영향 사실이 재논의의 원인이다.
+- Waits on epic-inputs-and-change because: 입력 변경 원인 기록과 AI 파생물 stale 표시가 재논의의 원인이다.
+- Waits on epic-backend-parity because: topic-scoped commit guard(AD-2 추가)를 쓴다.
 - Open question: OQ-2 사안별 실행 유지·중단·재개 조건, OQ-11 참여 범위 이의의 해결 절차. 첫 해당 판단 전.
 - Decision: CAP-7의 "전제가 바뀌면 의존하는 합의를 찾기" 잔여를 이 에픽이 소유한다. 회고 액션 13, 사용자 지시로 2026-10-24 기록.

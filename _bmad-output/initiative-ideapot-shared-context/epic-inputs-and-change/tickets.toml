@@ -1,0 +1,194 @@
+# tickets.toml — epic-inputs-and-change의 합의된 엔트리 (사용자 승인 2026-10-28)
+
+[[entry]]
+id = 1
+type = "story"
+title = "라이선스 gate 복구"
+description = "baseline부터 실패하는 `cargo about generate --workspace about.hbs`를 `about.toml` 수용 목록과 `NOTICE` 갱신으로 복구해, 이후 엔트리가 추가하는 의존성의 라이선스를 gate(`.github/workflows/determinism.yml` license-gate job 포함)가 검사하게 한다. 새 라이선스(예: CDLA-Permissive-2.0) 수용은 사용자가 결정한다."
+verify = "`cargo about generate --workspace about.hbs`와 `cargo deny check licenses`가 exit 0이고 `NOTICE`가 현재 의존성과 일치한다."
+covers = []
+after = []
+hitl = true
+risk = "low"
+references = ["deferred-work.md"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "PDF 첨부 tracer: BlobStorePort와 S-05 미확인 레코드"
+description = "`kernel`에 `BlobKey`·`ContentDigest`·`BlobRef`(UUIDv7 key, SHA-256 digest, byte size)를, application에 `BlobStorePort`를 두고 메모리·로컬 파일 구현과 `BlobStorePort` conformance suite(쓰기/읽기, 없는 key, 삭제, digest 불일치)를 만든다. PDF 원본을 commit 전에 올려 채널·출처·기여자·digest·크기를 담은 자료로 등록하고(첨부 메타데이터 schema를 PG·Turso에 추가, 로컬 파일 blob volume을 `app-e2e`·`app-e2e-turso` 프로필에 연결), S-05 레코드가 원본 열기와 '추출 미확인'을 보여 준다. versioned 입력 예산 config(fixture 기준 첫 값)를 만든다. 이 계약·필드·미확인 상태·config·suite는 3·4·5·6·7과 epic 11이 이어 쓴다."
+verify = "PG·Turso compose e2e 프로필에서 PDF를 등록하면 S-05 레코드에 채널·기여자·digest와 '추출 미확인'이 보이고 원본이 열리며 이 자료가 AI 맥락 근거로 쓰이지 않음이 e2e로, `BlobStorePort` suite가 메모리·로컬 파일에서 통과함이 테스트로 확인된다."
+covers = ["I2"]
+after = [1, "1.4", "1.5"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-1", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-12", "ux-ideapot-shared-context/EXPERIENCE.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "첨부 업로드 예약과 수명주기(AD-12)"
+description = "2의 `BlobRef`와 첨부 메타데이터를 써서 `ContentStorePort`에 만료 있는 업로드 예약을 넣고 최종 commit이 같은 transaction에서 예약을 참조로 바꾸며, daemon cleanup이 만료·미참조 예약을 reclaiming으로 표시한 뒤 blob을 지우고, 만료·reclaiming 예약 commit은 `Conflict`가 된다. 예약 table의 PG·Turso migration과 첨부 수명 suite(commit/cleanup 경합, 다른 key 재시도, 단계별 crash 복구)를 소유하며, 4가 이 suite를 S3에서 실행한다."
+verify = "메모리·PG 18.6·Turso 영속 backend와 메모리·로컬 파일 blob 구현에서 첨부 수명 suite가 통과하고 `cargo xtask conformance` transcript가 동일하다."
+covers = ["I2"]
+after = [2, "2.6"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-12", "deferred-work.md"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "RustFS S3 BlobStorePort adapter와 RustFS e2e 프로필"
+description = "adapters `s3` feature에 `object_store` 0.14.2 기반 `BlobStorePort`를 구현하고 bucket 설정 조회 방법을 정해 시작 시 versioning·object lock·legal hold·retention이 켜져 있으면 시작을 거부하며, 버전 고정 RustFS compose 서비스·Stack 행을 추가하고 `app-e2e`·`app-e2e-turso` 프로필의 blob 저장을 RustFS로 연결하며, 2의 `BlobStorePort` suite와 3의 첨부 수명 suite를 CI conformance job에서 실행한다."
+verify = "버전 고정 로컬 RustFS에서 두 suite와 bucket 설정 거부 테스트가 통과하고, RustFS를 쓰는 PG·Turso compose e2e 프로필에서 2의 PDF e2e가 통과하며, 수정된 CI job 명령이 로컬에서 exit 0이다."
+covers = ["I2"]
+after = [3, "2.9"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-4", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-12", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#stack"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "PDF·DOCX 추출, 미확인 처리와 비MD 개정"
+description = "PDF·DOCX에서 쪽·문단 위치를 가진 추출본을 만들어 원본 옆에 보여 주고, 추출 실패·불명확은 미확인으로 남겨 근거·AI 맥락에서 제외하며, 2의 예산 config를 읽고, 비MD 원본의 새 blob 버전 등록과 재추출을 3의 예약 commit으로 지원한다(2의 `BlobRef`·채널·미확인 상태 사용). 6이 추출 상태와 등록 wire를 이어 쓴다."
+verify = "정상·손상·예산 초과 PDF/DOCX fixture로 추출본 표시·미확인 유지·AI 맥락 제외와 새 버전 재추출이 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [4]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 6
+type = "story"
+title = "이미지 입력과 사람이 입력한 해석"
+description = "이미지 원본을 2의 `BlobStorePort`·채널 필드로 등록하고 기여자가 해석과 위치를 입력하며, 해석은 검증된 사실로 자동 전환되지 않고 미확인으로 시작한다. 5의 추출 상태·등록 wire를 이어 쓰고 2의 예산 config를 읽는다."
+verify = "이미지 등록 후 S-05에 원본·해석·위치가 보이고 해석이 검증 표시 없이 미확인으로 남음이 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [5]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 7
+type = "story"
+title = "오프라인·직접 기록 입력"
+description = "구성원이 제공한 기록·설명·첨부를 2의 채널·미확인 모델과 예산 config로 기록자·알려진 시각·참여 맥락과 함께 등록하고 직접 인용과 기록자 해석을 구분하며, 없는 기록은 누락/미확인으로 보이고 AI가 복원하지 않는다."
+verify = "오프라인 기록 등록 시 인용/해석 구분과 기록자·시각이 S-05에 보이고 누락 표시가 근거로 쓰이지 않음이 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [6]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 8
+type = "story"
+title = "자료 철회·접근 상실과 의존 재검토 표시"
+description = "source 모듈에 수정과 구분되는 철회 이벤트(등록자)와 원본 접근 상실 이벤트(등록자·구성원이 원본 위치 접근 불가를 기록)를 넣고, `TopicContextAdvanced`·`AlignmentInvalidated`에 선택적(기본값 있는) cause(원인 종류와 참조 대상: 자료·주장·불변 조건 id와 event id)를 더하고 자료 필드를 선택적으로 바꿔 기존 바이트·golden을 유지하며, 의존 주장·정렬·합의에 재검토를 표시하고, 철회 자료의 새 인용을 거부하고 `ContextAssembler`에서 제외하며, 공유 중단·구성원 변경으로 viewer에게 생긴 접근 제한은 '독립 검토의 한계, 반박 아님'으로 S-05에 표시한다. 이 cause 기록은 9–15, epic 5, epic 11이 읽는다."
+verify = "철회·접근 상실된 자료를 인용한 주장·정렬·합의에만 재검토가 표시되고 새 인용과 AI 맥락 사용이 막히며 무관한 사안은 그대로이고 S-05에 사유와 viewer 접근 한계 표시가 보이며, 이전 golden이 그대로 decode됨이 테스트와 e2e로 확인된다."
+covers = ["CAP-3"]
+after = [7, "2.4"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-3", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-9"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Only-me 자료 개정과 비공개 파생물 영향"
+description = "등록자 전용 자료의 새 버전을 허용하고 8의 cause 기록으로 영향은 등록자의 비공개 파생물에만 표시하며, 다른 구성원에게 존재나 변경을 노출하지 않는다. 10이 이 비공개 파생물 규칙을 따른다."
+verify = "비공개 자료 개정 후 등록자에게만 버전·영향이 보이고 다른 구성원의 화면·알림에 아무것도 새지 않음이 access 테스트로 확인된다."
+covers = ["CAP-3"]
+after = [8]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-8"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "AI 파생물 stale 표시(AD-5/AD-10)"
+description = "AI 답변·공유 요약의 근거 사용 기록(버전·event id)과 8의 cause로 수정·철회·접근 상실된 근거의 영향 파생물을 찾아 반환·사용 전에 stale로 표시하고 재생성 시 다시 승인받게 하며, 9의 비공개 파생물 규칙을 따르고, 11의 정정이 같은 경로를 쓰도록 trigger 진입점을 노출한다."
+verify = "근거를 개정·철회하면 그 근거를 쓴 AI 답변·공유 요약이 stale로 표시되고 재생성 전 사용되지 않음이 테스트로 확인된다."
+covers = ["CAP-3"]
+after = [9]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-5", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-10"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "근거 이의 기록과 반론 해소"
+description = "claim 모듈에 주장(선택적으로 인용 근거)에 대한 이의 이벤트를 두고 검토 중/수용/미해결/기각 상태와 행위자·사유, 입장을 유지한 사실과 알려진 이유를 남기며, 확인된 근거와 검토 결과로 `ReviewClaim`을 거쳐 수용하면 정정, 8의 cause(정정), 10의 stale trigger, 기존 `ChangeKind`의 변경 영향 알림이 이어지고 S-06 관계 목록에 보인다. 12가 이 이의를 AI 맥락에 넣는다."
+verify = "이의 기록 후 수용하면 주장 정정·이전 상태·원인과 구성원 변경 알림, 파생물 stale이, 기각·유지하면 상태와 알려진 이유만 남고 알려지지 않은 동기가 생성되지 않음이 테스트와 e2e로 확인된다."
+covers = ["CAP-6"]
+after = [10]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-3", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "이의에 대한 AI 퍼실리테이터 응답"
+description = "구성원이 요청할 때(자동 시작 없음, AD-10 한도 유지) 11의 이의를 `ContextAssembler` 관점(Disputes)에 넣어 퍼실리테이터가 비난 없이 근거를 제시하거나 후속 질문을 하게 하고, `ModelAnswer`에 기본값 있는 후속 질문 필드를 더해 이전 turn JSON을 유지하며, 기존 AD-11 처리 승인과 근거 사용 기록 경로를 그대로 쓰고, 응답은 사실 판정을 대신하지 않는다."
+verify = "이의가 있는 주장에 대한 AI 응답이 근거 인용 또는 후속 질문 형태이고 근거 사용 기록이 남으며 승인 없는 처리는 거부되고 이전 turn이 그대로 읽힘이 fake provider 테스트와 e2e로 확인된다."
+covers = ["CAP-6"]
+after = [11]
+hitl = false
+risk = "medium"
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-10", "architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-11"]
+
+[[entry]]
+id = 13
+type = "story"
+title = "불변 조건 변경 영향"
+description = "불변 조건 개정이 사안 맥락을 전진시키고 8의 cause(불변 조건)로 alignment 모듈 무효화와 관련 합의·기존 산출물 레코드의 영향 사실을 남기며, 불변 조건별 변경 기록을 둔다. 14가 이 원인을 S-07에 보이고, 에픽 7이 산출물 영향 사실을 소비한다."
+verify = "불변 조건을 개정하면 관련 합의·정렬에 재검토와 원인이, 관련 산출물 레코드에 영향 사실이 남고 무관한 합의는 그대로임이 테스트와 e2e로 확인된다."
+covers = ["I8"]
+after = [12]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 14
+type = "story"
+title = "S-07 무효화 사유 표시"
+description = "S-07이 확인 시점 버전과 현재 사이의 `TopicContextAdvanced` cause(8의 자료 수정·철회·접근 상실, 11의 이의 정정, 13의 불변 조건 개정)를 읽어 무효화 사유로 보여 주며, cause가 없는 이전 이벤트는 기존 문구로 보인다(read-side만)."
+verify = "원인 유형마다 무효화된 확인에 해당 사유가, cause 없는 이전 이벤트에는 기존 문구가 S-07에 보임이 e2e로 확인된다."
+covers = ["CAP-3"]
+after = [13]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 15
+type = "story"
+title = "CAP-15 기본 공유값 점검·관리(S-12)"
+description = "사안·작업공간의 기본 공유값과 실제 적용 범위를 S-12에 보여 주고 CLI로 지정한 관리자가 기본값을 바꾸게 하며, 변경은 새 등록에만 적용되고 과거 비공개 내용을 소급 공개하지 않으며 허용되지 않은 대상은 공개 전에 막는다. 사안 소유자는 자동 관리자가 아니다."
+verify = "CLI로 지정한 관리자의 기본값 변경 뒤 새 등록에만 적용되고 과거 비공개 자료·대화가 노출되지 않으며 비관리자 변경이 거부됨이 access 테스트와 e2e로 확인된다."
+covers = ["CAP-15"]
+after = [14]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+references = ["architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-8"]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Refactor sweep"
+description = "에픽 중 미뤄진 정리 항목을 시작 시점의 plan과 리뷰 결과로 범위를 정해 처리한다(정리만)."
+verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate와 RustFS를 쓰는 PG·Turso compose e2e suite가 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+hitl = false
+risk = "low"

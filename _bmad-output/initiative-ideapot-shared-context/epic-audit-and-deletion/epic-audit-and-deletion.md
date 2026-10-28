@@ -37,6 +37,7 @@ risk: high
 
 ## Notes
 
-- Waits on epic-inputs-and-change because: RustFS `BlobStorePort` adapter와 모든 입력의 의존 파생물 추적이 있어야 삭제를 끝까지 확인한다.
+- Waits on epic-inputs-and-change because: RustFS `BlobStorePort` adapter와 모든 파일·오프라인 입력의 의존 파생물 추적이 있어야 삭제를 끝까지 확인한다.
+- Waits on epic-connector-inputs because: connector 입력의 의존 파생물 추적이 있어야 삭제를 끝까지 확인한다.
 - Waits on epic-backend-parity because: 두 backend가 같은 해시를 내는지 확인하려면 Turso adapter가 필요하다.
 - Open question: OQ-7 보존·실삭제 정책, UX-1 삭제 진행·미완료 화면. 이 epic의 인셉션 전.

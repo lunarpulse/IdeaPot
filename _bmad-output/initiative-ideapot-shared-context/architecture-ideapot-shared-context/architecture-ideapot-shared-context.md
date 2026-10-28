@@ -288,6 +288,6 @@ flowchart LR
 | ledger 변조 탐지(hash chain) | stream별 체인과 저장 payload·체인 링크를 검증하는 projection rebuild는 구현됐다(epic 2 entries 2, 7, 10); 세 backend는 공유 canonical/hash 규약을 쓴다. 기존 ID 이전 시 봉투와 체인을 재계산했다는 사실은 이전 전 기록의 진위를 소급 보장하지 않는다. DB 밖에 남기는 서명된 checkpoint와 운영 보관·검증 정책은 아직 미정이며 별도 작업이다 |
 | 서비스 분리 | 단일 서비스를 유지한다. 측정된 부하나 격리 요구가 생기면 AD-1 경계로 분리를 재검토한다 |
 | Turso adapter 착수 — 구현 완료 | epic 2에서 Turso 0.8.3의 Commit/Ledger/Content/Projection 계약과 메모리·PostgreSQL 18.6·Turso conformance 비교를 구현했다. 개발 runtime과 native/Compose 데모 e2e도 통과한다. 서버·CLI 공유 파일 실행은 명시적 실험 multiprocess WAL과 process-shared 명령 guard를 쓰는 개발 전용 경계다. CI job은 구성·로컬 검증됐으나 이 checkout에서 hosted CI 실행은 관찰하지 않았다 |
-| RustFS adapter 착수 | 데모는 MD만 받으므로 `BlobStorePort`는 메모리 구현만 쓴다. RustFS adapter는 PDF·이미지 입력 스토리에서 붙이며 그 전에 사용자 네트워크 인스턴스의 endpoint와 버전을 확인한다 |
-| 초기 기본 공유 설정 관리자 배정 (OQ-1) | AD-8은 기본값 이벤트만 고정한다. 누가 관리할지는 사용자가 실제 팀 구성·자료 수집 전에 지정하며 제품 오너를 자동 관리자로 두지 않는다 |
+| RustFS adapter 착수 | 데모는 MD만 받으므로 `BlobStorePort`는 메모리 구현만 쓴다. RustFS adapter는 에픽 3 PDF 첨부 입력에서 붙이며 conformance suite는 버전 고정 로컬 RustFS를 쓴다. 사용자 네트워크 인스턴스의 endpoint와 버전은 파일럿 배포 단계에서 확인한다 (사용자 결정, 2026-10-28) |
+| 초기 기본 공유 설정 관리자 배정 (OQ-1) | AD-8은 기본값 이벤트만 고정한다. 관리자는 CLI로 지정하며 OQ-1은 실제 팀 온보딩만 막는다. 제품 오너를 자동 관리자로 두지 않는다 (사용자 결정, 2026-10-28) |
 | 사안별 검증·이해 충분성 기준 (OQ-9) | AD-6이 보류 규칙을 고정한다. 기준은 사용자와 관련 전문가가 해당 사안의 검증·이해 정렬을 시작할 때 정한다 |

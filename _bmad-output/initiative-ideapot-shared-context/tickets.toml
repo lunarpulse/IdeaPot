@@ -30,23 +30,30 @@ after = [{ epic = 1, needs = "PostgreSQL adapter와 메모리 fake로 통과한 
 [[epic]]
 id = 3
 slug = "epic-inputs-and-change"
-title = "모든 입력 채널, 변경 추적과 이의"
-covers = ["I2", "CAP-3", "I8", "CAP-6"]
-after = [{ epic = 1, needs = "source·claim 모듈과 ContentStorePort 계약" }]
+title = "파일·오프라인 입력, 변경 추적과 이의"
+covers = ["I2", "CAP-3", "I8", "CAP-6", "CAP-15"]
+after = [{ epic = 1, needs = "source·claim 모듈과 ContentStorePort 계약" }, { epic = 2, needs = "PG·Turso conformance suite·CI job과 topic-scoped commit guard" }]
+
+[[epic]]
+id = 11
+slug = "epic-connector-inputs"
+title = "외부 connector 입력: Git·Slack/Teams·온라인"
+covers = ["I2"]
+after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델과 변경 원인 기록" }]
 
 [[epic]]
 id = 4
 slug = "epic-facilitation-depth"
 title = "퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제"
-covers = ["CAP-8", "I4", "CAP-18", "CAP-19"]
+covers = ["CAP-8", "I4", "CAP-11", "CAP-18", "CAP-19"]
 after = [{ epic = 1, needs = "facilitation 모듈·ContextAssembler와 SSE 변경 알림" }]
 
 [[epic]]
 id = 5
 slug = "epic-officialization-and-impact"
 title = "공식화, 영향 공유·재논의와 부분 실행"
-covers = ["CAP-22", "CAP-23", "CAP-24", "I6"]
-after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 영향 사실" }, { epic = 2, needs = "topic-scoped commit guard(AD-2 추가)" }]
+covers = ["CAP-22", "CAP-23", "CAP-24", "CAP-7", "I6"]
+after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 원인 기록과 AI 파생물 stale 표시" }, { epic = 2, needs = "topic-scoped commit guard(AD-2 추가)" }]
 
 [[epic]]
 id = 6
@@ -60,11 +67,11 @@ id = 7
 slug = "epic-artifacts-and-handoff"
 title = "산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달"
 covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
-after = [{ epic = 5, needs = "공식 내용과 영향 재검토 흐름" }]
+after = [{ epic = 5, needs = "공식 내용과 영향 재검토 흐름" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실" }]
 
 [[epic]]
 id = 8
 slug = "epic-audit-and-deletion"
 title = "원문 삭제 완료와 ledger 변조 탐지"
 covers = []
-after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 모든 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }]
+after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 파일·오프라인 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }, { epic = 11, needs = "connector 입력의 의존 파생물 추적" }]

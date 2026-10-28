@@ -17,7 +17,7 @@
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
   summary: Add attachment upload reservations to ContentStorePort in epic 3 (`epic-inputs-and-change`).
-  evidence: Attachment reservations and BlobStorePort are outside the atomic text-content contract fixed by entry 1.4.
+  evidence: Attachment reservations and BlobStorePort are outside the atomic text-content contract fixed by entry 1.4. **Planned (epic 3 entry 3, 2026-10-28).**
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
   summary: Resolved in epic 2 entry 3 — PostgreSQL identifiers use canonical lowercase hyphenated UUID text.
@@ -49,17 +49,17 @@
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
   summary: Mark AI outputs, shared summaries and insights stale when their evidence material versions change (AD-5/AD-10).
-  evidence: Story 11 implements material, claim citation, private understanding and decision context currentness only; AI-derived content retains lineage but does not yet expose evidence-version stale status.
+  evidence: Story 11 implements material, claim citation, private understanding and decision context currentness only; AI-derived content retains lineage but does not yet expose evidence-version stale status. **Planned (epic 3 entry 10, 2026-10-28).**
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
   summary: Support new versions of Only me materials.
-  evidence: Story 11 permits revision only by the registrant of Topic members materials; private material revision and its private derivative impact require a separate access-safe workflow.
+  evidence: Story 11 permits revision only by the registrant of Topic members materials; private material revision and its private derivative impact require a separate access-safe workflow. **Planned (epic 3 entry 9, 2026-10-28).**
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-untitled-11-plan.md`
   summary: Expose the S-07 invalidation cause for superseded alignment records; the architectural topic-scoped commit-guard portion is implemented.
   verdict: Product cause-display follow-up remains deferred; architectural guard resolved in epic 2 entries 4–5.
   evidence: The historical snapshot-to-commit race could leave a non-current alignment without its material/reason invalidation event. TopicSnapshotGuard now covers cross-stream topic history atomically in memory, PostgreSQL and Turso, with shared conformance and application race regressions. Guard completion does not implement the S-07 cause display.
-  reason: Remaining follow-up: derive the cause from TopicContextAdvanced events between the check's version and the current one. The AD-2 addendum and three-backend guard implementation are complete; do not schedule them again.
+  reason: Remaining follow-up: derive the cause from TopicContextAdvanced events between the check's version and the current one. The AD-2 addendum and three-backend guard implementation are complete; do not schedule them again. **Planned (epic 3 entry 14, 2026-10-28).**
 
 ## Deferred from: code review of story-untitled-11-plan (2026-10-22)
 
@@ -75,15 +75,15 @@
 - **Resolved (epic 2 entry 3):** SQLx 0.9 migration (Q2 = C), together with canonical UUID text storage.
 - **Resolved (epic 2 entry 2):** durable event identity and the AD-7 causation/correlation envelope with deliberate byte/golden migration; see the resolved identity entries above.
 - Split model-prompt application instructions from contributed data; source: story 1.6 review, `epic-team-demo/story-untitled-6-plan.md`.
-- Mark AI-derived outputs, shared summaries and insights stale when evidence versions change; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
-- Support new versions of Only me materials with access-safe derivative impact; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`.
-- Expose the S-07 invalidation cause; the topic-scoped commit guard, AD-2 addendum and memory/PG/Turso conformance portion were implemented in epic 2 entries 4–5.
+- Mark AI-derived outputs, shared summaries and insights stale when evidence versions change; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`. **Planned (epic 3 entry 10, 2026-10-28).**
+- Support new versions of Only me materials with access-safe derivative impact; source: story 1.11, `epic-team-demo/story-untitled-11-plan.md`. **Planned (epic 3 entry 9, 2026-10-28).**
+- Expose the S-07 invalidation cause; the topic-scoped commit guard, AD-2 addendum and memory/PG/Turso conformance portion were implemented in epic 2 entries 4–5. **Planned (epic 3 entry 14, 2026-10-28).**
 - Retain S-02 drafts and outcome-unknown retry state across transient read failures; source: story 1.11 review, `epic-team-demo/story-untitled-11-plan.md`.
 - Reproduce delayed AI responses across A→B→A navigation before changing the completion guard; source: story 1.2 review, `epic-team-demo/story-ai-thin-path-plan.md`.
 - Decide presence-library retirement in a separate AD; source: `epic-team-demo/story-sse-plan.md`.
 - Implement I7 updates to requirements, constraints, desired outputs and product owner; source: `epic-team-demo/story-tracer-plan.md:159` (no existing entry covers these).
 - Add a CI compose e2e job; sources: architecture Consistency Conventions, UI e2e ("CI runs the compose e2e profile"), and `.github/workflows/ci.yml` (no e2e job).
-- Repair the license gate: `cargo about generate --workspace about.hbs` fails on `webpki-roots` 1.0.8 (`CDLA-Permissive-2.0` is not in `about.toml` `accepted`), and `NOTICE` predates the Dioxus migration (it still lists Leptos and no Dioxus crates). Accepting a new license is a policy decision. Found by the refactor sweep (1.13) and present at its baseline `309ba3bf4d63b6706638b0be2f09ee660019f78f`; the sweep only updated the `async-trait` and `syn` lines for its lockfile bump.
+- Repair the license gate: `cargo about generate --workspace about.hbs` fails on `webpki-roots` 1.0.8 (`CDLA-Permissive-2.0` is not in `about.toml` `accepted`), and `NOTICE` predates the Dioxus migration (it still lists Leptos and no Dioxus crates). Accepting a new license is a policy decision. Found by the refactor sweep (1.13) and present at its baseline `309ba3bf4d63b6706638b0be2f09ee660019f78f`; the sweep only updated the `async-trait` and `syn` lines for its lockfile bump. **Planned (epic 3 entry 1, 2026-10-28).**
 
 ## Deferred from: epic-team-demo retrospective (2026-10-24)
 
@@ -104,3 +104,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/plan-epic2-retro-a1-a8-remediation.md`
   summary: Run the epic 2 conformance CI job (memory + Turso + PostgreSQL 18.6, `pg_workbench`, `pg_ledger`, `pg_access_upgrade` ignored suites) on hosted CI and attach the run log to the epic 2 retrospective.
   evidence: Epic 2 Done when 2 requires a CI run with pinned backends. The checkout has no git remote (`git remote -v` is empty), so only local runs exist: `cargo xtask conformance` and the ignored PG suites pass on PostgreSQL 18.6 at `698f6f5`. On 2026-10-28 the user deferred this until a remote exists and accepted the epic with this open item.
+
+## Deferred from: epic-inputs-and-change inception (2026-10-28)
+
+- AI vision 이미지 해석: AD-11 처리 승인과 DF-3 gate가 필요하다. 에픽 3은 사람이 입력한 해석만 다룬다.
