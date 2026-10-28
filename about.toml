@@ -14,4 +14,17 @@ accepted = [
     "Unicode-3.0",
     "MPL-2.0",
     "BSL-1.0",
+    # Community Data License Agreement 2.0 (webpki-roots via reqwest rustls);
+    # accepted by the user on 2026-10-28 (epic 3 entry 1).
+    "CDLA-Permissive-2.0",
 ]
+
+# cfg_block 0.1.1 (via turso_core 0.8.3) ships an Apache-2.0 LICENSE file but no
+# `license` manifest field; pin the clarification to that exact file.
+[cfg_block.clarify]
+license = "Apache-2.0"
+
+[[cfg_block.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "408bbc4d10bdf74d8c9b74b64ea4910603257e24133da18edc4d16198e3b4010"

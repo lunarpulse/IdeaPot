@@ -22,8 +22,19 @@ allow = [
     "Unicode-3.0",
     "MPL-2.0",
     "BSL-1.0",
+    # Community Data License Agreement 2.0 (webpki-roots via reqwest rustls);
+    # accepted by the user on 2026-10-28 (epic 3 entry 1). Mirrors about.toml.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.93
+
+# cfg_block 0.1.1 (via turso_core 0.8.3) ships an Apache-2.0 LICENSE file but no
+# `license` manifest field; pin the clarification to that exact file (mirrors
+# about.toml).
+[[licenses.clarify]]
+crate = "cfg_block"
+expression = "Apache-2.0"
+license-files = [{ path = "LICENSE", hash = 0xc9663a1e }]
 
 [bans]
 # Flag duplicate versions of the same crate (review bump before merging).
