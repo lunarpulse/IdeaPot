@@ -1,7 +1,7 @@
 ---
 title: "Turso 개발 실행 데모 e2e"
 ticket: 10
-status: built
+status: done
 baseline_revision: '7398fe4ea6ad87f74cc51593dc9f762e3751bb5b'
 route: full
 risk: high

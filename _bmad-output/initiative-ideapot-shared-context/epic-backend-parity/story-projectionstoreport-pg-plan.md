@@ -1,7 +1,7 @@
 ---
 title: "ProjectionStorePort 통합(PG)과 투영 리플레이 무결성"
 ticket: 7
-status: built
+status: done
 ---
 
 # Goal

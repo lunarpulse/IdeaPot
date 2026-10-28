@@ -1,7 +1,7 @@
 ---
 epic: epic-backend-parity
 date: '2026-10-26T13:50:05+00:00'
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: false
 ---
@@ -376,7 +376,12 @@ Q1 — pre-2.2 PG 데이터 없음(합성 legacy DB 사용), Q2 — Turso spike 
 
 ## Acceptance verdict
 
-**기계 판정: `rejected` — 아직 에픽 최종 수락 불가. 기준은 declared다.**
+**기계 판정: `rejected` — 기준 2의 hosted CI 증거 부재. 기준은 declared다.**
+
+**사람 판정 (2026-10-28): `accepted-with-open-items`.** 사용자가 hosted CI
+실행 증거(기준 2, F7)를 git remote가 생길 때까지 미루고 에픽 수락을 결정했다.
+열린 항목은 이 증거 하나이며 `../deferred-work.md`에서 추적한다. 2.4–2.11은
+사용자 결정으로 `done`이 됐다.
 
 | 선언된 Done when | 증거 판단 |
 | --- | --- |
@@ -387,15 +392,12 @@ Q1 — pre-2.2 PG 데이터 없음(합성 legacy DB 사용), Q2 — Turso spike 
 
 `pending_tickets=[]`이므로 미완성 티켓 때문에 강제 거절된 것은 아니다.
 2026-10-27 remediation으로 F1/F2는 수정·검증되어 더 이상 수락 차단 사유가
-아니다. 남은 유일한 차단 요인은 기준 2의 hosted CI 실행 증거(F7)이며, 에픽은
-hosted CI와 사용자 수락을 기다린다. 이 증거가 확보되기 전까지 판정은
-`rejected`를 유지하고 `accepted-with-open-items`로 완화하지 않는다.
+아니다. 남은 유일한 차단 요인은 기준 2의 hosted CI 실행 증거(F7)다. 따라서
+기계 판정은 `rejected`로 남고, 그 위에 아래의 사람 판정이 적용된다.
 
-사람이 판정을 명시적으로 override할 수 있지만 CI 면제 지시는 없었다.
-현재 3개 done/8개 built 상태는 변경하지 않았고 에픽을 닫지 않았다.
-
-남은 작업은 A6 hosted CI 증거 확보(Q3)와 사용자 수락이다. 그 후 이 회고를
-현재 증거로 갱신하고 종료한다.
+사람이 판정을 override할 수 있으며, 2026-10-28 사용자가 위와 같이 결정했다.
+CI 자체를 면제한 것이 아니라 증거 확보 시점을 미룬 것이다. remote가 생기면
+수정된 conformance job을 실행하고 그 로그를 이 회고에 추가한다.
 
 ## Open questions
 
@@ -404,7 +406,8 @@ hosted CI와 사용자 수락을 기다린다. 이 증거가 확보되기 전까
 2. **답변됨 (2026-10-27):** 초기 Turso spike 파일은 지원 대상이며 in-place
    migration으로 이관한다. 자동 삭제/reset은 하지 않는다.
 3. 어느 원격 저장소와 CI에서 기준 2의 실행 증거를 확보할 것인가?
-   **미해결.** 현재 remote와 hosted CI가 없으며 임의 원격 생성이나 push는 하지 않았다.
+   **보류 (2026-10-28, 사용자 결정):** remote가 아직 없다. 생기면 conformance job을
+   실행해 로그를 확보한다. 임의 원격 생성이나 push는 하지 않았다.
 
 ### 한계와 기록 보존
 

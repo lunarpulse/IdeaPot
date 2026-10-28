@@ -1,7 +1,7 @@
 ---
 title: "Turso ProjectionStorePort conformance"
 ticket: 8
-status: built
+status: done
 ---
 
 # Plan / findings — Story 2.8

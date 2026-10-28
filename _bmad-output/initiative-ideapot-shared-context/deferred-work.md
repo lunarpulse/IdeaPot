@@ -100,3 +100,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/plan-epic2-retro-a1-a8-remediation.md`
   summary: README says `pg_access_upgrade` creates its schema in the database `PGDATABASE` selects, but the test reads `DATABASE_URL`.
   evidence: `crates/adapters/tests/pg_access_upgrade.rs:134` reads `DATABASE_URL`, and `PGDATABASE` only matters when the URL omits a database. The sentence predates this change; found by the review's supplementary docs/CI lens.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/plan-epic2-retro-a1-a8-remediation.md`
+  summary: Run the epic 2 conformance CI job (memory + Turso + PostgreSQL 18.6, `pg_workbench`, `pg_ledger`, `pg_access_upgrade` ignored suites) on hosted CI and attach the run log to the epic 2 retrospective.
+  evidence: Epic 2 Done when 2 requires a CI run with pinned backends. The checkout has no git remote (`git remote -v` is empty), so only local runs exist: `cargo xtask conformance` and the ignored PG suites pass on PostgreSQL 18.6 at `698f6f5`. On 2026-10-28 the user deferred this until a remote exists and accepted the epic with this open item.

@@ -1,7 +1,7 @@
 ---
 title: "CI 양 backend conformance와 pg_workbench 실행"
 ticket: 9
-status: built
+status: done
 ---
 
 ## Findings

@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: medium
+status: done
 ---
 
 # Turso와 PostgreSQL backend 동등성
@@ -51,3 +52,5 @@ risk: medium
 - Resolution (2026-10-26, entries 2–10): 흡수한 다섯 항목(UUID 정규 text, SQLx 0.9, durable event identity·인과 봉투, topic-scoped commit guard, 투영 통합)을 구현했고 메모리·PG 18.6·Turso 0.8.3 conformance가 동일하다. S-07 무효화 사유 UI는 이월 유지다.
 - Decision / boundary update (2026-10-26, entry 10): 위 2.1 제약은 트레이서 당시의 경계다. 개발 server/CLI는 `open_dev_database`로 명시적으로 실험 multiprocess WAL을 켜고, DB 파일을 canonicalize한 뒤 같은 sidecar 경로를 쓰며 `TursoCommit::new_dev`의 process-shared 명령 guard를 사용한다. MVCC multiprocess나 production 안전성을 주장하지 않는다. 기본 `TursoCommit::new`는 단일 프로세스 conformance 구성을 유지한다. Runtime receipt는 공유 ChaCha codec으로 한 번 부호화해 그대로 저장·재생하고, conformance token만 `turso:{position}`을 유지한다.
 - Evidence (2026-10-26, entries 10–11): native Turso와 Turso/PG Compose의 등록 suite가 각각 20/20 통과했다. CI의 세 backend 비교와 ignored pg_workbench 명령은 로컬에서 통과했으나 remote가 없어 hosted GitHub Actions 로그는 아직 없다. 구현 완료 상태는 `built`이며 사용자 수락 전 에픽 종료나 `done`을 자동 기록하지 않는다.
+- Resolution (2026-10-27, 회고 A1–A8): legacy 근거 참조·TopicMember 영수증 이관, 초기 Turso 파일 제자리 이관, Turso 변조·만료 회귀, CI의 ignored migration 회귀를 커밋 `698f6f5`로 적용·검증했다. 근거: `epic-backend-parity-retrospective.md`의 Remediation follow-up.
+- Decision: Done when 2의 hosted CI 실행 증거는 git remote가 생길 때까지 미루고, 이 하나를 열린 항목으로 두고 에픽을 수락한다. 2.4–2.11은 done이다. remote가 생기면 conformance job을 실행해 로그를 회고에 추가한다 (사용자 결정, 2026-10-28).
