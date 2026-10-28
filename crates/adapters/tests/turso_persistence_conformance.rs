@@ -366,6 +366,7 @@ fn upgrade_batch(identity: u128, stream: Uuid, version: u64, event: DomainEvent)
         events: vec![upgrade_event(stream, identity, event)],
         content_writes: vec![],
         attachment_writes: vec![],
+        reservation_judged_at_micros: None,
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::from_u128(0x70),

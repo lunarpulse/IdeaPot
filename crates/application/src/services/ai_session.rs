@@ -99,6 +99,7 @@ pub async fn approve_data_processing(
             events: vec![recorded],
             content_writes: vec![],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -221,6 +222,7 @@ pub async fn open_ai_session(
             events: vec![recorded],
             content_writes: vec![],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -589,6 +591,7 @@ pub async fn ask_question(
                 },
             ],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -706,6 +709,7 @@ pub async fn record_insight(
                 .collect(),
             content_writes: vec![ContentWrite { reference, body }],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -1059,6 +1063,7 @@ pub async fn compose_summary(
                 body: serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::Storage)?,
             }],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -1132,6 +1137,7 @@ pub async fn raise_question_limit(
             )],
             content_writes: vec![],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -1224,6 +1230,7 @@ pub async fn resume_ai_session(
             )],
             content_writes: vec![],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

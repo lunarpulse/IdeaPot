@@ -219,7 +219,7 @@ fn cmd_verify() -> i32 {
         run_domain_f64_check("crates/domain/src"),
     );
     run(
-        "AC4: daemon links llm+acquisition+sandbox (not pg)",
+        "AC4: daemon links llm+acquisition+sandbox (+pg/turso/local_fs only)",
         run_ac4_check(),
     );
     run("License headers", run_license_header_check());
@@ -613,9 +613,10 @@ fn run_domain_dep_check(manifest: Option<&str>, package: &str) -> Result<(), Str
     Ok(())
 }
 // ===========================================================================
-// AC4 negative control: the daemon composition root must enable exactly the
-// llm+acquisition+sandbox adapter features and NOT pg (per-binary minimal
-// images). Reads the feature set the daemon pulls from ideapot-adapters.
+// AC4 negative control: the daemon composition root must enable the
+// llm+acquisition+sandbox adapter features, and beyond them only the
+// pg/turso/local_fs storage features its AD-12 attachment cleanup needs.
+// Reads the feature set the daemon pulls from ideapot-adapters.
 // ===========================================================================
 fn run_ac4_check() -> Result<(), String> {
     let out = cargo(&[
@@ -650,15 +651,24 @@ fn run_ac4_check() -> Result<(), String> {
                 .collect()
         })
         .unwrap_or_default();
-    for want in &["llm", "acquisition", "sandbox"] {
+    const REQUIRED: [&str; 3] = ["llm", "acquisition", "sandbox"];
+    // AD-12: the daemon reclaims expired upload reservations on either
+    // backend and deletes their blobs from the local blob directory.
+    const STORAGE: [&str; 3] = ["pg", "turso", "local_fs"];
+    for want in REQUIRED {
         if !feats.iter().any(|f| f == want) {
             return Err(format!(
                 "daemon does not enable adapters feature '{want}' (got {feats:?})"
             ));
         }
     }
-    if feats.iter().any(|f| f == "pg") {
-        return Err("daemon must NOT enable the adapters 'pg' feature".to_string());
+    if let Some(extra) = feats
+        .iter()
+        .find(|f| !REQUIRED.contains(&f.as_str()) && !STORAGE.contains(&f.as_str()))
+    {
+        return Err(format!(
+            "daemon must NOT enable the adapters '{extra}' feature (allowed: {REQUIRED:?} + {STORAGE:?})"
+        ));
     }
     Ok(())
 }

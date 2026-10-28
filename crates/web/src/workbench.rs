@@ -118,6 +118,10 @@ pub async fn submit_workbench(
             .blob_store
             .as_deref()
             .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_content
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &actor,
@@ -697,6 +701,10 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ),
     (
         "The uploaded original does not match its digest; upload the file again",
+        "Material file",
+    ),
+    (
+        "The uploaded original expired; upload the file again",
         "Material file",
     ),
     ("The Markdown file must not be empty", "Material file"),

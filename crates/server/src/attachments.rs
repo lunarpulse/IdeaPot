@@ -15,7 +15,8 @@ use axum::{
     Json,
 };
 use ideapot_application::{
-    input_budget::input_budget, AccessService, BlobKey, Principal, TopicWorkbenchService, Uuid,
+    attachment_lifecycle::attachment_lifecycle, input_budget::input_budget,
+    services::attachments::store_attachment, AccessService, Principal, TopicWorkbenchService, Uuid,
     WorkbenchError, PDF_MEDIA_TYPE,
 };
 use ideapot_web::app_state::{app_state, AppState};
@@ -70,7 +71,14 @@ pub async fn upload(
     let Ok(topic_id) = Uuid::parse_str(&topic_id) else {
         return not_found();
     };
-    let (Some(access), Some(blobs)) = (state.topic_access.clone(), state.blob_store.clone()) else {
+    let (Some(access), Some(content), Some(blobs)) = (
+        state.topic_access.clone(),
+        state.topic_content.clone(),
+        state.blob_store.clone(),
+    ) else {
+        return unavailable();
+    };
+    let Ok(lifecycle) = attachment_lifecycle() else {
         return unavailable();
     };
     match AccessService::new(access)
@@ -102,9 +110,19 @@ pub async fn upload(
     if !is_pdf_name || !bytes.starts_with(PDF_MAGIC) {
         return (StatusCode::UNPROCESSABLE_ENTITY, NOT_PDF).into_response();
     }
-    match blobs
-        .put(BlobKey(state.id_port.next_uuid()), bytes.to_vec())
-        .await
+    // AD-12: the shared path reserves the key for this principal and topic
+    // before the bytes are stored, so an unregistered upload is reclaimed.
+    match store_attachment(
+        content.as_ref(),
+        blobs.as_ref(),
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        lifecycle,
+        principal,
+        topic_id,
+        bytes.to_vec(),
+    )
+    .await
     {
         Ok(blob) => Json(MaterialAttachmentWire {
             blob,

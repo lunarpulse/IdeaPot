@@ -1,8 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_application::{
     ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
-    BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef, ExtractionState,
-    IdempotencyKey, InputChannel, MaterialAttachment,
+    AttachmentReservation, BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef,
+    ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment, ReservationState,
 };
 use ideapot_kernel::{
     canonical::Hash,
@@ -243,15 +243,22 @@ impl CommitPort for TursoCommit {
             .await
             .map_err(storage_error)?;
         let outcome = commit_batch(&transaction, batch, self.cursor.as_deref()).await;
-        match outcome {
-            Ok(receipt) => {
-                transaction.commit().await.map_err(storage_error)?;
-                Ok(receipt)
-            }
-            Err(error) => {
-                transaction.rollback().await.map_err(storage_error)?;
-                Err(error)
-            }
+        settle(transaction, outcome).await
+    }
+}
+/// Commit a successful outcome, roll back a failed one.
+async fn settle<T>(
+    transaction: ::turso::transaction::Transaction<'_>,
+    outcome: Result<T, PortError>,
+) -> Result<T, PortError> {
+    match outcome {
+        Ok(value) => {
+            transaction.commit().await.map_err(storage_error)?;
+            Ok(value)
+        }
+        Err(error) => {
+            transaction.rollback().await.map_err(storage_error)?;
+            Err(error)
         }
     }
 }
@@ -406,6 +413,43 @@ async fn commit_batch(
             return Err(PortError::Conflict);
         }
     }
+    // AD-12: each attachment's reservation turns committed in this IMMEDIATE
+    // transaction, which serializes it with the cleanup claim: a row is
+    // committed only while still reserved and unexpired at the batch time.
+    if !batch.attachment_writes.is_empty() {
+        let judged_at = batch
+            .reservation_judged_at_micros
+            .ok_or(PortError::Conflict)?;
+        for write in &batch.attachment_writes {
+            let reservation = vec![
+                T(write.attachment.blob.key.0.to_string()),
+                I(judged_at),
+                T(batch.idempotency.key.principal_id.to_string()),
+                T(write.topic_id.to_string()),
+            ];
+            if query(
+                connection,
+                "SELECT 1 FROM attachment_reservation WHERE blob_key=? AND state='reserved' \
+                 AND expires_at_micros>? AND principal_id=? AND topic_id=?",
+                reservation,
+            )
+            .await?
+            .is_empty()
+            {
+                return Err(PortError::Conflict);
+            }
+            execute(
+                connection,
+                "UPDATE attachment_reservation SET state='committed', material_id=? \
+                 WHERE blob_key=? AND state='reserved'",
+                vec![
+                    T(write.material_id.to_string()),
+                    T(write.attachment.blob.key.0.to_string()),
+                ],
+            )
+            .await?;
+        }
+    }
     for write in &batch.content_writes {
         execute(
             connection,
@@ -537,6 +581,167 @@ impl ContentStorePort for TursoCommit {
             extraction: parse_extraction(&row.text(5)?)?,
         }))
     }
+
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError> {
+        if reservation.state != ReservationState::Reserved {
+            return Err(storage_error("a new reservation must be reserved"));
+        }
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            if !query(
+                &transaction,
+                "SELECT 1 FROM attachment_reservation WHERE blob_key=?",
+                vec![T(reservation.key.0.to_string())],
+            )
+            .await?
+            .is_empty()
+            {
+                return Err(PortError::Conflict);
+            }
+            execute(
+                &transaction,
+                "INSERT INTO attachment_reservation(blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros) VALUES (?,?,?,'reserved',?,?)",
+                vec![
+                    T(reservation.key.0.to_string()),
+                    T(reservation.principal_id.to_string()),
+                    T(reservation.topic_id.to_string()),
+                    I(reservation.reserved_at_micros),
+                    I(reservation.expires_at_micros),
+                ],
+            )
+            .await
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            let limit = i64::from(limit);
+            let mut claimed = query(
+                &transaction,
+                "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+                 FROM attachment_reservation WHERE state='reclaiming' \
+                 ORDER BY expires_at_micros, blob_key LIMIT ?",
+                vec![I(limit)],
+            )
+            .await?
+            .iter()
+            .map(reservation_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            let remaining = limit - i64::try_from(claimed.len()).map_err(storage_error)?;
+            if remaining > 0 {
+                let expired = query(
+                    &transaction,
+                    "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+                     FROM attachment_reservation WHERE state='reserved' AND expires_at_micros<=? \
+                     ORDER BY expires_at_micros, blob_key LIMIT ?",
+                    vec![I(now_micros), I(remaining)],
+                )
+                .await?
+                .iter()
+                .map(reservation_row)
+                .collect::<Result<Vec<_>, _>>()?;
+                for mut reservation in expired {
+                    execute(
+                        &transaction,
+                        "UPDATE attachment_reservation SET state='reclaiming' \
+                         WHERE blob_key=? AND state='reserved' AND expires_at_micros<=?",
+                        vec![T(reservation.key.0.to_string()), I(now_micros)],
+                    )
+                    .await?;
+                    reservation.state = ReservationState::Reclaiming;
+                    claimed.push(reservation);
+                }
+            }
+            Ok(claimed)
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            if query(
+                &transaction,
+                "SELECT 1 FROM attachment_reservation \
+                 WHERE blob_key=? AND state IN ('reclaiming','reclaimed')",
+                vec![T(key.0.to_string())],
+            )
+            .await?
+            .is_empty()
+            {
+                return Err(PortError::Conflict);
+            }
+            execute(
+                &transaction,
+                "UPDATE attachment_reservation SET state='reclaimed' WHERE blob_key=?",
+                vec![T(key.0.to_string())],
+            )
+            .await
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
+        query(
+            &super::connect(&self.database)?,
+            "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+             FROM attachment_reservation WHERE blob_key=?",
+            vec![T(key.0.to_string())],
+        )
+        .await?
+        .first()
+        .map(reservation_row)
+        .transpose()
+    }
+}
+
+fn reservation_row(row: &Row) -> Result<AttachmentReservation, PortError> {
+    use super::topic_store::canonical_uuid;
+    Ok(AttachmentReservation {
+        key: BlobKey(canonical_uuid("blob_key", &row.text(0)?)?),
+        principal_id: canonical_uuid("principal_id", &row.text(1)?)?,
+        topic_id: canonical_uuid("topic_id", &row.text(2)?)?,
+        state: match row.text(3)?.as_str() {
+            "reserved" => ReservationState::Reserved,
+            "committed" => ReservationState::Committed,
+            "reclaiming" => ReservationState::Reclaiming,
+            "reclaimed" => ReservationState::Reclaimed,
+            other => {
+                return Err(storage_error(format!(
+                    "unknown reservation state {other:?}"
+                )))
+            }
+        },
+        reserved_at_micros: row.integer(4)?,
+        expires_at_micros: row.integer(5)?,
+    })
 }
 
 fn channel_name(channel: InputChannel) -> &'static str {

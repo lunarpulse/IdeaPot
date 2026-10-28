@@ -152,6 +152,7 @@ impl Fixture {
             self.store.clone(),
             self.store.clone(),
             &self.blobs,
+            self.store.as_ref(),
             self.ids.as_ref(),
             &Clock,
             &principal(who),
@@ -300,6 +301,30 @@ impl ContentStorePort for ContentSpy {
         material_id: Uuid,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         self.store.attachment(material_id).await
+    }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.store.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.store
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.store.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.store.reservation(key).await
     }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.content_id);
@@ -2176,6 +2201,30 @@ impl ContentStorePort for StopMaterialShareOnRead {
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         self.store.attachment(material_id).await
     }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.store.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.store
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.store.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.store.reservation(key).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if reference == &self.title && !self.stopped.swap(true, Ordering::SeqCst) {
             handle_stop_sharing(
@@ -2317,11 +2366,32 @@ fn pdf_action(audience: &str, title: &str, blob: BlobRef) -> WorkbenchActionWire
 }
 
 impl Fixture {
+    /// Uploads like the server route: an owner reservation in the topic
+    /// valid for an hour after `Clock`, then the bytes.
     async fn upload(&self, key: u128, bytes: &[u8]) -> BlobRef {
-        self.blobs
-            .put(BlobKey(Uuid::from_u128(key)), bytes.to_vec())
+        self.upload_reserved(key, bytes, self.owner, Clock.now_micros() + 3_600_000_000)
             .await
-            .unwrap()
+    }
+    async fn upload_reserved(
+        &self,
+        key: u128,
+        bytes: &[u8],
+        principal_id: Uuid,
+        expires_at_micros: i64,
+    ) -> BlobRef {
+        let key = BlobKey(Uuid::from_u128(key));
+        self.store
+            .reserve_attachment(&AttachmentReservation {
+                key,
+                principal_id,
+                topic_id: self.topic,
+                state: ReservationState::Reserved,
+                reserved_at_micros: expires_at_micros - 3_600_000_000,
+                expires_at_micros,
+            })
+            .await
+            .unwrap();
+        self.blobs.put(key, bytes.to_vec()).await.unwrap()
     }
     /// Registering `action` fails with `Invalid(message)` and commits nothing.
     async fn rejected(&self, action: WorkbenchActionWire, message: &str) {
@@ -2604,4 +2674,98 @@ async fn unconfirmed_pdf_material_cannot_be_cited_as_claim_evidence() {
         ))
     );
     assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn pdf_registration_commits_its_reservation() {
+    let f = Fixture::new().await;
+    let blob = f.upload(945, PILOT_PDF).await;
+    f.execute(f.owner, pdf_action("Topic members", "Pilot PDF", blob))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store.reservation(&blob.key).await.unwrap().unwrap().state,
+        ReservationState::Committed
+    );
+}
+
+#[tokio::test]
+async fn pdf_registration_retry_with_a_new_upload_key_replays_the_original_blob() {
+    let f = Fixture::new().await;
+    let original = f.upload(950, PILOT_PDF).await;
+    let request = f.request(pdf_action("Topic members", "Pilot PDF", original));
+    let first = f.retry(f.owner, request.clone()).await.unwrap();
+    let count = f.store.event_count();
+    // The client lost the answer and re-uploaded the same file.
+    let reupload = f.upload(951, PILOT_PDF).await;
+    let mut again = request.clone();
+    again.action = pdf_action("Topic members", "Pilot PDF", reupload);
+    let replay = f.retry(f.owner, again).await.unwrap();
+    assert_eq!(replay.target_id, first.target_id);
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(
+        f.store
+            .attachment(first.target_id)
+            .await
+            .unwrap()
+            .map(|attachment| attachment.blob),
+        Some(original)
+    );
+    assert_eq!(
+        f.store
+            .reservation(&reupload.key)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        ReservationState::Reserved,
+        "the unused upload stays reserved until cleanup reclaims it"
+    );
+    // A different file under the same command is still a conflict.
+    let other = f.upload(952, b"%PDF-1.4\n% other\n%%EOF\n").await;
+    let mut different = request;
+    different.action = pdf_action("Topic members", "Pilot PDF", other);
+    assert_eq!(
+        f.retry(f.owner, different).await,
+        Err(WorkbenchError::Conflict)
+    );
+}
+
+#[tokio::test]
+async fn pdf_registration_with_a_stale_upload_asks_for_a_new_upload() {
+    const EXPIRED: &str = "The uploaded original expired; upload the file again";
+    let f = Fixture::new().await;
+    let now = Clock.now_micros();
+    let expired = f.upload_reserved(960, PILOT_PDF, f.owner, now).await;
+    let foreign = f
+        .upload_reserved(961, PILOT_PDF, f.member, now + 3_600_000_000)
+        .await;
+    let unreserved = f
+        .blobs
+        .put(BlobKey(Uuid::from_u128(962)), PILOT_PDF.to_vec())
+        .await
+        .unwrap();
+    for blob in [expired, foreign, unreserved] {
+        f.rejected(pdf_action("Topic members", "Pilot PDF", blob), EXPIRED)
+            .await;
+    }
+    for blob in [expired, foreign] {
+        assert_eq!(
+            f.store.reservation(&blob.key).await.unwrap().unwrap().state,
+            ReservationState::Reserved
+        );
+    }
+    // Claimed by cleanup but not yet deleted.
+    f.store.claim_expired_reservations(now, 100).await.unwrap();
+    assert_eq!(
+        f.store
+            .reservation(&expired.key)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        ReservationState::Reclaiming
+    );
+    f.rejected(pdf_action("Topic members", "Pilot PDF", expired), EXPIRED)
+        .await;
 }

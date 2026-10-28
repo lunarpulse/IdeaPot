@@ -194,6 +194,10 @@ fn main() {
             ideapot_adapters::local_blob::LocalBlobStore::from_env()
                 .expect("IDEAPOT_BLOB_DIR must name the blob directory"),
         );
+        // AD-12: upload reservations expire per the versioned lifecycle;
+        // a bad override must stop startup, not the first upload.
+        ideapot_application::attachment_lifecycle::attachment_lifecycle()
+            .expect("the attachment lifecycle config must be valid");
 
         let renderer = SharedRenderer::new();
         let acquisition = DisabledAcquisition;

@@ -122,6 +122,7 @@ impl Fixture {
             self.store.clone(),
             self.store.clone(),
             &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            self.store.as_ref(),
             &self.ids,
             &Clock,
             &principal(who),
@@ -846,6 +847,30 @@ impl ContentStorePort for ContentSpy {
         material_id: Uuid,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         self.store.attachment(material_id).await
+    }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.store.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.store
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.store.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.store.reservation(key).await
     }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.clone());

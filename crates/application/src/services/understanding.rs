@@ -466,6 +466,7 @@ async fn handle_understanding_inner(
             events: vec![recorded],
             content_writes: writes,
             attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

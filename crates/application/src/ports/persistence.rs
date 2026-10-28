@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use ideapot_kernel::{LedgerPosition, Uuid};
+use ideapot_kernel::{blob::BlobKey, LedgerPosition, Uuid};
 
 use crate::{ContentRef, MaterialAttachment, RecordedDomainEvent};
 
@@ -43,6 +43,30 @@ pub struct AttachmentWrite {
     pub material_id: Uuid,
     pub topic_id: Uuid,
     pub attachment: MaterialAttachment,
+}
+
+/// AD-12 upload reservation lifecycle: `Reserved` → `Committed` when a
+/// registration commits it before expiry, or `Reserved` → `Reclaiming` →
+/// `Reclaimed` when cleanup claims it after expiry. Committed and reclaimed
+/// rows are kept for audit and rerun decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReservationState {
+    Reserved,
+    Committed,
+    Reclaiming,
+    Reclaimed,
+}
+
+/// One upload reservation: the blob key a principal may register in a topic
+/// until `expires_at_micros`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentReservation {
+    pub key: BlobKey,
+    pub principal_id: Uuid,
+    pub topic_id: Uuid,
+    pub state: ReservationState,
+    pub reserved_at_micros: i64,
+    pub expires_at_micros: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +108,13 @@ pub struct CommitBatch {
     pub events: Vec<RecordedDomainEvent>,
     pub content_writes: Vec<ContentWrite>,
     pub attachment_writes: Vec<AttachmentWrite>,
+    /// AD-12 judgment time for `attachment_writes`: each attachment's
+    /// reservation must be `Reserved`, unexpired at this instant
+    /// (`expires_at_micros > t`), and belong to the batch principal and the
+    /// write's topic; the commit turns it `Committed` in the same
+    /// transaction, otherwise the whole batch is a `Conflict`. A batch with
+    /// attachment writes and no judgment time is a `Conflict`.
+    pub reservation_judged_at_micros: Option<i64>,
     pub idempotency: IdempotencyRecord,
 }
 
@@ -122,6 +153,31 @@ pub trait ContentStorePort: Send + Sync {
 
     /// Attachment metadata committed for `material_id`, if any.
     async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError>;
+
+    /// Records a new `Reserved` reservation before the blob upload. An
+    /// existing key is a `Conflict`; a state other than `Reserved` is rejected.
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError>;
+
+    /// Cleanup claim: returns up to `limit` reservations in `Reclaiming`.
+    /// Rows left `Reclaiming` by an interrupted pass come first; the rest are
+    /// `Reserved` rows with `expires_at_micros <= now_micros`, switched to
+    /// `Reclaiming` by a conditional update that is mutually exclusive with
+    /// the commit transition. The claim is durable when this returns.
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError>;
+
+    /// `Reclaiming` → `Reclaimed` after the blob is gone. Already `Reclaimed`
+    /// succeeds; any other state or an unknown key is a `Conflict`.
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError>;
+
+    /// The reservation recorded for `key`, if any.
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

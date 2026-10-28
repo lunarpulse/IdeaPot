@@ -426,6 +426,30 @@ impl ContentStorePort for RemoveOwnerOnRead {
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         self.commit.attachment(material_id).await
     }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.commit.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.commit
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.commit.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.commit.reservation(key).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if !self.removed.swap(true, Ordering::SeqCst) {
             let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
@@ -455,6 +479,7 @@ impl ContentStorePort for RemoveOwnerOnRead {
                     }],
                     content_writes: vec![],
                     attachment_writes: vec![],
+                    reservation_judged_at_micros: None,
                     idempotency: IdempotencyRecord {
                         key: IdempotencyKey {
                             principal_id: self.owner,
@@ -485,6 +510,36 @@ impl ContentStorePort for Content {
         _material_id: Uuid,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         Ok(None)
+    }
+    async fn reserve_attachment(
+        &self,
+        _reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        Err(PortError::Unavailable(
+            "no reservations in this fixture".into(),
+        ))
+    }
+    async fn claim_expired_reservations(
+        &self,
+        _now_micros: i64,
+        _limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        Err(PortError::Unavailable(
+            "no reservations in this fixture".into(),
+        ))
+    }
+    async fn finish_reclaim(&self, _key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        Err(PortError::Unavailable(
+            "no reservations in this fixture".into(),
+        ))
+    }
+    async fn reservation(
+        &self,
+        _key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        Err(PortError::Unavailable(
+            "no reservations in this fixture".into(),
+        ))
     }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         Ok(Some(
@@ -609,6 +664,30 @@ impl ContentStorePort for SummaryContent {
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         self.store.attachment(material_id).await
     }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.store.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.store
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.store.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.store.reservation(key).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.clone());
         if self.pause_at.as_ref() == Some(reference) {
@@ -685,6 +764,7 @@ async fn append_summary_fixture(
             }],
             content_writes: writes,
             attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: Uuid::from_u128(31),
@@ -970,6 +1050,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         store.clone(),
         store.clone(),
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        store.as_ref(),
         &ids,
         &FakeClock::new(1),
         &principal(Uuid::from_u128(31)),
@@ -1944,6 +2025,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
             }],
             content_writes: vec![],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: owner,

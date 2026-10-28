@@ -50,7 +50,7 @@ pub trait CommitHold: Send {
     fn release(self: Box<Self>);
 }
 
-fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitBatch {
+pub(crate) fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitBatch {
     let mut events = Vec::new();
     for (stream, _, count) in streams {
         for index in 0..*count {
@@ -100,6 +100,7 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
             body: "body".into(),
         }],
         attachment_writes: vec![],
+        reservation_judged_at_micros: None,
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: owner,
@@ -115,7 +116,7 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
 
 /// Deterministic v7-shaped fixture UUID: fixed 48-bit timestamp with the
 /// counter in the low bits, so lexicographic order follows counter order.
-fn fixture_uuid(counter: u128) -> Uuid {
+pub(crate) fn fixture_uuid(counter: u128) -> Uuid {
     Uuid::from_u128(0x018f_1cd1_5f65_7000_8000_0000_0000_0000 | counter)
 }
 
@@ -1093,8 +1094,16 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     );
     transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
     material_attachment(h, owner, &mut transcript).await;
+    transcript.push_str(
+        &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
+            .await,
+    );
     transcript
 }
+
+/// Judgment time of the tracer attachment commits; their reservations
+/// straddle it.
+const RESERVATION_JUDGED_AT: i64 = 1_700_000_000_000_000;
 
 /// PDF tracer: attachment metadata commits in the same transaction as its
 /// `MaterialRegistered` event and reads back exactly; a rejected or faulted
@@ -1153,7 +1162,28 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
                 attachment,
             })
             .collect();
+        if !candidate.attachment_writes.is_empty() {
+            candidate.reservation_judged_at_micros = Some(RESERVATION_JUDGED_AT);
+        }
         candidate
+    };
+    // AD-12: every attachment commit needs an unexpired reservation.
+    let reserve = |p: &PersistencePorts, identity: u128| {
+        let content = p.content.clone();
+        let key = attachment(identity).blob.key;
+        async move {
+            content
+                .reserve_attachment(&AttachmentReservation {
+                    key,
+                    principal_id: owner,
+                    topic_id: topic,
+                    state: ReservationState::Reserved,
+                    reserved_at_micros: RESERVATION_JUDGED_AT - 1,
+                    expires_at_micros: RESERVATION_JUDGED_AT + 1,
+                })
+                .await
+                .expect("material_attachment: reserve");
+        }
     };
     let read = |p: &PersistencePorts, material_id: Uuid, scenario: &'static str| {
         let content = p.content.clone();
@@ -1165,6 +1195,9 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         .commit(open(410))
         .await
         .expect("material_attachment: open");
+    for identity in [413, 421, 422, 425] {
+        reserve(&p, identity).await;
+    }
     let material = Uuid::from_u128(411);
     let stream = Uuid::from_u128(412);
     let pdf = registered(413, stream, 0, material, Some(attachment(413)));

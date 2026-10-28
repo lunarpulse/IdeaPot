@@ -1,12 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-02 orchestration: reference-only decisions, atomic commands, authorized read models.
 use crate::{
-    AccessReadPort, AccessService, AttachmentWrite, BlobRef, BlobStoreError, BlobStorePort,
-    ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort, ContentRef, ContentStorePort,
-    ContentWrite, ContributionForm, DomainEvent, EpistemicState, ExpectedStreamVersion,
-    ExtractionState, IdPort, IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment,
-    MaterialAudience, MaterialCitation, MaterialRegistered, PortError, Principal,
-    RecordedDomainEvent, RelationKind, Uuid, WorkbenchReadPort, WorkbenchSnapshot, PDF_MEDIA_TYPE,
+    AccessReadPort, AccessService, AttachmentWrite, BlobKey, BlobRef, BlobStoreError,
+    BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort, ContentRef,
+    ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
+    ExpectedStreamVersion, ExtractionState, IdPort, IdempotencyKey, IdempotencyRecord,
+    InputChannel, MaterialAttachment, MaterialAudience, MaterialCitation, MaterialRegistered,
+    PortError, Principal, RecordedDomainEvent, RelationKind, ReservationState, Uuid,
+    WorkbenchReadPort, WorkbenchSnapshot, PDF_MEDIA_TYPE,
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
@@ -990,6 +991,65 @@ async fn verified_pdf(
     })
 }
 
+/// AD-12 pre-check: the upload's reservation must still be reserved, unexpired
+/// and belong to this principal and topic, so a stale upload is answered with
+/// a re-upload prompt instead of a generic conflict. The commit's conditional
+/// transition stays the guard against a cleanup claim racing this check.
+async fn active_reservation(
+    content: &dyn ContentStorePort,
+    clock: &dyn ClockPort,
+    attachment: &MaterialAttachment,
+    principal_id: Uuid,
+    topic_id: Uuid,
+) -> Result<(), WorkbenchError> {
+    let active = content
+        .reservation(&attachment.blob.key)
+        .await?
+        .is_some_and(|reservation| {
+            reservation.state == ReservationState::Reserved
+                && reservation.expires_at_micros > clock.now_micros()
+                && reservation.principal_id == principal_id
+                && reservation.topic_id == topic_id
+        });
+    if active {
+        Ok(())
+    } else {
+        Err(WorkbenchError::Invalid(
+            "The uploaded original expired; upload the file again".into(),
+        ))
+    }
+}
+
+/// AD-2 idempotency digest of a workbench command. An attachment registration
+/// names its upload by file digest and size, never by blob key, so a retry
+/// that re-uploaded the same file under a new key replays the original
+/// result and `BlobRef`; the unused upload is reclaimed after it expires.
+fn request_digest(request: &WorkbenchCommandWire) -> Result<[u8; 32], WorkbenchError> {
+    let keyless;
+    let subject = match &request.action {
+        WorkbenchActionWire::RegisterMaterial {
+            attachment: Some(_),
+            ..
+        } => {
+            let mut copy = request.clone();
+            if let WorkbenchActionWire::RegisterMaterial {
+                attachment: Some(attachment),
+                ..
+            } = &mut copy.action
+            {
+                attachment.blob.key = BlobKey(Uuid::nil());
+            }
+            keyless = copy;
+            &keyless
+        }
+        _ => request,
+    };
+    Ok(
+        Sha256::digest(serde_json::to_vec(subject).map_err(|_| WorkbenchError::Unavailable)?)
+            .into(),
+    )
+}
+
 /// Executes one authenticated command. The receipt is checked before reading mutable state.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_workbench(
@@ -997,6 +1057,7 @@ pub async fn handle_workbench(
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
     blobs: &dyn BlobStorePort,
+    content_store: &dyn ContentStorePort,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -1022,6 +1083,7 @@ pub async fn handle_workbench(
             reads,
             access,
             blobs,
+            content_store,
             ids,
             clock,
             principal,
@@ -1038,6 +1100,7 @@ async fn handle_workbench_inner(
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
     blobs: &dyn BlobStorePort,
+    content_store: &dyn ContentStorePort,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -1050,9 +1113,7 @@ async fn handle_workbench_inner(
         .id
         .parse::<Uuid>()
         .map_err(|_| WorkbenchError::NotFound)?;
-    let digest: [u8; 32] =
-        Sha256::digest(serde_json::to_vec(&request).map_err(|_| WorkbenchError::Unavailable)?)
-            .into();
+    let digest = request_digest(&request)?;
     let key = IdempotencyKey {
         principal_id,
         command_type: command_type.into(),
@@ -1229,7 +1290,18 @@ async fn handle_workbench_inner(
                 }
             };
             let attachment = match pdf {
-                Some(pdf) => Some(verified_pdf(blobs, &pdf.blob, &pdf.media_type).await?),
+                Some(pdf) => {
+                    let attachment = verified_pdf(blobs, &pdf.blob, &pdf.media_type).await?;
+                    active_reservation(
+                        content_store,
+                        clock,
+                        &attachment,
+                        principal_id,
+                        request.topic_id,
+                    )
+                    .await?;
+                    Some(attachment)
+                }
                 None => None,
             };
             let material_id = ids.next_uuid();
@@ -1546,6 +1618,7 @@ async fn handle_workbench_inner(
             event,
         })
         .collect();
+    let reservation_judged_at_micros = (!attachment_writes.is_empty()).then_some(recorded_at);
     let receipt = commit
         .commit(CommitBatch {
             topic_guard: None,
@@ -1556,6 +1629,7 @@ async fn handle_workbench_inner(
             events,
             content_writes: writes,
             attachment_writes,
+            reservation_judged_at_micros,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

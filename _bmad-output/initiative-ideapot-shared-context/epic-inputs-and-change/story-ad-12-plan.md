@@ -3,14 +3,14 @@ title: '첨부 업로드 예약과 수명주기(AD-12)'
 type: 'feature'
 ticket: '3'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '86483fcda30a0a822ccb6c1134b39da2f0939756'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -126,38 +126,38 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `config/attachment-lifecycle.json`, `crates/application/src/attachment_lifecycle.rs`, `crates/application/src/lib.rs` -- versioned 수명 config를 만든다. version 1에 `reservation_ttl_seconds`, `cleanup_interval_seconds`, `cleanup_batch_size`를 두고, 기본은 `include_str!`로 저장소 파일을 읽으며, 같은 형식의 파일 경로를 `IDEAPOT_ATTACHMENT_LIFECYCLE_PATH`로 덮어쓸 수 있게 한다(server·CLI·daemon 공통 로더, smoke용 짧은 TTL). 파싱·검증 테스트를 둔다. 수치를 한곳에 둔다.
-- [ ] `crates/application/src/ports/persistence.rs`, `ports/mod.rs`, `lib.rs`, `crates/application/tests/agreement.rs` -- 예약 계약을 정의한다.
+- [x] `config/attachment-lifecycle.json`, `crates/application/src/attachment_lifecycle.rs`, `crates/application/src/lib.rs` -- versioned 수명 config를 만든다. version 1에 `reservation_ttl_seconds`, `cleanup_interval_seconds`, `cleanup_batch_size`를 두고, 기본은 `include_str!`로 저장소 파일을 읽으며, 같은 형식의 파일 경로를 `IDEAPOT_ATTACHMENT_LIFECYCLE_PATH`로 덮어쓸 수 있게 한다(server·CLI·daemon 공통 로더, smoke용 짧은 TTL). 파싱·검증 테스트를 둔다. 수치를 한곳에 둔다.
+- [x] `crates/application/src/ports/persistence.rs`, `ports/mod.rs`, `lib.rs`, `crates/application/tests/agreement.rs` -- 예약 계약을 정의한다.
   - `AttachmentReservation{key, principal_id, topic_id, state, expires_at_micros}`, `ReservationState`
   - `ContentStorePort`에 `reserve_attachment`, `claim_expired_reservations(now, limit)`, `finish_reclaim(key)`, `reservation(key)`를 둔다.
   - `CommitBatch`에 예약 판정 시각을 둔다.
   - `ContentSpy`를 갱신한다.
   - 이것이 수명 계약이다.
-- [ ] `crates/application/src/testkit/commit_memory.rs` -- 메모리에서 예약 상태를 구현한다.
+- [x] `crates/application/src/testkit/commit_memory.rs` -- 메모리에서 예약 상태를 구현한다.
   - commit은 첨부 key마다 예약을 reserved→committed로 바꾸며, 실패하면 Conflict다.
   - claim·finish는 같은 mutex 안에서 처리한다.
   - 장애 시 상태가 그대로 남는다.
-- [ ] `migrations/0017_attachment_reservation.sql`, `crates/adapters/src/pg/topic_store.rs` -- PG에 예약 table을 만든다.
+- [x] `migrations/0017_attachment_reservation.sql`, `crates/adapters/src/pg/topic_store.rs` -- PG에 예약 table을 만든다.
   - commit 안에서 조건부 UPDATE로 전환하고 영향받은 행이 0이면 Conflict다.
   - claim은 조건부 UPDATE … RETURNING으로 한다. reserve와 finish도 구현한다.
   - commit과 같은 ledger barrier 또는 행 조건으로 경합을 배제한다.
-- [ ] `migrations-turso/0006_attachment_reservation.sql`, `crates/adapters/src/turso/{mod.rs,commit.rs}` -- Turso에 같은 table을 만들고 `Immediate` transaction에서 같은 의미로 구현한다. Busy는 Unavailable이다.
-- [ ] `crates/application/src/services/attachments.rs`(신규), `crates/application/src/services/mod.rs`, `crates/application/src/services/workbench.rs` -- 공유 첨부 저장 경로와 commit 연결을 만든다.
+- [x] `migrations-turso/0006_attachment_reservation.sql`, `crates/adapters/src/turso/{mod.rs,commit.rs}` -- Turso에 같은 table을 만들고 `Immediate` transaction에서 같은 의미로 구현한다. Busy는 Unavailable이다.
+- [x] `crates/application/src/services/attachments.rs`(신규), `crates/application/src/services/mod.rs`, `crates/application/src/services/workbench.rs` -- 공유 첨부 저장 경로와 commit 연결을 만든다.
   - `store_attachment(content, blobs, ids, clock, principal, topic, bytes)`는 예약한 뒤 put한다.
   - RegisterMaterial은 예약 판정 시각을 batch에 넣는다.
   - 첨부 등록의 idempotency digest는 blob key를 빼고 digest·크기를 쓴다.
   - `reclaim_expired(content, blobs, clock, config)`는 claim → delete → finish 순서다. 삭제가 실패하면 reclaiming으로 남기고 오류를 보고한다.
-- [ ] `crates/server/src/attachments.rs`, `crates/cli/src/main.rs` -- upload route와 CLI PDF 경로를 `store_attachment`로 바꾼다. 직접 `put`하지 않는다.
-- [ ] `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`, `xtask/src/main.rs`(AC4) -- daemon composition을 만든다.
+- [x] `crates/server/src/attachments.rs`, `crates/cli/src/main.rs` -- upload route와 CLI PDF 경로를 `store_attachment`로 바꾼다. 직접 `put`하지 않는다.
+- [x] `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`, `xtask/src/main.rs`(AC4) -- daemon composition을 만든다.
   - `IDEAPOT_BACKEND`에 따라 PG 또는 Turso dev를 쓰고, 로컬 blob을 붙인다. Turso는 `new_dev`를 쓰며 migrate는 하지 않는다.
   - config 주기마다 `reclaim_expired`를 돌린다. `--once`는 1회 실행하고 결과 요약을 출력한다.
   - AC4는 `llm, acquisition, sandbox` 요구를 유지하고 `pg, turso, local_fs`를 허용하도록 바꾼다(AD-12 daemon 정리).
-- [ ] `crates/application/src/testkit/conformance/attachment_lifecycle.rs`, `conformance/mod.rs`, `conformance/persistence.rs`, `crates/application/tests/persistence_conformance.rs`, `crates/adapters/tests/{pg_persistence_conformance.rs,turso_persistence_conformance.rs,local_blob_store.rs}` -- 첨부 수명 suite를 만든다.
+- [x] `crates/application/src/testkit/conformance/attachment_lifecycle.rs`, `conformance/mod.rs`, `conformance/persistence.rs`, `crates/application/tests/persistence_conformance.rs`, `crates/adapters/tests/{pg_persistence_conformance.rs,turso_persistence_conformance.rs,local_blob_store.rs}` -- 첨부 수명 suite를 만든다.
   - 대상 행: I/O matrix 각 행. 경합은 hold 또는 결정적 순서로, 시계는 testkit 고정 clock으로, 단계별 crash는 harness fault로 다룬다.
   - persistence `run()`에서 메모리 blob으로 호출해 세 backend transcript에 포함한다.
   - 로컬 파일 blob 실행기도 같은 suite를 돌린다.
   - Turso hold stub이 경합 시나리오를 막으면 결정적 interleaving으로 대체한다.
-- [ ] `docker-compose.yml`, `Dockerfile`, `.env.example`, `README.md`, `_bmad-output/initiative-ideapot-shared-context/deferred-work.md` -- 런타임과 문서를 맞춘다.
+- [x] `docker-compose.yml`, `Dockerfile`, `.env.example`, `README.md`, `_bmad-output/initiative-ideapot-shared-context/deferred-work.md` -- 런타임과 문서를 맞춘다.
   - 기본 프로필에 `daemon` 서비스(app과 같은 env와 `blobs` volume)를 둔다.
   - `test-kit-runtime`이 필요하면 daemon을 복사한다.
   - 수명주기·daemon 문서를 쓴다.
@@ -172,9 +172,26 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 Opus subagent가 했다. 계획과 다른 점과 결정은 다음과 같다.
+  - `store_attachment`가 `&AttachmentLifecycle`을 인자로 받는다(테스트 TTL). `AttachmentReservation`에 `reserved_at_micros`를 더했다.
+  - CLI에는 직접 PDF `put` 경로가 없어 바꿀 곳이 없었다. 수명 config는 server·daemon만 읽는다.
+  - Dockerfile은 바꾸지 않았다(`runtime`이 이미 daemon을 포함하고 e2e 프로필에는 daemon이 필요 없다).
+  - `claim_expired_reservations`는 이미 reclaiming인 행을 먼저 돌려 중단된 정리를 이어 받는다.
+  - 메모리 harness를 testkit의 `MemoryPersistenceHarness`로 옮겨 로컬 파일 실행기가 재사용한다.
+  - config override 파일 읽기는 application crate 안에서 범위를 좁힌 `#[allow(clippy::disallowed_methods)]`로 한다.
+  - production `app` 서비스도 `./config`를 read-only로 mount한다.
+- 리뷰 patch 뒤 `handle_workbench`는 `content_store: &dyn ContentStorePort`를 더 받는다. PDF 등록은 commit 전에 예약을 확인한다. 만료·회수 중·없음·다른 principal·topic이면 "The uploaded original expired; upload the file again"을 돌려 web 폼이 업로드를 다시 하게 한다. commit 시점 조건부 UPDATE는 정리와의 경합 guard로 남아 그때만 `Conflict`다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-28 — Review pass
+- verdicts: 3 findings — high 0, medium 1, low 2, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` 만료·회수 중·없음·불일치 예약이 commit에서 일반 `Conflict`("Context changed…")가 되어, web 폼이 만료된 `BlobRef`를 계속 재전송하고 daemon이 없는 Turso compose에서는 복구되지 않음 — commit 전에 예약을 확인해 "…upload the file again"으로 돌려 폼이 업로드를 지우게 함, `SERVER_FIELD_ERRORS`에 추가, 테스트 `pdf_registration_with_a_stale_upload_asks_for_a_new_upload`(만료·타인·없음·reclaiming)를 둠. 검증: workspace test 통과.
+  - `[low]` `[patch]` README와 `attachment_lifecycle.rs` 문서가 CLI도 수명 config를 읽는다고 함 — server·daemon만 읽는다고 정정.
+  - `[low]` `[patch]` README 재시도 문장의 목적어 누락 — "원래 receipt와 `BlobRef`를 재생"으로 정정.
 
 ## Design Notes
 
@@ -195,3 +212,31 @@ deferred: []
 - `docker compose --profile e2e run --rm --build playwright`, `docker compose --profile turso-e2e down -v && docker compose --profile turso-e2e run --rm --build playwright-turso` -- expected: 전체 spec 통과
 - 수동 smoke: compose에서 업로드만 한 PDF가 TTL(테스트 config) 뒤 `ideapot-daemon --once`로 삭제되고, 등록된 PDF 원본은 유지됨을 확인한다.
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
+
+## Auto Run Result
+
+- **요약:** AD-12 첨부 수명주기를 구현했다.
+  - 업로드 전 만료 있는 예약(principal·topic)을 둔다.
+  - commit이 같은 transaction에서 예약을 조건부로 committed로 바꾸며, 만료·회수 중·불일치 예약은 commit 전 재업로드 안내로 막고 경합에서 진 commit은 `Conflict`다.
+  - daemon 정리는 claim(reclaiming) → blob 삭제 → reclaimed 순서이며 중단돼도 다시 돌리면 끝난다.
+  - 메모리·PG(0017)·Turso(0006)에서 같은 의미이며, versioned `config/attachment-lifecycle.json`(TTL 3600s, 주기 300s, batch 100)을 쓴다.
+  - daemon을 처음 실제 composition으로 만들었고 AC4 guard는 `pg`·`turso`·`local_fs`를 허용한다.
+- **변경 파일:** config·`attachment_lifecycle.rs`, persistence port·memory fake, PG·Turso commit과 migration, `services/attachments.rs`·workbench, server upload route, daemon, xtask AC4, 수명 suite와 세 backend·로컬 파일 실행기, 기존 `CommitBatch`·`ContentStorePort` 호출자, compose·`.env.example`·README·deferred-work.
+- **리뷰:** quick lens 3건. patch 3건(medium 1, low 2)이며 deferred·기각은 없다. 이번 패스에서 patch한 항목은 high 0, medium 1, low 2다.
+- **follow-up 리뷰 권장:** false. high patch가 없고 medium patch는 1건뿐이다.
+- **검증(orchestrator, run-owned 로그 `/tmp/ideapot-33-gates-run2`·`run3`):**
+  - fmt 0, clippy 0, workspace test 0(4489s, 공유 build 디렉터리 부하), `local_blob_store` 0
+  - PG 18.6 ignored suite 0, `xtask conformance` 0(세 transcript 동일, 수명 9줄 포함), `xtask verify` 0(AC4 포함)
+  - wasm build 0. wasm clippy는 baseline부터의 deferred 실패(`live_updates.rs:160`)다.
+  - 라이선스 deny와 NOTICE diff 0
+  - Turso compose e2e 21 passed
+  - PG compose e2e: 첫 실행은 host load average 약 110에서 hydration·가시성 timeout 3건(consensus, topic-workbench, tracer)으로 실패했다. 부하가 내려간 뒤 같은 트리로 다시 실행해 21 passed였다.
+- **수동 smoke(orchestrator):** PG 18.6에 실제 `ideapot-cli migrate`와 `ideapot-daemon --once`를 돌렸다.
+  - 만료 reserved 1건, 미만료 reserved 1건, committed 1건과 각 blob 파일을 두었다.
+  - 1회차: 만료 건만 reclaimed가 되고 파일이 삭제됐다(`reclaimed=1`). 미만료·committed 건은 행과 파일이 그대로였다.
+  - 2회차: `reclaimed=0`으로 아무것도 바꾸지 않았다.
+  - compose 프로필 smoke(업로드만 한 PDF 삭제, 등록 PDF 원본 200)는 구현 subagent가 리뷰 patch 전에 실행했다. patch는 daemon·정리 경로를 바꾸지 않았다.
+- **잔여 위험:**
+  - PG compose e2e가 host 부하가 높을 때 hydration timeout으로 흔들릴 수 있다(5s 기본 timeout).
+  - Turso compose 프로필에는 daemon이 없어 그 프로필에서는 만료 blob이 정리되지 않는다(e2e volume은 `down -v`로 지운다).
+  - 3.2 시절 예약 없는 blob은 정리 대상이 아니다.

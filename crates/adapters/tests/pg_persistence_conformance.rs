@@ -443,6 +443,7 @@ fn denied_commit_batch(owner: Uuid) -> CommitBatch {
             })
             .collect(),
         attachment_writes: Vec::new(),
+        reservation_judged_at_micros: None,
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: owner,

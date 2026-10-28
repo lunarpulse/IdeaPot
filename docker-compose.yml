@@ -21,7 +21,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
-    environment:
+    # Shared with `daemon`, which reclaims expired attachment uploads.
+    environment: &app-env
       DATABASE_URL: postgres://postgres:5432
       PGUSER: ${POSTGRES_USER:-ideapot}
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -35,6 +36,9 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # PDF originals (BlobStorePort, local files); the server refuses to start without it.
       IDEAPOT_BLOB_DIR: /blobs
+      # AD-12 upload reservation TTL and cleanup cadence. Empty = the committed
+      # config/attachment-lifecycle.json; set to /config/<file>.json to override.
+      IDEAPOT_ATTACHMENT_LIFECYCLE_PATH: ${IDEAPOT_ATTACHMENT_LIFECYCLE_PATH:-}
       # Empty/unset = OTLP export off. With `--profile observability`, set
       # OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -44,10 +48,30 @@ services:
       - "8080:8080"
     volumes:
       - blobs:/blobs
+      - ./config:/config:ro
     depends_on:
       postgres:
         condition: service_healthy
     command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
+
+  # AD-12 attachment cleanup: reclaims upload reservations that expired
+  # unregistered and deletes their blobs. Same environment and blob volume as
+  # `app`; the server owns migrations and the loop retries until they exist.
+  daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    environment: *app-env
+    volumes:
+      - blobs:/blobs
+      - ./config:/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      app:
+        condition: service_started
+    command: ["/app/daemon"]
 
   demo-seed:
     profiles: ["demo"]

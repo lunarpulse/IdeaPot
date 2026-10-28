@@ -57,6 +57,7 @@ fn batch(
         }],
         content_writes: vec![],
         attachment_writes: vec![],
+        reservation_judged_at_micros: None,
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::from_u128(1),

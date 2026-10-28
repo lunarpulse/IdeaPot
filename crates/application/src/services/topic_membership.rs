@@ -159,6 +159,7 @@ pub async fn handle_membership(
             events: vec![recorded],
             content_writes,
             attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

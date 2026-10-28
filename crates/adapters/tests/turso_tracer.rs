@@ -89,6 +89,7 @@ fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
             body: "original content".into(),
         }],
         attachment_writes: vec![],
+        reservation_judged_at_micros: None,
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::new_v4(),
@@ -904,6 +905,7 @@ async fn dev_runtime_workbench_child() {
         store.clone(),
         store,
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        &observed.inner,
         &ids,
         &clock,
         &principal,

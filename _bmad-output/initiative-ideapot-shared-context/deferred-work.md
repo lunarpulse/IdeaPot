@@ -16,8 +16,8 @@
   evidence: Deletion must implement AD-4 dependent-copy invalidation and completion semantics; the current suite deliberately covers versioned writes and reads only.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
-  summary: Add attachment upload reservations to ContentStorePort in epic 3 (`epic-inputs-and-change`).
-  evidence: Attachment reservations and BlobStorePort are outside the atomic text-content contract fixed by entry 1.4. **Planned (epic 3 entry 3, 2026-10-28).**
+  summary: Resolved in epic 3 entry 3 — attachment upload reservations on ContentStorePort with daemon cleanup (AD-12).
+  evidence: `epic-inputs-and-change/story-ad-12-plan.md` adds `reserve_attachment`/`claim_expired_reservations`/`finish_reclaim`/`reservation`, the reservation tables (PG 0017, Turso 0006), the reserved→committed commit transition, the shared `store_attachment` upload path, `ideapot-daemon` cleanup, and the attachment lifecycle suite in the three-backend conformance transcript and over local blob files.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-team-demo/story-port-conformance-suite-plan.md`
   summary: Resolved in epic 2 entry 3 — PostgreSQL identifiers use canonical lowercase hyphenated UUID text.

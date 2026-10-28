@@ -215,6 +215,7 @@ async fn version_mismatch_rejects_multi_stream_batch_without_partial_commit() {
                 },
             ],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: owner_id,

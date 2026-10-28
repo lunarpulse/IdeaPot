@@ -105,7 +105,7 @@ and `DEMO_MINSEO_PASSWORD`. Leave `COOKIE_SECURE=false`. Set `OPENAI_API_KEY`
 for the live AI presentation; the configured model is `gpt-6-luna`.
 
 ```bash
-docker compose up -d --build app
+docker compose up -d --build app daemon
 docker compose --profile demo run --rm demo-seed
 ```
 
@@ -115,9 +115,12 @@ published only at `127.0.0.1:5432`. Sign in as `jimin`, `junho`, or `minseo`
 with the corresponding `DEMO_*` password. The seed mounts `demo/` read-only;
 the fixture and presentation documents are not bundled into the runtime image.
 Uploaded PDF originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
-in both `app` and `demo-seed`); `docker compose down -v` deletes them with the database.
+in `app`, `daemon` and `demo-seed`); `docker compose down -v` deletes them with the database.
 It creates **Pilot onboarding scope**, three related members with participation
 reasons, and **Pilot onboarding plan** plus **Client interview notes**.
+The `daemon` service shares `app`'s environment and blob volume and removes
+uploads that were never registered (see
+[Attachment upload lifecycle](#attachment-upload-lifecycle-ad-12)).
 
 From a LAN machine with a checkout and Node.js, run the browser-only smoke
 against the production server (no CLI or database access is needed):
@@ -300,6 +303,11 @@ historical versions; idempotency and command guards isolate every identity field
 Projection checks cover requested keys, independent names, untouched incremental
 state, and incremental updates after rebuild. Incremental and rebuild publication
 races both verify that the complete snapshot belongs to the successful publisher.
+The transcript also carries the AD-12 attachment lifecycle suite (with the memory
+blob store): upload reservations, the commit transition, expired/claimed/foreign
+reservations, the commit-versus-cleanup race, keyless retries, cleanup crash
+recovery and every commit-stage fault. The same suite runs over local files with
+`cargo test -p ideapot-adapters --features local_fs --test local_blob_store`.
 PostgreSQL-only permission faults verify `Denied` classification and rollback
 without adding backend-specific lines to the shared transcript.
 Incremental projection publication must strictly advance its checkpoint; use a
@@ -345,6 +353,55 @@ the database that `PGDATABASE` selects, so point it at a database the role owns.
 `DATABASE_URL` to make `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
 `changefeed` and the conformance test start a PostgreSQL 18 testcontainer instead, which
 needs Docker (on the host when working in the devcontainer).
+
+## Attachment upload lifecycle (AD-12)
+
+Every PDF upload goes through one application path (`store_attachment`): the
+server first records a **reservation** for a fresh blob key, bound to the
+uploader and the topic and expiring after `reservation_ttl_seconds`, and only then
+stores the bytes. Registering the material commits the reservation in the same
+transaction as the material event. An expired, already-claimed, unknown or
+someone else's reservation is refused with "The uploaded original expired; upload
+the file again" before the commit (the form then uploads the file anew); the
+commit's conditional transition still turns a cleanup race into a conflict.
+A command retried with the same file under a new upload key replays the original
+receipt and `BlobRef` — the idempotency digest uses the file digest and size, not
+the blob key.
+
+`ideapot-daemon` reclaims uploads that were never registered: each pass claims
+expired reservations (`reserved → reclaiming`), deletes their blobs, then marks
+them `reclaimed`. A claim and a registration commit are mutually exclusive, so a
+registered original is never deleted; an interrupted pass resumes from the
+`reclaiming` rows. Committed and reclaimed rows are kept. Uploads stored before
+reservations existed have none and are left alone.
+
+The values live in the versioned `config/attachment-lifecycle.json` (version 1:
+`reservation_ttl_seconds`, `cleanup_interval_seconds`, `cleanup_batch_size`).
+`IDEAPOT_ATTACHMENT_LIFECYCLE_PATH` names a replacement file of the same format for
+the server and daemon (compose mounts `./config` at `/config`). The daemon
+uses `IDEAPOT_BACKEND` like the server (PostgreSQL by default, or the Turso dev
+database, which it never migrates) and `IDEAPOT_BLOB_DIR`; `--once` runs one pass,
+prints `attachment cleanup: reclaimed=N failed=M`, and exits non-zero if a
+reservation stayed `reclaiming`.
+
+Cleanup smoke on the PG compose profile with a short TTL:
+
+```bash
+printf '%s\n' '{"version":1,"reservation_ttl_seconds":60,"cleanup_interval_seconds":5,"cleanup_batch_size":100}' \
+  > config/attachment-lifecycle.smoke.json
+IDEAPOT_ATTACHMENT_LIFECYCLE_PATH=/config/attachment-lifecycle.smoke.json \
+  docker compose up -d --build app
+# Within the 60 s TTL: register one PDF in the workbench, and upload another
+# without registering it, e.g. `curl -b "ip_session=<cookie>" -H "Origin: <app URL>"
+# --data-binary @x.pdf "<app URL>/api/topics/<topic id>/attachments?filename=x.pdf"`.
+sleep 61
+IDEAPOT_ATTACHMENT_LIFECYCLE_PATH=/config/attachment-lifecycle.smoke.json \
+  docker compose run --rm daemon /app/daemon --once
+rm config/attachment-lifecycle.smoke.json
+```
+
+The unregistered upload's file disappears from the `blobs` volume and its
+reservation becomes `reclaimed`; the registered PDF's 'Open original' still works.
 
 ## Tracer Account Setup
 

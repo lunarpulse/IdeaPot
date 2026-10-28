@@ -902,6 +902,7 @@ pub async fn handle_share_items(
             events,
             content_writes: Vec::new(),
             attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -986,6 +987,7 @@ pub async fn handle_stop_sharing(
             )],
             content_writes: Vec::new(),
             attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

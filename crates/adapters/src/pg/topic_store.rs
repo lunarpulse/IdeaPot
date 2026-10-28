@@ -9,8 +9,9 @@ use ideapot_application::{
         AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
         PortError, TopicAccessSnapshot,
     },
-    AiSessionEvent, AiSessionState, BlobKey, BlobRef, ContentDigest, ContentRef,
-    DataProcessingApproved, ExtractionState, InputChannel, MaterialAttachment,
+    AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
+    ContentRef, DataProcessingApproved, ExtractionState, InputChannel, MaterialAttachment,
+    ReservationState,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
@@ -272,6 +273,37 @@ impl CommitPort for PgTopicStore {
                 return Err(PortError::Conflict);
             }
         }
+        // AD-12: each attachment's reservation turns committed in this
+        // transaction. The conditional update is mutually exclusive with the
+        // cleanup claim (`state = 'reserved' AND expires_at_micros <= now`):
+        // whichever updates the row first wins, the other matches no row.
+        if !batch.attachment_writes.is_empty() {
+            let Some(judged_at) = batch.reservation_judged_at_micros else {
+                tracing::Span::current().record("conflict", true);
+                return Err(PortError::Conflict);
+            };
+            for write in &batch.attachment_writes {
+                let updated = sqlx::query(
+                    "UPDATE attachment_reservation \
+                     SET state = 'committed', material_id = $5 \
+                     WHERE blob_key = $1 AND state = 'reserved' AND expires_at_micros > $2 \
+                       AND principal_id = $3 AND topic_id = $4",
+                )
+                .bind(write.attachment.blob.key.0.to_string())
+                .bind(judged_at)
+                .bind(batch.idempotency.key.principal_id.to_string())
+                .bind(write.topic_id.to_string())
+                .bind(write.material_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(database_error)?
+                .rows_affected();
+                if updated != 1 {
+                    tracing::Span::current().record("conflict", true);
+                    return Err(PortError::Conflict);
+                }
+            }
+        }
         for write in &batch.content_writes {
             sqlx::query("INSERT INTO topic_content(content_id, version, body) VALUES ($1, $2, $3)")
                 .bind(write.reference.content_id.to_string())
@@ -431,6 +463,109 @@ impl ContentStorePort for PgTopicStore {
             media_type: column("media_type")?,
             extraction: parse_extraction(&column("extraction")?)?,
         }))
+    }
+
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError> {
+        if reservation.state != ReservationState::Reserved {
+            return Err(storage_error("a new reservation must be reserved"));
+        }
+        sqlx::query(
+            "INSERT INTO attachment_reservation \
+             (blob_key, principal_id, topic_id, state, reserved_at_micros, expires_at_micros) \
+             VALUES ($1, $2, $3, 'reserved', $4, $5)",
+        )
+        .bind(reservation.key.0.to_string())
+        .bind(reservation.principal_id.to_string())
+        .bind(reservation.topic_id.to_string())
+        .bind(reservation.reserved_at_micros)
+        .bind(reservation.expires_at_micros)
+        .execute(&self.pool)
+        .await
+        .map_err(content_insert_error)?;
+        Ok(())
+    }
+
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        let limit = i64::from(limit);
+        let mut claimed = sqlx::query(
+            "SELECT blob_key, principal_id, topic_id, state, reserved_at_micros, \
+                    expires_at_micros \
+             FROM attachment_reservation WHERE state = 'reclaiming' \
+             ORDER BY expires_at_micros, blob_key LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?
+        .iter()
+        .map(reservation_row)
+        .collect::<Result<Vec<_>, _>>()?;
+        let remaining = limit - i64::try_from(claimed.len()).map_err(storage_error)?;
+        if remaining > 0 {
+            // Rows a registration commit holds are skipped, never waited on;
+            // the outer conditions are re-checked against the locked row.
+            let mut fresh = sqlx::query(
+                "UPDATE attachment_reservation SET state = 'reclaiming' \
+                 WHERE blob_key IN ( \
+                     SELECT blob_key FROM attachment_reservation \
+                     WHERE state = 'reserved' AND expires_at_micros <= $1 \
+                     ORDER BY expires_at_micros, blob_key LIMIT $2 \
+                     FOR UPDATE SKIP LOCKED) \
+                   AND state = 'reserved' AND expires_at_micros <= $1 \
+                 RETURNING blob_key, principal_id, topic_id, state, reserved_at_micros, \
+                           expires_at_micros",
+            )
+            .bind(now_micros)
+            .bind(remaining)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database_error)?
+            .iter()
+            .map(reservation_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            fresh.sort_by_key(|reservation| (reservation.expires_at_micros, reservation.key.0));
+            claimed.append(&mut fresh);
+        }
+        Ok(claimed)
+    }
+
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
+        let updated = sqlx::query(
+            "UPDATE attachment_reservation SET state = 'reclaimed' \
+             WHERE blob_key = $1 AND state IN ('reclaiming', 'reclaimed')",
+        )
+        .bind(key.0.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+        if updated == 1 {
+            Ok(())
+        } else {
+            Err(PortError::Conflict)
+        }
+    }
+
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
+        sqlx::query(
+            "SELECT blob_key, principal_id, topic_id, state, reserved_at_micros, \
+                    expires_at_micros \
+             FROM attachment_reservation WHERE blob_key = $1",
+        )
+        .bind(key.0.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_error)?
+        .as_ref()
+        .map(reservation_row)
+        .transpose()
     }
 }
 
@@ -1333,6 +1468,36 @@ fn parse_extraction(text: &str) -> Result<ExtractionState, PortError> {
             "unknown attachment extraction {other:?}"
         ))),
     }
+}
+
+fn parse_reservation_state(text: &str) -> Result<ReservationState, PortError> {
+    match text {
+        "reserved" => Ok(ReservationState::Reserved),
+        "committed" => Ok(ReservationState::Committed),
+        "reclaiming" => Ok(ReservationState::Reclaiming),
+        "reclaimed" => Ok(ReservationState::Reclaimed),
+        other => Err(storage_error(format!(
+            "unknown reservation state {other:?}"
+        ))),
+    }
+}
+
+fn reservation_row(row: &PgRow) -> Result<AttachmentReservation, PortError> {
+    let integer = |name: &str| -> Result<i64, PortError> {
+        row.try_get::<i64, _>(name)
+            .map_err(|error| storage_error(format!("{name} column: {error}")))
+    };
+    let state = row
+        .try_get::<String, _>("state")
+        .map_err(|error| storage_error(format!("state column: {error}")))?;
+    Ok(AttachmentReservation {
+        key: BlobKey(get_uuid(row, "blob_key")?),
+        principal_id: get_uuid(row, "principal_id")?,
+        topic_id: get_uuid(row, "topic_id")?,
+        state: parse_reservation_state(&state)?,
+        reserved_at_micros: integer("reserved_at_micros")?,
+        expires_at_micros: integer("expires_at_micros")?,
+    })
 }
 
 /// Read a uuid-valued TEXT column (AD-2/AD-12 canonical lowercase-hyphen form).

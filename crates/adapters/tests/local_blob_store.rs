@@ -6,8 +6,12 @@
 
 use ideapot_adapters::local_blob::LocalBlobStore;
 use ideapot_application::{
-    testkit::conformance::blob_store::blob_store_conformance_suite, BlobKey, BlobRef,
-    BlobStoreError, BlobStorePort, Uuid,
+    testkit::{
+        blob_memory::MemoryBlobStore,
+        commit_memory::MemoryPersistenceHarness,
+        conformance::{attachment_lifecycle, blob_store::blob_store_conformance_suite},
+    },
+    BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid,
 };
 
 struct TempRoot(std::path::PathBuf);
@@ -32,6 +36,24 @@ async fn local_blob_store_satisfies_blob_store_contract() {
     blob_store_conformance_suite(&store, 1).await;
     // A second store over the same directory sees the same bytes.
     blob_store_conformance_suite(&LocalBlobStore::new(&root.0), 2).await;
+}
+
+/// AD-12: the attachment lifecycle suite over local files yields the same
+/// transcript as over the memory blob store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_blob_store_satisfies_attachment_lifecycle() {
+    let root = TempRoot::new();
+    let local = attachment_lifecycle::run(
+        &MemoryPersistenceHarness::default(),
+        &LocalBlobStore::new(&root.0),
+    )
+    .await;
+    let memory = attachment_lifecycle::run(
+        &MemoryPersistenceHarness::default(),
+        &MemoryBlobStore::new(),
+    )
+    .await;
+    assert_eq!(local, memory);
 }
 
 #[tokio::test]

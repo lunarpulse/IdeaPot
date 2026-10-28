@@ -3420,6 +3420,7 @@ dependencies = [
  "ideapot-application",
  "ideapot-kernel",
  "ideapot-wire",
+ "sqlx",
  "tokio",
 ]
 

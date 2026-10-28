@@ -126,6 +126,7 @@ pub async fn handle_open_topic(
                 },
             ],
             attachment_writes: vec![],
+            reservation_judged_at_micros: None,
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

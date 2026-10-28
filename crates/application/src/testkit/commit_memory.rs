@@ -7,17 +7,19 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ideapot_kernel::{LedgerPosition, Uuid};
+use ideapot_kernel::{blob::BlobKey, LedgerPosition, Uuid};
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 
-use super::conformance::persistence::{CommitHold, CommitStage};
+use super::conformance::persistence::{
+    CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+};
 use crate::{
     ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
     ports::{
-        CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort,
-        IdempotencyKey, LedgerReaderPort, PortError, ProjectionSnapshot, ProjectionStorePort,
-        ProjectionVersion, ProjectionWrite,
+        AttachmentReservation, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
+        ContentStorePort, IdempotencyKey, LedgerReaderPort, PortError, ProjectionSnapshot,
+        ProjectionStorePort, ProjectionVersion, ProjectionWrite, ReservationState,
     },
     ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
@@ -27,6 +29,7 @@ struct State {
     events: Vec<(LedgerPosition, RecordedDomainEvent)>,
     content: HashMap<(Uuid, u64), String>,
     attachments: HashMap<Uuid, MaterialAttachment>,
+    reservations: HashMap<BlobKey, AttachmentReservation>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
     /// Stream → workbench topic attribution, mirroring PG
@@ -238,6 +241,28 @@ impl CommitPort for MemoryCommitPort {
         {
             return Err(PortError::Conflict);
         }
+        // AD-12: every attachment's reservation must still be reserved,
+        // unexpired at the batch judgment time, and owned by this principal
+        // and topic; the transition is staged and applied with the batch.
+        let mut committed_reservations = Vec::with_capacity(batch.attachment_writes.len());
+        if !batch.attachment_writes.is_empty() {
+            let now = batch
+                .reservation_judged_at_micros
+                .ok_or(PortError::Conflict)?;
+            for write in &batch.attachment_writes {
+                let key = write.attachment.blob.key;
+                let valid = state.reservations.get(&key).is_some_and(|reservation| {
+                    reservation.state == ReservationState::Reserved
+                        && reservation.expires_at_micros > now
+                        && reservation.principal_id == batch.idempotency.key.principal_id
+                        && reservation.topic_id == write.topic_id
+                });
+                if !valid {
+                    return Err(PortError::Conflict);
+                }
+                committed_reservations.push(key);
+            }
+        }
         // Stage all writes locally; fault injection never exposes partial state.
         let mut events = Vec::with_capacity(batch.events.len());
         let mut sequence_numbers = Vec::with_capacity(batch.events.len());
@@ -295,6 +320,11 @@ impl CommitPort for MemoryCommitPort {
                 .attachments
                 .insert(write.material_id, write.attachment);
         }
+        for key in committed_reservations {
+            if let Some(reservation) = state.reservations.get_mut(&key) {
+                reservation.state = ReservationState::Committed;
+            }
+        }
         state.idempotency.insert(
             batch.idempotency.key,
             (batch.idempotency.request_digest, receipt.clone()),
@@ -311,6 +341,76 @@ impl ContentStorePort for MemoryCommitPort {
 
     async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
         Ok(self.state.lock().attachments.get(&material_id).cloned())
+    }
+
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError> {
+        if reservation.state != ReservationState::Reserved {
+            return Err(PortError::Unavailable(
+                "a new reservation must be reserved".into(),
+            ));
+        }
+        let mut state = self.state.lock();
+        if state.reservations.contains_key(&reservation.key) {
+            return Err(PortError::Conflict);
+        }
+        state
+            .reservations
+            .insert(reservation.key, reservation.clone());
+        Ok(())
+    }
+
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut state = self.state.lock();
+        let mut pending: Vec<AttachmentReservation> = state
+            .reservations
+            .values()
+            .filter(|reservation| reservation.state == ReservationState::Reclaiming)
+            .cloned()
+            .collect();
+        pending.sort_by_key(|reservation| (reservation.expires_at_micros, reservation.key.0));
+        pending.truncate(limit);
+        let mut expired: Vec<BlobKey> = state
+            .reservations
+            .values()
+            .filter(|reservation| {
+                reservation.state == ReservationState::Reserved
+                    && reservation.expires_at_micros <= now_micros
+            })
+            .map(|reservation| reservation.key)
+            .collect();
+        expired.sort_by_key(|key| (state.reservations[key].expires_at_micros, key.0));
+        expired.truncate(limit - pending.len());
+        for key in expired {
+            if let Some(reservation) = state.reservations.get_mut(&key) {
+                reservation.state = ReservationState::Reclaiming;
+                pending.push(reservation.clone());
+            }
+        }
+        Ok(pending)
+    }
+
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        let reservation = state.reservations.get_mut(key).ok_or(PortError::Conflict)?;
+        match reservation.state {
+            ReservationState::Reclaiming | ReservationState::Reclaimed => {
+                reservation.state = ReservationState::Reclaimed;
+                Ok(())
+            }
+            ReservationState::Reserved | ReservationState::Committed => Err(PortError::Conflict),
+        }
+    }
+
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
+        Ok(self.state.lock().reservations.get(key).cloned())
     }
 }
 
@@ -605,5 +705,40 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
             events,
             handles: state.handles.clone(),
         }))
+    }
+}
+
+/// The memory backend as a [`PersistenceHarness`]: the reference
+/// implementation for the persistence and attachment lifecycle suites.
+#[derive(Default)]
+pub struct MemoryPersistenceHarness(Mutex<Option<Arc<MemoryCommitPort>>>);
+
+impl MemoryPersistenceHarness {
+    fn active(&self) -> Arc<MemoryCommitPort> {
+        #[allow(clippy::expect_used)]
+        self.0.lock().clone().expect("fresh store")
+    }
+}
+
+#[async_trait]
+impl PersistenceHarness for MemoryPersistenceHarness {
+    async fn fresh(&self) -> PersistencePorts {
+        let store = Arc::new(MemoryCommitPort::default());
+        *self.0.lock() = Some(store.clone());
+        PersistencePorts {
+            commit: store.clone(),
+            content: store.clone(),
+            reader: store.clone(),
+            projections: store,
+        }
+    }
+    async fn fail_next_commit_at(&self, stage: CommitStage) {
+        self.active().fail_next_commit_at(stage);
+    }
+    async fn hold_next_commit_at(&self, stage: CommitStage) -> Box<dyn CommitHold> {
+        self.active().hold_next_commit_at(stage)
+    }
+    fn fixture_principals(&self) -> Vec<Uuid> {
+        vec![Uuid::from_u128(1)]
     }
 }

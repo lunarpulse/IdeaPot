@@ -3,6 +3,7 @@
 //!
 //! Dependencies: `domain`, `kernel`, `wire`.
 
+pub mod attachment_lifecycle;
 pub mod input_budget;
 pub mod ports;
 pub mod projections;
@@ -112,10 +113,10 @@ pub use ports::notification::{
     NotificationPayload, NotificationPort,
 };
 pub use ports::persistence::{
-    AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
-    ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
-    PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
-    TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
+    AttachmentReservation, AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort,
+    CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
+    IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion,
+    ProjectionWrite, ReservationState, TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
 };
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
