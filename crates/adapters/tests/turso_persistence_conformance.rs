@@ -365,6 +365,7 @@ fn upgrade_batch(identity: u128, stream: Uuid, version: u64, event: DomainEvent)
         }],
         events: vec![upgrade_event(stream, identity, event)],
         content_writes: vec![],
+        attachment_writes: vec![],
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::from_u128(0x70),
@@ -413,6 +414,7 @@ fn registered_material(owner: Uuid, topic: Uuid) -> DomainEvent {
         authored_at_micros: None,
         audience: ideapot_application::MaterialAudience::TopicMembers,
         registered_by: owner,
+        attachment: None,
     })
 }
 

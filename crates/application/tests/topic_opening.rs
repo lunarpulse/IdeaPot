@@ -214,6 +214,7 @@ async fn version_mismatch_rejects_multi_stream_batch_without_partial_commit() {
                     body: "purpose".to_owned(),
                 },
             ],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: owner_id,

@@ -114,6 +114,10 @@ pub async fn submit_workbench(
             .topic_access
             .clone()
             .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .blob_store
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &actor,
@@ -158,6 +162,11 @@ fn claim_title(claims: &[ClaimWire], claim_id: Uuid) -> &str {
         .iter()
         .find(|claim| claim.claim_id == claim_id)
         .map_or("Claim", |claim| claim.body.as_str())
+}
+
+/// The first 12 hex digits of a SHA-256 digest; the record's `title` carries the full value.
+fn digest_prefix(digest: &str) -> &str {
+    digest.get(..12).unwrap_or(digest)
 }
 
 #[component]
@@ -431,6 +440,15 @@ fn MaterialRecord(
         article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
             h3 { class: "font-semibold", "{material.title}" }
             p { "{material.contributor} · Version {material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
+            p { "Channel: {material.channel}" }
+            if let Some(digest) = &material.digest {
+                p { title: "{digest}", "Digest: {digest_prefix(digest)}…" }
+            }
+            if let Some(size) = material.size_bytes { p { "Size: {size} bytes" } }
+            if let Some(extraction) = &material.extraction { p { "{extraction}" } }
+            if material.has_original {
+                a { class: "block underline", href: "/api/topics/{topic_id}/materials/{material.material_id}/original", download: "", "Open original" }
+            }
             p { "Original location: {material.original_location}" }
             p { "Original version: {material.source_revision}" }
             p { "Authored on: {material.authored_at_micros.map(utc_date).unwrap_or_else(|| \"Unknown\".into())}" }
@@ -666,6 +684,22 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Invariant source is required", "Source"),
     ("Invariant applicability is required", "Applicability"),
     ("Choose a .md file", "Markdown file"),
+    ("Choose a .md or .pdf file", "Material file"),
+    (
+        "Upload the PDF original before registering",
+        "Material file",
+    ),
+    ("The file is not a PDF", "Material file"),
+    ("The PDF exceeds the input size limit", "Material file"),
+    (
+        "The uploaded original is missing; upload the file again",
+        "Material file",
+    ),
+    (
+        "The uploaded original does not match its digest; upload the file again",
+        "Material file",
+    ),
+    ("The Markdown file must not be empty", "Material file"),
     ("The Markdown file must not be empty", "Markdown file"),
     ("Material title is required", "Material title"),
     ("Choose who can access this material", "Audience"),
@@ -697,8 +731,29 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "verified facts require at least one readable evidence item",
         "Readable evidence",
     ),
+    (
+        "Material with unconfirmed extraction cannot be cited as evidence",
+        "Readable evidence",
+    ),
     ("Choose a relation kind", "Relation kind"),
 ];
+
+/// The file control's label: registration takes Markdown or PDF, a new version only Markdown.
+fn file_field(mode: &str) -> &'static str {
+    if mode == "Register material" {
+        "Material file"
+    } else {
+        "Markdown file"
+    }
+}
+
+fn file_required(mode: &str) -> &'static str {
+    if mode == "Register material" {
+        "Choose a non-empty UTF-8 .md file or a .pdf file."
+    } else {
+        "Choose a non-empty UTF-8 .md file."
+    }
+}
 
 fn renders_field(mode: &str, field: &str) -> bool {
     match mode {
@@ -708,7 +763,7 @@ fn renders_field(mode: &str, field: &str) -> bool {
             field,
             "Statement" | "Source" | "Applicability" | "Change reason"
         ),
-        "Register material" => matches!(field, "Markdown file" | "Material title" | "Audience"),
+        "Register material" => matches!(field, "Material file" | "Material title" | "Audience"),
         "Register new version" => matches!(field, "Markdown file" | "Reason for new version"),
         "Record claim" => matches!(
             field,
@@ -741,13 +796,78 @@ fn server_field_errors(mode: &str, error: &ServerFnError) -> Fields {
     errors
 }
 
+/// `%PDF-` signature every PDF file starts with; the server checks it again.
+const PDF_SIGNATURE: &[u8] = b"%PDF-";
+
+/// Why posting a PDF original to the upload route did not return an attachment.
+#[derive(Debug, PartialEq, Eq)]
+enum UploadFailure {
+    /// The server refused the file (413/422) with this plain-text reason.
+    Rejected(String),
+    /// The topic is not accessible.
+    NotFound,
+    /// Network or storage failure; submitting again uploads again.
+    Unavailable,
+}
+
+/// Maps a non-success upload response to its form outcome.
+#[cfg_attr(not(feature = "web"), allow(dead_code))]
+fn upload_failure(status: u16, body: &str) -> UploadFailure {
+    match status {
+        404 => UploadFailure::NotFound,
+        413 | 422 if !body.trim().is_empty() => UploadFailure::Rejected(body.trim().to_owned()),
+        _ => UploadFailure::Unavailable,
+    }
+}
+
+/// Posts the original bytes before commit; the command then carries only the returned `BlobRef`.
+#[cfg(feature = "web")]
+async fn upload_original(
+    topic_id: Uuid,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<MaterialAttachmentWire, UploadFailure> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let window = web_sys::window().ok_or(UploadFailure::Unavailable)?;
+    let url = format!(
+        "/api/topics/{topic_id}/attachments?filename={}",
+        String::from(js_sys::encode_uri_component(filename))
+    );
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_body(&js_sys::Uint8Array::from(bytes));
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&url, &init))
+        .await
+        .ok()
+        .and_then(|value| value.dyn_into().ok())
+        .ok_or(UploadFailure::Unavailable)?;
+    let text = JsFuture::from(response.text().map_err(|_| UploadFailure::Unavailable)?)
+        .await
+        .map_err(|_| UploadFailure::Unavailable)?
+        .as_string()
+        .unwrap_or_default();
+    if response.status() == 200 {
+        serde_json::from_str(&text).map_err(|_| UploadFailure::Unavailable)
+    } else {
+        Err(upload_failure(response.status(), &text))
+    }
+}
+
+#[cfg(not(feature = "web"))]
+async fn upload_original(
+    _topic_id: Uuid,
+    _filename: &str,
+    _bytes: &[u8],
+) -> Result<MaterialAttachmentWire, UploadFailure> {
+    Err(UploadFailure::Unavailable)
+}
+
 fn workbench_field_errors(mode: &str, fields: &Fields, file_valid: bool) -> Fields {
     let mut errors = Fields::new();
     if matches!(mode, "Register material" | "Register new version") && !file_valid {
-        errors.insert(
-            "Markdown file".into(),
-            "Choose a non-empty UTF-8 .md file.".into(),
-        );
+        errors.insert(file_field(mode).into(), file_required(mode).into());
     }
     if mode == "Register new version" && value(fields, "Reason for new version").trim().is_empty() {
         errors.insert(
@@ -826,6 +946,16 @@ fn WorkbenchForm(
     let mut file_valid = use_signal(|| false);
     let mut file_generation = use_signal(|| 0_u64);
     let mut file_input_generation = use_signal(|| 0_u64);
+    // Registration only: the selected PDF original and, once uploaded, its reference.
+    // A retry reuses the uploaded reference, so the action and its command id stay the same.
+    let mut original_pdf = use_signal(|| None::<std::rc::Rc<[u8]>>);
+    let mut uploaded = use_signal(|| None::<MaterialAttachmentWire>);
+    let file_label = file_field(mode);
+    let file_accept = if mode == "Register material" {
+        ".md,.pdf"
+    } else {
+        ".md"
+    };
     let state_options = [
         "Verified fact",
         "Conditional assumption",
@@ -839,7 +969,7 @@ fn WorkbenchForm(
         mode.replace(' ', "-"),
         target.unwrap_or(topic_id)
     );
-    let file_error = field_errors.read().get("Markdown file").cloned();
+    let file_error = field_errors.read().get(file_label).cloned();
     let date_error = field_errors.read().get(AUTHORED_ON).cloned();
     let evidence_error = field_errors.read().get("Readable evidence").cloned();
     rsx! {
@@ -853,7 +983,7 @@ fn WorkbenchForm(
                 event.prevent_default();
                 if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
                 field_errors.set(workbench_field_errors(mode, &fields.read(), file_valid()));
-                if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some("Choose a non-empty UTF-8 .md file.".into())); return; }
+                if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some(file_required(mode).into())); return; }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
@@ -867,7 +997,7 @@ fn WorkbenchForm(
                         let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
                             Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
                         };
-                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros }
+                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded() }
                     },
                     "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
                     "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
@@ -877,9 +1007,38 @@ fn WorkbenchForm(
                     },
                     _ => return,
                 };
-                let request = retry().filter(|r| r.action == action).unwrap_or_else(|| WorkbenchCommandWire { command_id: Uuid::now_v7(), topic_id, action });
-                retry.set(Some(request.clone())); pending.set(true); message.set(None);
+                // A PDF original is uploaded once, before the first commit attempt.
+                let upload = match &action {
+                    WorkbenchActionWire::RegisterMaterial { filename, attachment: None, .. } => original_pdf().map(|bytes| (filename.clone(), bytes)),
+                    _ => None,
+                };
+                pending.set(true); message.set(None);
                 spawn(async move {
+                    let mut action = action;
+                    if let Some((filename, bytes)) = upload {
+                        match upload_original(topic_id, &filename, &bytes).await {
+                            Ok(attachment) => {
+                                uploaded.set(Some(attachment.clone()));
+                                if let WorkbenchActionWire::RegisterMaterial { attachment: slot, .. } = &mut action { *slot = Some(attachment); }
+                            }
+                            Err(failure) => {
+                                let text = match failure {
+                                    UploadFailure::Rejected(reason) => {
+                                        let text = format!("Not committed: {reason}. Your inputs are retained.");
+                                        field_errors.write().insert(file_label.into(), reason);
+                                        text
+                                    }
+                                    UploadFailure::NotFound => "Topic unavailable".into(),
+                                    UploadFailure::Unavailable => "Not committed: the PDF original could not be uploaded. Your inputs are retained; submit again to upload it again.".into(),
+                                };
+                                message.set(Some(text));
+                                pending.set(false);
+                                return;
+                            }
+                        }
+                    }
+                    let request = retry().filter(|r| r.action == action).unwrap_or_else(|| WorkbenchCommandWire { command_id: Uuid::now_v7(), topic_id, action });
+                    retry.set(Some(request.clone()));
                     match submit_workbench(request).await {
                         Ok(_) => {
                             retry.set(None);
@@ -891,6 +1050,8 @@ fn WorkbenchForm(
                                 fields.write().insert("Audience".into(), String::new());
                                 fields.write().remove("Markdown");
                                 fields.write().remove("Filename");
+                                original_pdf.set(None);
+                                uploaded.set(None);
                                 file_input_generation += 1;
                                 file_valid.set(false);
                                 fields.write().remove("Reason for new version");
@@ -900,6 +1061,8 @@ fn WorkbenchForm(
                         },
                         Err(error) => {
                             field_errors.set(server_field_errors(mode, &error));
+                            // The stored original is gone or altered: the next submit uploads it again.
+                            if matches!(&error, ServerFnError::ServerError { message, .. } if message.ends_with("upload the file again")) { uploaded.set(None); }
                             let (text, conflict) = submission_failure(error);
                             if conflict { conflicted.set(true); }
                             message.set(Some(text));
@@ -920,37 +1083,50 @@ fn WorkbenchForm(
                     if mode == "Register new version" { TextField { name: "Reason for new version", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Register material" || mode == "Register new version" {
                         if mode == "Register material" { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
-                        label { class: "mt-3 block", "Markdown file"
-                            input { key: "markdown-{file_input_generation}", r#type: "file", accept: ".md",
+                        label { class: "mt-3 block", "{file_label}"
+                            input { key: "markdown-{file_input_generation}", r#type: "file", accept: file_accept,
                                 "aria-invalid": file_error.as_ref().map(|_| "true"),
-                                "aria-describedby": file_error.as_ref().map(|_| field_error_id(&feedback_id, "Markdown file")),
+                                "aria-describedby": file_error.as_ref().map(|_| field_error_id(&feedback_id, file_label)),
                                 onchange: move |event| {
-                                field_errors.write().remove("Markdown file");
+                                field_errors.write().remove(file_label);
                                 let generation = file_generation() + 1;
                                 file_generation.set(generation); file_valid.set(false); file_pending.set(true); message.set(None);
+                                original_pdf.set(None); uploaded.set(None);
                                 let selected = event.files().into_iter().next();
+                                let registration = mode == "Register material";
                                 spawn(async move {
                                     let result = async {
-                                        let file = selected.ok_or("Choose a .md file.")?;
-                                        if !file.name().to_ascii_lowercase().ends_with(".md") { return Err("Only .md files are supported."); }
+                                        let file = selected.ok_or(if registration { "Choose a .md or .pdf file." } else { "Choose a .md file." })?;
+                                        let name = file.name();
+                                        let lower = name.to_ascii_lowercase();
+                                        if registration && lower.ends_with(".pdf") {
+                                            let bytes = file.read_bytes().await.map_err(|_| "The file could not be read.")?;
+                                            if !bytes.starts_with(PDF_SIGNATURE) { return Err("The file is not a PDF."); }
+                                            return Ok((name, String::new(), Some(std::rc::Rc::<[u8]>::from(&bytes[..]))));
+                                        }
+                                        if !lower.ends_with(".md") { return Err(if registration { "Only .md or .pdf files are supported." } else { "Only .md files are supported." }); }
                                         let bytes = file.read_bytes().await.map_err(|_| "The file could not be read.")?;
                                         let body = std::str::from_utf8(&bytes).map_err(|_| "The file must be valid UTF-8.")?;
                                         if body.trim().is_empty() { return Err("The Markdown file must not be empty."); }
-                                        Ok((file.name(), body.to_owned()))
+                                        Ok((name, body.to_owned(), None))
                                     }.await;
                                     if file_generation() != generation { return; }
                                     match result {
-                                        Ok((name, body)) => { fields.write().insert("Filename".into(), name); fields.write().insert("Markdown".into(), body); file_valid.set(true); },
-                                        Err(reason) => { field_errors.write().insert("Markdown file".into(), reason.into()); message.set(Some(reason.into())); },
+                                        Ok((name, body, pdf)) => { fields.write().insert("Filename".into(), name); fields.write().insert("Markdown".into(), body); original_pdf.set(pdf); file_valid.set(true); },
+                                        Err(reason) => { field_errors.write().insert(file_label.into(), reason.into()); message.set(Some(reason.into())); },
                                     }
                                     file_pending.set(false);
                                 });
                             } }
                         }
-                        FieldError { name: "Markdown file", errors: field_errors, scope: feedback_id.clone() }
-                        if file_pending() { p { role: "status", "Reading Markdown…" } }
-                        h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
-                        pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
+                        FieldError { name: file_label, errors: field_errors, scope: feedback_id.clone() }
+                        if file_pending() { p { role: "status", "Reading file…" } }
+                        if let Some(pdf) = original_pdf() {
+                            p { "PDF original: {value(&fields.read(), \"Filename\")} · {pdf.len()} bytes. Its text is not extracted; the original is uploaded when you register." }
+                        } else {
+                            h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
+                            pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
+                        }
                         if mode == "Register material" {
                         Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
                         TextField { name: "Original location", fields, errors: field_errors, scope: feedback_id.clone() }
@@ -979,8 +1155,9 @@ fn WorkbenchForm(
                             if mode == "Review claim" {
                                 p { "Current readable citations start selected. Unchecking removes those citations; existing citations you cannot access are retained by the server." }
                             }
-                            if materials.is_empty() { p { "None yet" } }
-                            for material in &materials {
+                            // Unconfirmed extraction is not readable evidence; such material is never offered.
+                            if !materials.iter().any(|material| material.extraction.is_none()) { p { "None yet" } }
+                            for material in materials.iter().filter(|material| material.extraction.is_none()) {
                                 {
                                     let selected_version = evidence.read().iter()
                                         .find(|citation| citation.material_id == material.material_id)
@@ -1045,7 +1222,9 @@ mod tests {
                     rendered = true;
                     assert_eq!(errors, Fields::from([((*field).into(), (*message).into())]));
                 } else {
-                    assert!(errors.is_empty());
+                    // The same message may link to the field this mode renders instead.
+                    assert!(!errors.contains_key(*field));
+                    assert!(errors.keys().all(|linked| renders_field(mode, linked)));
                 }
             }
             assert!(rendered, "unreachable field mapping: {message}");
@@ -1053,6 +1232,20 @@ mod tests {
         assert_eq!(
             server_field_errors("Revise purpose", &ServerFnError::new("Purpose is required")),
             Fields::from([("Purpose".into(), "Purpose is required".into())])
+        );
+        let empty = "The Markdown file must not be empty";
+        assert_eq!(
+            server_field_errors("Register material", &ServerFnError::new(empty)),
+            Fields::from([("Material file".into(), empty.into())])
+        );
+        assert_eq!(
+            server_field_errors("Register new version", &ServerFnError::new(empty)),
+            Fields::from([("Markdown file".into(), empty.into())])
+        );
+        let unconfirmed = "Material with unconfirmed extraction cannot be cited as evidence";
+        assert_eq!(
+            server_field_errors("Record claim", &ServerFnError::new(unconfirmed)),
+            Fields::from([("Readable evidence".into(), unconfirmed.into())])
         );
         for message in [
             "Purpose is required.",
@@ -1088,6 +1281,13 @@ mod tests {
         );
         let fields = Fields::from([("Reason for new version".into(), "A revision".into())]);
         assert!(workbench_field_errors("Register new version", &fields, true).is_empty());
+        assert_eq!(
+            workbench_field_errors("Register material", &Fields::new(), false),
+            Fields::from([(
+                "Material file".into(),
+                "Choose a non-empty UTF-8 .md file or a .pdf file.".into()
+            )])
+        );
         let fields = Fields::from([(AUTHORED_ON.into(), "not a date".into())]);
         assert_eq!(
             workbench_field_errors("Register material", &fields, true),
@@ -1287,5 +1487,42 @@ mod tests {
         }
         assert_eq!(date_micros("2026-13-01"), None);
         assert_eq!(date_micros("not a date"), None);
+    }
+
+    #[test]
+    fn upload_rejections_carry_the_server_reason_and_others_stay_retryable() {
+        assert_eq!(
+            upload_failure(413, "The PDF exceeds the input size limit\n"),
+            UploadFailure::Rejected("The PDF exceeds the input size limit".into())
+        );
+        assert_eq!(
+            upload_failure(422, "The file is not a PDF"),
+            UploadFailure::Rejected("The file is not a PDF".into())
+        );
+        assert_eq!(upload_failure(404, "not found"), UploadFailure::NotFound);
+        assert_eq!(upload_failure(422, " "), UploadFailure::Unavailable);
+        assert_eq!(
+            upload_failure(503, "unavailable"),
+            UploadFailure::Unavailable
+        );
+        assert_eq!(upload_failure(0, ""), UploadFailure::Unavailable);
+        for message in [
+            "The PDF exceeds the input size limit",
+            "The file is not a PDF",
+        ] {
+            assert!(
+                SERVER_FIELD_ERRORS
+                    .iter()
+                    .any(|(text, field)| *text == message
+                        && *field == file_field("Register material"))
+            );
+        }
+    }
+
+    #[test]
+    fn digest_prefix_shows_twelve_hex_digits() {
+        let digest = "0123456789abcdef".repeat(4);
+        assert_eq!(digest_prefix(&digest), "0123456789ab");
+        assert_eq!(digest_prefix("abc"), "abc");
     }
 }

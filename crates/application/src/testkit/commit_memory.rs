@@ -19,13 +19,14 @@ use crate::{
         IdempotencyKey, LedgerReaderPort, PortError, ProjectionSnapshot, ProjectionStorePort,
         ProjectionVersion, ProjectionWrite,
     },
-    ContentRef, RecordedDomainEvent,
+    ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
 
 #[derive(Default)]
 struct State {
     events: Vec<(LedgerPosition, RecordedDomainEvent)>,
     content: HashMap<(Uuid, u64), String>,
+    attachments: HashMap<Uuid, MaterialAttachment>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
     /// Stream → workbench topic attribution, mirroring PG
@@ -196,6 +197,14 @@ impl CommitPort for MemoryCommitPort {
                 return Err(PortError::Unavailable("duplicate content reference".into()));
             }
         }
+        let mut materials = HashSet::with_capacity(batch.attachment_writes.len());
+        for write in &batch.attachment_writes {
+            if !materials.insert(write.material_id) {
+                return Err(PortError::Unavailable(
+                    "duplicate attachment material".into(),
+                ));
+            }
+        }
         for expected in &batch.expected_versions {
             if state
                 .versions
@@ -222,6 +231,12 @@ impl CommitPort for MemoryCommitPort {
             if state.content.contains_key(&reference) {
                 return Err(PortError::Conflict);
             }
+        }
+        if materials
+            .iter()
+            .any(|material_id| state.attachments.contains_key(material_id))
+        {
+            return Err(PortError::Conflict);
         }
         // Stage all writes locally; fault injection never exposes partial state.
         let mut events = Vec::with_capacity(batch.events.len());
@@ -275,6 +290,11 @@ impl CommitPort for MemoryCommitPort {
                 write.body,
             );
         }
+        for write in batch.attachment_writes {
+            state
+                .attachments
+                .insert(write.material_id, write.attachment);
+        }
         state.idempotency.insert(
             batch.idempotency.key,
             (batch.idempotency.request_digest, receipt.clone()),
@@ -287,6 +307,10 @@ impl CommitPort for MemoryCommitPort {
 impl ContentStorePort for MemoryCommitPort {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         Ok(self.content(reference))
+    }
+
+    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
+        Ok(self.state.lock().attachments.get(&material_id).cloned())
     }
 }
 

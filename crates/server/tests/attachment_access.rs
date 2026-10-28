@@ -1,0 +1,300 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-05: the PDF upload and original download routes keep the AD-8 boundary.
+#![cfg(feature = "server")]
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, Request, StatusCode},
+    response::Response,
+    routing::{get, post},
+    Router,
+};
+use ideapot_application::{
+    handle_membership, handle_open_topic, handle_workbench,
+    input_budget::input_budget,
+    ports::identity::{with_request_principal, RequestIdentity},
+    testkit::{
+        acquisition_stub::AcquisitionStub,
+        blob_memory::MemoryBlobStore,
+        commit_memory::MemoryCommitPort,
+        determinism_fakes::{FakeClock, FakeId},
+        fakes::make_in_memory_ledger,
+        render_stub::StubContentRenderPort,
+    },
+    ContentDigest, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
+    PDF_MEDIA_TYPE,
+};
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind},
+    Uuid,
+};
+use ideapot_server::attachments::{original, upload, ORIGINAL_PATH, UPLOAD_PATH};
+use ideapot_web::app_state::{init_app_state, AppState};
+use ideapot_wire::workbench::{MaterialAttachmentWire, WorkbenchActionWire, WorkbenchCommandWire};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << >>\n%%EOF\n";
+
+fn actor(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+
+fn router() -> Router {
+    Router::new()
+        .route(UPLOAD_PATH, post(upload))
+        .route(ORIGINAL_PATH, get(original))
+}
+
+async fn call(who: Option<Uuid>, request: Request<Body>) -> (StatusCode, Vec<u8>, Response<()>) {
+    let response = with_request_principal(who.map(actor), router().oneshot(request))
+        .await
+        .expect("router is infallible");
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, usize::MAX)
+        .await
+        .expect("read body")
+        .to_vec();
+    (parts.status, bytes, Response::from_parts(parts, ()))
+}
+
+async fn upload_as(
+    who: Option<Uuid>,
+    topic: Uuid,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> (StatusCode, Vec<u8>) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/topics/{topic}/attachments?filename={filename}"
+        ))
+        .body(Body::from(bytes))
+        .expect("request should build");
+    let (status, body, _) = call(who, request).await;
+    (status, body)
+}
+
+async fn download_as(
+    who: Option<Uuid>,
+    topic: Uuid,
+    material: Uuid,
+) -> (StatusCode, Vec<u8>, Response<()>) {
+    let request = Request::builder()
+        .uri(format!("/api/topics/{topic}/materials/{material}/original"))
+        .body(Body::empty())
+        .expect("request should build");
+    call(who, request).await
+}
+
+fn header_value(response: &Response<()>, name: header::HeaderName) -> String {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() {
+    let owner = Uuid::from_u128(30);
+    let member = Uuid::from_u128(31);
+    let outsider = Uuid::from_u128(32);
+    let store = Arc::new(MemoryCommitPort::default());
+    store.set_handle(owner, "junho");
+    store.set_handle(member, "jimin");
+    let ids = FakeId::new(100, 1000);
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        OpenTopicRequest {
+            command_id: Uuid::now_v7(),
+            title: "Attachment topic".into(),
+            purpose: "Keep the originals".into(),
+        },
+    )
+    .await
+    .expect("open topic")
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: member,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("admit member");
+    let blobs = MemoryBlobStore::new();
+    let (writer, reader) = make_in_memory_ledger();
+    init_app_state(AppState {
+        ledger_writer: Box::new(writer),
+        ledger_reader: Box::new(reader),
+        renderer: Box::new(StubContentRenderPort::new()),
+        acquisition: Box::new(AcquisitionStub::with_error(
+            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
+                "unused".into(),
+            ),
+        )),
+        id_port: Box::new(FakeId::new(500, 5000)),
+        clock_port: clock.clone(),
+        identity: Box::new(RequestIdentity),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
+        topic_commit: Some(store.clone()),
+        topic_content: Some(store.clone()),
+        blob_store: Some(Arc::new(blobs.clone())),
+        topic_access: Some(store.clone()),
+        topic_list: None,
+        workbench_read: Some(store.clone()),
+        ai_session_read: None,
+        ai_model: None,
+        ai_model_id: None,
+        ai_question_limit: None,
+        ai_context_input_budget: None,
+        durable_doorbell: Arc::new(|_| {}),
+    });
+
+    // Upload: the owner receives the digest-bound reference of the stored bytes.
+    let (status, body) = upload_as(Some(owner), topic, "Q3%20report.pdf", PDF.to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let uploaded: MaterialAttachmentWire = serde_json::from_slice(&body).expect("attachment wire");
+    assert_eq!(uploaded.media_type, PDF_MEDIA_TYPE);
+    assert_eq!(uploaded.blob.digest, ContentDigest::of(PDF));
+    assert_eq!(uploaded.blob.size_bytes, PDF.len() as u64);
+
+    // Uploads are refused without topic access, over budget, or for non-PDFs.
+    let missing_topic = Uuid::now_v7();
+    for (who, target) in [
+        (Some(outsider), topic),
+        (None, topic),
+        (Some(owner), missing_topic),
+    ] {
+        let (status, _) = upload_as(who, target, "report.pdf", PDF.to_vec()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let limit = usize::try_from(input_budget().pdf.max_bytes).expect("budget fits in memory");
+    let mut oversized = PDF.to_vec();
+    oversized.resize(limit + 1, b' ');
+    let (status, body) = upload_as(Some(owner), topic, "big.pdf", oversized).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"The PDF exceeds the input size limit");
+    let declared_oversize = Request::builder()
+        .method("POST")
+        .uri(format!("/api/topics/{topic}/attachments?filename=big.pdf"))
+        .header(header::CONTENT_LENGTH, (limit + 1).to_string())
+        .body(Body::from(PDF.to_vec()))
+        .expect("request should build");
+    let (status, body, _) = call(Some(owner), declared_oversize).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"The PDF exceeds the input size limit");
+    for (filename, bytes) in [
+        ("notes.pdf", b"# Not a PDF".to_vec()),
+        ("notes.txt", PDF.to_vec()),
+        ("empty.pdf", Vec::new()),
+    ] {
+        let (status, body) = upload_as(Some(owner), topic, filename, bytes).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
+        assert_eq!(body, b"The file is not a PDF");
+    }
+
+    // Register the uploaded original for topic members, then a private one.
+    let register =
+        |title: &str, audience: &str, attachment: MaterialAttachmentWire| WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::RegisterMaterial {
+                filename: "report.pdf".into(),
+                title: title.into(),
+                body: String::new(),
+                audience: audience.into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                attachment: Some(attachment),
+            },
+        };
+    let shared = handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &blobs,
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        register("Q3 report", "Topic members", uploaded.clone()),
+    )
+    .await
+    .expect("register shared PDF")
+    .target_id;
+    let private_pdf = b"%PDF-1.7\nprivate original\n%%EOF\n".to_vec();
+    let (status, body) = upload_as(Some(owner), topic, "secret.pdf", private_pdf.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let private_upload: MaterialAttachmentWire =
+        serde_json::from_slice(&body).expect("private attachment wire");
+    let private = handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &blobs,
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        register("Secret plan", "Only me", private_upload),
+    )
+    .await
+    .expect("register private PDF")
+    .target_id;
+
+    // Owner and member read the shared original byte-for-byte.
+    for reader in [owner, member] {
+        let (status, body, response) = download_as(Some(reader), topic, shared).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, PDF);
+        assert_eq!(
+            header_value(&response, header::CONTENT_TYPE),
+            PDF_MEDIA_TYPE
+        );
+        assert_eq!(
+            header_value(&response, header::CONTENT_DISPOSITION),
+            "attachment; filename=\"Q3 report.pdf\""
+        );
+        assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+    }
+    let (status, body, _) = download_as(Some(owner), topic, private).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, private_pdf);
+
+    // Denied, unauthenticated, hidden, and missing all look identical.
+    let (_, missing_body, _) = download_as(Some(owner), topic, Uuid::now_v7()).await;
+    for (who, target_topic, material) in [
+        (Some(outsider), topic, shared),
+        (None, topic, shared),
+        (Some(member), topic, private),
+        (Some(outsider), topic, private),
+        (Some(owner), missing_topic, shared),
+    ] {
+        let (status, body, response) = download_as(who, target_topic, material).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, missing_body);
+        assert!(!body.starts_with(b"%PDF-"));
+        assert!(response
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .is_none());
+    }
+}

@@ -3430,6 +3430,7 @@ dependencies = [
  "ideapot-kernel",
  "pulldown-cmark 0.13.4",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3438,6 +3439,7 @@ version = "0.1.0"
 dependencies = [
  "rust_decimal",
  "serde",
+ "serde_json",
  "sha2 0.11.0",
  "uuid",
 ]
@@ -3487,6 +3489,7 @@ dependencies = [
  "serde_json",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

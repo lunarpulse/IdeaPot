@@ -88,6 +88,7 @@ fn batch(stream: Uuid, version: u64, count: usize) -> CommitBatch {
             },
             body: "original content".into(),
         }],
+        attachment_writes: vec![],
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::new_v4(),
@@ -534,6 +535,7 @@ fn attributed_event(owner: Uuid, identity: u128, topic: Uuid) -> DomainEvent {
         authored_at_micros: None,
         audience: ideapot_application::MaterialAudience::TopicMembers,
         registered_by: owner,
+        attachment: None,
     })
 }
 
@@ -901,6 +903,7 @@ async fn dev_runtime_workbench_child() {
         &observed,
         store.clone(),
         store,
+        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         &ids,
         &clock,
         &principal,

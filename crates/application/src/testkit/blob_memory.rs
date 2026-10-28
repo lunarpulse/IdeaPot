@@ -1,0 +1,61 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! In-memory [`BlobStorePort`] for tests and the conformance suite.
+
+use std::{collections::HashMap, sync::Arc};
+
+use async_trait::async_trait;
+use ideapot_kernel::blob::{BlobKey, BlobRef};
+use parking_lot::Mutex;
+
+use crate::ports::blob_store::{BlobStoreError, BlobStorePort};
+
+#[derive(Clone, Default)]
+pub struct MemoryBlobStore {
+    entries: Arc<Mutex<HashMap<BlobKey, Vec<u8>>>>,
+}
+
+impl MemoryBlobStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl BlobStorePort for MemoryBlobStore {
+    async fn put(&self, key: BlobKey, bytes: Vec<u8>) -> Result<BlobRef, BlobStoreError> {
+        let reference = BlobRef::of(key, &bytes);
+        let mut entries = self.entries.lock();
+        match entries.get(&key) {
+            Some(existing) if existing != &bytes => Err(BlobStoreError::Integrity(format!(
+                "key {key} already holds different bytes"
+            ))),
+            Some(_) => Ok(reference),
+            None => {
+                entries.insert(key, bytes);
+                Ok(reference)
+            }
+        }
+    }
+
+    async fn get(&self, reference: &BlobRef) -> Result<Vec<u8>, BlobStoreError> {
+        let bytes = self
+            .entries
+            .lock()
+            .get(&reference.key)
+            .cloned()
+            .ok_or(BlobStoreError::Missing(reference.key))?;
+        if reference.matches(&bytes) {
+            Ok(bytes)
+        } else {
+            Err(BlobStoreError::Integrity(format!(
+                "stored bytes for {} do not match the reference",
+                reference.key
+            )))
+        }
+    }
+
+    async fn delete(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
+        self.entries.lock().remove(key);
+        Ok(())
+    }
+}

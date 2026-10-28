@@ -51,6 +51,12 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0005_material_attachment.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
     // Files written by the first adapter (f003219) still carry numeric event
     // ids and the old payload/hash encoding; upgrade them atomically before
     // the attribution backfill reads `events` through the current codec.

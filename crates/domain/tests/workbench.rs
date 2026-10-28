@@ -326,6 +326,7 @@ fn material_registration_is_single_and_replays_provenance_and_explicit_audience(
         authored_at_micros: None,
         audience: MaterialAudience::Registrant,
         registered_by: id(2),
+        attachment: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert_eq!(event.audience, MaterialAudience::Registrant);
@@ -345,4 +346,72 @@ fn material_registration_is_single_and_replays_provenance_and_explicit_audience(
         ),
         Err(SourceError::InvalidContentReference)
     );
+}
+#[test]
+fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
+    use ideapot_domain::source::{
+        ExtractionState, InputChannel, MaterialAttachment, PDF_MEDIA_TYPE,
+    };
+    use ideapot_kernel::blob::{BlobKey, BlobRef};
+    let attachment = MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob: BlobRef::of(BlobKey(id(6)), b"%PDF-1.7\n"),
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Unconfirmed,
+    };
+    let command = RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(2),
+        attachment: Some(attachment.clone()),
+    };
+    let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
+    assert_eq!(event.attachment.as_ref(), Some(&attachment));
+    assert!(event.is_unconfirmed());
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["attachment"]["channel"], "Pdf");
+    assert_eq!(
+        json["attachment"]["blob"]["digest"],
+        attachment.blob.digest.to_string()
+    );
+    let markdown = ideapot_domain::source::decide(
+        &MaterialState::default(),
+        RegisterMaterial {
+            attachment: None,
+            ..command.clone()
+        },
+    )
+    .unwrap();
+    assert!(!markdown.is_unconfirmed());
+    assert!(serde_json::to_value(&markdown)
+        .unwrap()
+        .get("attachment")
+        .is_none());
+    for invalid in [
+        MaterialAttachment {
+            media_type: "text/markdown".into(),
+            ..attachment.clone()
+        },
+        MaterialAttachment {
+            blob: BlobRef::of(BlobKey(id(6)), b""),
+            ..attachment.clone()
+        },
+    ] {
+        assert_eq!(
+            ideapot_domain::source::decide(
+                &MaterialState::default(),
+                RegisterMaterial {
+                    attachment: Some(invalid),
+                    ..command.clone()
+                }
+            ),
+            Err(SourceError::InvalidAttachment)
+        );
+    }
 }

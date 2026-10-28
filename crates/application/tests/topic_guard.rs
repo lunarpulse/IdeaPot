@@ -56,6 +56,7 @@ fn batch(
             event,
         }],
         content_writes: vec![],
+        attachment_writes: vec![],
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: Uuid::from_u128(1),

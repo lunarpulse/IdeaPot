@@ -195,7 +195,7 @@ async fn ledger_head(connection: &::turso::Connection) -> Result<i64, PortError>
 
 /// Strictly parse a uuid-valued TEXT column (AD-2/AD-12 canonical
 /// lowercase-hyphen form); anything else is corruption, not input.
-fn canonical_uuid(column: &str, raw: &str) -> Result<Uuid, PortError> {
+pub(super) fn canonical_uuid(column: &str, raw: &str) -> Result<Uuid, PortError> {
     let invalid = || {
         PortError::Unavailable(format!(
             "malformed {column} identity (expected canonical UUID text): {raw}"

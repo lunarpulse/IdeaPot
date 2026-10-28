@@ -231,6 +231,7 @@ impl Fixture {
             self.store.as_ref(),
             self.store.clone(),
             self.store.clone(),
+            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
             self.ids.as_ref(),
             &Clock,
             &principal(self.owner),
@@ -254,6 +255,7 @@ impl Fixture {
                 original_location: None,
                 source_revision: None,
                 authored_at_micros: None,
+                attachment: None,
             },
         )
         .await
@@ -616,6 +618,12 @@ struct ContentSpy {
 }
 #[async_trait]
 impl ContentStorePort for ContentSpy {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.content_id);
         self.store.get(reference).await
@@ -925,6 +933,7 @@ async fn held_command_conflicts_when_a_fresh_stream_event_lands_on_the_topic() {
                 event,
             }],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: f.owner,

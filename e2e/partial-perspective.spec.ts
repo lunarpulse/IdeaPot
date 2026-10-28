@@ -54,7 +54,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await ready(member);
     const registration = await form(member, "Register material");
     await registration.getByLabel("Material title").fill(secretTitle);
-    await registration.getByLabel("Markdown file").setInputFiles({
+    await registration.getByLabel("Material file").setInputFiles({
       name: "private.md", mimeType: "text/markdown", buffer: Buffer.from(secretBody),
     });
     await expect(registration.getByText(secretBody, { exact: true })).toBeVisible();

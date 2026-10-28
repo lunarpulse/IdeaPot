@@ -1,12 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_application::{
     ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
-    CommitBatch, CommitReceipt, ContentRef, IdempotencyKey,
+    BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef, ExtractionState,
+    IdempotencyKey, InputChannel, MaterialAttachment,
 };
 use ideapot_kernel::{
     canonical::Hash,
     hashchain::{event_hash, genesis_prev_hash, ActorKind},
-    LedgerPosition,
+    LedgerPosition, Uuid,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -330,6 +331,12 @@ async fn commit_batch(
             return Err(storage_error("duplicate content reference"));
         }
     }
+    let mut materials = HashSet::with_capacity(batch.attachment_writes.len());
+    for write in &batch.attachment_writes {
+        if !materials.insert(write.material_id) {
+            return Err(storage_error("duplicate attachment material"));
+        }
+    }
     let mut tails = HashMap::with_capacity(versions.len());
     for (&stream, &expected) in &versions {
         let rows = query(connection, "SELECT stream_version,event_hash FROM events WHERE stream_id=? ORDER BY stream_version DESC LIMIT 1", vec![T(stream.to_string())]).await?;
@@ -387,6 +394,18 @@ async fn commit_batch(
             return Err(PortError::Conflict);
         }
     }
+    for write in &batch.attachment_writes {
+        if !query(
+            connection,
+            "SELECT 1 FROM material_attachment WHERE material_id=?",
+            vec![T(write.material_id.to_string())],
+        )
+        .await?
+        .is_empty()
+        {
+            return Err(PortError::Conflict);
+        }
+    }
     for write in &batch.content_writes {
         execute(
             connection,
@@ -395,6 +414,24 @@ async fn commit_batch(
                 T(write.reference.content_id.to_string()),
                 I(i64::try_from(write.reference.version).map_err(storage_error)?),
                 T(write.body.clone()),
+            ],
+        )
+        .await?;
+    }
+    for write in &batch.attachment_writes {
+        let blob = &write.attachment.blob;
+        execute(
+            connection,
+            "INSERT INTO material_attachment(material_id,topic_id,blob_key,digest,size_bytes,media_type,channel,extraction) VALUES (?,?,?,?,?,?,?,?)",
+            vec![
+                T(write.material_id.to_string()),
+                T(write.topic_id.to_string()),
+                T(blob.key.0.to_string()),
+                T(blob.digest.to_string()),
+                I(i64::try_from(blob.size_bytes).map_err(storage_error)?),
+                T(write.attachment.media_type.clone()),
+                T(channel_name(write.attachment.channel).to_owned()),
+                T(extraction_name(write.attachment.extraction).to_owned()),
             ],
         )
         .await?;
@@ -475,5 +512,59 @@ impl ContentStorePort for TursoCommit {
         )
         .await?;
         rows.first().map(|row| row.text(0)).transpose()
+    }
+
+    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
+        let rows = query(
+            &super::connect(&self.database)?,
+            "SELECT blob_key,digest,size_bytes,media_type,channel,extraction \
+             FROM material_attachment WHERE material_id=?",
+            vec![T(material_id.to_string())],
+        )
+        .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let blob_key = super::topic_store::canonical_uuid("blob_key", &row.text(0)?)?;
+        Ok(Some(MaterialAttachment {
+            channel: parse_channel(&row.text(4)?)?,
+            blob: BlobRef {
+                key: BlobKey(blob_key),
+                digest: ContentDigest::parse(&row.text(1)?).map_err(storage_error)?,
+                size_bytes: u64::try_from(row.integer(2)?).map_err(storage_error)?,
+            },
+            media_type: row.text(3)?,
+            extraction: parse_extraction(&row.text(5)?)?,
+        }))
+    }
+}
+
+fn channel_name(channel: InputChannel) -> &'static str {
+    match channel {
+        InputChannel::Pdf => "Pdf",
+    }
+}
+
+fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
+    match text {
+        "Pdf" => Ok(InputChannel::Pdf),
+        other => Err(storage_error(format!(
+            "unknown attachment channel {other:?}"
+        ))),
+    }
+}
+
+fn extraction_name(extraction: ExtractionState) -> &'static str {
+    match extraction {
+        ExtractionState::Unconfirmed => "Unconfirmed",
+    }
+}
+
+fn parse_extraction(text: &str) -> Result<ExtractionState, PortError> {
+    match text {
+        "Unconfirmed" => Ok(ExtractionState::Unconfirmed),
+        other => Err(storage_error(format!(
+            "unknown attachment extraction {other:?}"
+        ))),
     }
 }

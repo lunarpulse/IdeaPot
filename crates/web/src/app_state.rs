@@ -28,6 +28,8 @@ pub struct AppState {
     pub cursor: Arc<dyn CursorTokenPort>,
     pub topic_commit: Option<Arc<dyn ideapot_application::CommitPort>>,
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
+    /// Binary originals (PDF attachments); bytes are stored before commit.
+    pub blob_store: Option<Arc<dyn ideapot_application::BlobStorePort>>,
     pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     pub workbench_read: Option<Arc<dyn ideapot_application::ports::workbench::WorkbenchReadPort>>,

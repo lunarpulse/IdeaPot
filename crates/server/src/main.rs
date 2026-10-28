@@ -188,6 +188,12 @@ fn main() {
                 compose_pg(pool)
             }
         };
+        // Binary originals (PDF attachments) live outside the database on
+        // both backends; the commit only carries their digest-bound reference.
+        let blob_store: Arc<dyn ideapot_application::BlobStorePort> = Arc::new(
+            ideapot_adapters::local_blob::LocalBlobStore::from_env()
+                .expect("IDEAPOT_BLOB_DIR must name the blob directory"),
+        );
 
         let renderer = SharedRenderer::new();
         let acquisition = DisabledAcquisition;
@@ -249,6 +255,7 @@ fn main() {
             cursor,
             topic_commit: Some(composition.topic_commit),
             topic_content: Some(composition.topic_content),
+            blob_store: Some(blob_store),
             topic_access: Some(composition.topic_access),
             topic_list: Some(composition.topic_list),
             workbench_read: Some(composition.workbench_read),

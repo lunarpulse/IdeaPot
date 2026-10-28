@@ -420,6 +420,12 @@ struct RemoveOwnerOnRead {
 }
 #[async_trait]
 impl ContentStorePort for RemoveOwnerOnRead {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.commit.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if !self.removed.swap(true, Ordering::SeqCst) {
             let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
@@ -448,6 +454,7 @@ impl ContentStorePort for RemoveOwnerOnRead {
                         event,
                     }],
                     content_writes: vec![],
+                    attachment_writes: vec![],
                     idempotency: IdempotencyRecord {
                         key: IdempotencyKey {
                             principal_id: self.owner,
@@ -473,6 +480,12 @@ impl ContentStorePort for RemoveOwnerOnRead {
 }
 #[async_trait]
 impl ContentStorePort for Content {
+    async fn attachment(
+        &self,
+        _material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        Ok(None)
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         Ok(Some(
             if reference.content_id == Uuid::from_u128(4) {
@@ -590,6 +603,12 @@ struct SummaryContent {
 }
 #[async_trait]
 impl ContentStorePort for SummaryContent {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.clone());
         if self.pause_at.as_ref() == Some(reference) {
@@ -665,6 +684,7 @@ async fn append_summary_fixture(
                 event,
             }],
             content_writes: writes,
+            attachment_writes: Vec::new(),
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: Uuid::from_u128(31),
@@ -752,6 +772,7 @@ async fn summary_material_fixture(
                 authored_at_micros: None,
                 audience,
                 registered_by: Uuid::from_u128(31),
+                attachment: None,
             }),
             Uuid::from_u128(id),
             vec![
@@ -948,6 +969,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         store.as_ref(),
         store.clone(),
         store.clone(),
+        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         &ids,
         &FakeClock::new(1),
         &principal(Uuid::from_u128(31)),
@@ -1107,6 +1129,77 @@ async fn summary_rejects_existing_private_material_before_protected_reads_model_
     )
     .await;
     assert_eq!(result, Err(AiSessionCommandError::NotFound));
+    assert!(content.reads.lock().is_empty());
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(store.events(), baseline, "no summary or budget commit");
+}
+
+#[tokio::test]
+async fn summary_rejects_unconfirmed_pdf_material_before_protected_reads_model_or_commit() {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    let pdf = Uuid::from_u128(110);
+    append_summary_fixture(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+            schema_version: 1,
+            material_id: pdf,
+            topic_id: reader.topic,
+            title: content_ref(111),
+            body: content_ref(112),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: ideapot_application::MaterialAudience::TopicMembers,
+            registered_by: Uuid::from_u128(31),
+            attachment: Some(ideapot_application::MaterialAttachment {
+                channel: ideapot_application::InputChannel::Pdf,
+                blob: ideapot_application::BlobRef::of(
+                    ideapot_application::BlobKey(Uuid::from_u128(113)),
+                    b"%PDF-1.4\n% Unconfirmed\n%%EOF\n",
+                ),
+                media_type: ideapot_application::PDF_MEDIA_TYPE.into(),
+                extraction: ideapot_application::ExtractionState::Unconfirmed,
+            }),
+        }),
+        pdf,
+        vec![
+            ideapot_application::ContentWrite {
+                reference: content_ref(111),
+                body: "Unconfirmed PDF title".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(112),
+                body: String::new(),
+            },
+        ],
+    )
+    .await;
+    let baseline = store.events();
+    let (content, _entered, _release) = summary_content(store.clone(), None);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        store.as_ref(),
+        &reader,
+        store.as_ref(),
+        &content,
+        &model,
+        &ids,
+        &FakeClock::new(1),
+        &principal(reader.owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![pdf],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
     assert!(content.reads.lock().is_empty());
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     assert_eq!(store.events(), baseline, "no summary or budget commit");
@@ -1850,6 +1943,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
                 event,
             }],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: owner,

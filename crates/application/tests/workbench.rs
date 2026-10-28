@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use async_trait::async_trait;
 use ideapot_application::testkit::{
-    commit_memory::MemoryCommitPort, conformance::persistence::CommitStage,
+    blob_memory::MemoryBlobStore, commit_memory::MemoryCommitPort,
+    conformance::persistence::CommitStage,
 };
 use ideapot_application::*;
 use ideapot_wire::workbench::*;
@@ -54,6 +55,7 @@ struct Fixture {
     owner: Uuid,
     member: Uuid,
     topic: Uuid,
+    blobs: MemoryBlobStore,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -115,6 +117,7 @@ impl Fixture {
             owner,
             member,
             topic,
+            blobs: MemoryBlobStore::new(),
         }
     }
     fn service(&self) -> TopicWorkbenchService {
@@ -148,6 +151,7 @@ impl Fixture {
             self.store.as_ref(),
             self.store.clone(),
             self.store.clone(),
+            &self.blobs,
             self.ids.as_ref(),
             &Clock,
             &principal(who),
@@ -177,6 +181,7 @@ fn material_action(audience: &str, title: &str) -> WorkbenchActionWire {
         original_location: None,
         source_revision: None,
         authored_at_micros: None,
+        attachment: None,
     }
 }
 fn cite(id: Uuid) -> MaterialCitationWire {
@@ -290,6 +295,12 @@ struct ContentSpy {
 }
 #[async_trait]
 impl ContentStorePort for ContentSpy {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.content_id);
         self.store.get(reference).await
@@ -311,6 +322,7 @@ async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targe
             original_location: None,
             source_revision: None,
             authored_at_micros: None,
+            attachment: None,
         });
     }
     invalid.push(claim_action("Verified fact", "No evidence", Vec::new()));
@@ -2158,6 +2170,12 @@ struct StopMaterialShareOnRead {
 
 #[async_trait]
 impl ContentStorePort for StopMaterialShareOnRead {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if reference == &self.title && !self.stopped.swap(true, Ordering::SeqCst) {
             handle_stop_sharing(
@@ -2276,4 +2294,314 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
     assert!(!serde_json::to_string(&view)
         .unwrap()
         .contains("REVOKED_SOURCE"));
+}
+
+const PILOT_PDF: &[u8] = b"%PDF-1.4\n% Pilot PDF\n%%EOF\n";
+/// SHA-256 of `PILOT_PDF`, computed independently of the kernel digest.
+const PILOT_PDF_SHA256: &str = "52c4ecac29b8c102b3a5c0f574e960718c5b9246aeff9c290ac643d1e829b708";
+
+fn pdf_action(audience: &str, title: &str, blob: BlobRef) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: "pilot.pdf".into(),
+        title: title.into(),
+        body: String::new(),
+        audience: audience.into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        attachment: Some(MaterialAttachmentWire {
+            blob,
+            media_type: PDF_MEDIA_TYPE.into(),
+        }),
+    }
+}
+
+impl Fixture {
+    async fn upload(&self, key: u128, bytes: &[u8]) -> BlobRef {
+        self.blobs
+            .put(BlobKey(Uuid::from_u128(key)), bytes.to_vec())
+            .await
+            .unwrap()
+    }
+    /// Registering `action` fails with `Invalid(message)` and commits nothing.
+    async fn rejected(&self, action: WorkbenchActionWire, message: &str) {
+        let before = self.store.event_count();
+        let materials = self.material_count().await;
+        assert_eq!(
+            self.execute(self.owner, action).await,
+            Err(WorkbenchError::Invalid(message.into()))
+        );
+        assert_eq!(self.store.event_count(), before);
+        assert_eq!(self.material_count().await, materials);
+    }
+    async fn material_count(&self) -> usize {
+        let view = self.service().read(self.owner, self.topic).await.unwrap();
+        view.materials.len()
+    }
+}
+
+#[tokio::test]
+async fn pdf_material_records_verified_original_and_unconfirmed_extraction() {
+    let f = Fixture::new().await;
+    let blob = f.upload(900, PILOT_PDF).await;
+    let pdf = f
+        .execute(f.owner, pdf_action("Topic members", "Pilot PDF", blob))
+        .await
+        .unwrap()
+        .target_id;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = view
+        .materials
+        .iter()
+        .find(|material| material.material_id == pdf)
+        .unwrap();
+    assert_eq!(material.title, "Pilot PDF");
+    assert_eq!(material.channel, "PDF");
+    assert_eq!(material.digest.as_deref(), Some(PILOT_PDF_SHA256));
+    assert_eq!(material.size_bytes, Some(PILOT_PDF.len() as u64));
+    assert_eq!(
+        material.extraction.as_deref(),
+        Some("Extraction unconfirmed")
+    );
+    assert!(material.has_original);
+    assert!(!material.can_revise);
+    let expected = MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob,
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Unconfirmed,
+    };
+    assert_eq!(
+        f.store.attachment(pdf).await.unwrap(),
+        Some(expected.clone())
+    );
+    let (attachment, title, bytes) = f
+        .service()
+        .original(&f.blobs, f.owner, f.topic, pdf)
+        .await
+        .unwrap();
+    assert_eq!(attachment, expected);
+    assert_eq!(title, "Pilot PDF");
+    assert_eq!(bytes, PILOT_PDF);
+    // A topic member sees a Topic members PDF; a non-member never does.
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, f.member, f.topic, pdf)
+            .await
+            .unwrap()
+            .2,
+        PILOT_PDF
+    );
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, Uuid::from_u128(77), f.topic, pdf)
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn only_me_pdf_original_is_not_found_for_other_members() {
+    let f = Fixture::new().await;
+    let blob = f.upload(901, PILOT_PDF).await;
+    let pdf = f
+        .execute(f.owner, pdf_action("Only me", "Private PDF", blob))
+        .await
+        .unwrap()
+        .target_id;
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, f.owner, f.topic, pdf)
+            .await
+            .unwrap()
+            .2,
+        PILOT_PDF
+    );
+    assert_eq!(
+        f.service().original(&f.blobs, f.member, f.topic, pdf).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, f.member, f.topic, Uuid::from_u128(999))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn markdown_material_keeps_markdown_channel_without_original() {
+    let f = Fixture::new().await;
+    let markdown = f.material("Topic members", "Markdown memo").await;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = view
+        .materials
+        .iter()
+        .find(|material| material.material_id == markdown)
+        .unwrap();
+    assert_eq!(material.channel, "Markdown");
+    assert!(!material.has_original);
+    assert_eq!(material.digest, None);
+    assert_eq!(material.size_bytes, None);
+    assert_eq!(material.extraction, None);
+    assert!(material.can_revise);
+    assert_eq!(f.store.attachment(markdown).await.unwrap(), None);
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, f.owner, f.topic, markdown)
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn pdf_registration_rejects_unverified_originals_before_commit() {
+    let f = Fixture::new().await;
+    // Never uploaded.
+    f.rejected(
+        pdf_action(
+            "Topic members",
+            "Missing",
+            BlobRef::of(BlobKey(Uuid::from_u128(910)), PILOT_PDF),
+        ),
+        "The uploaded original is missing; upload the file again",
+    )
+    .await;
+    // Stored bytes do not match the reference digest.
+    let stored = f.upload(911, PILOT_PDF).await;
+    f.rejected(
+        pdf_action(
+            "Topic members",
+            "Wrong digest",
+            BlobRef {
+                digest: ContentDigest::of(b"%PDF-1.4\n% other\n%%EOF\n"),
+                ..stored
+            },
+        ),
+        "The uploaded original does not match its digest; upload the file again",
+    )
+    .await;
+    // Declared size over the versioned input budget.
+    f.rejected(
+        pdf_action(
+            "Topic members",
+            "Too large",
+            BlobRef {
+                size_bytes: ideapot_application::input_budget::input_budget()
+                    .pdf
+                    .max_bytes
+                    + 1,
+                ..stored
+            },
+        ),
+        "The PDF exceeds the input size limit",
+    )
+    .await;
+    // Stored bytes without the PDF signature.
+    let text = f.upload(912, b"plain text, not a PDF").await;
+    f.rejected(
+        pdf_action("Topic members", "Not a PDF", text),
+        "The file is not a PDF",
+    )
+    .await;
+    // A non-PDF media type.
+    f.rejected(
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "pilot.pdf".into(),
+            title: "Wrong media type".into(),
+            body: String::new(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment: Some(MaterialAttachmentWire {
+                blob: stored,
+                media_type: "text/plain".into(),
+            }),
+        },
+        "The file is not a PDF",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn register_material_requires_matching_filename_and_attachment() {
+    let f = Fixture::new().await;
+    let blob = f.upload(920, PILOT_PDF).await;
+    let register = |filename: &str, attachment: Option<MaterialAttachmentWire>| {
+        WorkbenchActionWire::RegisterMaterial {
+            filename: filename.into(),
+            title: "Input".into(),
+            body: "# Body".into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment,
+        }
+    };
+    let attachment = MaterialAttachmentWire {
+        blob,
+        media_type: PDF_MEDIA_TYPE.into(),
+    };
+    f.rejected(
+        register("pilot.pdf", None),
+        "Upload the PDF original before registering",
+    )
+    .await;
+    f.rejected(
+        register("memo.md", Some(attachment.clone())),
+        "Upload the PDF original before registering",
+    )
+    .await;
+    f.rejected(register("memo.txt", None), "Choose a .md or .pdf file")
+        .await;
+    f.rejected(
+        register("memo.txt", Some(attachment)),
+        "Choose a .md or .pdf file",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pdf_registration_retry_returns_same_material_without_duplicate() {
+    let f = Fixture::new().await;
+    let blob = f.upload(930, PILOT_PDF).await;
+    let request = f.request(pdf_action("Topic members", "Pilot PDF", blob));
+    let first = f.retry(f.owner, request.clone()).await.unwrap();
+    let count = f.store.event_count();
+    let replay = f.retry(f.owner, request).await.unwrap();
+    assert_eq!(replay.target_id, first.target_id);
+    assert_eq!(f.store.event_count(), count);
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(
+        view.materials
+            .iter()
+            .filter(|material| material.channel == "PDF")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unconfirmed_pdf_material_cannot_be_cited_as_claim_evidence() {
+    let f = Fixture::new().await;
+    let blob = f.upload(940, PILOT_PDF).await;
+    let pdf = f
+        .execute(f.owner, pdf_action("Topic members", "Pilot PDF", blob))
+        .await
+        .unwrap()
+        .target_id;
+    let before = f.store.event_count();
+    assert_eq!(
+        f.execute(
+            f.owner,
+            claim_action("Uncertainty", "Cites the PDF", vec![cite(pdf)])
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            "Material with unconfirmed extraction cannot be cited as evidence".into()
+        ))
+    );
+    assert_eq!(f.store.event_count(), before);
 }

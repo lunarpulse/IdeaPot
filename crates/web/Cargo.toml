@@ -20,13 +20,14 @@ ideapot-application = { workspace = true, optional = true }
 # Web-only (WASM client)
 console_error_panic_hook = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
-web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList", "DomTokenList", "Selection", "Range", "TreeWalker", "EventSource", "MessageEvent"], optional = true }
+web-sys = { version = "0.3", features = ["KeyboardEvent", "Window", "Document", "HtmlElement", "Storage", "MediaQueryList", "Element", "Node", "NodeList", "DomTokenList", "Selection", "Range", "TreeWalker", "EventSource", "MessageEvent", "Request", "RequestInit", "RequestCredentials", "Response"], optional = true }
 js-sys = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 
 [dev-dependencies]
 dioxus-ssr = "0.7"
 
 [features]
-web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:serde_json", "dep:gloo-timers", "uuid/js"]
+web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen-futures", "dep:serde_json", "dep:gloo-timers", "uuid/js"]
 server = ["dioxus/server", "dep:ideapot-application", "dep:serde_json"]

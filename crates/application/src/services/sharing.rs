@@ -315,6 +315,13 @@ impl SharingService {
                     ) {
                         return Err(SharingError::NotFound);
                     }
+                    // Unconfirmed materials are never derivative inputs.
+                    if summary.materials.iter().any(|item| {
+                        material(snapshot, item.material_id)
+                            .is_some_and(MaterialRegistered::is_unconfirmed)
+                    }) {
+                        return Err(SharingError::NotFound);
+                    }
                     excluded.summaries = excluded.summaries.saturating_sub(1);
                     let inputs = summary
                         .turns
@@ -894,6 +901,7 @@ pub async fn handle_share_items(
                 .collect(),
             events,
             content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -977,6 +985,7 @@ pub async fn handle_stop_sharing(
                 key.key,
             )],
             content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

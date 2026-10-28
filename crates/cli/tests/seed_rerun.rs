@@ -450,6 +450,7 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
             ])
             .env("DATABASE_URL", &database_url)
             .env("CURSOR_KEY", CURSOR_KEY)
+            .env("IDEAPOT_BLOB_DIR", blob_dir())
             .output()
             .expect("run workbench command")
     };
@@ -697,6 +698,7 @@ fn seed_command(database_url: &str, fixture: &std::path::Path) -> std::process::
         ])
         .env("DATABASE_URL", database_url)
         .env("CURSOR_KEY", CURSOR_KEY)
+        .env("IDEAPOT_BLOB_DIR", blob_dir())
         .env("TRACER_OWNER_PASSWORD", OWNER_PASSWORD)
         .env("TRACER_OBSERVER_PASSWORD", OBSERVER_PASSWORD)
         .env("DEMO_JIMIN_PASSWORD", "seed-demo-jimin-password")
@@ -704,6 +706,11 @@ fn seed_command(database_url: &str, fixture: &std::path::Path) -> std::process::
         .env("DEMO_MINSEO_PASSWORD", "seed-demo-minseo-password")
         .output()
         .expect("run ideapot-cli seed")
+}
+
+/// Blob root for CLI runs; the CLI only registers Markdown, so it stays empty.
+fn blob_dir() -> PathBuf {
+    std::env::temp_dir().join("ideapot-cli-blobs")
 }
 
 fn run_approval(

@@ -646,6 +646,7 @@ mod tests {
             authored_at_micros: None,
             audience: MaterialAudience::Registrant,
             registered_by: owner,
+            attachment: None,
         };
         let shared = ItemShared {
             schema_version: 1,

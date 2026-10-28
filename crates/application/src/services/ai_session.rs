@@ -98,6 +98,7 @@ pub async fn approve_data_processing(
             }],
             events: vec![recorded],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -219,6 +220,7 @@ pub async fn open_ai_session(
             ],
             events: vec![recorded],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -586,6 +588,7 @@ pub async fn ask_question(
                     body: output,
                 },
             ],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -702,6 +705,7 @@ pub async fn record_insight(
                 })
                 .collect(),
             content_writes: vec![ContentWrite { reference, body }],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -819,6 +823,10 @@ pub async fn compose_summary(
         ) || !approval.permits("openai", model_id, "demo", material.registration.topic_id)
         {
             return Err(AiSessionCommandError::NotFound);
+        }
+        // Unconfirmed extraction (e.g. a PDF original) is never AI context.
+        if material.registration.is_unconfirmed() {
+            return Err(AiSessionCommandError::Denied);
         }
         materials.push(material);
     }
@@ -1050,6 +1058,7 @@ pub async fn compose_summary(
                 reference: output,
                 body: serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::Storage)?,
             }],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -1122,6 +1131,7 @@ pub async fn raise_question_limit(
                 key.key,
             )],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
@@ -1213,6 +1223,7 @@ pub async fn resume_ai_session(
                 key.key,
             )],
             content_writes: vec![],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

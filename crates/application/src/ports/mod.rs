@@ -6,6 +6,7 @@ pub mod acquisition;
 pub mod ai_session;
 pub mod anchoring;
 pub mod authorization_filter;
+pub mod blob_store;
 pub mod change_feed;
 pub mod constitution_store;
 pub mod cursor;
@@ -34,6 +35,7 @@ pub use ai_session::{
 };
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};
+pub use blob_store::{BlobStoreError, BlobStorePort};
 pub use change_feed::{ChangeDoorbell, ChangeFeedError, ChangeFeedPort};
 pub use constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use delivery_fault::{DeliveryAttempt, DeliveryFault, DeliveryFaultPort};
@@ -46,10 +48,10 @@ pub use notification::{
     NotificationPayload, NotificationPort,
 };
 pub use persistence::{
-    workbench_topic_of, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
-    ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
-    PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
-    TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
+    workbench_topic_of, AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort,
+    CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
+    IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion,
+    ProjectionWrite, TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
 pub use projection::{

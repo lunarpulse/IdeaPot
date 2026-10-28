@@ -34,6 +34,9 @@ pub mod sandbox;
 #[cfg(feature = "local_fs")]
 pub mod local_file;
 
+#[cfg(feature = "local_fs")]
+pub mod local_blob;
+
 #[cfg(feature = "pg")]
 pub mod pg;
 

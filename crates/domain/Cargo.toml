@@ -11,3 +11,4 @@ pulldown-cmark = { workspace = true, default-features = false }
 
 [dev-dependencies]
 ideapot-kernel = { workspace = true, features = ["test-utils"] }
+serde_json = { workspace = true }

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "basis": "fixture",
+  "pdf": {
+    "max_bytes": 1048576
+  }
+}

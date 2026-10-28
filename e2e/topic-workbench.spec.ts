@@ -76,20 +76,20 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const registration = await form(owner, "Register material");
     await registration.getByLabel("Material title").fill("Shared source");
     for (const [name, bytes, reason] of [
-      ["bad.txt", Buffer.from("Text"), "Only .md files are supported."],
+      ["bad.txt", Buffer.from("Text"), "Only .md or .pdf files are supported."],
       ["empty.md", Buffer.from(" \n"), "The Markdown file must not be empty."],
       ["binary.md", Buffer.from([0xff, 0xfe, 0x80]), "The file must be valid UTF-8."],
     ] as const) {
-      await registration.getByLabel("Markdown file").setInputFiles({ name, mimeType: "text/markdown", buffer: bytes });
+      await registration.getByLabel("Material file").setInputFiles({ name, mimeType: "text/markdown", buffer: bytes });
       await expect(registration.getByRole("alert")).toHaveText(reason);
-      await expect(registration.getByLabel("Markdown file")).toHaveAttribute("aria-invalid", "true");
-      await expect(registration.getByLabel("Markdown file")).toHaveAccessibleDescription(reason);
+      await expect(registration.getByLabel("Material file")).toHaveAttribute("aria-invalid", "true");
+      await expect(registration.getByLabel("Material file")).toHaveAccessibleDescription(reason);
       await expect(registration.getByLabel("Material title")).toHaveValue("Shared source");
       await expect(owner.getByRole("region", { name: "Materials", exact: true }).getByRole("article")).toHaveCount(0);
     }
-    await registration.getByLabel("Markdown file").setInputFiles({ name: "shared.md", mimeType: "text/markdown", buffer: Buffer.from("# Shared original") });
+    await registration.getByLabel("Material file").setInputFiles({ name: "shared.md", mimeType: "text/markdown", buffer: Buffer.from("# Shared original") });
     await expect(registration.getByText("# Shared original", { exact: true })).toBeVisible();
-    await expect(registration.getByLabel("Markdown file")).not.toHaveAttribute("aria-invalid");
+    await expect(registration.getByLabel("Material file")).not.toHaveAttribute("aria-invalid");
     await expect(registration.getByLabel("Audience")).toHaveValue("");
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
     await expect(registration.getByRole("alert")).toBeVisible();
@@ -101,14 +101,14 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(registration.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByRole("region", { name: "Materials", exact: true }).getByText("Original location: Unknown", { exact: true })).toBeVisible();
     await registration.getByLabel("Material title").fill(secretTitle);
-    await registration.getByLabel("Markdown file").setInputFiles({ name: "private.md", mimeType: "text/markdown", buffer: Buffer.from(secretBody) });
+    await registration.getByLabel("Material file").setInputFiles({ name: "private.md", mimeType: "text/markdown", buffer: Buffer.from(secretBody) });
     await expect(registration.getByText(secretBody, { exact: true })).toBeVisible();
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
     const privateResult = await commit(owner, registration, "Register material");
     const privateId = privateResult.target_id as string;
     expect(privateId).toBeTruthy();
     await registration.getByLabel("Material title").fill(`Unreferenced secret ${unique}`);
-    await registration.getByLabel("Markdown file").setInputFiles({ name: "uncited.md", mimeType: "text/markdown", buffer: Buffer.from("Uncited private body") });
+    await registration.getByLabel("Material file").setInputFiles({ name: "uncited.md", mimeType: "text/markdown", buffer: Buffer.from("Uncited private body") });
     await expect(registration.getByText("Uncited private body", { exact: true })).toBeVisible();
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
     const uncitedId = (await commit(owner, registration, "Register material")).target_id;
@@ -197,7 +197,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await draft.getByLabel("Shared source v1", { exact: true }).check();
     const draftMaterial = await form(member, "Register material");
     await draftMaterial.getByLabel("Material title").fill("Unsubmitted material");
-    await draftMaterial.getByLabel("Markdown file").setInputFiles({ name: "draft.md", mimeType: "text/markdown", buffer: Buffer.from("# Preserved file preview") });
+    await draftMaterial.getByLabel("Material file").setInputFiles({ name: "draft.md", mimeType: "text/markdown", buffer: Buffer.from("# Preserved file preview") });
     await expect(draftMaterial.getByText("# Preserved file preview", { exact: true })).toBeVisible();
     await draftMaterial.getByLabel("Audience").selectOption({ label: "Only me" });
     let viewWrites = 0;
@@ -218,7 +218,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(draftMaterial.getByLabel("Material title")).toHaveValue("Unsubmitted material");
     await expect(draftMaterial.getByLabel("Audience")).toHaveValue("Only me");
     await expect(draftMaterial.getByText("# Preserved file preview", { exact: true })).toBeVisible();
-    expect(await draftMaterial.getByLabel("Markdown file").evaluate((element: HTMLInputElement) => element.files?.[0]?.name)).toBe("draft.md");
+    expect(await draftMaterial.getByLabel("Material file").evaluate((element: HTMLInputElement) => element.files?.[0]?.name)).toBe("draft.md");
     await expect(materialRegion.getByText("# Shared original", { exact: true })).toBeVisible();
     await materialRegion.getByRole("button", { name: "Close material", exact: true }).click();
     member.off("request", countViewWrite);

@@ -125,6 +125,7 @@ pub async fn handle_open_topic(
                     body: request.purpose,
                 },
             ],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,

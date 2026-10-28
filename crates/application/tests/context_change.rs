@@ -121,6 +121,7 @@ impl Fixture {
             self.store.as_ref(),
             self.store.clone(),
             self.store.clone(),
+            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
             &self.ids,
             &Clock,
             &principal(who),
@@ -140,6 +141,7 @@ impl Fixture {
             original_location: Some("meeting-notes".into()),
             source_revision: Some("source-rev".into()),
             authored_at_micros: Some(123),
+            attachment: None,
         })
         .await
         .target_id
@@ -839,6 +841,12 @@ struct ContentSpy {
 }
 #[async_trait]
 impl ContentStorePort for ContentSpy {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         self.reads.lock().push(reference.clone());
         self.store.get(reference).await

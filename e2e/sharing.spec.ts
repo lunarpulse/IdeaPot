@@ -54,7 +54,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
 
     const registration = await form(consultant, "Register material");
     await registration.getByLabel("Material title").fill(memoTitle);
-    await registration.getByLabel("Markdown file").setInputFiles({ name: "restricted.md", mimeType: "text/markdown", buffer: Buffer.from(memoBody) });
+    await registration.getByLabel("Material file").setInputFiles({ name: "restricted.md", mimeType: "text/markdown", buffer: Buffer.from(memoBody) });
     await expect(registration.getByText(memoBody, { exact: true })).toBeVisible();
     await registration.getByLabel("Original location", { exact: true }).fill(memoLocation);
     await registration.getByLabel("Original version", { exact: true }).fill(memoRevision);
@@ -81,7 +81,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const freshPrivateBody = `New private attachment body ${unique}`;
     const ownerRegistration = await form(owner, "Register material");
     await ownerRegistration.getByLabel("Material title").fill(freshPrivateTitle);
-    await ownerRegistration.getByLabel("Markdown file").setInputFiles({ name: "new-private.md", mimeType: "text/markdown", buffer: Buffer.from(freshPrivateBody) });
+    await ownerRegistration.getByLabel("Material file").setInputFiles({ name: "new-private.md", mimeType: "text/markdown", buffer: Buffer.from(freshPrivateBody) });
     await ownerRegistration.getByLabel("Audience").selectOption({ label: "Only me" });
     await commit(owner, ownerRegistration, "Register material");
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).toBeVisible();
@@ -90,7 +90,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     // Notifications refresh materials registered by another member without a reload.
     const freshTopicTitle = `New topic attachment ${unique}`;
     await registration.getByLabel("Material title").fill(freshTopicTitle);
-    await registration.getByLabel("Markdown file").setInputFiles({ name: "new-topic.md", mimeType: "text/markdown", buffer: Buffer.from("New topic material") });
+    await registration.getByLabel("Material file").setInputFiles({ name: "new-topic.md", mimeType: "text/markdown", buffer: Buffer.from("New topic material") });
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await commit(consultant, registration, "Register material");
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).toBeVisible();

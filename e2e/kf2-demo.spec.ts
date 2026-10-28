@@ -328,7 +328,7 @@ async function reloadWorkbench(page: Page) {
 async function registerMaterial(page: Page, title: string, filename: string): Promise<string> {
   const registration = await form(page, "topic-workbench", "Register material");
   await registration.getByLabel("Material title", { exact: true }).fill(title);
-  await registration.getByLabel("Markdown file", { exact: true }).setInputFiles(materialPath(filename));
+  await registration.getByLabel("Material file", { exact: true }).setInputFiles(materialPath(filename));
   await expect(registration.getByText(readFileSync(materialPath(filename), "utf8"), { exact: true })).toBeVisible();
   await registration.getByRole("combobox", { name: "Audience", exact: true }).selectOption({ label: "Topic members" });
   return (await commit(page, registration, "Register material", "workbench")).target_id;

@@ -89,6 +89,7 @@ async fn append(
             event,
         }],
         content_writes: writes,
+        attachment_writes: Vec::new(),
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: owner,
@@ -264,6 +265,7 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
             authored_at_micros: None,
             audience: ideapot_application::MaterialAudience::Registrant,
             registered_by: owner,
+            attachment: None,
         }),
         vec![
             ContentWrite {

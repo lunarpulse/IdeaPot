@@ -114,6 +114,8 @@ The production app is published on all interfaces at port 8080; PostgreSQL is
 published only at `127.0.0.1:5432`. Sign in as `jimin`, `junho`, or `minseo`
 with the corresponding `DEMO_*` password. The seed mounts `demo/` read-only;
 the fixture and presentation documents are not bundled into the runtime image.
+Uploaded PDF originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
+in both `app` and `demo-seed`); `docker compose down -v` deletes them with the database.
 It creates **Pilot onboarding scope**, three related members with participation
 reasons, and **Pilot onboarding plan** plus **Client interview notes**.
 
@@ -349,7 +351,10 @@ needs Docker (on the host when working in the devcontainer).
 The server applies PostgreSQL migrations at startup. For administrator-managed local
 accounts, copy `.env.example` to `.env`, set a unique `POSTGRES_PASSWORD`,
 `DEMO_ACCOUNT_PASSWORD`, and `CURSOR_KEY` (generate the latter with `openssl rand -hex 32`),
-then start PostgreSQL and create an account:
+and set `IDEAPOT_BLOB_DIR` to a writable directory for uploaded material originals
+(for example `./target/blobs`; it is created on first write). The server refuses to
+start without it, and CLI `seed`/`admin workbench` commands must use the same directory.
+Then start PostgreSQL and create an account:
 
 The native server and CLI use SQLx's `PGUSER`, `PGPASSWORD`, and `PGDATABASE`
 environment fields for database credentials. Keep `DATABASE_URL` credential-free
@@ -428,8 +433,11 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 12 spec files, including
-the browser-only `smoke.spec.ts` and the continuous `kf2-demo.spec.ts` journey.
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 13 spec files, including
+the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey and
+`attachments.spec.ts` (PDF originals). app-e2e, seed and Playwright share the
+`blobs-e2e` volume as `IDEAPOT_BLOB_DIR=/blobs`, so CLI workbench commands and the
+server read the same originals.
 Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
@@ -443,8 +451,9 @@ The same registered suite also runs against the Turso dev backend (AD-12,
 story 2.10). The `turso-e2e` profile starts one app container that migrates
 and seeds a shared Turso file database before serving, and the Playwright
 container mounts the same volume so the suite's CLI invocations commit to that
-database while the server is running. `down -v` gives every run a fresh
-database (the volume is the test-DB isolation boundary):
+database while the server is running. Blob originals live beside it in
+`IDEAPOT_BLOB_DIR=/data/blobs` on the same volume. `down -v` gives every run a fresh
+database and blob directory (the volume is the test-DB isolation boundary):
 
 ```bash
 docker compose --profile turso-e2e down -v
@@ -455,7 +464,7 @@ For native browser checks, run a hydrated `test-kit` server with
 `AI_TEST_SCENARIO=fixed-answer`, `OPENAI_MODEL=gpt-6-luna`,
 `IDEAPOT_QUESTION_LIMIT=10`, and `IDEAPOT_CONTEXT_INPUT_BUDGET=1500` exported.
 Export that same input budget for Playwright. The server and CLI must share the
-database, `CURSOR_KEY`, and account passwords. Before the full native suite,
+database, `IDEAPOT_BLOB_DIR`, `CURSOR_KEY`, and account passwords. Before the full native suite,
 export all three `DEMO_*_PASSWORD` and `TRACER_*_PASSWORD` values and seed the
 committed demo fixture first, then tracer. The AI specifications create uniquely
 named topics and processing approvals through the CLI on each run; they do not
@@ -501,7 +510,7 @@ cp -a /tmp/ideapot-dist/public/. "$(dirname "$SERVER")/public/"
 
 RUN=$(mktemp -d /tmp/ideapot-turso-e2e.XXXXXX)   # fresh test database per run
 DB="$RUN/ideapot.db"
-export IDEAPOT_BACKEND=turso IDEAPOT_TURSO_DB_PATH="$DB" CURSOR_KEY="$CURSOR_KEY" \
+export IDEAPOT_BACKEND=turso IDEAPOT_TURSO_DB_PATH="$DB" IDEAPOT_BLOB_DIR="$RUN/blobs" CURSOR_KEY="$CURSOR_KEY" \
   AI_TEST_SCENARIO=fixed-answer OPENAI_MODEL=gpt-6-luna \
   IDEAPOT_QUESTION_LIMIT=10 IDEAPOT_CONTEXT_INPUT_BUDGET=1500 \
   TRACER_OWNER_PASSWORD="$TRACER_OWNER_PASSWORD" \
@@ -534,7 +543,8 @@ Every process that opens the dev database (server and CLI alike) must run with
 the same `IDEAPOT_BACKEND=turso`/`IDEAPOT_TURSO_DB_PATH` pair: the dev runtime
 opts into the engine's experimental multiprocess WAL coordination so the CLI's
 commits are visible to the serving process, and mixing an open mode would read
-stale state. The temporary file is the test database — delete `$RUN` when done.
+stale state. They also share `IDEAPOT_BLOB_DIR`. The temporary directory holds the
+test database and blob originals — delete `$RUN` when done.
 
 Run the server with `RUST_LOG` unset (default `info`). A debug-level filter
 turns on turso engine tracing that writes gigabytes and destabilizes the
@@ -605,7 +615,8 @@ The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
 
 Members can revise the purpose with a reason, propose/revise invariants,
-register a non-empty UTF-8 `.md` file after inspecting its original preview,
+register a non-empty UTF-8 `.md` file after inspecting its original preview
+(or a `.pdf` original, below) through **Material file**,
 record/review claims, and connect distinct claims in the same topic. Material
 Audience has no default: explicitly choose **Topic members** or **Only me**.
 Optional original location, original version, and authored-on date display
@@ -616,6 +627,29 @@ true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
 Validation errors appear inline and are linked to the offending controls' accessible descriptions; editing a field clears its error.
 
+**PDF originals (S-05).** **Register material** also accepts a `.pdf` file that
+starts with the `%PDF-` signature. On submit the browser posts the bytes to
+`POST /api/topics/{topic}/attachments?filename=…` (same session, inside the auth
+layer); the server stores them through `BlobStorePort` in `IDEAPOT_BLOB_DIR` and
+returns a `BlobRef` (UUIDv7 key, lowercase SHA-256 digest, size in bytes). The
+registration command carries only that reference; before commit the server checks
+that the bytes exist, match the digest, fit the budget and carry the signature.
+A retry reuses the uploaded reference and the same command ID. The size limit is the
+versioned input budget in `config/input-budget.json` (`version` 1, `pdf.max_bytes`);
+larger uploads get **The PDF exceeds the input size limit** on
+**Material file** and nothing is committed. The record shows **Channel: PDF**, the
+contributor, a 12-digit digest prefix (full digest on hover), **Size**, and
+**Extraction unconfirmed**; **Open original** downloads the stored bytes from
+`GET /api/topics/{topic}/materials/{material}/original` only after the material
+visibility check (otherwise 404, without revealing whether it exists). PDF text is
+not extracted, so PDF materials have no new versions, are not offered as claim
+evidence or shared-summary inputs, and are rejected if cited.
+`attachments.spec.ts` covers registration, download, the size and signature
+errors, the 404 for a member who cannot see the material, and the composer
+exclusion on both the PostgreSQL and Turso e2e profiles. It reads the size limit
+from `../config/input-budget.json` relative to `e2e/`: compose mounts `./config`
+read-only at `/config` in the Playwright services, and a native run from `e2e/`
+resolves the repository's `config/` directly.
 
 Registrants can use **Register new version** on their **Topic members**
 materials with a non-empty UTF-8 `.md` file and **Reason for new version**.

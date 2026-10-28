@@ -49,6 +49,12 @@ impl ContentStorePort for PausedContent {
         }
         self.store.get(reference).await
     }
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
 }
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -82,6 +88,7 @@ fn material(title: &str, audience: &str) -> WorkbenchActionWire {
         original_location: None,
         source_revision: None,
         authored_at_micros: None,
+        attachment: None,
     }
 }
 
@@ -160,6 +167,9 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
@@ -440,6 +450,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             original_location: None,
             source_revision: None,
             authored_at_micros: None,
+            attachment: None,
         },
         WorkbenchActionWire::RegisterMaterial {
             filename: "empty.md".into(),
@@ -449,6 +460,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             original_location: None,
             source_revision: None,
             authored_at_micros: None,
+            attachment: None,
         },
         material("Missing audience", ""),
         WorkbenchActionWire::RevisePurpose {

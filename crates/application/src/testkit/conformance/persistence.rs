@@ -6,7 +6,8 @@ use crate::{
     canonicalize,
     ports::realtime::{EventScope, ReplayBatch},
     ports::*,
-    CommentAdded, CommentVisibility, ContentRef, DomainEvent, RecordedDomainEvent,
+    BlobKey, BlobRef, CommentAdded, CommentVisibility, ContentRef, DomainEvent, ExtractionState,
+    InputChannel, MaterialAttachment, RecordedDomainEvent, PDF_MEDIA_TYPE,
 };
 use async_trait::async_trait;
 use ideapot_kernel::{
@@ -98,6 +99,7 @@ fn batch(owner: Uuid, identity: u128, streams: &[(Uuid, u64, usize)]) -> CommitB
             },
             body: "body".into(),
         }],
+        attachment_writes: vec![],
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: owner,
@@ -831,6 +833,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
                 authored_at_micros: None,
                 audience: crate::MaterialAudience::TopicMembers,
                 registered_by: owner,
+                attachment: None,
             });
             candidate.events[0].header.payload = canonicalize(&event);
             candidate.events[0].event = event;
@@ -1089,7 +1092,224 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             .expect("command_guard: same key acquisition after drop"),
     );
     transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
+    material_attachment(h, owner, &mut transcript).await;
     transcript
+}
+
+/// PDF tracer: attachment metadata commits in the same transaction as its
+/// `MaterialRegistered` event and reads back exactly; a rejected or faulted
+/// commit leaves no attachment row, and a material id owns at most one row.
+async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    let topic = Uuid::from_u128(400);
+    let open = |identity: u128| {
+        let mut candidate = batch(owner, identity, &[(topic, 0, 1)]);
+        let title = candidate.content_writes[0].reference.clone();
+        let event = DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+            topic_id: topic,
+            owner_id: owner,
+            title: title.clone(),
+            purpose: title,
+        }));
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        candidate
+    };
+    let attachment = |identity: u128| MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob: BlobRef::of(
+            BlobKey(fixture_uuid(identity + 22_000)),
+            format!("%PDF-1.7 conformance {identity}").as_bytes(),
+        ),
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Unconfirmed,
+    };
+    let registered = |identity: u128,
+                      stream: Uuid,
+                      version: u64,
+                      material_id: Uuid,
+                      attachment: Option<MaterialAttachment>| {
+        let mut candidate = batch(owner, identity, &[(stream, version, 1)]);
+        let reference = candidate.content_writes[0].reference.clone();
+        let event = DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+            schema_version: 1,
+            material_id,
+            topic_id: topic,
+            title: reference.clone(),
+            body: reference,
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: crate::MaterialAudience::TopicMembers,
+            registered_by: owner,
+            attachment: attachment.clone(),
+        });
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        candidate.attachment_writes = attachment
+            .into_iter()
+            .map(|attachment| AttachmentWrite {
+                material_id,
+                topic_id: topic,
+                attachment,
+            })
+            .collect();
+        candidate
+    };
+    let read = |p: &PersistencePorts, material_id: Uuid, scenario: &'static str| {
+        let content = p.content.clone();
+        async move { content.attachment(material_id).await.expect(scenario) }
+    };
+
+    let p = h.fresh().await;
+    p.commit
+        .commit(open(410))
+        .await
+        .expect("material_attachment: open");
+    let material = Uuid::from_u128(411);
+    let stream = Uuid::from_u128(412);
+    let pdf = registered(413, stream, 0, material, Some(attachment(413)));
+    let receipt = p
+        .commit
+        .commit(pdf.clone())
+        .await
+        .expect("material_attachment: commit");
+    assert_eq!(
+        read(&p, material, "material_attachment: read").await,
+        Some(attachment(413)),
+        "material_attachment: committed attachment must round-trip"
+    );
+    assert_eq!(
+        p.commit
+            .commit(pdf.clone())
+            .await
+            .expect("material_attachment: retry"),
+        receipt,
+        "material_attachment: retry replays the original receipt"
+    );
+    assert_eq!(
+        read(&p, material, "material_attachment: reread").await,
+        Some(attachment(413)),
+        "material_attachment: retry must not change the attachment"
+    );
+    let markdown = Uuid::from_u128(414);
+    p.commit
+        .commit(registered(415, Uuid::from_u128(416), 0, markdown, None))
+        .await
+        .expect("material_attachment: markdown commit");
+    assert_eq!(
+        read(&p, markdown, "material_attachment: markdown read").await,
+        None,
+        "material_attachment: a material without attachment has none"
+    );
+    assert_eq!(
+        read(
+            &p,
+            Uuid::from_u128(419),
+            "material_attachment: unknown read"
+        )
+        .await,
+        None,
+        "material_attachment: an unknown material has none"
+    );
+    transcript.push_str("material_attachment: round_trip retry_stable absent_none\n");
+
+    let stale_material = Uuid::from_u128(420);
+    let stale = registered(421, stream, 0, stale_material, Some(attachment(421)));
+    assert_eq!(
+        p.commit.commit(stale.clone()).await,
+        Err(PortError::Conflict),
+        "material_attachment_stale: stale expected version must conflict"
+    );
+    assert_eq!(
+        read(&p, stale_material, "material_attachment_stale: read").await,
+        None,
+        "material_attachment_stale: conflicting commit must leave no attachment"
+    );
+    assert!(
+        p.commit
+            .lookup_idempotent(&stale.idempotency.key, stale.idempotency.request_digest)
+            .await
+            .expect("material_attachment_stale: receipt lookup")
+            .is_none(),
+        "material_attachment_stale: conflicting commit must leave no receipt"
+    );
+    transcript.push_str("material_attachment_stale: conflict atomic\n");
+
+    let duplicate_stream = Uuid::from_u128(423);
+    let duplicate = registered(422, duplicate_stream, 0, material, Some(attachment(422)));
+    assert_eq!(
+        p.commit.commit(duplicate.clone()).await,
+        Err(PortError::Conflict),
+        "material_attachment_duplicate: an existing material attachment must conflict"
+    );
+    assert!(
+        p.reader
+            .load_events(duplicate_stream)
+            .await
+            .expect("material_attachment_duplicate: stream read")
+            .is_empty(),
+        "material_attachment_duplicate: conflicting commit must append no events"
+    );
+    assert!(
+        p.content
+            .get(&duplicate.content_writes[0].reference)
+            .await
+            .expect("material_attachment_duplicate: content read")
+            .is_none(),
+        "material_attachment_duplicate: conflicting commit must write no content"
+    );
+    assert_eq!(
+        read(&p, material, "material_attachment_duplicate: read").await,
+        Some(attachment(413)),
+        "material_attachment_duplicate: the first attachment must stay unchanged"
+    );
+    transcript.push_str("material_attachment_duplicate: conflict unchanged\n");
+
+    let faulted_material = Uuid::from_u128(424);
+    let faulted_stream = Uuid::from_u128(426);
+    let faulted = registered(
+        425,
+        faulted_stream,
+        0,
+        faulted_material,
+        Some(attachment(425)),
+    );
+    h.fail_next_commit_at(CommitStage::IdempotencyRecord).await;
+    assert!(
+        matches!(
+            p.commit.commit(faulted.clone()).await,
+            Err(PortError::Unavailable(_))
+        ),
+        "material_attachment_fault: injected failure must be unavailable"
+    );
+    assert_eq!(
+        read(&p, faulted_material, "material_attachment_fault: read").await,
+        None,
+        "material_attachment_fault: failed commit must leave no attachment"
+    );
+    assert!(
+        p.reader
+            .load_events(faulted_stream)
+            .await
+            .expect("material_attachment_fault: stream read")
+            .is_empty(),
+        "material_attachment_fault: failed commit must append no events"
+    );
+    p.commit
+        .commit(faulted)
+        .await
+        .expect("material_attachment_fault: recovery");
+    assert_eq!(
+        read(
+            &p,
+            faulted_material,
+            "material_attachment_fault: recovered read"
+        )
+        .await,
+        Some(attachment(425)),
+        "material_attachment_fault: recovery commits the attachment"
+    );
+    transcript.push_str("material_attachment_fault: unavailable atomic recovered\n");
 }
 
 async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {

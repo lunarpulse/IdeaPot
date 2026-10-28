@@ -81,6 +81,9 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
         cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: None,
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),

@@ -93,6 +93,7 @@ fn material(title: &str, body: &str, audience: &str) -> WorkbenchActionWire {
         original_location: None,
         source_revision: None,
         authored_at_micros: None,
+        attachment: None,
     }
 }
 fn revision(material_id: Uuid) -> WorkbenchActionWire {
@@ -201,6 +202,9 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         cursor: Arc::new(ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: Some(store.clone()),
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),

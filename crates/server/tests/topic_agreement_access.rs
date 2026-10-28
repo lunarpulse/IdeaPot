@@ -48,6 +48,12 @@ impl ContentStorePort for PausedContent {
         }
         self.store.get(reference).await
     }
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
 }
 // Model a committed transaction whose delivery acknowledgement was lost. The
 // retry must find its receipt before consulting the now-stale topic version.
@@ -174,6 +180,7 @@ async fn relate(store: &MemoryCommitPort, owner: Uuid, topic: Uuid, member: Uuid
                 reference,
                 body: "Decision participant".into(),
             }],
+            attachment_writes: vec![],
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: owner,
@@ -254,6 +261,9 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
         cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(commit.clone()),
         topic_content: Some(content.clone()),
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),

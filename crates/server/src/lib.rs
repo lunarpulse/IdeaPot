@@ -1,4 +1,7 @@
 #[cfg(feature = "server")]
+pub mod attachments;
+
+#[cfg(feature = "server")]
 pub mod auth;
 
 #[cfg(feature = "server")]
@@ -72,6 +75,8 @@ pub fn app_router_with_auth_state(
         .route(sse::SSE_PATH, get(sse::subscribe))
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
+        .route(attachments::UPLOAD_PATH, post(attachments::upload))
+        .route(attachments::ORIGINAL_PATH, get(attachments::original))
         .with_state(auth_state.clone())
         .serve_dioxus_application(ServeConfig::new(), App)
         .layer(middleware::from_fn_with_state(

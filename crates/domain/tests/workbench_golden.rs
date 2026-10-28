@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_domain::{canonicalize, claim::*, source::*, topic::*, DomainEvent};
+use ideapot_kernel::blob::{BlobKey, BlobRef};
 use ideapot_kernel::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -75,8 +76,31 @@ fn workbench_events_replay_static_canonical_goldens() {
                 authored_at_micros: Some(-15),
                 audience: MaterialAudience::Registrant,
                 registered_by: id(2),
+                attachment: None,
             }),
             include_str!("golden/workbench_material_registered.canonical.hex"),
+        ),
+        (
+            "workbench_material_registered_pdf",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(19),
+                title: r(20, 1),
+                body: r(21, 1),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::TopicMembers,
+                registered_by: id(2),
+                attachment: Some(MaterialAttachment {
+                    channel: InputChannel::Pdf,
+                    blob: BlobRef::of(BlobKey(id(22)), b"%PDF-1.4\n%%EOF\n"),
+                    media_type: PDF_MEDIA_TYPE.into(),
+                    extraction: ExtractionState::Unconfirmed,
+                }),
+            }),
+            include_str!("golden/workbench_material_registered_pdf.canonical.hex"),
         ),
         (
             "workbench_claim_recorded",

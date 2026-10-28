@@ -3,6 +3,7 @@
 //!
 //! Dependencies: `domain`, `kernel`, `wire`.
 
+pub mod input_budget;
 pub mod ports;
 pub mod projections;
 pub mod services;
@@ -101,6 +102,7 @@ pub use ports::ai_session::{
     SessionInsight, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
+pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
 pub use ports::identity::{with_request_principal, IdentityPort, Principal, RequestIdentity};
@@ -110,10 +112,10 @@ pub use ports::notification::{
     NotificationPayload, NotificationPort,
 };
 pub use ports::persistence::{
-    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, ContentWrite,
-    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
-    ProjectionStorePort, ProjectionVersion, ProjectionWrite, TopicSnapshotGuard,
-    TOPIC_PROJECTION_NAME,
+    AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
+    ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
+    PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
+    TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
 };
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
@@ -140,10 +142,14 @@ pub use ideapot_domain::claim::{
     ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
     RelationKind,
 };
-pub use ideapot_domain::source::{MaterialAudience, MaterialRegistered, MaterialRevised};
+pub use ideapot_domain::source::{
+    ExtractionState, InputChannel, MaterialAttachment, MaterialAudience, MaterialRegistered,
+    MaterialRevised, PDF_MEDIA_TYPE,
+};
 pub use ideapot_domain::topic::{
     TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
 };
+pub use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use services::agreement::{handle_agreement, TopicAgreementService};
 pub use services::sharing::{

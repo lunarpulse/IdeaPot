@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use ideapot_kernel::{LedgerPosition, Uuid};
 
-use crate::{ContentRef, RecordedDomainEvent};
+use crate::{ContentRef, MaterialAttachment, RecordedDomainEvent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortError {
@@ -33,6 +33,16 @@ impl std::error::Error for PortError {}
 pub struct ContentWrite {
     pub reference: ContentRef,
     pub body: String,
+}
+
+/// Attachment metadata for a material registered in the same batch. Backends
+/// record it in the same transaction as the events; the bytes were already
+/// stored through the `BlobStorePort`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentWrite {
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub attachment: MaterialAttachment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +83,7 @@ pub struct CommitBatch {
     pub topic_guard: Option<TopicSnapshotGuard>,
     pub events: Vec<RecordedDomainEvent>,
     pub content_writes: Vec<ContentWrite>,
+    pub attachment_writes: Vec<AttachmentWrite>,
     pub idempotency: IdempotencyRecord,
 }
 
@@ -108,6 +119,9 @@ pub trait CommitPort: Send + Sync {
 #[async_trait]
 pub trait ContentStorePort: Send + Sync {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError>;
+
+    /// Attachment metadata committed for `material_id`, if any.
+    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

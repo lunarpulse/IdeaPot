@@ -34,6 +34,7 @@ fn material(position: u64, private: bool) -> SequencedEvent {
             MaterialAudience::TopicMembers
         },
         registered_by: Uuid::from_u128(2),
+        attachment: None,
     });
     SequencedEvent {
         cursor: LedgerPosition(position),

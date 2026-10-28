@@ -189,6 +189,9 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(access.clone()),
         topic_content: None,
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(access.clone()),
         topic_list: None,
         workbench_read: Some(access.clone()),

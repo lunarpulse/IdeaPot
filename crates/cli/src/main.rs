@@ -182,10 +182,12 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .ok_or("workbench request failed")?;
+    let blobs = ideapot_adapters::local_blob::LocalBlobStore::from_env()?;
     let result = ideapot_application::services::workbench::handle_workbench(
         backend.commit.as_ref(),
         backend.workbench.clone(),
         backend.access.clone(),
+        &blobs,
         &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(principal_id),
@@ -702,10 +704,12 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let mut materials = Vec::with_capacity(topic.materials.len());
         for (material, (filename, body)) in topic.materials.iter().zip(bodies) {
             let registrant_id = account_ids[&material.registrant];
+            let blobs = ideapot_adapters::local_blob::LocalBlobStore::from_env()?;
             let registered = ideapot_application::services::workbench::handle_workbench(
                 commit,
                 backend.workbench.clone(),
                 backend.access.clone(),
+                &blobs,
                 &ids,
                 &clock,
                 &admin_principal(registrant_id),
@@ -723,6 +727,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         original_location: None,
                         source_revision: None,
                         authored_at_micros: None,
+                        attachment: None,
                     },
                 },
             )

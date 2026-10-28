@@ -93,6 +93,7 @@ async fn append(
                 event,
             }],
             content_writes: body,
+            attachment_writes: Vec::new(),
             idempotency: IdempotencyRecord {
                 key: IdempotencyKey {
                     principal_id: Uuid::from_u128(1),
@@ -117,6 +118,12 @@ struct StopOnRead {
 }
 #[async_trait]
 impl ContentStorePort for StopOnRead {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
             handle_stop_sharing(
@@ -188,6 +195,7 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             authored_at_micros: Some(1_700_000_000_000_000),
             audience: MaterialAudience::Registrant,
             registered_by: owner,
+            attachment: None,
         }),
         material,
         0,
@@ -456,6 +464,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
             authored_at_micros: None,
             audience: MaterialAudience::Registrant,
             registered_by: registrant,
+            attachment: None,
         }),
         material,
         0,

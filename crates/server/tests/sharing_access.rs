@@ -287,6 +287,12 @@ impl ContentStorePort for PausedContent {
         }
         self.store.get(reference).await
     }
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id).await
+    }
 }
 async fn share(
     who: Uuid,
@@ -407,6 +413,9 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
         topic_commit: Some(store.clone()),
         topic_content: Some(content.clone()),
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
@@ -430,6 +439,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
                 original_location: Some("https://hidden.example/memo".into()),
                 source_revision: Some("Hidden source revision".into()),
                 authored_at_micros: Some(1_650_000_000_000_000),
+                attachment: None,
             },
         }),
     )

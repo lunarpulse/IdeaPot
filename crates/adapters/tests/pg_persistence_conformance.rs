@@ -442,6 +442,7 @@ fn denied_commit_batch(owner: Uuid) -> CommitBatch {
                 body: format!("denial fixture version {version}"),
             })
             .collect(),
+        attachment_writes: Vec::new(),
         idempotency: IdempotencyRecord {
             key: IdempotencyKey {
                 principal_id: owner,

@@ -83,6 +83,12 @@ fn parse_frontmatter(source: &str) -> Result<(BTreeMap<String, String>, String),
     // Skip the rest of the opening delimiter line (e.g. "---\n").
     let after_first = after_first.trim_start_matches(|c: char| c != '\n');
     let after_first = after_first.strip_prefix('\n').unwrap_or(after_first);
+    // An empty frontmatter block closes on the very next line.
+    if let Some(rest) = after_first.strip_prefix("---") {
+        if rest.is_empty() || rest.starts_with('\n') {
+            return Ok((BTreeMap::new(), rest.trim_start().to_owned()));
+        }
+    }
     // Find the closing delimiter on its own line.
     let Some(end_idx) = after_first.find("\n---") else {
         // Also check if the content ends with --- (no trailing newline).
@@ -175,10 +181,11 @@ mod tests {
 
     #[test]
     fn unicode_content_preserved() {
-        let source = "---\ntitle:  café\n---\n#  café\n\n日本語.";
+        // U+3000 IDEOGRAPHIC SPACE is not YAML whitespace, so it is preserved.
+        let source = "---\ntitle: \u{3000}café\n---\n# \u{3000}café\n\n日本語.";
         let (metadata, body) = parse_frontmatter(source).unwrap();
-        assert_eq!(metadata.get("title"), Some(&" café".to_owned()));
-        assert_eq!(body, "#  café\n\n日本語.");
+        assert_eq!(metadata.get("title"), Some(&"\u{3000}café".to_owned()));
+        assert_eq!(body, "# \u{3000}café\n\n日本語.");
     }
 
     #[test]

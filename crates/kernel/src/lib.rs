@@ -3,6 +3,7 @@
 //! Re-exports foundational types used across every layer and hosts the frozen
 //! canonical codec plus per-stream event hash-chain primitives.
 
+pub mod blob;
 pub mod canonical;
 pub mod epistemic;
 pub mod hashchain;

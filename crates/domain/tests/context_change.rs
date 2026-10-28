@@ -23,6 +23,7 @@ fn material() -> MaterialRegistered {
         authored_at_micros: None,
         audience: MaterialAudience::TopicMembers,
         registered_by: id(5),
+        attachment: None,
     }
 }
 fn revision() -> ReviseMaterial {

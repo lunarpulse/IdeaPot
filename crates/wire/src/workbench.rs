@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Authorized topic workbench values. No denied evidence identifiers cross this boundary.
+use ideapot_kernel::blob::BlobRef;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,9 @@ pub enum WorkbenchActionWire {
         original_location: Option<String>,
         source_revision: Option<String>,
         authored_at_micros: Option<i64>,
+        /// Uploaded binary original; absent for Markdown materials.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment: Option<MaterialAttachmentWire>,
     },
     ReviseMaterial {
         material_id: Uuid,
@@ -72,6 +76,12 @@ pub enum WorkbenchActionWire {
 pub struct MaterialCitationWire {
     pub material_id: Uuid,
     pub version: u64,
+}
+/// A binary original uploaded before registration; only its reference crosses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialAttachmentWire {
+    pub blob: BlobRef,
+    pub media_type: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbenchResultWire {
@@ -132,6 +142,22 @@ pub struct MaterialWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
+    /// `Markdown` or `PDF`.
+    #[serde(default = "markdown_channel")]
+    pub channel: String,
+    /// Lowercase SHA-256 hex of the original.
+    #[serde(default)]
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    /// `Extraction unconfirmed` while no extracted text is confirmed.
+    #[serde(default)]
+    pub extraction: Option<String>,
+    #[serde(default)]
+    pub has_original: bool,
+}
+fn markdown_channel() -> String {
+    "Markdown".into()
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialVersionWire {

@@ -9,7 +9,8 @@ use ideapot_application::{
         AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
         PortError, TopicAccessSnapshot,
     },
-    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved,
+    AiSessionEvent, AiSessionState, BlobKey, BlobRef, ContentDigest, ContentRef,
+    DataProcessingApproved, ExtractionState, InputChannel, MaterialAttachment,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
@@ -203,6 +204,13 @@ impl CommitPort for PgTopicStore {
                 return Err(storage_error("duplicate content reference in batch"));
             }
         }
+        let mut attachment_materials =
+            std::collections::HashSet::with_capacity(batch.attachment_writes.len());
+        for write in &batch.attachment_writes {
+            if !attachment_materials.insert(write.material_id) {
+                return Err(storage_error("duplicate attachment material in batch"));
+            }
+        }
         let mut versions = HashMap::with_capacity(expected.len());
         let mut tails = HashMap::with_capacity(expected.len());
         for (stream_id, expected_version) in &expected {
@@ -272,6 +280,26 @@ impl CommitPort for PgTopicStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(content_insert_error)?;
+        }
+        for write in &batch.attachment_writes {
+            let blob = &write.attachment.blob;
+            sqlx::query(
+                "INSERT INTO material_attachment \
+                 (material_id, topic_id, blob_key, digest, size_bytes, media_type, \
+                  channel, extraction) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(write.material_id.to_string())
+            .bind(write.topic_id.to_string())
+            .bind(blob.key.0.to_string())
+            .bind(blob.digest.to_string())
+            .bind(i64::try_from(blob.size_bytes).map_err(storage_error)?)
+            .bind(&write.attachment.media_type)
+            .bind(channel_name(write.attachment.channel))
+            .bind(extraction_name(write.attachment.extraction))
+            .execute(&mut *tx)
+            .await
+            .map_err(content_insert_error)?;
         }
 
         let mut sequence_numbers = Vec::with_capacity(batch.events.len());
@@ -372,6 +400,37 @@ impl ContentStorePort for PgTopicStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(database_error)
+    }
+
+    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
+        let Some(row) = sqlx::query(
+            "SELECT blob_key, digest, size_bytes, media_type, channel, extraction \
+             FROM material_attachment WHERE material_id = $1",
+        )
+        .bind(material_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_error)?
+        else {
+            return Ok(None);
+        };
+        let column = |name: &str| -> Result<String, PortError> {
+            row.try_get::<String, _>(name)
+                .map_err(|error| storage_error(format!("{name} column: {error}")))
+        };
+        let size_bytes: i64 = row
+            .try_get("size_bytes")
+            .map_err(|error| storage_error(format!("size_bytes column: {error}")))?;
+        Ok(Some(MaterialAttachment {
+            channel: parse_channel(&column("channel")?)?,
+            blob: BlobRef {
+                key: BlobKey(get_uuid(&row, "blob_key")?),
+                digest: ContentDigest::parse(&column("digest")?).map_err(storage_error)?,
+                size_bytes: u64::try_from(size_bytes).map_err(storage_error)?,
+            },
+            media_type: column("media_type")?,
+            extraction: parse_extraction(&column("extraction")?)?,
+        }))
     }
 }
 
@@ -1244,6 +1303,36 @@ fn actor_kind_name(kind: &ActorKind) -> &'static str {
 
 fn storage_error(error: impl std::fmt::Display) -> PortError {
     PortError::Unavailable(error.to_string())
+}
+
+fn channel_name(channel: InputChannel) -> &'static str {
+    match channel {
+        InputChannel::Pdf => "Pdf",
+    }
+}
+
+fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
+    match text {
+        "Pdf" => Ok(InputChannel::Pdf),
+        other => Err(storage_error(format!(
+            "unknown attachment channel {other:?}"
+        ))),
+    }
+}
+
+fn extraction_name(extraction: ExtractionState) -> &'static str {
+    match extraction {
+        ExtractionState::Unconfirmed => "Unconfirmed",
+    }
+}
+
+fn parse_extraction(text: &str) -> Result<ExtractionState, PortError> {
+    match text {
+        "Unconfirmed" => Ok(ExtractionState::Unconfirmed),
+        other => Err(storage_error(format!(
+            "unknown attachment extraction {other:?}"
+        ))),
+    }
 }
 
 /// Read a uuid-valued TEXT column (AD-2/AD-12 canonical lowercase-hyphen form).
