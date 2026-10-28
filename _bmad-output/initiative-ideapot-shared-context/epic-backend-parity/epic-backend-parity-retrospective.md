@@ -350,7 +350,7 @@ A1/A2는 같은 identity 전환 경계의 교정 스토리로 함께 계획할 �
 A1–A8 remediation 커밋: `698f6f55f317498cb0b1d86c653c5fd70367d6fa`
 (브랜치 `feat/epic2-backend-parity`, baseline
 `3aa9e26b4b914c8f293905c351a69f466c08761b` = 이 회고를 기록한 commit).
-Plan: `../plan-epic2-retro-a1-a8-remediation.md`(status `built`). 사용자 결정:
+Plan: `story-retro-a1-a8-remediation-plan.md`(status `built`). 사용자 결정:
 Q1 — pre-2.2 PG 데이터 없음(합성 legacy DB 사용), Q2 — Turso spike 파일 in-place
 이관 지원, Q3 — 미해결.
 

@@ -1,7 +1,7 @@
 ---
 title: 'Epic 2 회고 A1–A8 교정'
 type: 'bugfix'
-ticket: ''
+ticket: 12
 created: '2026-10-27'
 status: 'done'
 baseline_revision: '3aa9e26b4b914c8f293905c351a69f466c08761b'
