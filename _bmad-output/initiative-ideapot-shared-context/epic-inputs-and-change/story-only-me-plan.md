@@ -3,13 +3,13 @@ title: 'Only-me 자료 개정과 등록자 전용 영향 표시'
 type: 'feature'
 ticket: '9'
 created: '2026-10-29'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '02400899dcf3119d0534c884845c70f307963425'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -86,11 +86,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- 등록자 전용 개정 허용, 거부 단정 교체, 기존 golden 무변경 확인
-- [ ] application -- 개정 권한·활성 공유 거부·공유 경합 guard, 등록자 전용 영향 표시 계산, AI 경로 가시 사실 한정, 짝지은 세계 단위 테스트(다른 구성원 DTO·알림 동일), 롤백·재시도·경합 테스트
-- [ ] wire·web -- claim 카드 등록자 전용 문구, 오류 매핑
-- [ ] server·conformance -- 접근 테스트(직렬화 DTO·SSE 알림·세부·원본 endpoint), 세 backend 시나리오
-- [ ] e2e·README -- 등록자 전용 개정, 등록자 카드 영향, 다른 구성원 무변화, 공유 중 거부와 중단 뒤 성공
+- [x] domain -- 등록자 전용 개정 허용, 거부 단정 교체, 기존 golden 무변경 확인
+- [x] application -- 개정 권한·활성 공유 거부·공유 경합 guard, 등록자 전용 영향 표시 계산, AI 경로 가시 사실 한정, 짝지은 세계 단위 테스트(다른 구성원 DTO·알림 동일), 롤백·재시도·경합 테스트
+- [x] wire·web -- claim 카드 등록자 전용 문구, 오류 매핑
+- [x] server·conformance -- 접근 테스트(직렬화 DTO·SSE 알림·세부·원본 endpoint), 세 backend 시나리오
+- [x] e2e·README -- 등록자 전용 개정, 등록자 카드 영향, 다른 구성원 무변화, 공유 중 거부와 중단 뒤 성공
 
 **Acceptance Criteria:**
 
@@ -102,9 +102,25 @@ deferred: []
 
 ## Implementation Notes
 
+- domain/application: 등록자 전용 개정도 기존 `MaterialRevised`를 쓴다. 공유 중 거부는 등록자 권한 확인 뒤에만 하며, 중단되지 않은 직접 공유를 모두 확인한다. 전용 개정 commit에 기존 topic snapshot guard를 적용해 확인 이후의 공유 생성과 충돌시킨다. 공개 개정의 반응 batch와 guard 의미는 유지했다.
+- claim 영향은 조회 시 현재 인용과 마지막 개정의 envelope event id에서 `ChangeCause`를 만든다. wire 전용 `private_material_revisions` 목록은 등록자에게만 채우고 빈 목록은 직렬화하지 않아 다른 구성원의 기존 DTO 바이트를 유지한다. ledger 이벤트·필드·migration·golden은 추가·변경하지 않는다. 현재 버전으로 재검토하면 표시가 사라진다.
+- 알림은 나중에 새로 공유한 뒤 과거 이벤트를 재생하는 경우까지 고려해 전용 개정의 수신자를 등록자로 제한했다. 나중의 명시적 공유는 현재 본문과 이력을 허용하므로 공유 미리보기·받은 자료 본문도 registration 원문이 아닌 현재 fold의 본문을 사용한다. 공유 토큰·버전 고정 모델은 바꾸지 않았다.
+- e2e는 `private-revision.spec.ts`를 등록했다. 비공개 개정 뒤 공개 자료 이벤트를 처리 장벽으로 써 알림 누락/누출을 구분하며, 공유 중 CLI 거부는 비정상 종료와 두 viewer의 DTO 무변화로 확인한다. PG·Turso browser 전체 실행은 orchestrator gate에 맡긴다.
+- AI는 topic·주장·불변 조건과 요청자가 볼 수 있는 인용/선택 자료, 그 자료를 허용한 활성 공유 stream만 context fingerprint·expected version에 포함한다. 두 경로 모두 inference 전후에 같은 가시 의존을 다시 비교한다. 숨은 개정은 prompt·context·lineage·충돌 결과를 바꾸지 않으며, 보이는 자료 변경과 공유 중단은 계속 충돌한다. assembly version·AI stale 표시는 바꾸지 않았다.
+- 공용 conformance는 전용 개정의 네 실제 쓰기 단계(content·첫 이벤트 이후·idempotency·commit) 실패·복구·replay와 공유 경합을 검증한다. 전용 개정은 topic-list projection을 쓰지 않으므로 해당 fault 단계는 적용 대상이 아니다. 메모리·Turso suite, domain golden 포함 전체 crate, application 지정 109개, server 접근 2개, web 36개 테스트가 통과했다. 상세 command/시간/로그는 구현 보고에 남긴다.
+- PG gate에서 이전 시나리오의 pool을 종료하지 않고 끝까지 보관해 연결 한도를 소진하던 harness 결함을 보정했다. 다음 `fresh()` 전에 이전 pool을 닫고 DB 이름은 panic-safe 최종 정리를 위해 유지한다. 8-way 경합을 줄이지 않고 pool 최대 16개도 유지했다. 이어 드러난 `AfterFirstEvent` trigger는 두 번째 INSERT 직전 대신 첫 INSERT 직후에 실행해 단일 이벤트 batch도 같은 fault·hold 계약으로 검증한다. PG 지정 conformance가 새 전용 개정의 네 rollback/replay·공유 삽입·동시 경합 시나리오까지 통과했다(`pg-conformance-complete.log`, `/tmp/ideapot-only-me-39-e6a9uiud/`).
+- 리뷰 보정(e2e): DTO 동등성에서는 읽을 때마다 바뀌는 `read_at_micros`만 제외하고, 다른 topic을 새로 탐색한 뒤의 화면 비교에서는 header의 `Read at …`만 제외한다. 저장된 시각·id·count·version은 그대로 비교한다. 동일 페이지의 live cursor·본문·알림 무변화 단정도 유지했다. Playwright는 실행하지 않았으며 compose e2e 전체는 orchestrator gate에 남긴다. 상태/front matter와 intent-contract는 변경하지 않았다.
+- gate 보정: AI 경합 테스트 enum의 큰 명령 variant만 `Box`로 감싸 `large_enum_variant`를 해결했다(allow 없음). application 및 PG feature 포함 workspace clippy가 `-D warnings`로 통과했다. `Your shares` 자료 행은 제목 대신 현재 본문 excerpt·수신자를 표시하므로 e2e 공유 중단 locator를 그 두 값으로 고치고 확인 문구·공유 행 제거도 단정했다. 나머지 selector와 공유 중단 뒤 v3·claim 갱신 흐름도 실제 component와 대조했으며 browser 재실행은 하지 않았다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-29 - Review pass
+- verdicts: 1 finding - high 0, medium 1, low 0, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` `e2e/private-revision.spec.ts`의 DTO 동등성 비교가 읽을 때마다 `clock.now_micros()`로 바뀌는 `read_at_micros`와 header "Read at …" 문구까지 비교해 개정 격리가 맞아도 실패했다. patch: DTO 비교에서 `read_at_micros`만, 새로 탐색한 화면 비교에서 "Read at …"만 제외하고 나머지 필드·count·version·privacy 단정은 유지한다.
+- 구현 중 발견·수정(검토 전): PG conformance harness가 시나리오마다 pool(max 16)을 끝까지 쥐어 서버 연결 100개를 소진해 `PoolTimedOut`이 3.8 gate에서 한 번, 3.9 구현 중 재현됐다. 이전 fixture pool을 다음 `fresh` 시작 때 닫도록 고쳤고(동시성 16은 유지), 단일 이벤트 batch에서 `AfterFirstEvent` fault가 발동하지 않던 harness 불일치도 첫 INSERT 뒤로 맞췄다.
 
 ## Design Notes
 
@@ -122,3 +138,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- status: built (2026-10-29)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-39-gates-run1`, 실패 단계 재실행 `run2`~`run4`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 720 passed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 26 passed, Turso compose e2e 26 passed(새 `private-revision.spec.ts` 포함). 기존 golden hex 무변경(새 파일 없음).
+- gate 중 고친 것: (1) workspace clippy가 test 전용 enum의 `large_enum_variant`로 실패해 큰 변형을 Box로 바꿨다. (2) e2e가 "Your shares" 행을 자료 제목으로 찾았으나 그 행은 본문 발췌와 수신자를 보여 줘서 locator를 바꿨다.
+- PG e2e는 gate 두 번 연속(`run2`·`run3`)에서 서로 다른 무관한 spec(alignment-stance, consensus, partial-perspective, topic-workbench)이 5초 expect·30초 test timeout으로 실패했다. 이때 machine load average는 78~114였다. 같은 코드로 `run4`에서 26/26 통과했고 Turso도 26/26이다. 부하에 민감한 기존 timeout이며 3.9 변경과 연결되는 실패 위치는 없었다. 같은 형태의 실패가 3.7(`consensus.spec.ts:166`)에서도 한 번 있었다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: topic 전체 snapshot guard와 공유 미리보기 토큰은 숨은 개정에도 재시도 가능한 Conflict를 낼 수 있다(Design Notes). 활성 직접 공유가 있는 동안은 개정이 거부된다.

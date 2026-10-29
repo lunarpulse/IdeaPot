@@ -7,7 +7,7 @@ use ideapot_application::{
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
-use ideapot_wire::{understanding::*, workbench::*};
+use ideapot_wire::{sharing::*, understanding::*, workbench::*};
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -213,6 +213,55 @@ impl Fixture {
             }],
             reason: "PRIVATE_UNDERSTANDING_REASON".into(),
         }
+    }
+    async fn share(&self, material_id: Uuid) -> Uuid {
+        let sessions = Arc::new(testkit::notification_reads::NotificationReads::default());
+        let items = vec![ShareSelectionWire::Material { material_id }];
+        let preview = SharingService::new(self.store.clone(), sessions.clone(), self.store.clone())
+            .preview(
+                self.owner,
+                SharingPreviewRequestWire {
+                    topic_id: self.topic,
+                    items: items.clone(),
+                    recipients: vec![self.member],
+                },
+            )
+            .await
+            .unwrap();
+        handle_share_items(
+            self.store.as_ref(),
+            self.store.clone(),
+            sessions,
+            self.store.clone(),
+            &self.ids,
+            &Clock,
+            &principal(self.owner),
+            ShareItemsWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                items,
+                recipients: vec![self.member],
+                expected_versions: preview.expected_versions,
+            },
+        )
+        .await
+        .unwrap()[0]
+    }
+    async fn stop_share(&self, share_id: Uuid) {
+        handle_stop_sharing(
+            self.store.as_ref(),
+            self.store.clone(),
+            &self.ids,
+            &Clock,
+            &principal(self.owner),
+            StopSharingWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                share_id,
+            },
+        )
+        .await
+        .unwrap();
     }
 }
 fn revision(material_id: Uuid, version: u64) -> WorkbenchActionWire {
@@ -501,16 +550,10 @@ async fn revision_rejects_invalid_inputs_authority_and_stale_versions_without_ef
             f.member,
             revision(material, 1),
             WorkbenchError::Invalid(
-                "Only the registrant can register a new version of Topic members material".into(),
+                "Only the registrant can register a new version of material".into(),
             ),
         ),
-        (
-            f.owner,
-            revision(private, 1),
-            WorkbenchError::Invalid(
-                "Only the registrant can register a new version of Topic members material".into(),
-            ),
-        ),
+        (f.member, revision(private, 1), WorkbenchError::NotFound),
         (
             Uuid::from_u128(999),
             revision(material, 1),
@@ -1276,5 +1319,234 @@ async fn withdrawal_races_with_alignment_and_new_evidence_conflict_without_parti
             assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
             assert_eq!(f.store.event_count(), count);
         }
+    }
+}
+
+#[tokio::test]
+async fn private_revisions_only_mark_registrants_current_citations_and_preserve_other_views() {
+    let f = Fixture::new().await;
+    let material = f.material("Only me").await;
+    let evidence = vec![MaterialCitationWire {
+        material_id: material,
+        version: 1,
+    }];
+    let own_claim = f.execute(claim(evidence.clone())).await.target_id;
+    let unrelated = f.execute(claim(vec![])).await.target_id;
+    let share = f.share(material).await;
+    let other_claim = f
+        .retry(f.member, f.request(claim(evidence)))
+        .await
+        .unwrap()
+        .target_id;
+    f.stop_share(share).await;
+    let question = f.question(f.topic).await;
+    f.understand(f.topic, f.alignment_action(f.topic, question).await)
+        .await
+        .unwrap();
+    let before = f.workbench().read(f.member, f.topic).await.unwrap();
+    let before_bytes = serde_json::to_vec(&before).unwrap();
+    let checks = f.understanding().read(f.member, f.topic).await.unwrap();
+    assert!(
+        f.workbench()
+            .read(f.owner, f.topic)
+            .await
+            .unwrap()
+            .materials[0]
+            .can_revise
+    );
+    assert_eq!(
+        f.retry(f.member, f.request(revision(material, 1))).await,
+        Err(WorkbenchError::NotFound)
+    );
+    for version in [1, 2] {
+        let count = f.store.event_count();
+        f.execute(revision(material, version)).await;
+        assert_eq!(f.store.event_count(), count + 1);
+        let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+        let source = snapshot.events.last().unwrap();
+        assert!(
+            matches!(&source.event, DomainEvent::MaterialRevised(event) if event.version == version + 1)
+        );
+        let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+        assert_eq!(owner.topic_version, before.topic_version);
+        let source_material = owner
+            .materials
+            .iter()
+            .find(|m| m.material_id == material)
+            .unwrap();
+        assert_eq!(source_material.version, version + 1);
+        assert_eq!(
+            source_material.versions.len(),
+            usize::try_from(version + 1).unwrap()
+        );
+        assert_eq!(
+            source_material.versions.last().unwrap().reason,
+            Some(format!("Evidence correction {}", version + 1))
+        );
+        for claim_id in [own_claim, other_claim] {
+            let card = owner
+                .claims
+                .iter()
+                .find(|c| c.claim_id == claim_id)
+                .unwrap();
+            assert_eq!(card.state, "Uncertainty");
+            assert_eq!(card.version, 1);
+            assert_eq!(card.private_material_revisions.len(), 1);
+            let impact = &card.private_material_revisions[0];
+            assert_eq!(impact.previous_version, 1);
+            assert_eq!(impact.current_version, version + 1);
+            assert_eq!(impact.cause.event_id, source.header.event_id);
+            assert_eq!(impact.cause.kind, "MaterialRevised");
+            assert_eq!(
+                impact.cause.target,
+                ChangeTargetWire::Material { id: material }
+            );
+        }
+        assert!(owner
+            .claims
+            .iter()
+            .find(|c| c.claim_id == unrelated)
+            .unwrap()
+            .private_material_revisions
+            .is_empty());
+        assert_eq!(
+            serde_json::to_vec(&f.workbench().read(f.member, f.topic).await.unwrap()).unwrap(),
+            before_bytes
+        );
+        assert_eq!(
+            f.understanding().read(f.member, f.topic).await.unwrap(),
+            checks
+        );
+    }
+    f.execute(WorkbenchActionWire::ReviewClaim {
+        claim_id: own_claim,
+        version: 1,
+        state: "Uncertainty".into(),
+        evidence: vec![MaterialCitationWire {
+            material_id: material,
+            version: 3,
+        }],
+        result: "Reviewed current private version".into(),
+        condition: None,
+    })
+    .await;
+    let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+    assert!(owner
+        .claims
+        .iter()
+        .find(|c| c.claim_id == own_claim)
+        .unwrap()
+        .private_material_revisions
+        .is_empty());
+    assert_eq!(
+        owner
+            .claims
+            .iter()
+            .find(|c| c.claim_id == other_claim)
+            .unwrap()
+            .private_material_revisions
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn private_revision_refuses_every_active_direct_share_and_succeeds_after_all_stop() {
+    let f = Fixture::new().await;
+    let material = f.material("Only me").await;
+    let first_share = f.share(material).await;
+    let second_share = f.share(material).await;
+    for stopped in [None, Some(first_share)] {
+        if let Some(share_id) = stopped {
+            f.stop_share(share_id).await;
+        }
+        let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+        let member = f.workbench().read(f.member, f.topic).await.unwrap();
+        let count = f.store.event_count();
+        assert_eq!(
+            f.retry(f.owner, f.request(revision(material, 1))).await,
+            Err(WorkbenchError::Invalid(
+                "Stop sharing this material before revising it".into()
+            ))
+        );
+        assert_eq!(f.store.event_count(), count);
+        assert_eq!(f.workbench().read(f.owner, f.topic).await.unwrap(), owner);
+        assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
+        assert!(
+            matches!(f.retry(f.member, f.request(revision(material, 1))).await, Err(WorkbenchError::Invalid(message)) if !message.contains("Stop sharing"))
+        );
+    }
+    f.stop_share(second_share).await;
+    f.execute(revision(material, 1)).await;
+    assert_eq!(
+        f.workbench()
+            .read(f.owner, f.topic)
+            .await
+            .unwrap()
+            .materials[0]
+            .version,
+        2
+    );
+    assert!(f
+        .workbench()
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .materials
+        .is_empty());
+}
+
+#[tokio::test]
+async fn private_revision_share_race_conflicts_atomically_then_same_command_can_retry() {
+    let f = Arc::new(Fixture::new().await);
+    let material = f.material("Only me").await;
+    let request = f.request(revision(material, 1));
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let writer = f.clone();
+    let pending_request = request.clone();
+    let pending = tokio::spawn(async move { writer.retry(writer.owner, pending_request).await });
+    hold.wait_held().await;
+    let share = f.share(material).await;
+    let count = f.store.event_count();
+    let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+    let member = f.workbench().read(f.member, f.topic).await.unwrap();
+    hold.release();
+    assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(f.workbench().read(f.owner, f.topic).await.unwrap(), owner);
+    assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
+    f.stop_share(share).await;
+    let receipt = f.retry(f.owner, request.clone()).await.unwrap();
+    let count = f.store.event_count();
+    assert_eq!(f.retry(f.owner, request).await.unwrap(), receipt);
+    assert_eq!(f.store.event_count(), count);
+}
+
+#[tokio::test]
+async fn private_revision_failures_rollback_content_and_source_then_retry_replays_once() {
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let f = Fixture::new().await;
+        let material = f.material("Only me").await;
+        let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+        let member = f.workbench().read(f.member, f.topic).await.unwrap();
+        let count = f.store.event_count();
+        let request = f.request(revision(material, 1));
+        f.store.fail_next_commit_at(stage);
+        assert_eq!(
+            f.retry(f.owner, request.clone()).await,
+            Err(WorkbenchError::Unavailable)
+        );
+        assert_eq!(f.store.event_count(), count);
+        assert_eq!(f.workbench().read(f.owner, f.topic).await.unwrap(), owner);
+        assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
+        let receipt = f.retry(f.owner, request.clone()).await.unwrap();
+        assert_eq!(f.retry(f.owner, request).await.unwrap(), receipt);
+        assert_eq!(f.store.event_count(), count + 1);
+        assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
     }
 }

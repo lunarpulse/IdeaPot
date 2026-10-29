@@ -378,17 +378,18 @@ impl SharingService {
         };
         match item {
             SharedItem::Material { material_id } => {
-                let item = material(snapshot, *material_id).ok_or(SharingError::NotFound)?;
-                result.kind = "Material".into();
-                result.title = self.text(&item.title).await?;
-                result.body = self.text(&item.body).await?;
-                // The same channel and status S-05 shows: a shared image,
-                // recorder explanation or missing record stays unconfirmed.
-                let status = super::workbench::Fold::from_snapshot(snapshot)
+                let fold = super::workbench::Fold::from_snapshot(snapshot);
+                let current = fold
                     .materials
                     .get(material_id)
-                    .ok_or(SharingError::NotFound)?
-                    .status();
+                    .ok_or(SharingError::NotFound)?;
+                let item = &current.registration;
+                result.kind = "Material".into();
+                result.title = self.text(&item.title).await?;
+                result.body = self.text(&current.body).await?;
+                // The same current body, channel and status S-05 shows.
+                // Sharing later explicitly authorizes the revised material.
+                let status = current.status();
                 result.material_metadata = Some(SharingMaterialMetadataWire {
                     original_location: match &item.original_location {
                         Some(reference) => self.text(reference).await?,

@@ -364,6 +364,8 @@ pub fn notification_decision(
             if materials.iter().any(|material| {
                 material.material_id == e.material_id
                     && material.topic_id == e.topic_id
+                    && (material.audience == crate::source::MaterialAudience::TopicMembers
+                        || material.registered_by == principal)
                     && material_visible(principal, topic, material, shares)
             }) {
                 N::Material

@@ -392,7 +392,7 @@ impl core::fmt::Display for SourceError {
             Self::InvalidOfflineRecord => "an offline record carries no attachment",
             Self::NotRegistered => "material not registered",
             Self::OfflineRevision => "Offline records cannot be revised; register a new record",
-            Self::RevisionDenied => "only the registrant may revise a Topic members material",
+            Self::RevisionDenied => "only the registrant may revise a material",
             Self::VersionMismatch => "material version does not match",
             Self::Withdrawn => "Withdrawn material cannot be revised or withdrawn again",
             Self::WithdrawalDenied => "Only the registrant can withdraw this material",
@@ -549,9 +549,7 @@ pub fn decide_revise_material(
     if material.offline.is_some() {
         return Err(SourceError::OfflineRevision);
     }
-    if material.registered_by != command.revised_by
-        || material.audience != MaterialAudience::TopicMembers
-    {
+    if material.registered_by != command.revised_by {
         return Err(SourceError::RevisionDenied);
     }
     let version = state

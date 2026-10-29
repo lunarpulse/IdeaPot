@@ -132,6 +132,21 @@ impl PgHarness {
 #[async_trait]
 impl PersistenceHarness for PgHarness {
     async fn fresh(&self) -> PersistencePorts {
+        // Scenarios finish all reads and join their racers before requesting
+        // fresh ports. Retire the previous pool even if old port clones remain
+        // in scope; retaining every pool exhausts PostgreSQL connection slots.
+        // Keep its registered database name for panic-safe finish() cleanup.
+        let previous_pool = {
+            let mut state = self.databases.lock().await;
+            state.active = None;
+            state
+                .created
+                .last_mut()
+                .and_then(|database| database.pool.take())
+        };
+        if let Some(pool) = previous_pool {
+            pool.close().await;
+        }
         let database_name = format!("ideapot_conformance_{}", Uuid::new_v4().simple());
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE DATABASE \"{database_name}\""
@@ -262,7 +277,7 @@ impl FaultDatabase {
     async fn hold(&self, stage: CommitStage) -> Box<dyn CommitHold> {
         let (table, hold_insert) = match stage {
             CommitStage::ContentWrite => ("topic_content", 1),
-            CommitStage::AfterFirstEvent => ("events", 2),
+            CommitStage::AfterFirstEvent => ("events", 1),
             CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
             CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
                 ("command_idempotency", 1)
@@ -280,8 +295,13 @@ impl FaultDatabase {
                  FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_hold()"
             )
         } else {
+            let timing = if stage == CommitStage::AfterFirstEvent {
+                "AFTER"
+            } else {
+                "BEFORE"
+            };
             format!(
-                "CREATE TRIGGER ideapot_conformance_hold BEFORE INSERT ON {table} \
+                "CREATE TRIGGER ideapot_conformance_hold {timing} INSERT ON {table} \
                  FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_hold()"
             )
         };
@@ -308,7 +328,7 @@ impl FaultDatabase {
     async fn arm(&self, stage: CommitStage) {
         let (table, failure_insert) = match stage {
             CommitStage::ContentWrite => ("topic_content", 1),
-            CommitStage::AfterFirstEvent => ("events", 2),
+            CommitStage::AfterFirstEvent => ("events", 1),
             CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
             CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
                 ("command_idempotency", 1)
@@ -326,13 +346,18 @@ impl FaultDatabase {
                  FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_fail_commit()"
             )
         } else {
+            let timing = if stage == CommitStage::AfterFirstEvent {
+                "AFTER"
+            } else {
+                "BEFORE"
+            };
             format!(
-                "CREATE TRIGGER ideapot_conformance_fail_commit BEFORE INSERT ON {table} \
+                "CREATE TRIGGER ideapot_conformance_fail_commit {timing} INSERT ON {table} \
                  FOR EACH ROW EXECUTE FUNCTION ideapot_conformance_fail_commit()"
             )
         };
-        // Sequence increments survive rollback, so AfterFirstEvent really
-        // allows one event INSERT and fails the second, even in an aborted tx.
+        // Fail after the first event INSERT, including single-event batches.
+        // The sequence keeps later rows from firing the fault again.
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE SEQUENCE ideapot_conformance_fault_counter; \
              CREATE FUNCTION ideapot_conformance_fail_commit() RETURNS trigger \

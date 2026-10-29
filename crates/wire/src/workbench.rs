@@ -279,6 +279,16 @@ pub struct ClaimWire {
     pub review_history: Vec<ClaimReviewWire>,
     #[serde(default)]
     pub evidence_unavailable_count: u32,
+    /// Derived from current citations and revision source events, only for
+    /// the registrant's Only-me materials. Empty is omitted for other viewers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_material_revisions: Vec<PrivateMaterialRevisionWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateMaterialRevisionWire {
+    pub previous_version: u64,
+    pub current_version: u64,
+    pub cause: ChangeCauseWire,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimReviewWire {

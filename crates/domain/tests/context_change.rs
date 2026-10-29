@@ -39,8 +39,8 @@ fn revision() -> ReviseMaterial {
     }
 }
 #[test]
-fn revisions_preserve_registration_and_enforce_actor_audience_version_and_reason(
-) -> Result<(), SourceError> {
+fn revisions_preserve_registration_and_enforce_actor_version_and_reason() -> Result<(), SourceError>
+{
     let mut state = MaterialState::default();
     assert_eq!(
         decide_revise_material(&state, revision()),
@@ -101,9 +101,25 @@ fn revisions_preserve_registration_and_enforce_actor_audience_version_and_reason
     assert_eq!(state.version, 2);
     let mut private = material();
     private.audience = MaterialAudience::Registrant;
-    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(private));
+    ideapot_domain::source::evolve(
+        &mut state,
+        &DomainEvent::MaterialRegistered(private.clone()),
+    );
+    let event = decide_revise_material(&state, revision())?;
+    assert_eq!(event.version, 2);
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRevised(event));
+    assert_eq!(state.material, Some(private));
+    assert_eq!(state.body, Some(r(6)));
+    assert_eq!(state.version, 2);
     assert_eq!(
-        decide_revise_material(&state, revision()),
+        decide_revise_material(
+            &state,
+            ReviseMaterial {
+                revised_by: id(99),
+                version: 2,
+                ..revision()
+            }
+        ),
         Err(SourceError::RevisionDenied)
     );
     Ok(())

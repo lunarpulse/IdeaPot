@@ -1096,11 +1096,320 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     );
     transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
     material_attachment(h, owner, &mut transcript).await;
+    only_me_revision(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
     );
     transcript
+}
+
+/// Only-me revisions use the existing source event and topic snapshot guard,
+/// with no topic/alignment reaction or persisted cause.
+async fn only_me_revision(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    recipient: Uuid,
+    transcript: &mut String,
+) {
+    let topic = Uuid::from_u128(460);
+    let material = Uuid::from_u128(461);
+    let alignment = Uuid::from_u128(462);
+    let other_topic = Uuid::from_u128(463);
+    let replace_event = |candidate: &mut CommitBatch, event: DomainEvent| {
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+    };
+    let open = |identity, topic| {
+        let mut candidate = batch(owner, identity, &[(topic, 0, 1)]);
+        let reference = candidate.content_writes[0].reference.clone();
+        replace_event(
+            &mut candidate,
+            DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: topic,
+                owner_id: owner,
+                title: reference.clone(),
+                purpose: reference,
+            })),
+        );
+        candidate
+    };
+    let registered = || {
+        let mut candidate = batch(owner, 466, &[(material, 0, 1)]);
+        let reference = candidate.content_writes[0].reference.clone();
+        replace_event(
+            &mut candidate,
+            DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                title: reference.clone(),
+                body: reference,
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: crate::MaterialAudience::Registrant,
+                registered_by: owner,
+                attachment: None,
+                offline: None,
+            }),
+        );
+        candidate
+    };
+    let revised = |head| {
+        let mut candidate = batch(owner, 467, &[(material, 1, 1)]);
+        let body = ContentRef {
+            content_id: Uuid::from_u128(24_467),
+            version: 2,
+        };
+        let reason = ContentRef {
+            content_id: Uuid::from_u128(25_467),
+            version: 1,
+        };
+        candidate.content_writes = vec![
+            ContentWrite {
+                reference: body.clone(),
+                body: "Only-me revised body".into(),
+            },
+            ContentWrite {
+                reference: reason.clone(),
+                body: "Only-me revision reason".into(),
+            },
+        ];
+        candidate.topic_guard = Some(TopicSnapshotGuard {
+            topic_id: topic,
+            snapshot_position: head,
+        });
+        replace_event(
+            &mut candidate,
+            DomainEvent::MaterialRevised(crate::MaterialRevised {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                version: 2,
+                body,
+                reason,
+                revised_by: owner,
+                attachment: None,
+            }),
+        );
+        candidate
+    };
+    let shared = || {
+        let share = Uuid::from_u128(468);
+        let mut candidate = batch(owner, 469, &[(share, 0, 1)]);
+        candidate.content_writes.clear();
+        candidate.expected_versions.push(ExpectedStreamVersion {
+            stream_id: material,
+            version: 1,
+        });
+        replace_event(
+            &mut candidate,
+            DomainEvent::ItemShared(crate::ItemShared {
+                schema_version: 1,
+                share_id: share,
+                topic_id: topic,
+                sharer: owner,
+                recipients: vec![recipient],
+                item: crate::SharedItem::Material {
+                    material_id: material,
+                },
+            }),
+        );
+        candidate
+    };
+
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = h.fresh().await;
+        p.commit.commit(open(464, topic)).await.unwrap();
+        p.commit.commit(open(465, other_topic)).await.unwrap();
+        let head = p
+            .commit
+            .commit(registered())
+            .await
+            .unwrap()
+            .sequence_numbers[0];
+        let candidate = revised(head);
+        let before = replay(&p, "only_me_revision: before").await;
+        h.fail_next_commit_at(stage).await;
+        assert!(
+            matches!(
+                p.commit.commit(candidate.clone()).await,
+                Err(PortError::Unavailable(_))
+            ),
+            "only_me_revision_{stage:?}: injected failure"
+        );
+        let rolled_back = replay(&p, "only_me_revision: rollback").await;
+        assert_eq!(
+            rolled_back.events, before.events,
+            "only_me_revision_{stage:?}: ledger must roll back atomically"
+        );
+        assert_eq!(rolled_back.watermark, before.watermark);
+        for write in &candidate.content_writes {
+            assert!(
+                p.content.get(&write.reference).await.unwrap().is_none(),
+                "only_me_revision_{stage:?}: no body or reason after rollback"
+            );
+        }
+        assert!(
+            p.commit
+                .lookup_idempotent(
+                    &candidate.idempotency.key,
+                    candidate.idempotency.request_digest
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "only_me_revision_{stage:?}: no failed receipt"
+        );
+        let receipt = p.commit.commit(candidate.clone()).await.unwrap();
+        assert_eq!(receipt.sequence_numbers.len(), 1);
+        assert_eq!(p.commit.commit(candidate.clone()).await.unwrap(), receipt);
+        assert_eq!(
+            p.commit
+                .lookup_idempotent(
+                    &candidate.idempotency.key,
+                    candidate.idempotency.request_digest
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+            receipt
+        );
+        let replayed = replay(&p, "only_me_revision: replay").await;
+        replayed.validate_gap_free().unwrap();
+        assert_eq!(replayed.events.len(), before.events.len() + 1);
+        let source = p.reader.load_events(material).await.unwrap();
+        assert_eq!(
+            source.len(),
+            2,
+            "only_me_revision: retry never appends twice"
+        );
+        assert_eq!(source[1], candidate.events[0]);
+        assert_eq!(source[1].header.payload, canonicalize(&source[1].event));
+        for write in &candidate.content_writes {
+            assert_eq!(
+                p.content.get(&write.reference).await.unwrap(),
+                Some(write.body.clone())
+            );
+        }
+        assert_eq!(p.reader.load_events(topic).await.unwrap().len(), 1);
+        assert!(p.reader.load_events(alignment).await.unwrap().is_empty());
+        assert_eq!(p.reader.load_events(other_topic).await.unwrap().len(), 1);
+        transcript.push_str(&format!(
+            "only_me_revision_{stage:?}: source_only atomic recovered retry replay canonical\n"
+        ));
+    }
+
+    // A new share stream defeats an already-decided revision even when the
+    // material's own expected stream version still matches.
+    let p = h.fresh().await;
+    p.commit.commit(open(464, topic)).await.unwrap();
+    let head = p
+        .commit
+        .commit(registered())
+        .await
+        .unwrap()
+        .sequence_numbers[0];
+    let candidate = revised(head);
+    p.commit.commit(shared()).await.unwrap();
+    assert_eq!(
+        p.commit.commit(candidate.clone()).await,
+        Err(PortError::Conflict)
+    );
+    assert_eq!(p.reader.load_events(material).await.unwrap().len(), 1);
+    for write in &candidate.content_writes {
+        assert!(p.content.get(&write.reference).await.unwrap().is_none());
+    }
+    assert!(p
+        .commit
+        .lookup_idempotent(
+            &candidate.idempotency.key,
+            candidate.idempotency.request_digest
+        )
+        .await
+        .unwrap()
+        .is_none());
+    transcript
+        .push_str("only_me_revision_share_inserted: conflict source_content_receipt_unchanged\n");
+
+    // Both guarded transactions may start together, but only one can commit
+    // from that snapshot. A share can never silently open a racing revision.
+    let p = h.fresh().await;
+    p.commit.commit(open(464, topic)).await.unwrap();
+    let head = p
+        .commit
+        .commit(registered())
+        .await
+        .unwrap()
+        .sequence_numbers[0];
+    let revision = revised(head);
+    let share = shared();
+    let start = Arc::new(tokio::sync::Barrier::new(3));
+    let mut tasks = Vec::new();
+    for candidate in [revision.clone(), share.clone()] {
+        let commit = p.commit.clone();
+        let start = start.clone();
+        tasks.push(tokio::spawn(async move {
+            start.wait().await;
+            commit.commit(candidate).await
+        }));
+    }
+    start.wait().await;
+    let mut committed = 0;
+    let mut conflicts = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => committed += 1,
+            Err(PortError::Conflict) => conflicts += 1,
+            error => panic!("only_me_revision_share_race: unexpected {error:?}"),
+        }
+    }
+    assert_eq!((committed, conflicts), (1, 1));
+    let replayed = replay(&p, "only_me_revision_share_race").await;
+    replayed.validate_gap_free().unwrap();
+    assert_eq!(replayed.events.len(), 3);
+    let revised = p.reader.load_events(material).await.unwrap().len() == 2;
+    assert_eq!(
+        p.reader
+            .load_events(share.events[0].header.stream_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        revised,
+        "only_me_revision_share_race: exactly one guarded stream advances"
+    );
+    assert_eq!(
+        p.commit
+            .lookup_idempotent(
+                &revision.idempotency.key,
+                revision.idempotency.request_digest
+            )
+            .await
+            .unwrap()
+            .is_some(),
+        revised
+    );
+    assert_eq!(
+        p.commit
+            .lookup_idempotent(&share.idempotency.key, share.idempotency.request_digest)
+            .await
+            .unwrap()
+            .is_some(),
+        !revised
+    );
+    for write in &revision.content_writes {
+        assert_eq!(
+            p.content.get(&write.reference).await.unwrap().is_some(),
+            revised
+        );
+    }
+    transcript.push_str("only_me_revision_share_race: ok=1 conflict=1 gap_free\n");
 }
 
 /// Judgment time of the tracer attachment commits; their reservations

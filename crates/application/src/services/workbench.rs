@@ -512,7 +512,6 @@ impl TopicWorkbenchService {
                 && material.audience == MaterialAudience::Registrant,
             // An offline record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
-                && material.audience == MaterialAudience::TopicMembers
                 && material.offline.is_none()
                 && refs.withdrawal.is_none(),
             versions,
@@ -757,6 +756,12 @@ impl TopicWorkbenchService {
                 form: form_label(current.form).into(),
                 state: state_label(current.state).into(),
                 contributor: handle(&snapshot, current.contributor),
+                private_material_revisions: evidence
+                    .iter()
+                    .filter_map(|citation| {
+                        private_material_revision(principal, &snapshot, &fold, citation)
+                    })
+                    .collect(),
                 evidence,
                 inaccessible_evidence_count: u32::try_from(claim_denied.len()).unwrap_or(u32::MAX),
                 evidence_unavailable_count: 0,
@@ -792,6 +797,12 @@ impl TopicWorkbenchService {
                     denied.insert(citation.material_id);
                     false
                 }
+            });
+            claim.private_material_revisions.retain(|revision| {
+                let ChangeTargetWire::Material { id } = revision.cause.target else {
+                    return false;
+                };
+                still_allowed.contains(&id)
             });
             claim.inaccessible_evidence_count = claim
                 .inaccessible_evidence_count
@@ -1855,12 +1866,23 @@ async fn handle_workbench_inner(
                     "Offline records cannot be revised; register a new record".into(),
                 ));
             }
-            if material.registration.registered_by != principal_id
-                || material.registration.audience != MaterialAudience::TopicMembers
+            if material.registration.registered_by != principal_id {
+                return Err(WorkbenchError::Invalid(
+                    "Only the registrant can register a new version of material".into(),
+                ));
+            }
+            if material.registration.audience == MaterialAudience::Registrant
+                && AccessService::<dyn AccessReadPort>::sharing_states(&snapshot)
+                    .iter()
+                    .any(|state| {
+                        !state.stopped
+                            && state.share.as_ref().is_some_and(|share| {
+                                matches!(share.item, ideapot_domain::sharing::SharedItem::Material { material_id: id } if id == material_id)
+                            })
+                    })
             {
                 return Err(WorkbenchError::Invalid(
-                    "Only the registrant can register a new version of Topic members material"
-                        .into(),
+                    "Stop sharing this material before revising it".into(),
                 ));
             }
             if material.version != version {
@@ -2278,6 +2300,8 @@ async fn handle_workbench_inner(
             topic_guard: changed_material
                 .filter(|(_, _, kind)| {
                     *kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
+                        || fold.materials[&target_id].registration.audience
+                            == MaterialAudience::Registrant
                 })
                 .map(|_| crate::TopicSnapshotGuard {
                     topic_id: request.topic_id,
@@ -2307,6 +2331,37 @@ async fn handle_workbench_inner(
         .last()
         .ok_or(WorkbenchError::Unavailable)?;
     Ok((result, false))
+}
+
+fn private_material_revision(
+    principal: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    fold: &Fold,
+    citation: &MaterialCitationWire,
+) -> Option<PrivateMaterialRevisionWire> {
+    let material = fold.materials.get(&citation.material_id)?;
+    if material.registration.audience != MaterialAudience::Registrant
+        || material.registration.registered_by != principal
+        || citation.version >= material.version
+    {
+        return None;
+    }
+    let source = snapshot.events.iter().rev().find(|record| {
+        matches!(&record.event, DomainEvent::MaterialRevised(event)
+            if event.material_id == citation.material_id && event.version == material.version)
+    })?;
+    let cause = ideapot_domain::cause::ChangeCause {
+        kind: ideapot_domain::cause::ChangeCauseKind::MaterialRevised,
+        target: ideapot_domain::cause::ChangeTarget::Material {
+            id: citation.material_id,
+        },
+        event_id: source.header.event_id,
+    };
+    Some(PrivateMaterialRevisionWire {
+        previous_version: citation.version,
+        current_version: material.version,
+        cause: cause_wire(&cause),
+    })
 }
 
 pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCauseWire {

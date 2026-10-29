@@ -4111,9 +4111,44 @@ async fn offline_records_are_never_revised_and_retries_replay() {
     assert_eq!(f.store.event_count(), before);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum AiSourceChange {
+    Withdraw,
+    AccessLost,
+    Revise,
+}
+impl AiSourceChange {
+    fn action(self, material_id: Uuid) -> WorkbenchActionWire {
+        match self {
+            Self::Withdraw => WorkbenchActionWire::WithdrawMaterial {
+                material_id,
+                reason: "PRIVATE_WITHDRAWAL".into(),
+            },
+            Self::AccessLost => WorkbenchActionWire::ReportMaterialAccessLost {
+                material_id,
+                reason: "PRIVATE_ACCESS_LOSS".into(),
+            },
+            Self::Revise => WorkbenchActionWire::ReviseMaterial {
+                material_id,
+                version: 1,
+                filename: "memo.md".into(),
+                body: "PRIVATE_REVISION_BODY".into(),
+                reason: "PRIVATE_REVISION_REASON".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            },
+        }
+    }
+}
+
 #[tokio::test]
 async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage_unchanged() {
-    for lost in [false, true] {
+    for change in [
+        AiSourceChange::Withdraw,
+        AiSourceChange::AccessLost,
+        AiSourceChange::Revise,
+    ] {
         let mut worlds = Vec::new();
         for changed in [false, true] {
             let f = Fixture::new().await;
@@ -4162,22 +4197,7 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
             };
             let session = perspective_session(&f, &reader).await;
             if changed {
-                f.execute(
-                    f.member,
-                    if lost {
-                        WorkbenchActionWire::ReportMaterialAccessLost {
-                            material_id: material,
-                            reason: "PRIVATE_ACCESS_LOSS".into(),
-                        }
-                    } else {
-                        WorkbenchActionWire::WithdrawMaterial {
-                            material_id: material,
-                            reason: "PRIVATE_WITHDRAWAL".into(),
-                        }
-                    },
-                )
-                .await
-                .unwrap();
+                f.execute(f.member, change.action(material)).await.unwrap();
             }
             // A separate deterministic AI id source keeps logical request
             // references identical regardless of the hidden source command.
@@ -4242,11 +4262,15 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 assert!(!prompt.contains("HIDDEN_ORIGINAL"));
                 assert!(!prompt.contains("PRIVATE_ACCESS_LOSS"));
                 assert!(!prompt.contains("PRIVATE_WITHDRAWAL"));
+                assert!(!prompt.contains("PRIVATE_REVISION_BODY"));
+                assert!(!prompt.contains("PRIVATE_REVISION_REASON"));
             }
             for record in f.store.events() {
                 if matches!(
                     record.event,
-                    DomainEvent::MaterialWithdrawn(_) | DomainEvent::MaterialAccessLost(_)
+                    DomainEvent::MaterialWithdrawn(_)
+                        | DomainEvent::MaterialAccessLost(_)
+                        | DomainEvent::MaterialRevised(_)
                 ) {
                     assert!(!private_context.2.contains(&record.header.event_id));
                     assert!(!summary_context.2.contains(&record.header.event_id));
@@ -4261,68 +4285,384 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
     }
 }
 
-/// Commits a real source change between the assembly snapshot and the
-/// pre-inference workbench refresh, without changing the reader's first view.
-struct SourceChangeBeforeAiRefresh {
+enum AiRefreshChange {
+    Workbench(Box<WorkbenchActionWire>),
+    StopSharing(Uuid),
+}
+
+/// Commits a real context or authorization change at a chosen AI snapshot boundary.
+struct ContextChangeOnAiRefresh {
     store: Arc<MemoryCommitPort>,
     ids: Arc<Ids>,
     principal: Uuid,
     topic: Uuid,
-    material: Uuid,
-    lost: bool,
+    change: AiRefreshChange,
+    at_read: u64,
     reads: AtomicU64,
 }
 #[async_trait]
-impl WorkbenchReadPort for SourceChangeBeforeAiRefresh {
+impl WorkbenchReadPort for ContextChangeOnAiRefresh {
     async fn workbench_snapshot(
         &self,
         topic: Uuid,
     ) -> Result<Option<WorkbenchSnapshot>, PortError> {
-        if self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
-            handle_workbench(
-                self.store.as_ref(),
-                self.store.clone(),
-                self.store.clone(),
-                &MemoryBlobStore::new(),
-                self.store.as_ref(),
-                &StubExtractionPort::new(),
-                self.ids.as_ref(),
-                &Clock,
-                &principal(self.principal),
-                WorkbenchCommandWire {
-                    command_id: self.ids.next_uuid(),
-                    topic_id: self.topic,
-                    action: if self.lost {
-                        WorkbenchActionWire::ReportMaterialAccessLost {
-                            material_id: self.material,
-                            reason: "Original unavailable during assembly".into(),
-                        }
-                    } else {
-                        WorkbenchActionWire::WithdrawMaterial {
-                            material_id: self.material,
-                            reason: "Original withdrawn during assembly".into(),
-                        }
-                    },
-                },
-            )
-            .await
-            .unwrap();
+        if self.reads.fetch_add(1, Ordering::SeqCst) == self.at_read {
+            match &self.change {
+                AiRefreshChange::Workbench(action) => {
+                    handle_workbench(
+                        self.store.as_ref(),
+                        self.store.clone(),
+                        self.store.clone(),
+                        &MemoryBlobStore::new(),
+                        self.store.as_ref(),
+                        &StubExtractionPort::new(),
+                        self.ids.as_ref(),
+                        &Clock,
+                        &principal(self.principal),
+                        WorkbenchCommandWire {
+                            command_id: self.ids.next_uuid(),
+                            topic_id: self.topic,
+                            action: action.as_ref().clone(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+                AiRefreshChange::StopSharing(share_id) => {
+                    handle_stop_sharing(
+                        self.store.as_ref(),
+                        self.store.clone(),
+                        self.ids.as_ref(),
+                        &Clock,
+                        &principal(self.principal),
+                        ideapot_wire::StopSharingWire {
+                            command_id: self.ids.next_uuid(),
+                            topic_id: self.topic,
+                            share_id: *share_id,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
         }
         self.store.workbench_snapshot(topic).await
     }
 }
 
+enum AiContextPath {
+    Question,
+    Summary { turn: Uuid, materials: Vec<Uuid> },
+}
+impl AiContextPath {
+    async fn prepare(f: &Fixture, summary: bool) -> (Uuid, Self) {
+        let reader = AiReader {
+            store: f.store.clone(),
+        };
+        let session = perspective_session(f, &reader).await;
+        if !summary {
+            return (session, Self::Question);
+        }
+        Self::Question
+            .execute(
+                f,
+                f.store.as_ref(),
+                &CaptureModel(Mutex::new(Vec::new())),
+                f.ids.as_ref(),
+                session,
+            )
+            .await
+            .unwrap();
+        let turn = reader
+            .session_content(session)
+            .await
+            .unwrap()
+            .unwrap()
+            .turns[0]
+            .answer_ref
+            .content_id;
+        (
+            session,
+            Self::Summary {
+                turn,
+                materials: Vec::new(),
+            },
+        )
+    }
+
+    async fn execute(
+        &self,
+        f: &Fixture,
+        workbench: &dyn WorkbenchReadPort,
+        model: &dyn ModelPort,
+        ids: &dyn IdPort,
+        session: Uuid,
+    ) -> Result<AiSessionResult, AiSessionCommandError> {
+        let reader = AiReader {
+            store: f.store.clone(),
+        };
+        match self {
+            Self::Question => {
+                ask_question(
+                    f.store.as_ref(),
+                    &reader,
+                    workbench,
+                    f.store.as_ref(),
+                    model,
+                    ids,
+                    &Clock,
+                    &principal(f.owner),
+                    session,
+                    ids.next_uuid(),
+                    "Question".into(),
+                    "gpt-6-luna",
+                    Some(12000),
+                )
+                .await
+            }
+            Self::Summary { turn, materials } => {
+                compose_summary(
+                    f.store.as_ref(),
+                    &reader,
+                    workbench,
+                    f.store.as_ref(),
+                    model,
+                    ids,
+                    &Clock,
+                    &principal(f.owner),
+                    session,
+                    ids.next_uuid(),
+                    vec![*turn],
+                    materials.clone(),
+                    "gpt-6-luna",
+                    Some(12000),
+                )
+                .await
+            }
+        }
+    }
+}
+
 #[tokio::test]
-async fn private_source_changes_do_not_conflict_but_visible_cited_changes_block_inference() {
-    for lost in [false, true] {
-        for (audience, cited, conflicts) in [
-            ("Only me", false, false),
-            ("Only me", true, false),
-            ("Topic members", true, true),
-        ] {
-            let f = Fixture::new().await;
+async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay_guarded() {
+    for summary in [false, true] {
+        for at_read in [1, 2] {
+            for change in [
+                AiSourceChange::Withdraw,
+                AiSourceChange::AccessLost,
+                AiSourceChange::Revise,
+            ] {
+                for (audience, cited, owned, conflicts) in [
+                    ("Only me", false, false, false),
+                    ("Only me", true, false, false),
+                    ("Only me", true, true, true),
+                    ("Topic members", true, false, true),
+                ] {
+                    let f = Fixture::new().await;
+                    let registrant = if owned { f.owner } else { f.member };
+                    let material = f
+                        .execute(registrant, material_action(audience, "Original source"))
+                        .await
+                        .unwrap()
+                        .target_id;
+                    f.execute(
+                        registrant,
+                        claim_action(
+                            "Uncertainty",
+                            "A current judgment",
+                            if cited { vec![cite(material)] } else { vec![] },
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    let (session, mut path) = AiContextPath::prepare(&f, summary).await;
+                    if let AiContextPath::Summary { materials, .. } = &mut path {
+                        if conflicts {
+                            materials.push(material);
+                        }
+                    }
+                    let reader = AiReader {
+                        store: f.store.clone(),
+                    };
+                    let questions_used = reader
+                        .session_facts(session)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .questions_used;
+                    let workbench = ContextChangeOnAiRefresh {
+                        store: f.store.clone(),
+                        ids: f.ids.clone(),
+                        principal: registrant,
+                        topic: f.topic,
+                        change: AiRefreshChange::Workbench(Box::new(change.action(material))),
+                        at_read,
+                        reads: AtomicU64::new(0),
+                    };
+                    let model = CaptureModel(Mutex::new(Vec::new()));
+                    let result = path
+                        .execute(&f, &workbench, &model, f.ids.as_ref(), session)
+                        .await;
+                    let expected_reads = if conflicts && at_read == 1 { 2 } else { 3 };
+                    assert_eq!(workbench.reads.load(Ordering::SeqCst), expected_reads);
+                    assert_eq!(
+                        model.0.lock().len(),
+                        usize::from(!conflicts || at_read == 2),
+                        "{summary:?} {at_read} {change:?} {audience} {owned}"
+                    );
+                    if conflicts {
+                        assert_eq!(result, Err(AiSessionCommandError::Conflict));
+                    } else {
+                        assert!(result.is_ok(), "{result:?}");
+                        assert!(!model.0.lock()[0]
+                            .prompt
+                            .contains("cited evidence withdrawn or unavailable; review needed"));
+                        assert!(!model.0.lock()[0].prompt.contains("PRIVATE_REVISION_BODY"));
+                    }
+                    assert_eq!(
+                        reader
+                            .session_facts(session)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .0
+                            .questions_used,
+                        questions_used + u32::from(!conflicts)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn owner_summary_uses_the_current_only_me_material_version_without_new_revision_markers() {
+    let f = Fixture::new().await;
+    let material = f.material("Only me", "OWNER_ORIGINAL").await;
+    f.claim("Uncertainty", "Owner judgment", vec![cite(material)])
+        .await;
+    let (session, mut path) = AiContextPath::prepare(&f, true).await;
+    let AiContextPath::Summary { materials, .. } = &mut path else {
+        unreachable!();
+    };
+    materials.push(material);
+    f.execute(f.owner, AiSourceChange::Revise.action(material))
+        .await
+        .unwrap();
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    path.execute(&f, f.store.as_ref(), &model, f.ids.as_ref(), session)
+        .await
+        .unwrap();
+    assert!(model.0.lock()[0].prompt.contains("PRIVATE_REVISION_BODY"));
+    assert!(!model.0.lock()[0].prompt.contains("# OWNER_ORIGINAL"));
+    assert!(!model.0.lock()[0].prompt.contains("Cited material revised"));
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let view = reader.session_content(session).await.unwrap().unwrap();
+    assert_eq!(
+        view.summaries.last().unwrap().materials,
+        vec![MaterialCitation {
+            material_id: material,
+            version: 2,
+        }]
+    );
+    let (_, used, events, version) = last_perspective_answer(&f);
+    assert_eq!(version, "share-summary-v2");
+    for record in f.store.events() {
+        if let DomainEvent::MaterialRevised(revision) = record.event {
+            assert!(used.contains(&revision.body));
+            assert!(!events.contains(&record.header.event_id));
+        }
+    }
+}
+
+#[tokio::test]
+async fn hidden_only_me_revisions_do_not_conflict_at_ai_commit_but_owner_dependencies_do() {
+    for summary in [false, true] {
+        for hidden in [false, true] {
+            let f = Arc::new(Fixture::new().await);
+            let registrant = if hidden { f.member } else { f.owner };
             let material = f
-                .execute(f.member, material_action(audience, "Other member original"))
+                .execute(registrant, material_action("Only me", "Original source"))
+                .await
+                .unwrap()
+                .target_id;
+            f.execute(
+                registrant,
+                claim_action("Uncertainty", "Cited judgment", vec![cite(material)]),
+            )
+            .await
+            .unwrap();
+            let (session, mut path) = AiContextPath::prepare(&f, summary).await;
+            if let AiContextPath::Summary { materials, .. } = &mut path {
+                if !hidden {
+                    materials.push(material);
+                }
+            }
+            let reader = AiReader {
+                store: f.store.clone(),
+            };
+            let questions_used = reader
+                .session_facts(session)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .questions_used;
+            let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+            let writer = f.clone();
+            let model = Arc::new(CaptureModel(Mutex::new(Vec::new())));
+            let request_model = model.clone();
+            let pending = tokio::spawn(async move {
+                path.execute(
+                    &writer,
+                    writer.store.as_ref(),
+                    request_model.as_ref(),
+                    writer.ids.as_ref(),
+                    session,
+                )
+                .await
+            });
+            hold.wait_held().await;
+            f.execute(registrant, AiSourceChange::Revise.action(material))
+                .await
+                .unwrap();
+            let before_commit = f.store.event_count();
+            hold.release();
+            let result = pending.await.unwrap();
+            assert_eq!(model.0.lock().len(), 1);
+            if hidden {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert_eq!(result, Err(AiSessionCommandError::Conflict));
+                assert_eq!(f.store.event_count(), before_commit);
+            }
+            assert_eq!(
+                reader
+                    .session_facts(session)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .0
+                    .questions_used,
+                questions_used + u32::from(hidden)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn material_share_revocation_remains_guarded_before_after_inference_and_at_ai_commit() {
+    for summary in [false, true] {
+        for at_read in [Some(1), Some(2), None] {
+            let f = Arc::new(Fixture::new().await);
+            let material = f
+                .execute(
+                    f.member,
+                    material_action("Only me", "DIRECTLY_SHARED_SOURCE"),
+                )
                 .await
                 .unwrap()
                 .target_id;
@@ -4330,60 +4670,125 @@ async fn private_source_changes_do_not_conflict_but_visible_cited_changes_block_
                 f.member,
                 claim_action(
                     "Uncertainty",
-                    "A current judgment",
-                    if cited { vec![cite(material)] } else { vec![] },
+                    "Shared evidence judgment",
+                    vec![cite(material)],
                 ),
             )
             .await
             .unwrap();
+            let sessions = Arc::new(AiReader {
+                store: f.store.clone(),
+            });
+            let sharing = SharingService::new(f.store.clone(), sessions.clone(), f.store.clone());
+            let items = vec![ideapot_wire::ShareSelectionWire::Material {
+                material_id: material,
+            }];
+            let preview = sharing
+                .preview(
+                    f.member,
+                    ideapot_wire::SharingPreviewRequestWire {
+                        topic_id: f.topic,
+                        items: items.clone(),
+                        recipients: vec![f.owner],
+                    },
+                )
+                .await
+                .unwrap();
+            let shares = handle_share_items(
+                f.store.as_ref(),
+                f.store.clone(),
+                sessions,
+                f.store.clone(),
+                f.ids.as_ref(),
+                &Clock,
+                &principal(f.member),
+                ideapot_wire::ShareItemsWire {
+                    command_id: f.ids.next_uuid(),
+                    topic_id: f.topic,
+                    items,
+                    recipients: vec![f.owner],
+                    expected_versions: preview.expected_versions,
+                },
+            )
+            .await
+            .unwrap();
+            let (session, mut path) = AiContextPath::prepare(&f, summary).await;
+            if let AiContextPath::Summary { materials, .. } = &mut path {
+                materials.push(material);
+            }
             let reader = AiReader {
                 store: f.store.clone(),
             };
-            let session = perspective_session(&f, &reader).await;
-            let workbench = SourceChangeBeforeAiRefresh {
-                store: f.store.clone(),
-                ids: f.ids.clone(),
-                principal: f.member,
-                topic: f.topic,
-                material,
-                lost,
-                reads: AtomicU64::new(0),
-            };
-            let model = CaptureModel(Mutex::new(Vec::new()));
-            let result = ask_question(
-                f.store.as_ref(),
-                &reader,
-                &workbench,
-                f.store.as_ref(),
-                &model,
-                f.ids.as_ref(),
-                &Clock,
-                &principal(f.owner),
-                session,
-                f.ids.next_uuid(),
-                "Question".into(),
-                "gpt-6-luna",
-                Some(12000),
-            )
-            .await;
-            assert_eq!(workbench.reads.load(Ordering::SeqCst), 2);
-            if conflicts {
-                assert_eq!(result, Err(AiSessionCommandError::Conflict));
-                assert!(model.0.lock().is_empty());
-                assert!(reader
-                    .session_content(session)
+            let questions_used = reader
+                .session_facts(session)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .questions_used;
+            let model = Arc::new(CaptureModel(Mutex::new(Vec::new())));
+            if let Some(at_read) = at_read {
+                let workbench = ContextChangeOnAiRefresh {
+                    store: f.store.clone(),
+                    ids: f.ids.clone(),
+                    principal: f.member,
+                    topic: f.topic,
+                    change: AiRefreshChange::StopSharing(shares[0]),
+                    at_read,
+                    reads: AtomicU64::new(0),
+                };
+                assert_eq!(
+                    path.execute(&f, &workbench, model.as_ref(), f.ids.as_ref(), session)
+                        .await,
+                    Err(AiSessionCommandError::Conflict)
+                );
+                assert_eq!(workbench.reads.load(Ordering::SeqCst), at_read + 1);
+                assert_eq!(model.0.lock().len(), usize::from(at_read == 2));
+            } else {
+                let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+                let writer = f.clone();
+                let request_model = model.clone();
+                let pending = tokio::spawn(async move {
+                    path.execute(
+                        &writer,
+                        writer.store.as_ref(),
+                        request_model.as_ref(),
+                        writer.ids.as_ref(),
+                        session,
+                    )
+                    .await
+                });
+                hold.wait_held().await;
+                handle_stop_sharing(
+                    f.store.as_ref(),
+                    f.store.clone(),
+                    f.ids.as_ref(),
+                    &Clock,
+                    &principal(f.member),
+                    ideapot_wire::StopSharingWire {
+                        command_id: f.ids.next_uuid(),
+                        topic_id: f.topic,
+                        share_id: shares[0],
+                    },
+                )
+                .await
+                .unwrap();
+                let after_revocation = f.store.event_count();
+                hold.release();
+                assert_eq!(pending.await.unwrap(), Err(AiSessionCommandError::Conflict));
+                assert_eq!(model.0.lock().len(), 1);
+                assert_eq!(f.store.event_count(), after_revocation);
+            }
+            assert_eq!(
+                reader
+                    .session_facts(session)
                     .await
                     .unwrap()
                     .unwrap()
-                    .turns
-                    .is_empty());
-            } else {
-                assert!(result.is_ok(), "{result:?}");
-                assert_eq!(model.0.lock().len(), 1);
-                assert!(!model.0.lock()[0]
-                    .prompt
-                    .contains("cited evidence withdrawn or unavailable; review needed"));
-            }
+                    .0
+                    .questions_used,
+                questions_used
+            );
         }
     }
 }

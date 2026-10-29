@@ -331,7 +331,10 @@ pub fn TopicWorkbench(
                                         a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" if citation.version != material.version { " (now v{material.version})" } }
                                     }
                                 }
-                                if claim.evidence.iter().any(|citation| data.materials.iter().any(|m| m.material_id == citation.material_id && m.version != citation.version)) {
+                                for revision in &claim.private_material_revisions {
+                                    p { "Cited material revised: v{revision.previous_version} → v{revision.current_version} (your Only-me material) — review needed" }
+                                }
+                                if claim.evidence.iter().any(|citation| data.materials.iter().any(|m| m.material_id == citation.material_id && m.version != citation.version) && !claim.private_material_revisions.iter().any(|revision| matches!(revision.cause.target, ideapot_wire::workbench::ChangeTargetWire::Material { id } if id == citation.material_id))) {
                                     p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
                                 }
                                 if claim.evidence_unavailable_count > 0 { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
@@ -2916,6 +2919,7 @@ mod tests {
             evidence: vec![citation.clone()],
             inaccessible_evidence_count: 1,
             evidence_unavailable_count: 0,
+            private_material_revisions: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -2975,6 +2979,7 @@ mod tests {
             evidence: vec![cite(1, 1), cite(2, 1), cite(3, 1)],
             inaccessible_evidence_count: 0,
             evidence_unavailable_count: 0,
+            private_material_revisions: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),

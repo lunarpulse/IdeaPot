@@ -342,6 +342,11 @@ pub async fn ask_question(
     if workbench_snapshot.access.facts.version != topic_snapshot.facts.version {
         return Err(AiSessionCommandError::Conflict);
     }
+    let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
+        &workbench_snapshot,
+        owner,
+        &[],
+    );
     let perspective_records =
         super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
@@ -471,18 +476,17 @@ pub async fn ask_question(
     {
         return Err(AiSessionCommandError::Conflict);
     }
-    // Re-check the claim stream right before inference: a claim reviewed
-    // after context assembly must not produce an answer from stale state.
+    // Re-check only authorized context dependencies immediately before inference.
     let refreshed_workbench = workbench
         .workbench_snapshot(view.state.topic_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::claim_context_events(&refreshed_workbench, owner)
-        != super::context_assembler::ContextAssembler::claim_context_events(
-            &workbench_snapshot,
-            owner,
-        )
+    if super::context_assembler::ContextAssembler::context_stream_versions(
+        &refreshed_workbench,
+        owner,
+        &[],
+    ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
     }
@@ -511,6 +515,19 @@ pub async fn ask_question(
             crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
             crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
         })?;
+    let refreshed_workbench = workbench
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::Conflict)?;
+    if super::context_assembler::ContextAssembler::context_stream_versions(
+        &refreshed_workbench,
+        owner,
+        &[],
+    ) != context_versions
+    {
+        return Err(AiSessionCommandError::Conflict);
+    }
     if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
         return Err(AiSessionCommandError::InvalidModelResponse);
     }
@@ -571,19 +588,18 @@ pub async fn ask_question(
         cursor: String::new(),
     };
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+    let mut expected_versions: Vec<_> = context_versions
+        .into_iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+        .collect();
+    expected_versions.push(ExpectedStreamVersion {
+        stream_id: session_id,
+        version: view.version,
+    });
     let receipt = commit
         .commit(CommitBatch {
             topic_guard: None,
-            expected_versions: vec![
-                ExpectedStreamVersion {
-                    stream_id: view.state.topic_id,
-                    version: topic_access.topic_version,
-                },
-                ExpectedStreamVersion {
-                    stream_id: session_id,
-                    version: view.version,
-                },
-            ],
+            expected_versions,
             events: recorded,
             content_writes: vec![
                 ContentWrite {
@@ -800,6 +816,11 @@ pub async fn compose_summary(
     if !access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
+    let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
+        &snapshot,
+        owner,
+        &material_ids,
+    );
     let view = reader
         .session_content(session_id)
         .await
@@ -820,10 +841,10 @@ pub async fn compose_summary(
     }
     let fold = super::workbench::Fold::from_snapshot(&snapshot);
     let mut materials = Vec::new();
-    for id in material_ids {
+    for id in &material_ids {
         let material = fold
             .materials
-            .get(&id)
+            .get(id)
             .ok_or(AiSessionCommandError::NotFound)?;
         if !super::access::AccessService::<dyn AccessReadPort>::material_visible(
             owner,
@@ -927,8 +948,11 @@ pub async fn compose_summary(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if refresh.events != snapshot.events
-        || refresh.access.facts.version != snapshot.access.facts.version
+    if super::context_assembler::ContextAssembler::context_stream_versions(
+        &refresh,
+        owner,
+        &material_ids,
+    ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
     }
@@ -961,8 +985,11 @@ pub async fn compose_summary(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if refreshed.events != snapshot.events
-        || refreshed.access.facts.version != snapshot.access.facts.version
+    if super::context_assembler::ContextAssembler::context_stream_versions(
+        &refreshed,
+        owner,
+        &material_ids,
+    ) != context_versions
         || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
             owner,
             &refreshed.access,
@@ -1015,23 +1042,10 @@ pub async fn compose_summary(
         },
     )
     .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let mut expected_versions: Vec<_> = fold
-        .versions
-        .iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion {
-            stream_id: *stream_id,
-            version: *version,
-        })
+    let mut expected_versions: Vec<_> = context_versions
+        .into_iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
         .collect();
-    if !expected_versions
-        .iter()
-        .any(|v| v.stream_id == state.topic_id)
-    {
-        expected_versions.push(ExpectedStreamVersion {
-            stream_id: state.topic_id,
-            version: access.topic_version,
-        });
-    }
     expected_versions.push(ExpectedStreamVersion {
         stream_id: session_id,
         version: view.version,

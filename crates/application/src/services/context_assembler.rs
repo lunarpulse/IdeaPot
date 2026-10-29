@@ -399,25 +399,80 @@ impl ContextAssembler {
         records
     }
 
-    /// Claim history plus the authorized source facts behind its perspectives.
-    /// An unrelated or unreadable source change cannot reveal itself as a conflict.
-    pub(crate) fn claim_context_events(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> Vec<EventId> {
+    /// Guard only the viewer-authorized facts that can affect this AI context.
+    /// Hidden source streams and unrelated private shares must not cause conflicts.
+    pub(crate) fn context_stream_versions(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        selected_materials: &[Uuid],
+    ) -> std::collections::BTreeMap<Uuid, u64> {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
-        let changes = visible_evidence_changes(snapshot, viewer, &fold);
-        snapshot
-            .events
-            .iter()
-            .filter(|record| {
-                matches!(
-                    record.event,
-                    DomainEvent::ClaimRecorded(_)
-                        | DomainEvent::ClaimReviewed(_)
-                        | DomainEvent::ClaimRelated(_)
+        let shares =
+            super::access::AccessService::<dyn crate::AccessReadPort>::sharing_states(snapshot);
+        let mut materials: std::collections::BTreeSet<_> = fold
+            .claims
+            .values()
+            .flat_map(|claim| &claim.current.evidence)
+            .map(|citation| citation.material_id)
+            .chain(selected_materials.iter().copied())
+            .collect();
+        materials.retain(|id| {
+            fold.materials.get(id).is_some_and(|material| {
+                ideapot_domain::access::material_visible(
+                    viewer,
+                    &snapshot.access.facts,
+                    &material.registration,
+                    &shares,
                 )
             })
-            .map(|record| record.header.event_id)
-            .chain(changes.values().flatten().copied())
-            .collect()
+        });
+        let mut versions = std::collections::BTreeMap::new();
+        for record in &snapshot.events {
+            let relevant = match &record.event {
+                DomainEvent::ClaimRecorded(_)
+                | DomainEvent::ClaimReviewed(_)
+                | DomainEvent::ClaimRelated(_)
+                | DomainEvent::TopicInvariantProposed(_)
+                | DomainEvent::TopicInvariantRevised(_) => true,
+                DomainEvent::MaterialRegistered(event) => materials.contains(&event.material_id),
+                _ => false,
+            };
+            if !relevant {
+                continue;
+            }
+            if let Some(version) = fold.versions.get(&record.header.stream_id) {
+                versions.insert(record.header.stream_id, *version);
+            }
+        }
+        for state in shares {
+            let Some(share) = state.share else {
+                continue;
+            };
+            if state.stopped || !share.recipients.contains(&viewer) {
+                continue;
+            }
+            let ideapot_domain::sharing::SharedItem::Material { material_id } = share.item else {
+                continue;
+            };
+            let Some(material) = fold.materials.get(&material_id) else {
+                continue;
+            };
+            if !materials.contains(&material_id)
+                || material.registration.audience
+                    != ideapot_domain::source::MaterialAudience::Registrant
+                || material.registration.registered_by == viewer
+            {
+                continue;
+            }
+            if let Some(version) = fold.versions.get(&share.share_id) {
+                versions.insert(share.share_id, *version);
+            }
+        }
+        versions.insert(
+            snapshot.access.facts.topic_id,
+            snapshot.access.facts.version,
+        );
+        versions
     }
 
     #[allow(clippy::too_many_arguments)]

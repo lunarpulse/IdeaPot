@@ -948,6 +948,11 @@ The server boundary regression is
 The full configured Playwright run also includes `tracer`, `ai-session`, and
 `access-boundary`; keep these regressions in the final verification run.
 
+`private-revision.spec.ts` covers unshared Only-me material revision, the
+registrant-only claim review line and S-05 version history, unchanged member
+workbench DTOs/cards/topic versions/live notifications, refusal while directly
+shared, successful revision after stopping sharing, and isolation of another topic.
+
 ### S-07 understanding and stance
 
 The **Understanding and stance** section follows the topic workbench. Members
