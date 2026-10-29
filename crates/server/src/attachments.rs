@@ -1,10 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-05: PDF/DOCX original upload and authorized download.
+//! S-05: PDF/DOCX/image original upload and authorized download.
 //!
-//! The upload picks the channel from the `?filename=` extension (`.pdf` or
-//! `.docx`), bounds the body by that channel's `max_bytes` and checks its
-//! signature (`%PDF-` / `PK\x03\x04`). The download serves the current
-//! version's original, or a specific one with `?version=N`.
+//! The upload picks the channel and media type from the `?filename=`
+//! extension (`.pdf`, `.docx`, `.png`, `.jpg`/`.jpeg` or `.webp`), bounds the
+//! body by that channel's `max_bytes` and requires the file signature to name
+//! the same media type (`%PDF-`, `PK\x03\x04`, PNG, JPEG or WebP). The
+//! download serves the current version's original, or a specific one with
+//! `?version=N`, always as an `attachment` named after the real format.
 //!
 //! Both routes sit inside the cookie-session/Origin layer. The upload stores
 //! the verified bytes before any commit and answers the digest-bound
@@ -20,75 +22,56 @@ use axum::{
     Json,
 };
 use ideapot_application::{
-    attachment_lifecycle::attachment_lifecycle, input_budget::input_budget,
-    services::attachments::store_attachment, AccessService, InputChannel, Principal,
-    TopicWorkbenchService, Uuid, WorkbenchError, DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
+    attachment_lifecycle::attachment_lifecycle, input_budget::input_budget, original_kind,
+    services::attachments::store_attachment, signature_media_type, AccessService, InputChannel,
+    Principal, TopicWorkbenchService, Uuid, WorkbenchError, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE,
+    PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_web::app_state::{app_state, AppState};
 use ideapot_wire::workbench::MaterialAttachmentWire;
 
-/// Upload a PDF or DOCX original for a topic; the raw request body is the file.
+/// Upload a PDF, DOCX or image original for a topic; the raw request body is the file.
 pub const UPLOAD_PATH: &str = "/api/topics/{topic_id}/attachments";
 /// Download the original bytes of a visible material.
 pub const ORIGINAL_PATH: &str = "/api/topics/{topic_id}/materials/{material_id}/original";
 
-const NOT_PDF: &str = "The file is not a PDF";
+/// Refusal of a name outside every upload channel.
+const UNSUPPORTED: &str = "The file is not a PDF, DOCX, PNG, JPEG or WebP original";
 
-/// The upload channel chosen by the filename extension.
-#[derive(Clone, Copy)]
-enum Channel {
-    Pdf,
-    Docx,
-}
-
-impl Channel {
-    fn from_filename(name: &str) -> Option<Self> {
-        let name = name.to_ascii_lowercase();
-        if name.ends_with(".pdf") {
-            Some(Self::Pdf)
-        } else if name.ends_with(".docx") {
-            Some(Self::Docx)
-        } else {
-            None
-        }
-    }
-
-    fn max_bytes(self) -> u64 {
-        match self {
-            Self::Pdf => input_budget().pdf.max_bytes,
-            Self::Docx => input_budget().docx.max_bytes,
-        }
-    }
-
-    fn signature(self) -> &'static [u8] {
-        match self {
-            Self::Pdf => b"%PDF-",
-            Self::Docx => b"PK\x03\x04",
-        }
-    }
-
-    fn media_type(self) -> &'static str {
-        match self {
-            Self::Pdf => PDF_MEDIA_TYPE,
-            Self::Docx => DOCX_MEDIA_TYPE,
-        }
-    }
-
-    fn too_large(self) -> &'static str {
-        match self {
-            Self::Pdf => "The PDF exceeds the input size limit",
-            Self::Docx => "The DOCX exceeds the input size limit",
-        }
-    }
-
-    fn wrong_kind(self) -> &'static str {
-        match self {
-            Self::Pdf => NOT_PDF,
-            Self::Docx => "The file is not a DOCX",
-        }
+fn max_bytes(channel: InputChannel) -> u64 {
+    match channel {
+        InputChannel::Pdf => input_budget().pdf.max_bytes,
+        InputChannel::Docx => input_budget().docx.max_bytes,
+        InputChannel::Image => input_budget().image.max_bytes,
     }
 }
 
+fn too_large(channel: InputChannel) -> &'static str {
+    match channel {
+        InputChannel::Pdf => "The PDF exceeds the input size limit",
+        InputChannel::Docx => "The DOCX exceeds the input size limit",
+        InputChannel::Image => "The image exceeds the input size limit",
+    }
+}
+
+fn wrong_kind(channel: InputChannel) -> &'static str {
+    match channel {
+        InputChannel::Pdf => "The file is not a PDF",
+        InputChannel::Docx => "The file is not a DOCX",
+        InputChannel::Image => "The file is not a PNG, JPEG or WebP image",
+    }
+}
+
+/// Download file extension of an original's media type.
+fn extension(media_type: &str) -> &'static str {
+    match media_type {
+        DOCX_MEDIA_TYPE => "docx",
+        PNG_MEDIA_TYPE => "png",
+        JPEG_MEDIA_TYPE => "jpg",
+        WEBP_MEDIA_TYPE => "webp",
+        _ => "pdf",
+    }
+}
 #[derive(serde::Deserialize)]
 pub struct UploadQuery {
     filename: Option<String>,
@@ -152,26 +135,26 @@ pub async fn upload(
         Ok(_) => return not_found(),
         Err(error) => return workbench_error(error.into()),
     }
-    // A name outside both channels keeps the long-standing PDF refusal.
-    let Some(channel) = query.filename.as_deref().and_then(Channel::from_filename) else {
-        return (StatusCode::UNPROCESSABLE_ENTITY, NOT_PDF).into_response();
+    let Some((channel, media_type)) = query.filename.as_deref().and_then(original_kind) else {
+        return (StatusCode::UNPROCESSABLE_ENTITY, UNSUPPORTED).into_response();
     };
-    let limit = channel.max_bytes();
+    let limit = max_bytes(channel);
     let declared = parts
         .headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if declared.is_some_and(|length| length > limit) {
-        return (StatusCode::PAYLOAD_TOO_LARGE, channel.too_large()).into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, too_large(channel)).into_response();
     }
     // The bounded read fails once the body passes the budget; a body that
     // cannot be read to the end is never stored either.
     let Ok(bytes) = to_bytes(body, usize::try_from(limit).unwrap_or(usize::MAX)).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, channel.too_large()).into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, too_large(channel)).into_response();
     };
-    if !bytes.starts_with(channel.signature()) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, channel.wrong_kind()).into_response();
+    // The signature decides the media type; it must be the one the name names.
+    if signature_media_type(&bytes) != Some(media_type) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, wrong_kind(channel)).into_response();
     }
     // AD-12: the shared path reserves the key for this principal and topic
     // before the bytes are stored, so an unregistered upload is reclaimed.
@@ -189,7 +172,7 @@ pub async fn upload(
     {
         Ok(blob) => Json(MaterialAttachmentWire {
             blob,
-            media_type: channel.media_type().to_owned(),
+            media_type: media_type.to_owned(),
         })
         .into_response(),
         Err(_) => unavailable(),
@@ -238,10 +221,7 @@ pub async fn original(
     let Ok(disposition) = HeaderValue::from_str(&format!(
         "attachment; filename=\"{}.{}\"",
         download_name(&title),
-        match attachment.channel {
-            InputChannel::Docx => "docx",
-            _ => "pdf",
-        }
+        extension(&attachment.media_type)
     )) else {
         return unavailable();
     };

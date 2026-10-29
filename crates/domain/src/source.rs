@@ -27,15 +27,24 @@ impl CanonicalEncode for MaterialAudience {
 pub enum InputChannel {
     Pdf,
     Docx,
+    /// A PNG, JPEG or WebP image read by a contributor: its body is the
+    /// contributor's interpretation, never an extraction.
+    Image,
 }
 
 impl InputChannel {
-    /// The media type an original of this channel must carry.
-    pub fn media_type(self) -> &'static str {
+    /// The media types an original of this channel may carry.
+    pub fn media_types(self) -> &'static [&'static str] {
         match self {
-            Self::Pdf => PDF_MEDIA_TYPE,
-            Self::Docx => DOCX_MEDIA_TYPE,
+            Self::Pdf => &[PDF_MEDIA_TYPE],
+            Self::Docx => &[DOCX_MEDIA_TYPE],
+            Self::Image => IMAGE_MEDIA_TYPES,
         }
+    }
+
+    /// Whether `media_type` is one this channel's originals may carry.
+    pub fn accepts_media_type(self, media_type: &str) -> bool {
+        self.media_types().contains(&media_type)
     }
 }
 
@@ -44,7 +53,41 @@ impl CanonicalEncode for InputChannel {
         enc.encode_enum_tag(match self {
             Self::Pdf => "Pdf",
             Self::Docx => "Docx",
+            Self::Image => "Image",
         });
+    }
+}
+
+/// The channel and media type a filename's extension names (case-insensitive):
+/// `.pdf`, `.docx`, `.png`, `.jpg`/`.jpeg` or `.webp`; `None` for anything else.
+pub fn original_kind(filename: &str) -> Option<(InputChannel, &'static str)> {
+    let (_, extension) = filename.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "pdf" => Some((InputChannel::Pdf, PDF_MEDIA_TYPE)),
+        "docx" => Some((InputChannel::Docx, DOCX_MEDIA_TYPE)),
+        "png" => Some((InputChannel::Image, PNG_MEDIA_TYPE)),
+        "jpg" | "jpeg" => Some((InputChannel::Image, JPEG_MEDIA_TYPE)),
+        "webp" => Some((InputChannel::Image, WEBP_MEDIA_TYPE)),
+        _ => None,
+    }
+}
+
+/// The media type an original's leading bytes (file signature) identify:
+/// `%PDF-`, a zip local file header (DOCX), PNG `\x89PNG\r\n\x1a\n`, JPEG
+/// `\xFF\xD8\xFF` or WebP `RIFF....WEBP`; `None` for anything else.
+pub fn signature_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        Some(PDF_MEDIA_TYPE)
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        Some(DOCX_MEDIA_TYPE)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(PNG_MEDIA_TYPE)
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        Some(JPEG_MEDIA_TYPE)
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(WEBP_MEDIA_TYPE)
+    } else {
+        None
     }
 }
 
@@ -85,6 +128,9 @@ pub enum ExtractionIssue {
     LimitExceeded,
     /// Extraction ran past the input budget's time limit.
     TimedOut,
+    /// An image's body is a contributor's interpretation, never verified;
+    /// the only, and permanent, state of every image original.
+    ContributorInterpretation,
 }
 
 impl ExtractionIssue {
@@ -98,6 +144,9 @@ impl ExtractionIssue {
             Self::NoText => "The document has no paragraph text",
             Self::LimitExceeded => "The original exceeds the extraction limits",
             Self::TimedOut => "Extraction timed out",
+            Self::ContributorInterpretation => {
+                "Interpretation entered by a contributor; not verified"
+            }
         }
     }
 }
@@ -112,6 +161,7 @@ impl CanonicalEncode for ExtractionIssue {
             Self::NoText => "NoText",
             Self::LimitExceeded => "LimitExceeded",
             Self::TimedOut => "TimedOut",
+            Self::ContributorInterpretation => "ContributorInterpretation",
         });
     }
 }
@@ -122,6 +172,18 @@ pub const PDF_MEDIA_TYPE: &str = "application/pdf";
 /// Media type of a DOCX original.
 pub const DOCX_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// Media type of a PNG image original.
+pub const PNG_MEDIA_TYPE: &str = "image/png";
+
+/// Media type of a JPEG image original.
+pub const JPEG_MEDIA_TYPE: &str = "image/jpeg";
+
+/// Media type of a WebP image original.
+pub const WEBP_MEDIA_TYPE: &str = "image/webp";
+
+/// Media types an image original may carry.
+pub const IMAGE_MEDIA_TYPES: &[&str] = &[PNG_MEDIA_TYPE, JPEG_MEDIA_TYPE, WEBP_MEDIA_TYPE];
 
 /// Binary original attached to a material; the bytes live in the blob store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,13 +205,18 @@ impl MaterialAttachment {
         self.extraction == ExtractionState::Unconfirmed
     }
 
-    /// Channel, media type, size and extraction outcome agree.
+    /// Channel, media type, size and extraction outcome agree. An image is
+    /// always unconfirmed as a contributor's interpretation; that reason
+    /// belongs to images only.
     fn is_valid(&self) -> bool {
-        self.media_type == self.channel.media_type()
+        let contributor = self.extraction_issue == Some(ExtractionIssue::ContributorInterpretation);
+        self.channel.accepts_media_type(&self.media_type)
             && self.blob.size_bytes > 0
-            && match self.extraction {
-                ExtractionState::Extracted => self.extraction_issue.is_none(),
-                ExtractionState::Unconfirmed => true,
+            && match (self.channel, self.extraction) {
+                (InputChannel::Image, ExtractionState::Unconfirmed) => contributor,
+                (InputChannel::Image, ExtractionState::Extracted) => false,
+                (_, ExtractionState::Extracted) => self.extraction_issue.is_none(),
+                (_, ExtractionState::Unconfirmed) => !contributor,
             }
     }
 }

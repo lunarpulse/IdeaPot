@@ -41,6 +41,14 @@ pub enum WorkbenchActionWire {
         /// Uploaded binary original; absent for Markdown materials.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment: Option<MaterialAttachmentWire>,
+        /// How the contributor reads an image original; required for, and
+        /// only for, an image. Never verified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpretation: Option<String>,
+        /// Where in the image the interpretation applies, as free text (e.g.
+        /// "top-right sign"); required for, and only for, an image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<String>,
     },
     ReviseMaterial {
         material_id: Uuid,
@@ -52,6 +60,13 @@ pub enum WorkbenchActionWire {
         /// a non-Markdown material, in the material's own channel.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment: Option<MaterialAttachmentWire>,
+        /// The new image's interpretation; required for, and only for, an image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpretation: Option<String>,
+        /// The new interpretation's position in the image; required for, and
+        /// only for, an image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<String>,
     },
     RecordClaim {
         body: String,
@@ -146,7 +161,7 @@ pub struct MaterialWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
-    /// `Markdown`, `PDF` or `DOCX`.
+    /// `Markdown`, `PDF`, `DOCX` or `Image`.
     #[serde(default = "markdown_channel")]
     pub channel: String,
     /// Lowercase SHA-256 hex of the current version's original.

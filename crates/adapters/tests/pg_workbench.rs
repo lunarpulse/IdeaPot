@@ -304,6 +304,8 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         }),
     )
     .await
@@ -352,6 +354,8 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             source_revision: Some("rev-a".into()),
             authored_at_micros: Some(100),
             attachment: None,
+            interpretation: None,
+            position: None,
         }),
     )
     .await

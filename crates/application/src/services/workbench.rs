@@ -445,6 +445,7 @@ impl TopicWorkbenchService {
                 None => "Markdown".into(),
                 Some(InputChannel::Pdf) => "PDF".into(),
                 Some(InputChannel::Docx) => "DOCX".into(),
+                Some(InputChannel::Image) => "Image".into(),
             },
             digest: current.map(|a| a.blob.digest.to_string()),
             size_bytes: current.map(|a| a.blob.size_bytes),
@@ -1020,90 +1021,156 @@ fn blob_error(error: BlobStoreError) -> WorkbenchError {
         BlobStoreError::Storage(_) => WorkbenchError::Unavailable,
     }
 }
-/// `%PDF-` signature every PDF file starts with.
-const PDF_SIGNATURE: &[u8] = b"%PDF-";
-/// Local file header signature every DOCX (zip) archive starts with.
-const DOCX_SIGNATURE: &[u8] = b"PK\x03\x04";
-
-/// The binary channel a filename names; `None` for anything else.
-fn channel_of(filename: &str) -> Option<InputChannel> {
-    let filename = filename.to_ascii_lowercase();
-    if filename.ends_with(".pdf") {
-        Some(InputChannel::Pdf)
-    } else if filename.ends_with(".docx") {
-        Some(InputChannel::Docx)
-    } else {
-        None
-    }
-}
-
+/// The user-facing name of a channel's originals.
 fn channel_label(channel: InputChannel) -> &'static str {
     match channel {
         InputChannel::Pdf => "PDF",
         InputChannel::Docx => "DOCX",
+        InputChannel::Image => "image",
     }
 }
 
-/// Verifies an uploaded original before commit (AD-12): the bytes exist,
-/// match the reference, fit the channel's versioned input budget and carry
-/// the channel's signature. Returns the verified bytes.
+/// Refusal of a file that is not an original of `channel`.
+fn not_channel(channel: InputChannel) -> WorkbenchError {
+    WorkbenchError::Invalid(match channel {
+        InputChannel::Image => "The file is not a PNG, JPEG or WebP image".into(),
+        _ => format!("The file is not a {}", channel_label(channel)),
+    })
+}
+
+/// Refusal of a new version whose file leaves the material's channel.
+fn choose_channel(channel: InputChannel) -> WorkbenchError {
+    WorkbenchError::Invalid(match channel {
+        InputChannel::Image => "Choose a .png, .jpg or .webp file".into(),
+        _ => format!(
+            "Choose a .{} file",
+            channel_label(channel).to_ascii_lowercase()
+        ),
+    })
+}
+
+/// Verifies an uploaded original before commit (AD-12): the declared media
+/// type is the one the filename names, the bytes exist, match the reference,
+/// fit the channel's versioned input budget and carry that media type's
+/// signature. Returns the verified bytes.
 async fn verified_original(
     blobs: &dyn BlobStorePort,
     channel: InputChannel,
+    named_media_type: &'static str,
     upload: &MaterialAttachmentWire,
 ) -> Result<Vec<u8>, WorkbenchError> {
-    let label = channel_label(channel);
-    let not_channel = || WorkbenchError::Invalid(format!("The file is not a {label}"));
-    if upload.media_type != channel.media_type() {
-        return Err(not_channel());
+    if upload.media_type != named_media_type {
+        return Err(not_channel(channel));
     }
     let budget = crate::input_budget::input_budget();
-    let (max_bytes, signature) = match channel {
-        InputChannel::Pdf => (budget.pdf.max_bytes, PDF_SIGNATURE),
-        InputChannel::Docx => (budget.docx.max_bytes, DOCX_SIGNATURE),
+    let max_bytes = match channel {
+        InputChannel::Pdf => budget.pdf.max_bytes,
+        InputChannel::Docx => budget.docx.max_bytes,
+        InputChannel::Image => budget.image.max_bytes,
     };
     if upload.blob.size_bytes > max_bytes {
         return Err(WorkbenchError::Invalid(format!(
-            "The {label} exceeds the input size limit"
+            "The {} exceeds the input size limit",
+            channel_label(channel)
         )));
     }
     let bytes = blobs.get(&upload.blob).await.map_err(blob_error)?;
-    if !bytes.starts_with(signature) {
-        return Err(not_channel());
+    if crate::signature_media_type(&bytes) != Some(named_media_type) {
+        return Err(not_channel(channel));
     }
     Ok(bytes)
 }
 
-/// Extracts a verified original (entry 5). A clean extraction becomes the
-/// version body; anything else leaves the version 'Extraction unconfirmed'
-/// with its reason and an empty body, never failing the command.
-async fn extracted_original(
+/// The body of an image version (entry 6): the contributor's interpretation
+/// under a `[region: <position>]` marker line, as extractions carry `[page N]`
+/// and `[paragraph N]`. Only an image takes an interpretation and position;
+/// for any other channel (`None` is Markdown) both must be absent.
+fn interpreted_body(
+    channel: Option<InputChannel>,
+    interpretation: Option<String>,
+    position: Option<String>,
+) -> Result<Option<String>, WorkbenchError> {
+    if channel != Some(InputChannel::Image) {
+        if interpretation.is_some() || position.is_some() {
+            return Err(WorkbenchError::Invalid(
+                "Only an image takes an interpretation and position".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    let interpretation = interpretation.as_deref().map_or("", str::trim);
+    let position = position.as_deref().map_or("", str::trim);
+    if interpretation.is_empty() || position.is_empty() {
+        return Err(WorkbenchError::Invalid(
+            "Enter the interpretation and its position in the image".into(),
+        ));
+    }
+    let budget = &crate::input_budget::input_budget().image;
+    for (name, text, limit) in [
+        (
+            "interpretation",
+            interpretation,
+            budget.max_interpretation_chars,
+        ),
+        ("position", position, budget.max_position_chars),
+    ] {
+        let limit_chars = usize::try_from(limit).unwrap_or(usize::MAX);
+        if text.chars().nth(limit_chars).is_some() {
+            return Err(WorkbenchError::Invalid(format!(
+                "The {name} exceeds {limit} characters"
+            )));
+        }
+    }
+    if position.contains(['\n', '\r']) {
+        return Err(WorkbenchError::Invalid(
+            "Enter the position on one line".into(),
+        ));
+    }
+    Ok(Some(format!("[region: {position}]\n\n{interpretation}")))
+}
+
+/// Records a verified original. An image keeps its contributor's
+/// interpretation as the body and stays unconfirmed for good; it never reaches
+/// the extraction port. A PDF or DOCX is extracted (entry 5): a clean
+/// extraction becomes the version body; anything else leaves the version
+/// 'Extraction unconfirmed' with its reason and an empty body, never failing
+/// the command.
+async fn recorded_original(
     extraction: &dyn ExtractionPort,
     channel: InputChannel,
+    media_type: &'static str,
     blob: BlobRef,
     bytes: Vec<u8>,
+    interpreted: Option<String>,
 ) -> (MaterialAttachment, String) {
-    let outcome = extraction
-        .extract(channel, bytes, crate::input_budget::input_budget())
-        .await;
-    let (state, issue, body) = match outcome {
-        ExtractionOutcome::Extracted { text } if !text.trim().is_empty() => {
-            (ExtractionState::Extracted, None, text)
-        }
-        ExtractionOutcome::Extracted { .. } => (
+    let (state, issue, body) = match interpreted {
+        Some(body) => (
             ExtractionState::Unconfirmed,
-            Some(crate::ExtractionIssue::NoText),
-            String::new(),
+            Some(crate::ExtractionIssue::ContributorInterpretation),
+            body,
         ),
-        ExtractionOutcome::Unconfirmed { reason } => {
-            (ExtractionState::Unconfirmed, Some(reason), String::new())
-        }
+        None => match extraction
+            .extract(channel, bytes, crate::input_budget::input_budget())
+            .await
+        {
+            ExtractionOutcome::Extracted { text } if !text.trim().is_empty() => {
+                (ExtractionState::Extracted, None, text)
+            }
+            ExtractionOutcome::Extracted { .. } => (
+                ExtractionState::Unconfirmed,
+                Some(crate::ExtractionIssue::NoText),
+                String::new(),
+            ),
+            ExtractionOutcome::Unconfirmed { reason } => {
+                (ExtractionState::Unconfirmed, Some(reason), String::new())
+            }
+        },
     };
     (
         MaterialAttachment {
             channel,
             blob,
-            media_type: channel.media_type().into(),
+            media_type: media_type.into(),
             extraction: state,
             extraction_issue: issue,
         },
@@ -1394,31 +1461,35 @@ async fn handle_workbench_inner(
             source_revision,
             authored_at_micros,
             attachment,
+            interpretation,
+            position,
         } => {
-            let channel = channel_of(&filename);
-            if channel.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
+            let kind = crate::original_kind(&filename);
+            if kind.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
                 return Err(WorkbenchError::Invalid(
-                    "Choose a .md, .pdf or .docx file".into(),
+                    "Choose a .md, .pdf, .docx, .png, .jpg or .webp file".into(),
                 ));
             }
-            let upload = match (channel, attachment) {
-                (Some(channel), Some(upload)) => Some((channel, upload)),
-                (Some(channel), None) => {
-                    return Err(WorkbenchError::Invalid(format!(
-                        "Upload the {} original before registering",
-                        channel_label(channel)
-                    )))
-                }
-                (None, Some(_)) => {
-                    return Err(WorkbenchError::Invalid(
-                        "Choose a .pdf or .docx file for an uploaded original".into(),
-                    ))
-                }
-                (None, None) => {
-                    required(&body, "The Markdown file must not be empty")?;
-                    None
-                }
-            };
+            let upload =
+                match (kind, attachment) {
+                    (Some(kind), Some(upload)) => Some((kind, upload)),
+                    (Some((channel, _)), None) => {
+                        return Err(WorkbenchError::Invalid(format!(
+                            "Upload the {} original before registering",
+                            channel_label(channel)
+                        )))
+                    }
+                    (None, Some(_)) => return Err(WorkbenchError::Invalid(
+                        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
+                            .into(),
+                    )),
+                    (None, None) => {
+                        required(&body, "The Markdown file must not be empty")?;
+                        None
+                    }
+                };
+            let interpreted =
+                interpreted_body(kind.map(|(channel, _)| channel), interpretation, position)?;
             required(&title, "Material title is required")?;
             let audience = match audience.as_str() {
                 "Topic members" => MaterialAudience::TopicMembers,
@@ -1430,8 +1501,8 @@ async fn handle_workbench_inner(
                 }
             };
             let (attachment, body) = match upload {
-                Some((channel, upload)) => {
-                    let bytes = verified_original(blobs, channel, &upload).await?;
+                Some(((channel, media_type), upload)) => {
+                    let bytes = verified_original(blobs, channel, media_type, &upload).await?;
                     active_reservation(
                         content_store,
                         clock,
@@ -1440,8 +1511,15 @@ async fn handle_workbench_inner(
                         request.topic_id,
                     )
                     .await?;
-                    let (attachment, body) =
-                        extracted_original(extraction, channel, upload.blob, bytes).await;
+                    let (attachment, body) = recorded_original(
+                        extraction,
+                        channel,
+                        media_type,
+                        upload.blob,
+                        bytes,
+                        interpreted,
+                    )
+                    .await;
                     (Some(attachment), body)
                 }
                 None => (None, body),
@@ -1463,7 +1541,8 @@ async fn handle_workbench_inner(
                     topic_id: request.topic_id,
                     title: content(&mut writes, ids, title),
                     // An original's body is its position-marked extraction,
-                    // empty while the extraction is unconfirmed.
+                    // empty while the extraction is unconfirmed, or an image's
+                    // region-marked contributor interpretation.
                     body: content(&mut writes, ids, body),
                     original_location: optional_content(&mut writes, ids, original_location),
                     source_revision: optional_content(&mut writes, ids, source_revision),
@@ -1483,6 +1562,8 @@ async fn handle_workbench_inner(
             body,
             reason,
             attachment,
+            interpretation,
+            position,
         } => {
             let material = fold
                 .materials
@@ -1504,9 +1585,11 @@ async fn handle_workbench_inner(
             }
             // A new version keeps the material's channel: Markdown stays
             // Markdown, an original is replaced by one of the same channel.
-            let upload = match material.current_attachment().map(|a| a.channel) {
+            let current = material.current_attachment().map(|a| a.channel);
+            let kind = crate::original_kind(&filename);
+            let upload = match current {
                 None => {
-                    if channel_of(&filename).is_some()
+                    if kind.is_some()
                         || !filename.to_ascii_lowercase().ends_with(".md")
                         || attachment.is_some()
                     {
@@ -1516,25 +1599,23 @@ async fn handle_workbench_inner(
                     None
                 }
                 Some(channel) => {
-                    if channel_of(&filename) != Some(channel) {
-                        return Err(WorkbenchError::Invalid(format!(
-                            "Choose a .{} file",
-                            channel_label(channel).to_ascii_lowercase()
-                        )));
-                    }
+                    let Some((_, media_type)) = kind.filter(|(named, _)| *named == channel) else {
+                        return Err(choose_channel(channel));
+                    };
                     let upload = attachment.ok_or_else(|| {
                         WorkbenchError::Invalid(format!(
                             "Upload the {} original before registering",
                             channel_label(channel)
                         ))
                     })?;
-                    Some((channel, upload))
+                    Some((channel, media_type, upload))
                 }
             };
+            let interpreted = interpreted_body(current, interpretation, position)?;
             required(&reason, "Reason for new version is required")?;
             let (attachment, body) = match upload {
-                Some((channel, upload)) => {
-                    let bytes = verified_original(blobs, channel, &upload).await?;
+                Some((channel, media_type, upload)) => {
+                    let bytes = verified_original(blobs, channel, media_type, &upload).await?;
                     active_reservation(
                         content_store,
                         clock,
@@ -1543,8 +1624,15 @@ async fn handle_workbench_inner(
                         request.topic_id,
                     )
                     .await?;
-                    let (attachment, body) =
-                        extracted_original(extraction, channel, upload.blob, bytes).await;
+                    let (attachment, body) = recorded_original(
+                        extraction,
+                        channel,
+                        media_type,
+                        upload.blob,
+                        bytes,
+                        interpreted,
+                    )
+                    .await;
                     (Some(attachment), body)
                 }
                 None => (None, body),

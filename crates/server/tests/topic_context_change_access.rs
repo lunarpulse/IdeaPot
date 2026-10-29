@@ -94,6 +94,8 @@ fn material(title: &str, body: &str, audience: &str) -> WorkbenchActionWire {
         source_revision: None,
         authored_at_micros: None,
         attachment: None,
+        interpretation: None,
+        position: None,
     }
 }
 fn revision(material_id: Uuid) -> WorkbenchActionWire {
@@ -104,6 +106,8 @@ fn revision(material_id: Uuid) -> WorkbenchActionWire {
         body: "# Revised public evidence".into(),
         reason: "Public revision reason".into(),
         attachment: None,
+        interpretation: None,
+        position: None,
     }
 }
 // Inspect the raw JSON shape before decoding the notification DTO.

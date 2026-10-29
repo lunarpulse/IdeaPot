@@ -114,7 +114,7 @@ The production app is published on all interfaces at port 8080; PostgreSQL is
 published only at `127.0.0.1:5432`. Sign in as `jimin`, `junho`, or `minseo`
 with the corresponding `DEMO_*` password. The seed mounts `demo/` read-only;
 the fixture and presentation documents are not bundled into the runtime image.
-Uploaded PDF/DOCX originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
+Uploaded PDF, DOCX and image originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
 in `app`, `daemon` and `demo-seed`); `docker compose down -v` deletes them with the database.
 It creates **Pilot onboarding scope**, three related members with participation
 reasons, and **Pilot onboarding plan** plus **Client interview notes**.
@@ -357,11 +357,11 @@ needs Docker (on the host when working in the devcontainer).
 
 ## Attachment upload lifecycle (AD-12)
 
-Every PDF or DOCX upload goes through one application path (`store_attachment`): the
+Every PDF, DOCX or image upload goes through one application path (`store_attachment`): the
 server first records a **reservation** for a fresh blob key, bound to the
 uploader and the topic and expiring after `reservation_ttl_seconds`, and only then
 stores the bytes. Registering the material, or registering a new version of a
-PDF/DOCX material, commits the reservation in the same
+PDF, DOCX or image material, commits the reservation in the same
 transaction as the material event. An expired, already-claimed, unknown or
 someone else's reservation is refused with "The uploaded original expired; upload
 the file again" before the commit (the form then uploads the file anew); the
@@ -408,7 +408,7 @@ reservation becomes `reclaimed`; the registered PDF's 'Open original' still work
 
 ## S3 blob backend (RustFS)
 
-`IDEAPOT_BLOB_BACKEND` selects where the server, daemon and CLI keep PDF/DOCX originals:
+`IDEAPOT_BLOB_BACKEND` selects where the server, daemon and CLI keep PDF, DOCX and image originals:
 `local` (default; files under `IDEAPOT_BLOB_DIR`) or `s3` (AD-12, `object_store`
 0.14 against RustFS). The default `app` and `daemon` compose services stay on
 local files; the `e2e` and `turso-e2e` profiles use RustFS.
@@ -553,7 +553,7 @@ small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
 `IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 13 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey and
-`attachments.spec.ts` (PDF/DOCX originals and extraction). app-e2e, seed and
+`attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
@@ -736,7 +736,7 @@ and UTC timestamp; newly proposed invariants have no revision reason yet.
 
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview
-(or a `.pdf` or `.docx` original, below) through **Material file**,
+(or a `.pdf`, `.docx`, `.png`, `.jpg`/`.jpeg` or `.webp` original, below) through **Material file**,
 record/review claims, and connect distinct claims in the same topic. Material
 Audience has no default: explicitly choose **Topic members** or **Only me**.
 Optional original location, original version, and authored-on date display
@@ -760,12 +760,17 @@ digest, fit the budget and carry the signature. A retry reuses the uploaded
 reference and the same command ID.
 
 The limits are the versioned input budget in `config/input-budget.json`
-(`version` 2): `pdf.max_bytes` / `pdf.max_pages`,
-`docx.max_bytes` / `docx.max_uncompressed_bytes` / `docx.max_entries`, and
-`extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`.
-Larger uploads get **The PDF exceeds the input size limit** or **The DOCX exceeds
-the input size limit** (413) on **Material file**, a wrong signature **The file is
-not a PDF** / **The file is not a DOCX** (422), and nothing is committed.
+(`version` 3): `pdf.max_bytes` / `pdf.max_pages`,
+`docx.max_bytes` / `docx.max_uncompressed_bytes` / `docx.max_entries`,
+`extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`, and
+`image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`.
+Larger uploads get **The PDF exceeds the input size limit**, **The DOCX exceeds
+the input size limit** or **The image exceeds the input size limit** (413) on
+**Material file**, a wrong signature **The file is not a PDF** / **The file is not
+a DOCX** / **The file is not a PNG, JPEG or WebP image** (422), any other
+extension **The file is not a PDF, DOCX, PNG, JPEG or WebP original** (422), and
+nothing is committed. The form refuses other files (for example `.gif` or `.svg`)
+and signature mismatches when the file is chosen.
 
 During registration the server extracts the original's text with the
 `ExtractionPort` (adapters feature `extract`: pure-Rust `pdf-extract` for PDF,
@@ -788,12 +793,39 @@ Extracted materials are offered as claim evidence and shared-summary inputs like
 Markdown; unconfirmed ones are not, and are rejected if cited (claim evidence by
 the cited version's state, AI inputs by the current version's).
 
+**Image originals (S-05).** **Register material** also accepts PNG, JPEG and
+WebP images: `.png`, `.jpg`/`.jpeg` or `.webp` (any case), whose extension must
+name the format the file's signature shows (PNG `\x89PNG\r\n\x1a\n`, JPEG
+`\xFF\xD8\xFF`, WebP `RIFF????WEBP`); the signature decides the media type
+(`image/png`, `image/jpeg`, `image/webp`). SVG, GIF, HEIC and other formats are
+refused. An image is uploaded like a PDF but never extracted — no OCR and no AI
+vision: once an image is chosen the form asks for two required inputs,
+**Interpretation** (how you read the image) and **Position in image** (free
+text on one line, for example "top-right sign"); either missing gives **Enter
+the interpretation and its position in the image**, and longer ones than
+`image.max_interpretation_chars` / `image.max_position_chars` are refused. The
+version body is `[region: <position>]`, a blank line, then the interpretation.
+The interpretation is always recorded as **Extraction unconfirmed** with the
+reason **Interpretation entered by a contributor; not verified**; nothing turns
+it into an extracted or verified fact. The record shows **Channel: Image** and
+the **Original and interpretation** group: **Open original** first, then the
+state, reason, **Position** and interpretation once the material is opened.
+There is no inline preview; **Open original** downloads the image as an
+attachment named after the title with its real extension (`.png`, `.jpg`,
+`.webp`) and media type. Like any unconfirmed material, an image is never
+offered as claim evidence, AI context or a shared-summary input, and is
+rejected if cited.
+
 `attachments.spec.ts` covers the corrupt (header-only) PDF as unconfirmed,
 download, both channels' size and signature errors, the 404 for a member who
-cannot see the material and the composer exclusion; and the checked-in text
+cannot see the material and the composer exclusion; the checked-in text
 fixtures `e2e/fixtures/extraction-text.pdf`, `extraction-revised.pdf` and
 `extraction-text.docx` as extracted, cited and attachable to an AI summary, plus
-a PDF revision that is re-extracted while version 1's original still opens —
+a PDF revision that is re-extracted while version 1's original still opens; and
+a PNG registered with its interpretation and position (unconfirmed, downloaded
+byte-for-byte as `.png`, absent from claim evidence and AI material), the
+missing-interpretation, signature, size and `.gif`/`.svg` refusals, and a JPEG
+revision while version 1's image still opens and a PDF is refused —
 on both the PostgreSQL and Turso e2e profiles. It reads the size limits
 from `../config/input-budget.json` relative to `e2e/`: compose mounts `./config`
 read-only at `/config` in the Playwright services, and a native run from `e2e/`
@@ -801,8 +833,10 @@ resolves the repository's `config/` directly.
 
 Registrants can use **Register new version** on their **Topic members**
 materials with a non-empty UTF-8 `.md` file and **Reason for new version**; a
-PDF or DOCX material takes a new original of the same channel only (**Material
-file** accepts `.pdf` or `.docx` accordingly), uploaded and extracted as above.
+PDF, DOCX or image material takes a new original of the same channel only
+(**Material file** accepts `.pdf`, `.docx` or `.png`/`.jpg`/`.jpeg`/`.webp`
+accordingly), uploaded (and, for PDF and DOCX, extracted) as above; a new image version also takes a
+new **Interpretation** and **Position in image**.
 Titles and original source metadata remain unchanged. **Version history**
 retains each version's contributor, time and reason (and, for originals, its
 extraction state and **Open original version k**); **Open version k** reads

@@ -23,7 +23,7 @@ use ideapot_application::{
         render_stub::StubContentRenderPort,
     },
     ContentDigest, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
-    DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
+    DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -37,6 +37,9 @@ use tower::ServiceExt;
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << >>\n%%EOF\n";
 const DOCX: &[u8] = b"PK\x03\x04\x14\x00\x00\x00word/document.xml";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF";
+const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -222,12 +225,20 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(body, b"The PDF exceeds the input size limit");
     for (filename, bytes) in [
         ("notes.pdf", b"# Not a PDF".to_vec()),
-        ("notes.txt", PDF.to_vec()),
         ("empty.pdf", Vec::new()),
     ] {
         let (status, body) = upload_as(Some(owner), topic, filename, bytes).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
         assert_eq!(body, b"The file is not a PDF");
+    }
+    // A name outside every channel lists the supported formats.
+    for filename in ["notes.txt", "anim.gif", "logo.svg", "photo.heic", "noext"] {
+        let (status, body) = upload_as(Some(owner), topic, filename, PDF.to_vec()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
+        assert_eq!(
+            body,
+            b"The file is not a PDF, DOCX, PNG, JPEG or WebP original"
+        );
     }
 
     // Register the uploaded original for topic members, then a private one.
@@ -244,6 +255,8 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
                 source_revision: None,
                 authored_at_micros: None,
                 attachment: Some(attachment),
+                interpretation: None,
+                position: None,
             },
         };
     let shared = handle_workbench(
@@ -362,6 +375,8 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
                 body: String::new(),
                 reason: "Updated figures".into(),
                 attachment: Some(revised_upload),
+                interpretation: None,
+                position: None,
             },
         },
     )
@@ -385,4 +400,131 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(body, missing_body);
     let (status, _, _) = download_version(Some(outsider), topic, shared, Some(1)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Images: the signature decides the media type and must match the name.
+    for (filename, bytes, media_type) in [
+        ("sign.PNG", PNG, PNG_MEDIA_TYPE),
+        ("photo.jpeg", JPEG, JPEG_MEDIA_TYPE),
+        ("photo.jpg", JPEG, JPEG_MEDIA_TYPE),
+        ("board.webp", WEBP, WEBP_MEDIA_TYPE),
+    ] {
+        let (status, body) = upload_as(Some(owner), topic, filename, bytes.to_vec()).await;
+        assert_eq!(status, StatusCode::OK, "{filename}");
+        let image: MaterialAttachmentWire = serde_json::from_slice(&body).expect("image wire");
+        assert_eq!(image.media_type, media_type, "{filename}");
+        assert_eq!(image.blob.digest, ContentDigest::of(bytes));
+    }
+    for (filename, bytes) in [
+        ("sign.png", JPEG.to_vec()),
+        ("photo.jpg", PNG.to_vec()),
+        ("board.webp", b"RIFF\x10\x00\x00\x00WAVEfmt ".to_vec()),
+        ("sign.png", b"GIF89a".to_vec()),
+        ("sign.png", Vec::new()),
+    ] {
+        let (status, body) = upload_as(Some(owner), topic, filename, bytes).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
+        assert_eq!(body, b"The file is not a PNG, JPEG or WebP image");
+    }
+    let image_limit = usize::try_from(input_budget().image.max_bytes).expect("budget fits");
+    let mut big_image = PNG.to_vec();
+    big_image.resize(image_limit + 1, 0);
+    let (status, body) = upload_as(Some(owner), topic, "big.png", big_image).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"The image exceeds the input size limit");
+
+    // A registered image downloads as an attachment named after its format.
+    let (status, body) = upload_as(Some(owner), topic, "sign.png", PNG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let png_upload: MaterialAttachmentWire = serde_json::from_slice(&body).expect("png wire");
+    let image = handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &blobs,
+        store.as_ref(),
+        &extractor,
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::RegisterMaterial {
+                filename: "sign.png".into(),
+                title: "Station sign".into(),
+                body: String::new(),
+                audience: "Topic members".into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                attachment: Some(png_upload),
+                interpretation: Some("Exit B closes at 22:00".into()),
+                position: Some("top-right sign".into()),
+            },
+        },
+    )
+    .await
+    .expect("register image")
+    .target_id;
+    let (status, body, response) = download_as(Some(member), topic, image).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, PNG);
+    assert_eq!(
+        header_value(&response, header::CONTENT_TYPE),
+        PNG_MEDIA_TYPE
+    );
+    assert_eq!(
+        header_value(&response, header::CONTENT_DISPOSITION),
+        "attachment; filename=\"Station sign.png\""
+    );
+
+    // A JPEG revision downloads as `.jpg`; the PNG v1 still opens.
+    let (status, body) = upload_as(Some(owner), topic, "sign-v2.jpg", JPEG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let jpeg_upload: MaterialAttachmentWire = serde_json::from_slice(&body).expect("jpeg wire");
+    handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &blobs,
+        store.as_ref(),
+        &extractor,
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::ReviseMaterial {
+                material_id: image,
+                version: 1,
+                filename: "sign-v2.jpg".into(),
+                body: String::new(),
+                reason: "New photo".into(),
+                attachment: Some(jpeg_upload),
+                interpretation: Some("Exit B closes at 23:00".into()),
+                position: Some("bottom-left notice".into()),
+            },
+        },
+    )
+    .await
+    .expect("revise image");
+    let (status, body, response) = download_as(Some(member), topic, image).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, JPEG);
+    assert_eq!(
+        header_value(&response, header::CONTENT_TYPE),
+        JPEG_MEDIA_TYPE
+    );
+    assert_eq!(
+        header_value(&response, header::CONTENT_DISPOSITION),
+        "attachment; filename=\"Station sign.jpg\""
+    );
+    let (status, body, response) = download_version(Some(member), topic, image, Some(1)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, PNG);
+    assert_eq!(
+        header_value(&response, header::CONTENT_DISPOSITION),
+        "attachment; filename=\"Station sign.png\""
+    );
 }

@@ -7,7 +7,8 @@ use crate::{
     ports::realtime::{EventScope, ReplayBatch},
     ports::*,
     BlobKey, BlobRef, CommentAdded, CommentVisibility, ContentRef, DomainEvent, ExtractionIssue,
-    ExtractionState, InputChannel, MaterialAttachment, RecordedDomainEvent, PDF_MEDIA_TYPE,
+    ExtractionState, InputChannel, MaterialAttachment, RecordedDomainEvent, JPEG_MEDIA_TYPE,
+    PDF_MEDIA_TYPE, PNG_MEDIA_TYPE,
 };
 use async_trait::async_trait;
 use ideapot_kernel::{
@@ -1143,7 +1144,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
                 BlobKey(fixture_uuid(identity + 22_000)),
                 format!("{channel:?} conformance {identity}").as_bytes(),
             ),
-            media_type: channel.media_type().into(),
+            media_type: channel.media_types()[0].into(),
             extraction: if issue.is_some() {
                 ExtractionState::Unconfirmed
             } else {
@@ -1562,6 +1563,51 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         "material_attachment_docx: a DOCX original must round-trip"
     );
     transcript.push_str("material_attachment_docx: round_trip\n");
+
+    // Story 3.6: an image original is always a contributor's unconfirmed
+    // interpretation; a new version may change the image format.
+    let image = |identity: u128, media_type: &str| MaterialAttachment {
+        channel: InputChannel::Image,
+        blob: BlobRef::of(
+            BlobKey(fixture_uuid(identity + 22_000)),
+            format!("{media_type} conformance {identity}").as_bytes(),
+        ),
+        media_type: media_type.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
+    };
+    for identity in [440, 441] {
+        reserve(&p, identity).await;
+    }
+    let pictured = Uuid::from_u128(438);
+    let pictured_stream = Uuid::from_u128(439);
+    let png = image(440, PNG_MEDIA_TYPE);
+    let jpeg = image(441, JPEG_MEDIA_TYPE);
+    p.commit
+        .commit(registered(
+            440,
+            pictured_stream,
+            0,
+            pictured,
+            Some(png.clone()),
+        ))
+        .await
+        .expect("material_attachment_image: v1 commit");
+    p.commit
+        .commit(revised(441, pictured_stream, pictured, 2, jpeg.clone()))
+        .await
+        .expect("material_attachment_image: v2 commit");
+    assert_eq!(
+        read_version(&p, pictured, 1, "material_attachment_image: v1 read").await,
+        Some(png),
+        "material_attachment_image: the PNG v1 original keeps its contributor reason"
+    );
+    assert_eq!(
+        read_version(&p, pictured, 2, "material_attachment_image: v2 read").await,
+        Some(jpeg),
+        "material_attachment_image: the JPEG v2 original must round-trip"
+    );
+    transcript.push_str("material_attachment_image: round_trip contributor_unconfirmed v2\n");
 }
 
 async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {

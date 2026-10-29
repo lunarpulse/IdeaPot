@@ -186,6 +186,8 @@ fn material_action(audience: &str, title: &str) -> WorkbenchActionWire {
         source_revision: None,
         authored_at_micros: None,
         attachment: None,
+        interpretation: None,
+        position: None,
     }
 }
 fn cite(id: Uuid) -> MaterialCitationWire {
@@ -352,6 +354,8 @@ async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targe
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         });
     }
     invalid.push(claim_action("Verified fact", "No evidence", Vec::new()));
@@ -2367,6 +2371,8 @@ fn pdf_action(audience: &str, title: &str, blob: BlobRef) -> WorkbenchActionWire
             blob,
             media_type: PDF_MEDIA_TYPE.into(),
         }),
+        interpretation: None,
+        position: None,
     }
 }
 
@@ -2615,6 +2621,8 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
                 blob: stored,
                 media_type: "text/plain".into(),
             }),
+            interpretation: None,
+            position: None,
         },
         "The file is not a PDF",
     )
@@ -2635,6 +2643,8 @@ async fn register_material_requires_matching_filename_and_attachment() {
             source_revision: None,
             authored_at_micros: None,
             attachment,
+            interpretation: None,
+            position: None,
         }
     };
     let attachment = MaterialAttachmentWire {
@@ -2648,7 +2658,7 @@ async fn register_material_requires_matching_filename_and_attachment() {
     .await;
     f.rejected(
         register("memo.md", Some(attachment.clone())),
-        "Choose a .pdf or .docx file for an uploaded original",
+        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
     )
     .await;
     f.rejected(
@@ -2657,15 +2667,31 @@ async fn register_material_requires_matching_filename_and_attachment() {
     )
     .await;
     f.rejected(
-        register("memo.txt", None),
-        "Choose a .md, .pdf or .docx file",
+        register("memo.png", None),
+        "Upload the image original before registering",
     )
     .await;
+    for filename in ["memo.txt", "sketch.gif", "logo.svg", "photo.heic"] {
+        f.rejected(
+            register(filename, None),
+            "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
+        )
+        .await;
+    }
     f.rejected(
-        register("memo.txt", Some(attachment)),
-        "Choose a .md, .pdf or .docx file",
+        register("memo.txt", Some(attachment.clone())),
+        "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
     )
     .await;
+    // Only an image takes an interpretation and position.
+    for (filename, attachment) in [("memo.md", None), ("pilot.pdf", Some(attachment))] {
+        let mut action = register(filename, attachment);
+        if let WorkbenchActionWire::RegisterMaterial { interpretation, .. } = &mut action {
+            *interpretation = Some("A reading".into());
+        }
+        f.rejected(action, "Only an image takes an interpretation and position")
+            .await;
+    }
 }
 
 #[tokio::test]
@@ -2821,6 +2847,8 @@ fn docx_action(title: &str, blob: BlobRef) -> WorkbenchActionWire {
             blob,
             media_type: DOCX_MEDIA_TYPE.into(),
         }),
+        interpretation: None,
+        position: None,
     }
 }
 
@@ -2837,6 +2865,8 @@ fn revise_action(
         body: String::new(),
         reason: "Updated original".into(),
         attachment,
+        interpretation: None,
+        position: None,
     }
 }
 
@@ -3003,6 +3033,8 @@ async fn docx_registration_rejects_unverified_originals_before_commit() {
             source_revision: None,
             authored_at_micros: None,
             attachment: pdf_upload(stored),
+            interpretation: None,
+            position: None,
         },
         "The file is not a DOCX",
     )
@@ -3235,5 +3267,467 @@ async fn pdf_revision_retry_with_a_new_upload_key_replays_the_first_result() {
     assert_eq!(
         f.store.attachment(pdf, 2).await.unwrap().map(|a| a.blob),
         Some(first_upload)
+    );
+}
+
+const PILOT_PNG: &[u8] = b"\x89PNG\r\n\x1a\n pilot sign photo";
+const PILOT_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0 pilot sign photo v2";
+const REGION: &str = "top-right sign";
+const READING: &str = "Exit B closes at 22:00";
+
+fn image_action(
+    filename: &str,
+    blob: BlobRef,
+    media_type: &str,
+    interpretation: Option<&str>,
+    position: Option<&str>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: filename.into(),
+        title: "Station sign".into(),
+        body: String::new(),
+        audience: "Topic members".into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        attachment: Some(MaterialAttachmentWire {
+            blob,
+            media_type: media_type.into(),
+        }),
+        interpretation: interpretation.map(Into::into),
+        position: position.map(Into::into),
+    }
+}
+
+fn image_revision(
+    material_id: Uuid,
+    filename: &str,
+    attachment: Option<MaterialAttachmentWire>,
+    interpretation: Option<&str>,
+    position: Option<&str>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseMaterial {
+        material_id,
+        version: 1,
+        filename: filename.into(),
+        body: String::new(),
+        reason: "New photo".into(),
+        attachment,
+        interpretation: interpretation.map(Into::into),
+        position: position.map(Into::into),
+    }
+}
+
+fn contributor_image(blob: BlobRef, media_type: &str) -> MaterialAttachment {
+    MaterialAttachment {
+        channel: InputChannel::Image,
+        blob,
+        media_type: media_type.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
+    }
+}
+
+impl Fixture {
+    async fn image(&self, key: u128) -> (Uuid, BlobRef) {
+        let blob = self.upload(key, PILOT_PNG).await;
+        let material = self
+            .execute(
+                self.owner,
+                image_action(
+                    "sign.png",
+                    blob,
+                    PNG_MEDIA_TYPE,
+                    Some(READING),
+                    Some(REGION),
+                ),
+            )
+            .await
+            .unwrap()
+            .target_id;
+        (material, blob)
+    }
+}
+
+#[tokio::test]
+async fn image_material_records_the_contributor_interpretation_as_unconfirmed() {
+    let f = Fixture::new().await;
+    let (image, blob) = f.image(1200).await;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, image);
+    assert_eq!(material.channel, "Image");
+    assert_eq!(
+        material.extraction.as_deref(),
+        Some("Extraction unconfirmed")
+    );
+    assert_eq!(
+        material.extraction_reason.as_deref(),
+        Some("Interpretation entered by a contributor; not verified")
+    );
+    assert!(material.has_original);
+    assert_eq!(material.size_bytes, Some(PILOT_PNG.len() as u64));
+    let expected = contributor_image(blob, PNG_MEDIA_TYPE);
+    assert_eq!(
+        f.store.attachment(image, 1).await.unwrap(),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        f.store.reservation(&blob.key).await.unwrap().unwrap().state,
+        ReservationState::Committed
+    );
+    // The interpretation is the body under its region marker; no extraction ran.
+    assert_eq!(
+        f.service()
+            .material(f.owner, f.topic, image, None)
+            .await
+            .unwrap()
+            .body,
+        format!("[region: {REGION}]\n\n{READING}")
+    );
+    assert!(f.extraction.calls().is_empty());
+    let (attachment, title, bytes) = f
+        .service()
+        .original(&f.blobs, f.member, f.topic, image, None)
+        .await
+        .unwrap();
+    assert_eq!(attachment, expected);
+    assert_eq!(title, "Station sign");
+    assert_eq!(bytes, PILOT_PNG);
+    // A contributor's interpretation is never evidence.
+    let before = f.store.event_count();
+    assert_eq!(
+        f.execute(
+            f.owner,
+            claim_action("Uncertainty", "Cites the photo", vec![cite(image)])
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            "Material with unconfirmed extraction cannot be cited as evidence".into()
+        ))
+    );
+    assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn image_registration_trims_and_accepts_jpeg_and_webp() {
+    let f = Fixture::new().await;
+    const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 data";
+    for (key, filename, bytes, media_type) in [
+        (1210, "photo.JPEG", PILOT_JPEG, JPEG_MEDIA_TYPE),
+        (1211, "board.webp", WEBP, WEBP_MEDIA_TYPE),
+    ] {
+        let blob = f.upload(key, bytes).await;
+        let image = f
+            .execute(
+                f.owner,
+                image_action(
+                    filename,
+                    blob,
+                    media_type,
+                    Some("  Reading \n"),
+                    Some(" left "),
+                ),
+            )
+            .await
+            .unwrap()
+            .target_id;
+        assert_eq!(
+            f.store.attachment(image, 1).await.unwrap(),
+            Some(contributor_image(blob, media_type))
+        );
+        assert_eq!(
+            f.service()
+                .material(f.owner, f.topic, image, None)
+                .await
+                .unwrap()
+                .body,
+            "[region: left]\n\nReading"
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_registration_rejects_missing_oversized_or_unverified_input_before_commit() {
+    let f = Fixture::new().await;
+    let blob = f.upload(1220, PILOT_PNG).await;
+    let budget = &ideapot_application::input_budget::input_budget().image;
+    let missing = "Enter the interpretation and its position in the image";
+    for (interpretation, position) in [
+        (None, Some(REGION)),
+        (Some(READING), None),
+        (Some("  "), Some(REGION)),
+        (Some(READING), Some(" \n")),
+        (None, None),
+    ] {
+        f.rejected(
+            image_action("sign.png", blob, PNG_MEDIA_TYPE, interpretation, position),
+            missing,
+        )
+        .await;
+    }
+    let long_reading = "가".repeat(budget.max_interpretation_chars as usize + 1);
+    f.rejected(
+        image_action(
+            "sign.png",
+            blob,
+            PNG_MEDIA_TYPE,
+            Some(&long_reading),
+            Some(REGION),
+        ),
+        &format!(
+            "The interpretation exceeds {} characters",
+            budget.max_interpretation_chars
+        ),
+    )
+    .await;
+    let long_region = "x".repeat(budget.max_position_chars as usize + 1);
+    f.rejected(
+        image_action(
+            "sign.png",
+            blob,
+            PNG_MEDIA_TYPE,
+            Some(READING),
+            Some(&long_region),
+        ),
+        &format!(
+            "The position exceeds {} characters",
+            budget.max_position_chars
+        ),
+    )
+    .await;
+    f.rejected(
+        image_action(
+            "sign.png",
+            blob,
+            PNG_MEDIA_TYPE,
+            Some(READING),
+            Some("top\nleft"),
+        ),
+        "Enter the position on one line",
+    )
+    .await;
+    // Exactly at the limits is accepted below; first the unverified originals.
+    let not_image = "The file is not a PNG, JPEG or WebP image";
+    let jpeg = f.upload(1221, PILOT_JPEG).await;
+    // The `.png` name needs PNG bytes and the PNG media type.
+    f.rejected(
+        image_action(
+            "sign.png",
+            jpeg,
+            PNG_MEDIA_TYPE,
+            Some(READING),
+            Some(REGION),
+        ),
+        not_image,
+    )
+    .await;
+    f.rejected(
+        image_action(
+            "sign.png",
+            blob,
+            JPEG_MEDIA_TYPE,
+            Some(READING),
+            Some(REGION),
+        ),
+        not_image,
+    )
+    .await;
+    let text = f.upload(1222, b"GIF89a not a png").await;
+    f.rejected(
+        image_action(
+            "sign.png",
+            text,
+            PNG_MEDIA_TYPE,
+            Some(READING),
+            Some(REGION),
+        ),
+        not_image,
+    )
+    .await;
+    f.rejected(
+        image_action(
+            "sign.png",
+            BlobRef {
+                size_bytes: budget.max_bytes + 1,
+                ..blob
+            },
+            PNG_MEDIA_TYPE,
+            Some(READING),
+            Some(REGION),
+        ),
+        "The image exceeds the input size limit",
+    )
+    .await;
+    assert_eq!(
+        f.store.reservation(&blob.key).await.unwrap().unwrap().state,
+        ReservationState::Reserved
+    );
+    let exact_reading = "가".repeat(budget.max_interpretation_chars as usize);
+    let exact_region = "x".repeat(budget.max_position_chars as usize);
+    assert!(f
+        .execute(
+            f.owner,
+            image_action(
+                "sign.png",
+                blob,
+                PNG_MEDIA_TYPE,
+                Some(&exact_reading),
+                Some(&exact_region)
+            ),
+        )
+        .await
+        .is_ok());
+    assert!(f.extraction.calls().is_empty());
+}
+
+#[tokio::test]
+async fn image_revision_takes_a_new_image_and_interpretation_and_keeps_the_first_original() {
+    let f = Fixture::new().await;
+    let (image, first) = f.image(1230).await;
+    let jpeg = f.upload(1231, PILOT_JPEG).await;
+    let jpeg_upload = Some(MaterialAttachmentWire {
+        blob: jpeg,
+        media_type: JPEG_MEDIA_TYPE.into(),
+    });
+    let pdf = f.upload(1232, PILOT_PDF).await;
+    // The channel is kept; the new version needs its own interpretation.
+    f.rejected(
+        image_revision(
+            image,
+            "report.pdf",
+            pdf_upload(pdf),
+            Some(READING),
+            Some(REGION),
+        ),
+        "Choose a .png, .jpg or .webp file",
+    )
+    .await;
+    f.rejected(
+        image_revision(image, "sign-v2.jpg", None, Some(READING), Some(REGION)),
+        "Upload the image original before registering",
+    )
+    .await;
+    f.rejected(
+        image_revision(
+            image,
+            "sign-v2.jpg",
+            jpeg_upload.clone(),
+            None,
+            Some(REGION),
+        ),
+        "Enter the interpretation and its position in the image",
+    )
+    .await;
+    let markdown = f.material("Topic members", "Markdown memo").await;
+    f.rejected(
+        WorkbenchActionWire::ReviseMaterial {
+            material_id: markdown,
+            version: 1,
+            filename: "memo.md".into(),
+            body: "# New".into(),
+            reason: "Edit".into(),
+            attachment: None,
+            interpretation: Some(READING.into()),
+            position: Some(REGION.into()),
+        },
+        "Only an image takes an interpretation and position",
+    )
+    .await;
+    let topic_version = f
+        .service()
+        .read(f.owner, f.topic)
+        .await
+        .unwrap()
+        .topic_version;
+    f.execute(
+        f.owner,
+        image_revision(
+            image,
+            "sign-v2.jpg",
+            jpeg_upload,
+            Some("Exit B now closes at 23:00"),
+            Some("bottom-left notice"),
+        ),
+    )
+    .await
+    .unwrap();
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.topic_version, topic_version + 1);
+    let material = Fixture::material_wire(&view, image);
+    assert_eq!(material.version, 2);
+    assert_eq!(material.channel, "Image");
+    assert!(material.versions.iter().all(|version| version.has_original
+        && version.extraction.as_deref() == Some("Extraction unconfirmed")));
+    assert_eq!(
+        f.store.attachment(image, 2).await.unwrap(),
+        Some(contributor_image(jpeg, JPEG_MEDIA_TYPE))
+    );
+    assert_eq!(
+        f.store.attachment(image, 1).await.unwrap(),
+        Some(contributor_image(first, PNG_MEDIA_TYPE))
+    );
+    let service = f.service();
+    assert_eq!(
+        service
+            .material(f.owner, f.topic, image, None)
+            .await
+            .unwrap()
+            .body,
+        "[region: bottom-left notice]\n\nExit B now closes at 23:00"
+    );
+    assert_eq!(
+        service
+            .material(f.owner, f.topic, image, Some(1))
+            .await
+            .unwrap()
+            .body,
+        format!("[region: {REGION}]\n\n{READING}")
+    );
+    assert_eq!(
+        service
+            .original(&f.blobs, f.member, f.topic, image, Some(1))
+            .await
+            .unwrap()
+            .2,
+        PILOT_PNG
+    );
+    assert_eq!(
+        service
+            .original(&f.blobs, f.owner, f.topic, image, None)
+            .await
+            .unwrap()
+            .2,
+        PILOT_JPEG
+    );
+    assert!(f.extraction.calls().is_empty());
+}
+
+#[tokio::test]
+async fn image_registration_retry_with_a_new_upload_key_replays_the_first_result() {
+    let f = Fixture::new().await;
+    let first = f.upload(1240, PILOT_PNG).await;
+    let request = f.request(image_action(
+        "sign.png",
+        first,
+        PNG_MEDIA_TYPE,
+        Some(READING),
+        Some(REGION),
+    ));
+    let image = f.retry(f.owner, request.clone()).await.unwrap().target_id;
+    let count = f.store.event_count();
+    let reupload = f.upload(1241, PILOT_PNG).await;
+    let mut again = request;
+    again.action = image_action(
+        "sign.png",
+        reupload,
+        PNG_MEDIA_TYPE,
+        Some(READING),
+        Some(REGION),
+    );
+    assert_eq!(f.retry(f.owner, again).await.unwrap().target_id, image);
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(
+        f.store.attachment(image, 1).await.unwrap().map(|a| a.blob),
+        Some(first)
     );
 }

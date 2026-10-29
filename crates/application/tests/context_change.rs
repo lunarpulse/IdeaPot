@@ -144,6 +144,8 @@ impl Fixture {
             source_revision: Some("source-rev".into()),
             authored_at_micros: Some(123),
             attachment: None,
+            interpretation: None,
+            position: None,
         })
         .await
         .target_id
@@ -220,6 +222,8 @@ fn revision(material_id: Uuid, version: u64) -> WorkbenchActionWire {
         body: format!("Revised v{}", version + 1),
         reason: format!("Evidence correction {}", version + 1),
         attachment: None,
+        interpretation: None,
+        position: None,
     }
 }
 fn claim(evidence: Vec<MaterialCitationWire>) -> WorkbenchActionWire {
@@ -535,6 +539,8 @@ async fn revision_rejects_invalid_inputs_authority_and_stale_versions_without_ef
                     body: body.into(),
                     reason: reason.into(),
                     attachment: None,
+                    interpretation: None,
+                    position: None,
                 }),
             )
             .await;

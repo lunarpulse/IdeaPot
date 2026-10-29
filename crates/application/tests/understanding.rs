@@ -200,6 +200,8 @@ impl Fixture {
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         })
         .await
         .target_id
@@ -212,6 +214,8 @@ impl Fixture {
             body: format!("Evidence version {}", version + 1),
             reason: reason.into(),
             attachment: None,
+            interpretation: None,
+            position: None,
         })
         .await;
     }

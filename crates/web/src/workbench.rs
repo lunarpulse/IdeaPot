@@ -469,6 +469,13 @@ fn MaterialRecord(
         .as_ref()
         .map(|_| shown_version)
         .filter(|version| *version != latest_version);
+    // An image's version body is the contributor's interpretation, never an extraction.
+    let image = OriginalKind::of_channel(&material.channel) == Some(OriginalKind::Image);
+    let group_label = if image {
+        "Original and interpretation"
+    } else {
+        "Original and extraction"
+    };
     rsx! {
         article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
             h3 { class: "font-semibold", "{material.title}" }
@@ -478,25 +485,44 @@ fn MaterialRecord(
                 p { title: "{digest}", "Digest: {digest_prefix(digest)}…" }
             }
             if let Some(size) = material.size_bytes { p { "Size: {size} bytes" } }
-            // S-05: the original first, then its position-marked extraction.
+            // S-05: the original first, then its position-marked extraction or,
+            // for an image, the contributor's unverified interpretation.
             if has_original {
-                div { role: "group", "aria-label": "Original and extraction", class: "mt-3 grid gap-4 sm:grid-cols-2",
+                div { role: "group", "aria-label": group_label, class: "mt-3 grid gap-4 sm:grid-cols-2",
                     div {
                         h4 { class: "font-semibold", "Original" }
                         a { class: "block underline", href: original_href(topic_id, material.material_id, original_version), download: "", "Open original" }
                     }
-                    div {
-                        h4 { class: "font-semibold", "Extraction" }
-                        if let Some(extraction) = &extraction { p { "{extraction}" } }
-                        if let Some(reason) = &extraction_reason { p { "Extraction reason: {reason}" } }
-                        if let Some(value) = &shown {
-                            if value.body.is_empty() {
-                                p { "No extracted text." }
+                    if image {
+                        div {
+                            h4 { class: "font-semibold", "Interpretation" }
+                            if let Some(extraction) = &extraction { p { "{extraction}" } }
+                            if let Some(reason) = &extraction_reason { p { "Extraction reason: {reason}" } }
+                            if let Some(value) = &shown {
+                                if let Some((position, interpretation)) = image_interpretation(&value.body) {
+                                    p { "Position: {position}" }
+                                    pre { class: "mt-3 whitespace-pre-wrap", "{interpretation}" }
+                                } else {
+                                    pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+                                }
                             } else {
-                                pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+                                p { "Open material to read the interpretation and its position." }
                             }
-                        } else if extraction.as_deref() == Some(EXTRACTED) {
-                            p { "Open material to read the extracted text." }
+                        }
+                    } else {
+                        div {
+                            h4 { class: "font-semibold", "Extraction" }
+                            if let Some(extraction) = &extraction { p { "{extraction}" } }
+                            if let Some(reason) = &extraction_reason { p { "Extraction reason: {reason}" } }
+                            if let Some(value) = &shown {
+                                if value.body.is_empty() {
+                                    p { "No extracted text." }
+                                } else {
+                                    pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+                                }
+                            } else if extraction.as_deref() == Some(EXTRACTED) {
+                                p { "Open material to read the extracted text." }
+                            }
                         }
                     }
                 }
@@ -549,9 +575,17 @@ const EXTRACTED: &str = "Extracted";
 const UNCONFIRMED: &str = "Extraction unconfirmed";
 
 /// Markdown and cleanly extracted originals are readable evidence and AI
-/// material; an unconfirmed extraction is never offered for either.
+/// material; an unconfirmed extraction (every image) is never offered for either.
 pub(crate) fn citable(material: &MaterialWire) -> bool {
     material.extraction.as_deref() != Some(UNCONFIRMED)
+}
+
+/// Splits an image version body (`[region: <position>]`, a blank line, the
+/// interpretation) into its position and interpretation.
+fn image_interpretation(body: &str) -> Option<(&str, &str)> {
+    let (marker, interpretation) = body.split_once('\n').unwrap_or((body, ""));
+    let position = marker.strip_prefix("[region: ")?.strip_suffix(']')?;
+    Some((position, interpretation.trim_start_matches('\n')))
 }
 
 /// The download route of a material's original; `None` opens the current version.
@@ -568,7 +602,12 @@ fn original_href(topic_id: Uuid, material_id: Uuid, version: Option<u64>) -> Str
 enum OriginalKind {
     Pdf,
     Docx,
+    /// PNG, JPEG or WebP; its body is a contributor interpretation, never extracted.
+    Image,
 }
+
+/// What a registration file control accepts: Markdown and every original channel.
+const REGISTRATION_ACCEPT: &str = ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp";
 
 impl OriginalKind {
     fn of_filename(name: &str) -> Option<Self> {
@@ -577,6 +616,11 @@ impl OriginalKind {
             Some(Self::Pdf)
         } else if lower.ends_with(".docx") {
             Some(Self::Docx)
+        } else if [".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+        {
+            Some(Self::Image)
         } else {
             None
         }
@@ -586,6 +630,7 @@ impl OriginalKind {
         match channel {
             "PDF" => Some(Self::Pdf),
             "DOCX" => Some(Self::Docx),
+            "Image" => Some(Self::Image),
             _ => None,
         }
     }
@@ -594,15 +639,29 @@ impl OriginalKind {
         match self {
             Self::Pdf => "PDF",
             Self::Docx => "DOCX",
+            Self::Image => "Image",
         }
     }
 
-    /// The leading bytes every file of the channel starts with (`%PDF-`, a zip
-    /// local header); the server checks them again.
-    fn signature(self) -> &'static [u8] {
+    /// Whether `bytes` start with the signature of the channel (`%PDF-`, a zip
+    /// local header) or, for an image, of the format its extension names
+    /// (PNG, JPEG, `RIFF????WEBP`); the server checks them again.
+    fn matches(self, name: &str, bytes: &[u8]) -> bool {
         match self {
-            Self::Pdf => b"%PDF-",
-            Self::Docx => b"PK\x03\x04",
+            Self::Pdf => bytes.starts_with(b"%PDF-"),
+            Self::Docx => bytes.starts_with(b"PK\x03\x04"),
+            Self::Image => {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".png") {
+                    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                    bytes.starts_with(b"\xFF\xD8\xFF")
+                } else if lower.ends_with(".webp") {
+                    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..])
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -610,6 +669,7 @@ impl OriginalKind {
         match self {
             Self::Pdf => ".pdf",
             Self::Docx => ".docx",
+            Self::Image => ".png,.jpg,.jpeg,.webp",
         }
     }
 
@@ -617,6 +677,7 @@ impl OriginalKind {
         match self {
             Self::Pdf => "Choose a .pdf file.",
             Self::Docx => "Choose a .docx file.",
+            Self::Image => "Choose a .png, .jpg or .webp file.",
         }
     }
 
@@ -624,6 +685,7 @@ impl OriginalKind {
         match self {
             Self::Pdf => "Only .pdf files are supported.",
             Self::Docx => "Only .docx files are supported.",
+            Self::Image => "Only .png, .jpg or .webp files are supported.",
         }
     }
 
@@ -631,9 +693,24 @@ impl OriginalKind {
         match self {
             Self::Pdf => "The file is not a PDF.",
             Self::Docx => "The file is not a DOCX.",
+            Self::Image => "The file is not a PNG, JPEG or WebP image.",
+        }
+    }
+
+    /// What the form says about a selected original before it is uploaded.
+    fn selected_note(self) -> &'static str {
+        match self {
+            Self::Pdf | Self::Docx => "The original is uploaded when you submit; its text is then extracted with page or paragraph markers, and an unclear extraction stays unconfirmed and is not offered as evidence.",
+            Self::Image => "The original is uploaded when you submit; no text is extracted from it. Your interpretation and its position are recorded as unconfirmed and are not offered as evidence or AI context.",
         }
     }
 }
+
+/// The image interpretation controls; only an image form renders them.
+const INTERPRETATION: &str = "Interpretation";
+const POSITION: &str = "Position in image";
+/// Mirrors the server's message for a missing or blank interpretation or position.
+const INTERPRETATION_REQUIRED: &str = "Enter the interpretation and its position in the image";
 
 pub(crate) type Fields = BTreeMap<String, String>;
 fn value(fields: &Fields, name: &str) -> String {
@@ -849,13 +926,17 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Invariant source is required", "Source"),
     ("Invariant applicability is required", "Applicability"),
     ("Choose a .md file", "Markdown file"),
-    ("Choose a .md, .pdf or .docx file", "Material file"),
     (
-        "Choose a .pdf or .docx file for an uploaded original",
+        "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
+        "Material file",
+    ),
+    (
+        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
         "Material file",
     ),
     ("Choose a .pdf file", "Material file"),
     ("Choose a .docx file", "Material file"),
+    ("Choose a .png, .jpg or .webp file", "Material file"),
     (
         "Upload the PDF original before registering",
         "Material file",
@@ -864,10 +945,26 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "Upload the DOCX original before registering",
         "Material file",
     ),
+    (
+        "Upload the image original before registering",
+        "Material file",
+    ),
     ("The file is not a PDF", "Material file"),
     ("The file is not a DOCX", "Material file"),
+    ("The file is not a PNG, JPEG or WebP image", "Material file"),
+    (
+        "The file is not a PDF, DOCX, PNG, JPEG or WebP original",
+        "Material file",
+    ),
     ("The PDF exceeds the input size limit", "Material file"),
     ("The DOCX exceeds the input size limit", "Material file"),
+    ("The image exceeds the input size limit", "Material file"),
+    (
+        "Only an image takes an interpretation and position",
+        "Material file",
+    ),
+    (INTERPRETATION_REQUIRED, INTERPRETATION),
+    ("Enter the position on one line", POSITION),
     (
         "The uploaded original is missing; upload the file again",
         "Material file",
@@ -919,6 +1016,23 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Choose a relation kind", "Relation kind"),
 ];
 
+/// Server messages naming a configured limit (`<prefix><N> characters`), linked
+/// to their field whatever `N` the input budget sets.
+const SERVER_LIMIT_ERRORS: &[(&str, &str)] = &[
+    ("The interpretation exceeds ", INTERPRETATION),
+    ("The position exceeds ", POSITION),
+];
+
+fn limit_error_field(message: &str) -> Option<&'static str> {
+    SERVER_LIMIT_ERRORS.iter().find_map(|(prefix, field)| {
+        message
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(" characters"))
+            .is_some_and(|limit| !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(*field)
+    })
+}
+
 /// The file control's label: registration and a new version of an original
 /// take an original ("Material file"); a Markdown material's new version only Markdown.
 fn file_field(mode: &str, original: Option<OriginalKind>) -> &'static str {
@@ -931,7 +1045,7 @@ fn file_field(mode: &str, original: Option<OriginalKind>) -> &'static str {
 
 fn file_required(mode: &str, original: Option<OriginalKind>) -> &'static str {
     if mode == "Register material" {
-        "Choose a non-empty UTF-8 .md file, a .pdf file or a .docx file."
+        "Choose a non-empty UTF-8 .md file, a .pdf or .docx file, or a .png, .jpg or .webp image."
     } else {
         original.map_or("Choose a non-empty UTF-8 .md file.", OriginalKind::choose)
     }
@@ -940,40 +1054,56 @@ fn file_required(mode: &str, original: Option<OriginalKind>) -> &'static str {
 /// The file control's `accept`: a new version keeps the material's channel.
 fn file_accept(mode: &str, original: Option<OriginalKind>) -> &'static str {
     if mode == "Register material" {
-        ".md,.pdf,.docx"
+        REGISTRATION_ACCEPT
     } else {
         original.map_or(".md", OriginalKind::accept)
     }
 }
 
+/// Whether the form registers or revises an image, so it takes an interpretation and position.
+fn takes_interpretation(mode: &str, original: Option<OriginalKind>) -> bool {
+    original == Some(OriginalKind::Image)
+        && matches!(mode, "Register material" | "Register new version")
+}
+
+/// `original` is a new version's channel or, for registration, the chosen
+/// original's; an image form adds its interpretation and position controls.
 fn renders_field(mode: &str, original: Option<OriginalKind>, field: &str) -> bool {
-    match mode {
-        "Revise purpose" => matches!(field, "Purpose" | "Change reason"),
-        "Propose invariant" => matches!(field, "Statement" | "Source" | "Applicability"),
-        "Revise invariant" => matches!(
-            field,
-            "Statement" | "Source" | "Applicability" | "Change reason"
-        ),
-        "Register material" => matches!(field, "Material file" | "Material title" | "Audience"),
-        "Register new version" => {
-            field == file_field(mode, original) || field == "Reason for new version"
+    let interpretation =
+        takes_interpretation(mode, original) && (field == INTERPRETATION || field == POSITION);
+    interpretation
+        || match mode {
+            "Revise purpose" => matches!(field, "Purpose" | "Change reason"),
+            "Propose invariant" => matches!(field, "Statement" | "Source" | "Applicability"),
+            "Revise invariant" => matches!(
+                field,
+                "Statement" | "Source" | "Applicability" | "Change reason"
+            ),
+            "Register material" => {
+                matches!(field, "Material file" | "Material title" | "Audience")
+            }
+            "Register new version" => {
+                field == file_field(mode, original) || field == "Reason for new version"
+            }
+            "Record claim" => matches!(
+                field,
+                "Claim body"
+                    | "Contribution form"
+                    | "Verification state"
+                    | "Confirmation condition"
+                    | "Review result"
+                    | "Readable evidence"
+            ),
+            "Review claim" => matches!(
+                field,
+                "Verification state"
+                    | "Confirmation condition"
+                    | "Review result"
+                    | "Readable evidence"
+            ),
+            "Relate claims" => field == "Relation kind",
+            _ => false,
         }
-        "Record claim" => matches!(
-            field,
-            "Claim body"
-                | "Contribution form"
-                | "Verification state"
-                | "Confirmation condition"
-                | "Review result"
-                | "Readable evidence"
-        ),
-        "Review claim" => matches!(
-            field,
-            "Verification state" | "Confirmation condition" | "Review result" | "Readable evidence"
-        ),
-        "Relate claims" => field == "Relation kind",
-        _ => false,
-    }
 }
 
 fn server_field_errors(
@@ -988,6 +1118,10 @@ fn server_field_errors(
             .find(|(text, field)| *text == message.as_str() && renders_field(mode, original, field))
         {
             errors.insert((*field).into(), (*text).into());
+        } else if let Some(field) =
+            limit_error_field(message).filter(|field| renders_field(mode, original, field))
+        {
+            errors.insert(field.into(), message.clone());
         }
     }
     errors
@@ -1077,6 +1211,13 @@ fn workbench_field_errors(
             "Reason for new version is required.".into(),
         );
     }
+    if takes_interpretation(mode, original) {
+        for field in [INTERPRETATION, POSITION] {
+            if value(fields, field).trim().is_empty() {
+                errors.insert(field.into(), format!("{INTERPRETATION_REQUIRED}."));
+            }
+        }
+    }
     if mode == "Register material"
         && optional(fields, AUTHORED_ON).is_some_and(|date| date_micros(&date).is_none())
     {
@@ -1151,12 +1292,15 @@ fn WorkbenchForm(
     let mut file_valid = use_signal(|| false);
     let mut file_generation = use_signal(|| 0_u64);
     let mut file_input_generation = use_signal(|| 0_u64);
-    // The selected PDF/DOCX original and, once uploaded, its reference.
+    // The selected PDF/DOCX/image original and, once uploaded, its reference.
     // A retry reuses the uploaded reference, so the action and its command id stay the same.
     let mut chosen_original = use_signal(|| None::<(OriginalKind, std::rc::Rc<[u8]>)>);
     let mut uploaded = use_signal(|| None::<MaterialAttachmentWire>);
     let file_label = file_field(mode, original);
     let file_accept = file_accept(mode, original);
+    // A new version keeps the material's channel; registration follows the chosen original.
+    let kind = original.or(chosen_original.read().as_ref().map(|(kind, _)| *kind));
+    let interpreted = takes_interpretation(mode, kind);
     let state_options = [
         "Verified fact",
         "Conditional assumption",
@@ -1183,9 +1327,10 @@ fn WorkbenchForm(
                 onsubmit: move |event| {
                 event.prevent_default();
                 if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
-                field_errors.set(workbench_field_errors(mode, original, &fields.read(), file_valid()));
+                field_errors.set(workbench_field_errors(mode, kind, &fields.read(), file_valid()));
                 if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some(file_required(mode, original).into())); return; }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
+                if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
                 let get = |name| value(&f, name);
@@ -1193,12 +1338,12 @@ fn WorkbenchForm(
                     "Revise purpose" => WorkbenchActionWire::RevisePurpose { purpose_version: version, purpose: get("Purpose"), reason: get("Change reason") },
                     "Propose invariant" => WorkbenchActionWire::ProposeInvariant { statement: get("Statement"), source: get("Source"), applicability: get("Applicability") },
                     "Revise invariant" => { let Some(invariant_id) = target else { return; }; WorkbenchActionWire::ReviseInvariant { invariant_id, version, statement: get("Statement"), source: get("Source"), applicability: get("Applicability"), reason: get("Change reason") } },
-                    "Register new version" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReviseMaterial { material_id, version, filename: get("Filename"), body: get("Markdown"), reason: get("Reason for new version"), attachment: uploaded() } },
+                    "Register new version" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReviseMaterial { material_id, version, filename: get("Filename"), body: get("Markdown"), reason: get("Reason for new version"), attachment: uploaded(), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)) } },
                     "Register material" => {
                         let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
                             Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
                         };
-                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded() }
+                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded(), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)) }
                     },
                     "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
                     "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
@@ -1252,6 +1397,8 @@ fn WorkbenchForm(
                                 fields.write().insert("Audience".into(), String::new());
                                 fields.write().remove("Markdown");
                                 fields.write().remove("Filename");
+                                fields.write().remove(INTERPRETATION);
+                                fields.write().remove(POSITION);
                                 chosen_original.set(None);
                                 uploaded.set(None);
                                 file_input_generation += 1;
@@ -1262,7 +1409,7 @@ fn WorkbenchForm(
                             oncommitted.call(());
                         },
                         Err(error) => {
-                            field_errors.set(server_field_errors(mode, original, &error));
+                            field_errors.set(server_field_errors(mode, kind, &error));
                             // The stored original is gone or altered: the next submit uploads it again.
                             if matches!(&error, ServerFnError::ServerError { message, .. } if message.ends_with("upload the file again")) { uploaded.set(None); }
                             let (text, conflict) = submission_failure(error);
@@ -1298,17 +1445,18 @@ fn WorkbenchForm(
                                 let registration = mode == "Register material";
                                 spawn(async move {
                                     let result = async {
-                                        let file = selected.ok_or(if registration { "Choose a .md, .pdf or .docx file." } else { original.map_or("Choose a .md file.", OriginalKind::choose) })?;
+                                        let file = selected.ok_or(if registration { "Choose a .md, .pdf, .docx, .png, .jpg or .webp file." } else { original.map_or("Choose a .md file.", OriginalKind::choose) })?;
                                         let name = file.name();
-                                        let kind = OriginalKind::of_filename(&name);
+                                        let named = OriginalKind::of_filename(&name);
                                         // Registration picks the channel by extension; a new version keeps the material's.
-                                        if let Some(wanted) = if registration { kind } else { original } {
-                                            if kind != Some(wanted) { return Err(wanted.only()); }
+                                        if let Some(wanted) = if registration { named } else { original } {
+                                            if named != Some(wanted) { return Err(wanted.only()); }
                                             let bytes = file.read_bytes().await.map_err(|_| "The file could not be read.")?;
-                                            if !bytes.starts_with(wanted.signature()) { return Err(wanted.mismatch()); }
+                                            // An image's extension must name the format its signature shows.
+                                            if !wanted.matches(&name, &bytes) { return Err(wanted.mismatch()); }
                                             return Ok((name, String::new(), Some((wanted, std::rc::Rc::<[u8]>::from(&bytes[..])))));
                                         }
-                                        if !name.to_ascii_lowercase().ends_with(".md") { return Err(if registration { "Only .md, .pdf or .docx files are supported." } else { "Only .md files are supported." }); }
+                                        if !name.to_ascii_lowercase().ends_with(".md") { return Err(if registration { "Only .md, .pdf, .docx, .png, .jpg or .webp files are supported." } else { "Only .md files are supported." }); }
                                         let bytes = file.read_bytes().await.map_err(|_| "The file could not be read.")?;
                                         let body = std::str::from_utf8(&bytes).map_err(|_| "The file must be valid UTF-8.")?;
                                         if body.trim().is_empty() { return Err("The Markdown file must not be empty."); }
@@ -1325,11 +1473,16 @@ fn WorkbenchForm(
                         }
                         FieldError { name: file_label, errors: field_errors, scope: feedback_id.clone() }
                         if file_pending() { p { role: "status", "Reading file…" } }
-                        if let Some((kind, bytes)) = chosen_original() {
-                            p { "{kind.label()} original: {value(&fields.read(), \"Filename\")} · {bytes.len()} bytes. The original is uploaded when you submit; its text is then extracted with page or paragraph markers, and an unclear extraction stays unconfirmed and is not offered as evidence." }
+                        if let Some((chosen, bytes)) = chosen_original() {
+                            p { "{chosen.label()} original: {value(&fields.read(), \"Filename\")} · {bytes.len()} bytes. {chosen.selected_note()}" }
                         } else if original.is_none() {
                             h3 { class: "mt-3 font-semibold", "Original Markdown preview" }
                             pre { class: "whitespace-pre-wrap", "{value(&fields.read(), \"Markdown\")}" }
+                        }
+                        if interpreted {
+                            p { class: "mt-3", "You enter the interpretation and where in the image it applies. It is never verified: it is recorded as unconfirmed and is not offered as evidence or AI context. Describe the position in free text, for example \"top-right sign\"." }
+                            TextField { name: INTERPRETATION, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                            TextField { name: POSITION, fields, errors: field_errors, scope: feedback_id.clone() }
                         }
                         if mode == "Register material" {
                         Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
@@ -1422,6 +1575,8 @@ mod tests {
         .to_vec();
         forms.push(("Register new version", Some(OriginalKind::Pdf)));
         forms.push(("Register new version", Some(OriginalKind::Docx)));
+        forms.push(("Register new version", Some(OriginalKind::Image)));
+        forms.push(("Register material", Some(OriginalKind::Image)));
         for (message, field) in SERVER_FIELD_ERRORS {
             let mut rendered = false;
             for &(mode, original) in &forms {
@@ -1497,20 +1652,80 @@ mod tests {
             }
         }
         for message in [
-            "Choose a .md, .pdf or .docx file",
-            "Choose a .pdf or .docx file for an uploaded original",
+            "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
+            "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
             "Upload the DOCX original before registering",
+            "Upload the image original before registering",
             "The file is not a DOCX",
+            "The file is not a PNG, JPEG or WebP image",
+            "The file is not a PDF, DOCX, PNG, JPEG or WebP original",
             "The DOCX exceeds the input size limit",
+            "The image exceeds the input size limit",
+            "Only an image takes an interpretation and position",
         ] {
             assert_eq!(
                 server_field_errors("Register material", None, &ServerFnError::new(message)),
                 Fields::from([("Material file".into(), message.into())])
             );
         }
-        assert!(!SERVER_FIELD_ERRORS
-            .iter()
-            .any(|(text, _)| *text == "Choose a .md or .pdf file"));
+        for replaced in [
+            "Choose a .md or .pdf file",
+            "Choose a .md, .pdf or .docx file",
+            "Choose a .pdf or .docx file for an uploaded original",
+        ] {
+            assert!(!SERVER_FIELD_ERRORS
+                .iter()
+                .any(|(text, _)| *text == replaced));
+        }
+        // An image form links its interpretation and position errors to those
+        // controls, whatever limit the input budget sets; other forms do not.
+        for (message, field) in [
+            (INTERPRETATION_REQUIRED, INTERPRETATION),
+            ("The interpretation exceeds 4000 characters", INTERPRETATION),
+            ("The interpretation exceeds 12 characters", INTERPRETATION),
+            ("The position exceeds 200 characters", POSITION),
+            ("Enter the position on one line", POSITION),
+        ] {
+            for mode in ["Register material", "Register new version"] {
+                assert_eq!(
+                    server_field_errors(
+                        mode,
+                        Some(OriginalKind::Image),
+                        &ServerFnError::new(message)
+                    ),
+                    Fields::from([(field.into(), message.into())])
+                );
+                assert!(server_field_errors(
+                    mode,
+                    Some(OriginalKind::Pdf),
+                    &ServerFnError::new(message)
+                )
+                .is_empty());
+            }
+        }
+        for message in [
+            "The interpretation exceeds characters",
+            "The interpretation exceeds many characters",
+            "The position exceeds 200 characters.",
+        ] {
+            assert!(server_field_errors(
+                "Register material",
+                Some(OriginalKind::Image),
+                &ServerFnError::new(message)
+            )
+            .is_empty());
+        }
+        assert_eq!(
+            server_field_errors(
+                "Register new version",
+                Some(OriginalKind::Image),
+                &ServerFnError::new("Choose a .png, .jpg or .webp file")
+            ),
+            Fields::from([(
+                "Material file".into(),
+                "Choose a .png, .jpg or .webp file".into()
+            )])
+        );
         let unconfirmed = "Material with unconfirmed extraction cannot be cited as evidence";
         assert_eq!(
             server_field_errors("Record claim", None, &ServerFnError::new(unconfirmed)),
@@ -1563,11 +1778,60 @@ mod tests {
                 Fields::from([("Material file".into(), required.into())])
             );
         }
+        let required = format!("{INTERPRETATION_REQUIRED}.");
+        assert_eq!(
+            workbench_field_errors(
+                "Register new version",
+                Some(OriginalKind::Image),
+                &fields,
+                false
+            ),
+            Fields::from([
+                (
+                    "Material file".into(),
+                    "Choose a .png, .jpg or .webp file.".into()
+                ),
+                (INTERPRETATION.into(), required.clone()),
+                (POSITION.into(), required.clone()),
+            ])
+        );
+        let interpreted = Fields::from([
+            (INTERPRETATION.into(), "The sign reads Exit".into()),
+            (POSITION.into(), "  ".into()),
+        ]);
+        assert_eq!(
+            workbench_field_errors(
+                "Register material",
+                Some(OriginalKind::Image),
+                &interpreted,
+                true
+            ),
+            Fields::from([(POSITION.into(), required.clone())])
+        );
+        let interpreted = Fields::from([
+            (INTERPRETATION.into(), "The sign reads Exit".into()),
+            (POSITION.into(), "top-right sign".into()),
+        ]);
+        assert!(workbench_field_errors(
+            "Register material",
+            Some(OriginalKind::Image),
+            &interpreted,
+            true
+        )
+        .is_empty());
+        // A PDF or Markdown form never asks for an interpretation.
+        assert!(workbench_field_errors(
+            "Register material",
+            Some(OriginalKind::Pdf),
+            &Fields::new(),
+            true
+        )
+        .is_empty());
         assert_eq!(
             workbench_field_errors("Register material", None, &Fields::new(), false),
             Fields::from([(
                 "Material file".into(),
-                "Choose a non-empty UTF-8 .md file, a .pdf file or a .docx file.".into()
+                "Choose a non-empty UTF-8 .md file, a .pdf or .docx file, or a .png, .jpg or .webp image.".into()
             )])
         );
         let fields = Fields::from([(AUTHORED_ON.into(), "not a date".into())]);
@@ -1598,7 +1862,18 @@ mod tests {
 
     #[test]
     fn file_controls_accept_only_the_forms_channels() {
-        assert_eq!(file_accept("Register material", None), ".md,.pdf,.docx");
+        assert_eq!(
+            file_accept("Register material", None),
+            ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp"
+        );
+        assert_eq!(
+            file_accept("Register new version", Some(OriginalKind::Image)),
+            ".png,.jpg,.jpeg,.webp"
+        );
+        assert_eq!(
+            file_field("Register new version", Some(OriginalKind::Image)),
+            "Material file"
+        );
         assert_eq!(file_accept("Register new version", None), ".md");
         assert_eq!(
             file_accept("Register new version", Some(OriginalKind::Pdf)),
@@ -1621,13 +1896,51 @@ mod tests {
             OriginalKind::of_filename("notes.docx"),
             Some(OriginalKind::Docx)
         );
+        for name in ["scan.png", "Scan.JPG", "photo.jpeg", "photo.WebP"] {
+            assert_eq!(OriginalKind::of_filename(name), Some(OriginalKind::Image));
+        }
         assert_eq!(OriginalKind::of_filename("notes.md"), None);
         assert_eq!(OriginalKind::of_filename("notes.doc"), None);
+        assert_eq!(OriginalKind::of_filename("anim.gif"), None);
+        assert_eq!(OriginalKind::of_filename("logo.svg"), None);
         assert_eq!(OriginalKind::of_channel("PDF"), Some(OriginalKind::Pdf));
         assert_eq!(OriginalKind::of_channel("DOCX"), Some(OriginalKind::Docx));
+        assert_eq!(OriginalKind::of_channel("Image"), Some(OriginalKind::Image));
         assert_eq!(OriginalKind::of_channel("Markdown"), None);
-        assert!(b"%PDF-1.4".starts_with(OriginalKind::Pdf.signature()));
-        assert!(b"PK\x03\x04rest".starts_with(OriginalKind::Docx.signature()));
+        assert!(OriginalKind::Pdf.matches("a.pdf", b"%PDF-1.4"));
+        assert!(OriginalKind::Docx.matches("a.docx", b"PK\x03\x04rest"));
+        assert!(!OriginalKind::Pdf.matches("a.pdf", b"PK\x03\x04rest"));
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        let jpeg = b"\xFF\xD8\xFF\xE0\0\x10JFIF";
+        let webp = b"RIFF\x1a\0\0\0WEBPVP8L";
+        assert!(OriginalKind::Image.matches("scan.PNG", png));
+        assert!(OriginalKind::Image.matches("scan.jpg", jpeg));
+        assert!(OriginalKind::Image.matches("scan.jpeg", jpeg));
+        assert!(OriginalKind::Image.matches("scan.webp", webp));
+        // The extension must name the format the signature shows.
+        assert!(!OriginalKind::Image.matches("scan.png", jpeg));
+        assert!(!OriginalKind::Image.matches("scan.jpg", png));
+        assert!(!OriginalKind::Image.matches("scan.webp", b"RIFF\x1a\0\0\0WAVEfmt "));
+        assert!(!OriginalKind::Image.matches("scan.webp", b"RIFF"));
+        assert!(!OriginalKind::Image.matches("scan.gif", b"GIF89a"));
+        assert!(!OriginalKind::Image.matches("scan.png", b"not a png"));
+    }
+
+    #[test]
+    fn image_bodies_split_into_position_and_interpretation() {
+        assert_eq!(
+            image_interpretation(
+                "[region: top-right sign]\n\nThe sign reads Exit\nand points left"
+            ),
+            Some(("top-right sign", "The sign reads Exit\nand points left"))
+        );
+        assert_eq!(
+            image_interpretation("[region: whole page]"),
+            Some(("whole page", ""))
+        );
+        assert_eq!(image_interpretation("[page 1]\nText"), None);
+        assert_eq!(image_interpretation("Plain text"), None);
+        assert_eq!(image_interpretation(""), None);
     }
 
     #[test]
@@ -1655,6 +1968,13 @@ mod tests {
         assert!(citable(&material(None)));
         assert!(citable(&material(Some(EXTRACTED))));
         assert!(!citable(&material(Some(UNCONFIRMED))));
+        // An image is always an unconfirmed contributor interpretation.
+        let image = MaterialWire {
+            channel: "Image".into(),
+            extraction_reason: Some("Interpretation entered by a contributor; not verified".into()),
+            ..material(Some(UNCONFIRMED))
+        };
+        assert!(!citable(&image));
     }
 
     #[test]
@@ -1921,6 +2241,9 @@ mod tests {
             "The file is not a PDF",
             "The DOCX exceeds the input size limit",
             "The file is not a DOCX",
+            "The image exceeds the input size limit",
+            "The file is not a PNG, JPEG or WebP image",
+            "The file is not a PDF, DOCX, PNG, JPEG or WebP original",
         ] {
             assert!(SERVER_FIELD_ERRORS
                 .iter()

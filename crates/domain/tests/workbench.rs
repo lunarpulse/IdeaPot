@@ -488,3 +488,116 @@ fn docx_and_extracted_attachments_register_and_issues_stay_optional_keys() {
         Err(SourceError::InvalidAttachment)
     );
 }
+#[test]
+fn image_attachments_register_only_as_contributor_interpretations() {
+    use ideapot_domain::source::{
+        ExtractionIssue, ExtractionState, InputChannel, MaterialAttachment, IMAGE_MEDIA_TYPES,
+        PDF_MEDIA_TYPE,
+    };
+    use ideapot_kernel::blob::{BlobKey, BlobRef};
+    let image = |media_type: &str| MaterialAttachment {
+        channel: InputChannel::Image,
+        blob: BlobRef::of(BlobKey(id(6)), b"\x89PNG\r\n\x1a\n"),
+        media_type: media_type.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
+    };
+    let command = |attachment: MaterialAttachment| RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(2),
+        attachment: Some(attachment),
+    };
+    for media_type in IMAGE_MEDIA_TYPES {
+        let event =
+            ideapot_domain::source::decide(&MaterialState::default(), command(image(media_type)))
+                .unwrap();
+        assert!(event.is_unconfirmed());
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["attachment"]["channel"], "Image");
+        assert_eq!(json["attachment"]["media_type"], *media_type);
+        assert_eq!(
+            json["attachment"]["extraction_issue"],
+            "ContributorInterpretation"
+        );
+    }
+    assert_eq!(
+        ExtractionIssue::ContributorInterpretation.describe(),
+        "Interpretation entered by a contributor; not verified"
+    );
+    let png = image(IMAGE_MEDIA_TYPES[0]);
+    for invalid in [
+        // Never extracted, never without the contributor reason.
+        MaterialAttachment {
+            extraction: ExtractionState::Extracted,
+            extraction_issue: None,
+            ..png.clone()
+        },
+        MaterialAttachment {
+            extraction_issue: None,
+            ..png.clone()
+        },
+        MaterialAttachment {
+            extraction_issue: Some(ExtractionIssue::ReadFailed),
+            ..png.clone()
+        },
+        // Only PNG, JPEG and WebP.
+        image("image/gif"),
+        image("image/svg+xml"),
+        image(PDF_MEDIA_TYPE),
+        // The contributor reason belongs to images only.
+        MaterialAttachment {
+            channel: InputChannel::Pdf,
+            media_type: PDF_MEDIA_TYPE.into(),
+            ..png.clone()
+        },
+    ] {
+        assert_eq!(
+            ideapot_domain::source::decide(&MaterialState::default(), command(invalid)),
+            Err(SourceError::InvalidAttachment)
+        );
+    }
+}
+#[test]
+fn original_kinds_follow_extension_and_signature() {
+    use ideapot_domain::source::{
+        original_kind, signature_media_type, InputChannel, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE,
+        PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    };
+    for (name, expected) in [
+        ("a.pdf", Some((InputChannel::Pdf, PDF_MEDIA_TYPE))),
+        ("a.DOCX", Some((InputChannel::Docx, DOCX_MEDIA_TYPE))),
+        ("sign.PNG", Some((InputChannel::Image, PNG_MEDIA_TYPE))),
+        ("photo.jpg", Some((InputChannel::Image, JPEG_MEDIA_TYPE))),
+        ("photo.jpeg", Some((InputChannel::Image, JPEG_MEDIA_TYPE))),
+        ("board.webp", Some((InputChannel::Image, WEBP_MEDIA_TYPE))),
+        ("anim.gif", None),
+        ("vector.svg", None),
+        ("photo.heic", None),
+        ("notes.md", None),
+        ("png", None),
+    ] {
+        assert_eq!(original_kind(name), expected, "{name}");
+    }
+    for (bytes, expected) in [
+        (&b"%PDF-1.7"[..], Some(PDF_MEDIA_TYPE)),
+        (b"PK\x03\x04rest", Some(DOCX_MEDIA_TYPE)),
+        (b"\x89PNG\r\n\x1a\nIHDR", Some(PNG_MEDIA_TYPE)),
+        (b"\xFF\xD8\xFF\xE0", Some(JPEG_MEDIA_TYPE)),
+        (b"RIFF\x24\x00\x00\x00WEBPVP8 ", Some(WEBP_MEDIA_TYPE)),
+        (b"RIFF\x24\x00\x00\x00WAVEfmt ", None),
+        (b"RIFF", None),
+        (b"\x89PNG\r\n", None),
+        (b"GIF89a", None),
+        (b"<svg xmlns", None),
+        (b"", None),
+    ] {
+        assert_eq!(signature_media_type(bytes), expected, "{bytes:?}");
+    }
+}

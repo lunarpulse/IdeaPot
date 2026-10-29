@@ -120,6 +120,8 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         }),
     )
     .await
@@ -178,6 +180,8 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         body: "Revised evidence".into(),
         reason: "Pilot constraints clarified".into(),
         attachment: None,
+        interpretation: None,
+        position: None,
     });
     let revised = handle_workbench(
         store.as_ref(),
@@ -229,6 +233,8 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
                 body: "Stale evidence".into(),
                 reason: "Stale request".into(),
                 attachment: None,
+                interpretation: None,
+                position: None,
             })
         )
         .await,

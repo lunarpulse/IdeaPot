@@ -3,14 +3,14 @@ title: '이미지 입력과 사람이 입력한 해석'
 type: 'feature'
 ticket: '6'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '7719aca2961aad6005bc293565de260a20acd23d'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -86,13 +86,13 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- `InputChannel::Image`, 이미지 media type 집합, `ContributorInterpretation`, `is_valid`가 Image에 `Unconfirmed`+해당 사유를 요구; golden과 단위 테스트
-- [ ] wire·budget -- 새 optional 필드, config v3과 파싱 테스트, e2e·서버 config 테스트 갱신
-- [ ] application -- 이미지 Register/Revise 분기(검증 → 예약 → 본문 작성 → 첨부 기록), I/O matrix 단위 테스트
-- [ ] adapters·testkit -- 이름 매핑과 3-backend conformance 시나리오
-- [ ] server -- 업로드·다운로드의 이미지 형식 처리와 route 테스트
-- [ ] web -- 등록·개정 폼의 이미지 입력, S-05 해석·위치 표시, 근거·AI 후보 제외, 새 오류 매핑
-- [ ] e2e·README -- 이미지 등록·개정·제외 흐름
+- [x] domain -- `InputChannel::Image`, 이미지 media type 집합, `ContributorInterpretation`, `is_valid`가 Image에 `Unconfirmed`+해당 사유를 요구; golden과 단위 테스트
+- [x] wire·budget -- 새 optional 필드, config v3과 파싱 테스트, e2e·서버 config 테스트 갱신
+- [x] application -- 이미지 Register/Revise 분기(검증 → 예약 → 본문 작성 → 첨부 기록), I/O matrix 단위 테스트
+- [x] adapters·testkit -- 이름 매핑과 3-backend conformance 시나리오
+- [x] server -- 업로드·다운로드의 이미지 형식 처리와 route 테스트
+- [x] web -- 등록·개정 폼의 이미지 입력, S-05 해석·위치 표시, 근거·AI 후보 제외, 새 오류 매핑
+- [x] e2e·README -- 이미지 등록·개정·제외 흐름
 
 **Acceptance Criteria:**
 
@@ -102,9 +102,25 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 integration owner(domain·wire·budget·application·adapters·server·테스트)와 subagent 1개(web·e2e·README)가 했다. 계획 밖 결정은 다음과 같다.
+  - 확장자·서명 판정을 domain의 순수 함수 `original_kind(filename)`(채널과 확장자가 가리키는 media type)와 `signature_media_type(bytes)`로 모았다. application `verified_original`과 server 업로드 route가 같은 표를 쓴다. 이전의 application `PDF_SIGNATURE`/`DOCX_SIGNATURE` 상수, `channel_of`, server `Channel` enum은 없앴다. `InputChannel::media_type()`은 `media_types()`·`accepts_media_type()`로 바뀌었다. web은 domain에 의존하지 않으므로(wasm) 선택 단계의 서명 검사를 자체로 둔다.
+  - `.jpeg`도 JPEG로 받는다. 다운로드 확장자는 media type에서 정한다(`png`·`jpg`·`webp`).
+  - `ContributorInterpretation`은 Image 전용이다. `is_valid`는 PDF·DOCX 첨부의 그 사유도 거부한다.
+  - 이미지가 아닌 등록·개정에 `interpretation`/`position`이 오면 조용히 버리지 않고 "Only an image takes an interpretation and position"으로 거부한다.
+  - 위치에 줄바꿈이 있으면 `[region: …]` 표지 줄이 깨지므로 "Enter the position on one line"으로 거부한다. 해석·위치는 앞뒤 공백을 자르고, 길이는 Unicode scalar 수로 잰다.
+  - 이미지 자료에 PDF로 개정하면 application이 3.5 관례대로 먼저 "Choose a .png, .jpg or .webp file"로 거부한다. domain의 `ChannelChanged`는 domain 단위 테스트로 확인한다.
+  - server 업로드에서 어느 채널에도 없는 확장자는 이제 422 "The file is not a PDF, DOCX, PNG, JPEG or WebP original"이다(이전 "The file is not a PDF"). 이미지 서명 불일치는 422 "The file is not a PNG, JPEG or WebP image", 크기 초과는 413 "The image exceeds the input size limit"이다.
+  - adapters `DocumentExtractor`는 혹시 받은 Image를 읽지 않고 `ContributorInterpretation` 미확인으로 돌려준다(application은 보내지 않는다).
+  - web S-05 이미지 레코드의 묶음 이름은 "Original and interpretation", 열 이름은 "Interpretation"이다. 본문 첫 줄 `[region: …]`을 "Position: …"으로 보여 준다. 폼 필드는 "Interpretation"(여러 줄)과 "Position in image"다. 길이 초과 오류는 숫자가 config에서 오므로 접두어로 필드에 연결한다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-28 - Review pass
+- verdicts: 1 finding - high 0, medium 0, low 1, false 0, maybe-false 0
+- findings:
+  - `[low]` `[patch]` web `SERVER_FIELD_ERRORS`의 "A new version must keep the input channel of the material" 항목은 서버가 내는 문구(domain `ChannelChanged`의 소문자 문구)와 맞지 않고, application이 채널 변경을 domain 전에 "Choose a … file"로 거부하므로 도달할 수 없다. patch: 항목을 지웠다(orchestrator). 검증: `cargo fmt --check -p ideapot-web`, `cargo test -p ideapot-web`(31 passed), `cargo clippy -p ideapot-web --all-targets -D warnings`, wasm build 통과.
 
 ## Design Notes
 
@@ -119,3 +135,11 @@ deferred: []
 - `DATABASE_URL=… cargo xtask conformance`; PG ignored suite(`pg_workbench`, `pg_ledger`, `pg_access_upgrade`, `pg_context_change`) -- expected: exit 0
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
+
+## Auto Run Result
+
+- status: built (2026-10-28)
+- gate(`/tmp/ideapot-36-gates-run1`, 리뷰 전): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 681 passed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend transcript 동일) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG·Turso compose e2e 각 23 passed(새 S-05 image originals spec 포함).
+- 리뷰 patch 뒤(`/tmp/ideapot-36-gates-run2`와 web crate 검사): fmt 0, wasm build 0, web test·clippy 0. patch는 도달할 수 없는 오류 매핑 상수 하나의 삭제라 e2e는 다시 돌리지 않았다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`). 3.2 이전부터 있는 실패이며 deferred-work에 있다.
+- 남은 위험: e2e JPEG는 서명과 텍스트뿐인 파일이다(이미지는 decode하지 않으므로 충분하다). 업로드 미지원 형식의 422 문구가 "The file is not a PDF, DOCX, PNG, JPEG or WebP original"로 바뀌었다.

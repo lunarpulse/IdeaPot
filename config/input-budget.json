@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "basis": "fixture",
   "pdf": {
     "max_bytes": 1048576,
@@ -9,6 +9,11 @@
     "max_bytes": 1048576,
     "max_uncompressed_bytes": 8388608,
     "max_entries": 256
+  },
+  "image": {
+    "max_bytes": 1048576,
+    "max_interpretation_chars": 4000,
+    "max_position_chars": 200
   },
   "extraction": {
     "timeout_ms": 10000,

@@ -1078,6 +1078,8 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
                 body: "Revised selected source body".into(),
                 reason: "Update selected evidence".into(),
                 attachment: None,
+                interpretation: None,
+                position: None,
             },
         },
     )

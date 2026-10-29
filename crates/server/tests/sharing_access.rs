@@ -468,6 +468,8 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
                 source_revision: Some("Hidden source revision".into()),
                 authored_at_micros: Some(1_650_000_000_000_000),
                 attachment: None,
+                interpretation: None,
+                position: None,
             },
         }),
     )

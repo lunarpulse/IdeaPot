@@ -114,6 +114,8 @@ fn material(title: &str, audience: &str) -> WorkbenchActionWire {
         source_revision: None,
         authored_at_micros: None,
         attachment: None,
+        interpretation: None,
+        position: None,
     }
 }
 
@@ -479,6 +481,8 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         },
         WorkbenchActionWire::RegisterMaterial {
             filename: "empty.md".into(),
@@ -489,6 +493,8 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             source_revision: None,
             authored_at_micros: None,
             attachment: None,
+            interpretation: None,
+            position: None,
         },
         material("Missing audience", ""),
         WorkbenchActionWire::RevisePurpose {

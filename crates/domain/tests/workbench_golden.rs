@@ -127,6 +127,29 @@ fn workbench_events_replay_static_canonical_goldens() {
             include_str!("golden/workbench_material_registered_docx.canonical.hex"),
         ),
         (
+            "workbench_material_registered_image",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(27),
+                title: r(28, 1),
+                body: r(29, 1),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::TopicMembers,
+                registered_by: id(2),
+                attachment: Some(MaterialAttachment {
+                    channel: InputChannel::Image,
+                    blob: BlobRef::of(BlobKey(id(30)), b"\x89PNG\r\n\x1a\nimage"),
+                    media_type: PNG_MEDIA_TYPE.into(),
+                    extraction: ExtractionState::Unconfirmed,
+                    extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
+                }),
+            }),
+            include_str!("golden/workbench_material_registered_image.canonical.hex"),
+        ),
+        (
             "workbench_claim_recorded",
             DomainEvent::ClaimRecorded(ClaimRecorded {
                 schema_version: 1,

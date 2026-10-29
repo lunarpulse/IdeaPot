@@ -757,6 +757,8 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         source_revision: None,
                         authored_at_micros: None,
                         attachment: None,
+                        interpretation: None,
+                        position: None,
                     },
                 },
             )

@@ -111,7 +111,7 @@ fn original(channel: InputChannel, key: u128, bytes: &[u8]) -> MaterialAttachmen
     MaterialAttachment {
         channel,
         blob: ideapot_kernel::blob::BlobRef::of(ideapot_kernel::blob::BlobKey(id(key)), bytes),
-        media_type: channel.media_type().into(),
+        media_type: channel.media_types()[0].into(),
         extraction: ExtractionState::Extracted,
         extraction_issue: None,
     }
@@ -195,6 +195,80 @@ fn non_markdown_revisions_keep_the_channel_and_track_the_current_original(
         .map_err(|_| SourceError::InvalidAttachment)?
         .get("attachment")
         .is_none());
+    Ok(())
+}
+fn image(key: u128, media_type: &str) -> MaterialAttachment {
+    MaterialAttachment {
+        channel: InputChannel::Image,
+        blob: ideapot_kernel::blob::BlobRef::of(ideapot_kernel::blob::BlobKey(id(key)), b"image"),
+        media_type: media_type.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
+    }
+}
+#[test]
+fn image_revisions_keep_the_channel_and_stay_contributor_interpretations() -> Result<(), SourceError>
+{
+    use ideapot_domain::source::{JPEG_MEDIA_TYPE, PNG_MEDIA_TYPE};
+    let first = image(30, PNG_MEDIA_TYPE);
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(
+        &mut state,
+        &DomainEvent::MaterialRegistered(MaterialRegistered {
+            attachment: Some(first),
+            ..material()
+        }),
+    );
+    let next = image(31, JPEG_MEDIA_TYPE);
+    for (attachment, expected) in [
+        (None, SourceError::ChannelChanged),
+        (
+            Some(original(InputChannel::Pdf, 32, b"%PDF-1.7")),
+            SourceError::ChannelChanged,
+        ),
+        (
+            Some(MaterialAttachment {
+                extraction: ExtractionState::Extracted,
+                extraction_issue: None,
+                ..next.clone()
+            }),
+            SourceError::InvalidAttachment,
+        ),
+        (
+            Some(MaterialAttachment {
+                extraction_issue: Some(ExtractionIssue::ReadFailed),
+                ..next.clone()
+            }),
+            SourceError::InvalidAttachment,
+        ),
+        (
+            Some(MaterialAttachment {
+                media_type: "image/gif".into(),
+                ..next.clone()
+            }),
+            SourceError::InvalidAttachment,
+        ),
+    ] {
+        assert_eq!(
+            decide_revise_material(
+                &state,
+                ReviseMaterial {
+                    attachment,
+                    ..revision()
+                }
+            ),
+            Err(expected)
+        );
+    }
+    let event = decide_revise_material(
+        &state,
+        ReviseMaterial {
+            attachment: Some(next.clone()),
+            ..revision()
+        },
+    )?;
+    assert_eq!(event.attachment.as_ref(), Some(&next));
+    assert!(next.is_unconfirmed());
     Ok(())
 }
 fn alignment() -> AlignmentRecorded {

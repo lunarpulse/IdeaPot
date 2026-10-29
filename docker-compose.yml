@@ -248,7 +248,7 @@ services:
     volumes:
       - ./e2e:/e2e
       - ./demo:/demo:ro
-      # attachments.spec.ts reads pdf.max_bytes from the versioned input budget.
+      # attachments.spec.ts reads pdf/docx/image.max_bytes from the versioned input budget.
       - ./config:/config:ro
     depends_on:
       app-e2e:

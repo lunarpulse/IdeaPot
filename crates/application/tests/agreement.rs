@@ -258,6 +258,8 @@ impl Fixture {
                 source_revision: None,
                 authored_at_micros: None,
                 attachment: None,
+                interpretation: None,
+                position: None,
             },
         )
         .await
@@ -271,6 +273,8 @@ impl Fixture {
                 body: "Revised".into(),
                 reason: format!("Evidence revision {}", version + 1),
                 attachment: None,
+                interpretation: None,
+                position: None,
             },
         )
         .await;

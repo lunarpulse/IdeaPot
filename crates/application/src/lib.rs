@@ -145,8 +145,9 @@ pub use ideapot_domain::claim::{
     RelationKind,
 };
 pub use ideapot_domain::source::{
-    ExtractionIssue, ExtractionState, InputChannel, MaterialAttachment, MaterialAudience,
-    MaterialRegistered, MaterialRevised, DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
+    original_kind, signature_media_type, ExtractionIssue, ExtractionState, InputChannel,
+    MaterialAttachment, MaterialAudience, MaterialRegistered, MaterialRevised, DOCX_MEDIA_TYPE,
+    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::{
     TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,

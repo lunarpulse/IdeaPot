@@ -128,14 +128,17 @@ fn extract_blocking(
     let (max_bytes, unit) = match channel {
         InputChannel::Pdf => (budget.pdf.max_bytes, PositionUnit::Page),
         InputChannel::Docx => (budget.docx.max_bytes, PositionUnit::Paragraph),
+        // Images carry a contributor's interpretation and are never sent
+        // here; one that arrives anyway is not read.
+        InputChannel::Image => return unconfirmed(ExtractionIssue::ContributorInterpretation),
     };
     if u64::try_from(bytes.len()).map_or(true, |len| len > max_bytes) {
         return unconfirmed(ExtractionIssue::LimitExceeded);
     }
     let max_chars = usize::try_from(budget.extraction.max_chars).unwrap_or(usize::MAX);
-    let blocks = match channel {
-        InputChannel::Pdf => pdf_pages(bytes, budget, max_chars),
-        InputChannel::Docx => docx_paragraphs(bytes, budget, max_chars),
+    let blocks = match unit {
+        PositionUnit::Page => pdf_pages(bytes, budget, max_chars),
+        PositionUnit::Paragraph => docx_paragraphs(bytes, budget, max_chars),
     };
     match blocks.and_then(readable) {
         Ok(blocks) => ExtractionOutcome::Extracted {

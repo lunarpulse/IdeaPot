@@ -14,12 +14,14 @@ if (!ownerPassword || !memberPassword || !cli) throw new Error("Set IDEAPOT_CLI 
 // The versioned input budget the server enforces (`config/input-budget.json`,
 // mounted at `/config` beside `/e2e` in compose; the repo root natively).
 const budget = JSON.parse(readFileSync(join(__dirname, "..", "config", "input-budget.json"), "utf8"));
-if (budget.version !== 2) throw new Error("config/input-budget.json must be version 2");
+if (budget.version !== 3) throw new Error("config/input-budget.json must be version 3");
 const PDF_MAX_BYTES: number = budget.pdf.max_bytes;
 const DOCX_MAX_BYTES: number = budget.docx.max_bytes;
-for (const [name, value] of [["pdf.max_bytes", PDF_MAX_BYTES], ["docx.max_bytes", DOCX_MAX_BYTES]] as const) {
+const IMAGE_MAX_BYTES: number = budget.image.max_bytes;
+for (const [name, value] of [["pdf.max_bytes", PDF_MAX_BYTES], ["docx.max_bytes", DOCX_MAX_BYTES], ["image.max_bytes", IMAGE_MAX_BYTES]] as const) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`config/input-budget.json ${name} must be a positive integer`);
 }
+const UNSUPPORTED = "Only .md, .pdf, .docx, .png, .jpg or .webp files are supported.";
 
 // Checked-in text originals the real extractor reads (`e2e/fixtures/`).
 const textPdf = readFileSync(join(__dirname, "fixtures", "extraction-text.pdf"));
@@ -27,6 +29,11 @@ const revisedPdf = readFileSync(join(__dirname, "fixtures", "extraction-revised.
 const textDocx = readFileSync(join(__dirname, "fixtures", "extraction-text.docx"));
 const PDF_TYPE = "application/pdf";
 const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PNG_TYPE = "image/png";
+const JPEG_TYPE = "image/jpeg";
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** A real 1×1 PNG. */
+const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
 
 /** A header-only PDF: it passes the `%PDF-` check but has no pages, so extraction stays unconfirmed. */
 function pdf(text: string, size?: number): Buffer {
@@ -39,6 +46,20 @@ function pdf(text: string, size?: number): Buffer {
 function docx(size: number): Buffer {
   const head = Buffer.from("PK\x03\x04", "latin1");
   return Buffer.concat([head, Buffer.alloc(size - head.length, 0x20)]);
+}
+
+/** A JPEG by signature only (`FF D8 FF`); an image is never decoded. */
+function jpeg(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(text)]);
+}
+
+/** Posts bytes straight to the upload route with the page's session and Origin. */
+async function postAttachment(page: Page, topic: string, filename: string, data: Buffer) {
+  const response = await page.request.post(`/api/topics/${topic}/attachments?filename=${encodeURIComponent(filename)}`, {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/octet-stream" },
+    data,
+  });
+  return { status: response.status(), text: (await response.text()).trim() };
 }
 
 test("S-05 PDF originals: provenance, download, limits, access and AI-context exclusion", async ({ browser, request }) => {
@@ -65,11 +86,11 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     await registration.getByLabel("Material title").fill(pdfTitle);
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     const file = registration.getByLabel("Material file", { exact: true });
-    await expect(file).toHaveAttribute("accept", ".md,.pdf,.docx");
+    await expect(file).toHaveAttribute("accept", ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp");
 
     // Client checks: unsupported extension and a .pdf/.docx name without the channel's signature.
     for (const [name, mimeType, buffer, reason] of [
-      ["notes.txt", "text/plain", Buffer.from("Plain text"), "Only .md, .pdf or .docx files are supported."],
+      ["notes.txt", "text/plain", Buffer.from("Plain text"), UNSUPPORTED],
       ["fake.pdf", PDF_TYPE, Buffer.from("not a pdf"), "The file is not a PDF."],
       ["fake.docx", DOCX_TYPE, Buffer.from("not a docx"), "The file is not a DOCX."],
     ] as const) {
@@ -316,6 +337,214 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await commit(member, review, "Review claim");
     await claimRecord.getByText("Review history", { exact: true }).click();
     await expect(claimRecord).toContainText("Verified fact → Uncertainty");
+  } finally {
+    await ownerContext.close(); await memberContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("S-05 image originals: contributor interpretation beside the original, never evidence or AI context, revised with a new image", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-images-"));
+  const unique = randomUUID();
+  const imageTitle = `Sign photo ${unique}`;
+  const markdownTitle = `Site notes ${unique}`;
+  const interpretation = `The sign reads "Exit" ${unique}`;
+  const position = "top-right sign";
+  const revisedImage = jpeg(`revised ${unique}`);
+  const revisedInterpretation = `The sign now reads "Entrance" ${unique}`;
+  const revisedPosition = "bottom-left door";
+  const notImage = "The file is not a PNG, JPEG or WebP image";
+  const required = "Enter the interpretation and its position in the image.";
+  const reason = "Extraction reason: Interpretation entered by a contributor; not verified";
+  const ownerContext = await browser.newContext();
+  const memberContext = await browser.newContext();
+  try {
+    const topic = seedTopic(directory, `images-${unique}`, `Images ${unique}`);
+    const owner = await ownerContext.newPage();
+    const member = await memberContext.newPage();
+    await signIn(owner, "tracer_owner", ownerPassword);
+    await signIn(member, "tracer_observer", memberPassword);
+    for (const page of [owner, member]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    const materials = member.getByRole("region", { name: "Materials", exact: true });
+
+    const registration = await form(member, "Register material");
+    await registration.getByLabel("Material title").fill(imageTitle);
+    await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
+    const file = registration.getByLabel("Material file", { exact: true });
+    const interpretationField = registration.getByLabel("Interpretation", { exact: true });
+    const positionField = registration.getByLabel("Position in image", { exact: true });
+    const alert = registration.getByRole("alert");
+    // Only an image asks for an interpretation and its position.
+    await expect(interpretationField).toHaveCount(0);
+
+    // Client checks: GIF and SVG are not originals; an image name must match its signature.
+    for (const [name, mimeType, buffer, rejection] of [
+      ["anim.gif", "image/gif", Buffer.from("GIF89a"), UNSUPPORTED],
+      ["logo.svg", "image/svg+xml", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), UNSUPPORTED],
+      ["fake.png", PNG_TYPE, Buffer.from("not a png"), `${notImage}.`],
+      ["photo.png", PNG_TYPE, jpeg("renamed"), `${notImage}.`],
+    ] as const) {
+      await file.setInputFiles({ name, mimeType, buffer });
+      await expect(alert).toHaveText(rejection);
+      await expect(file).toHaveAttribute("aria-invalid", "true");
+      await expect(file).toHaveAccessibleDescription(rejection);
+      await expect(interpretationField).toHaveCount(0);
+    }
+    // The upload route checks the name and the signature again and stores nothing.
+    for (const [name, buffer, rejection] of [
+      ["fake.png", Buffer.from("not a png"), notImage],
+      ["photo.png", jpeg("renamed"), notImage],
+      ["anim.gif", Buffer.from("GIF89a"), "The file is not a PDF, DOCX, PNG, JPEG or WebP original"],
+    ] as const) {
+      expect(await postAttachment(member, topic, name, buffer)).toEqual({ status: 422, text: rejection });
+    }
+
+    // A missing interpretation or position, or an image over its budget, commits nothing.
+    let commits = 0;
+    const countCommit = (sent: Request) => {
+      if (sent.method() === "POST" && sent.url().includes("submit_workbench")) commits++;
+    };
+    member.on("request", countCommit);
+    await file.setInputFiles({ name: "sign.png", mimeType: PNG_TYPE, buffer: onePixelPng });
+    await expect(registration.getByText(`Image original: sign.png · ${onePixelPng.length} bytes. The original is uploaded when you submit; no text is extracted from it.`, { exact: false })).toBeVisible();
+    await registration.getByRole("button", { name: "Register material", exact: true }).click();
+    await expect(alert).toHaveText(required);
+    for (const field of [interpretationField, positionField]) {
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await expect(field).toHaveAccessibleDescription(required);
+    }
+    await interpretationField.fill(interpretation);
+    await registration.getByRole("button", { name: "Register material", exact: true }).click();
+    await expect(alert).toHaveText(required);
+    await expect(interpretationField).not.toHaveAttribute("aria-invalid");
+    await expect(positionField).toHaveAttribute("aria-invalid", "true");
+    await positionField.fill(position);
+    const oversize = Buffer.concat([PNG_SIGNATURE, Buffer.alloc(IMAGE_MAX_BYTES + 1 - PNG_SIGNATURE.length, 0x20)]);
+    await file.setInputFiles({ name: "oversize.png", mimeType: PNG_TYPE, buffer: oversize });
+    await expect(registration.getByText(`Image original: oversize.png · ${oversize.length} bytes`, { exact: false })).toBeVisible();
+    const [rejected] = await Promise.all([
+      member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`)),
+      registration.getByRole("button", { name: "Register material", exact: true }).click(),
+    ]);
+    expect(rejected.status()).toBe(413);
+    await expect(alert).toHaveText("Not committed: The image exceeds the input size limit. Your inputs are retained.");
+    await expect(file).toHaveAccessibleDescription("The image exceeds the input size limit");
+    await expect(interpretationField).toHaveValue(interpretation);
+    await expect(positionField).toHaveValue(position);
+    member.off("request", countCommit);
+    expect(commits).toBe(0);
+    await expect(materials.getByRole("article")).toHaveCount(0);
+
+    // The image registers with its interpretation recorded as unconfirmed.
+    await file.setInputFiles({ name: "sign.png", mimeType: PNG_TYPE, buffer: onePixelPng });
+    await expect(registration.getByText(`Image original: sign.png · ${onePixelPng.length} bytes`, { exact: false })).toBeVisible();
+    const upload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
+    const registered = await commit(member, registration, "Register material");
+    expect((await upload).status()).toBe(200);
+    const record = member.locator(`#material-${registered.target_id}`);
+    await expect(record.getByRole("heading", { name: imageTitle, exact: true })).toBeVisible();
+    await expect(record).toContainText("tracer_observer · Version 1");
+    await expect(record.getByText("Channel: Image", { exact: true })).toBeVisible();
+    const digest = createHash("sha256").update(onePixelPng).digest("hex");
+    await expect(record.getByText(`Digest: ${digest.slice(0, 12)}…`, { exact: true })).toHaveAttribute("title", digest);
+    await expect(record.getByText(`Size: ${onePixelPng.length} bytes`, { exact: true })).toBeVisible();
+    const sideBySide = record.getByRole("group", { name: "Original and interpretation", exact: true });
+    await expect(sideBySide.getByRole("heading", { name: "Interpretation", exact: true })).toBeVisible();
+    await expect(sideBySide.getByText("Extraction unconfirmed", { exact: true })).toBeVisible();
+    await expect(sideBySide.getByText(reason, { exact: true })).toBeVisible();
+    // Never shown as extracted or verified, and never previewed inline.
+    await expect(record.getByText("Extracted", { exact: true })).toHaveCount(0);
+    await expect(record.getByRole("group", { name: "Original and extraction", exact: true })).toHaveCount(0);
+    await expect(record.locator("img")).toHaveCount(0);
+    await record.getByRole("button", { name: "Open material", exact: true }).click();
+    await expect(sideBySide.getByText(`Position: ${position}`, { exact: true })).toBeVisible();
+    const interpreted = sideBySide.locator("pre");
+    await expect(interpreted).toHaveText(interpretation);
+    const link = sideBySide.getByRole("link", { name: "Open original", exact: true });
+    expect(await link.evaluate((anchor, pre) => Boolean(anchor.compareDocumentPosition(pre!) & Node.DOCUMENT_POSITION_FOLLOWING), await interpreted.elementHandle())).toBe(true);
+    const [download] = await Promise.all([member.waitForEvent("download"), link.click()]);
+    expect(download.suggestedFilename()).toMatch(/\.png$/);
+    const downloaded = await download.path();
+    expect(downloaded).toBeTruthy();
+    expect(readFileSync(downloaded!).equals(onePixelPng)).toBe(true);
+    const opened = await member.request.get(`/api/topics/${topic}/materials/${registered.target_id}/original`);
+    expect(opened.status()).toBe(200);
+    expect(opened.headers()["content-type"]).toBe(PNG_TYPE);
+    expect(opened.headers()["content-disposition"]).toMatch(/^attachment;.*\.png"?$/);
+    expect((await opened.body()).equals(onePixelPng)).toBe(true);
+
+    // A Markdown control material is offered as evidence and AI material; the image never is.
+    await registration.getByLabel("Material title").fill(markdownTitle);
+    await file.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(`# Notes ${unique}`) });
+    await expect(registration.getByText(`# Notes ${unique}`, { exact: true })).toBeVisible();
+    await expect(interpretationField).toHaveCount(0);
+    await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
+    await commit(member, registration, "Register material");
+    const claim = await form(member, "Record claim");
+    await expect(claim.getByLabel(`${markdownTitle} v1`, { exact: true })).toBeVisible();
+    await expect(claim.getByLabel(`${imageTitle} v1`, { exact: true })).toHaveCount(0);
+    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await ready(owner);
+    await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
+    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
+    await expect(owner.getByRole("checkbox", { name: `Attach material: ${imageTitle}`, exact: true })).toHaveCount(0);
+
+    // A new version keeps the image channel: a PDF is refused before anything commits.
+    const revision = await form(record, "Register new version");
+    const revisionFile = revision.getByLabel("Material file", { exact: true });
+    await expect(revisionFile).toHaveAttribute("accept", ".png,.jpg,.jpeg,.webp");
+    await expect(revision.getByLabel("Interpretation", { exact: true })).toBeVisible();
+    await expect(revision.getByLabel("Position in image", { exact: true })).toBeVisible();
+    commits = 0;
+    member.on("request", countCommit);
+    await revisionFile.setInputFiles({ name: "brief.pdf", mimeType: PDF_TYPE, buffer: pdf(`brief ${unique}`) });
+    await expect(revision.getByRole("alert")).toHaveText("Only .png, .jpg or .webp files are supported.");
+    await expect(revisionFile).toHaveAccessibleDescription("Only .png, .jpg or .webp files are supported.");
+    await revision.getByLabel("Reason for new version", { exact: true }).fill("Retaken photo of the sign");
+    await revision.getByRole("button", { name: "Register new version", exact: true }).click();
+    await expect(revision.getByRole("alert")).toHaveText("Choose a .png, .jpg or .webp file.");
+    member.off("request", countCommit);
+    expect(commits).toBe(0);
+    await expect(record).toContainText("tracer_observer · Version 1");
+
+    // A new JPEG with a new interpretation and position becomes version 2; version 1 still opens.
+    await revisionFile.setInputFiles({ name: "photo.jpg", mimeType: JPEG_TYPE, buffer: revisedImage });
+    await expect(revision.getByText(`Image original: photo.jpg · ${revisedImage.length} bytes`, { exact: false })).toBeVisible();
+    await revision.getByLabel("Interpretation", { exact: true }).fill(revisedInterpretation);
+    await revision.getByLabel("Position in image", { exact: true }).fill(revisedPosition);
+    const revisedUpload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
+    await commit(member, revision, "Register new version");
+    expect((await revisedUpload).status()).toBe(200);
+    await expect(record).toContainText("tracer_observer · Version 2");
+    await expect(record.getByText("Showing version 2 (current).", { exact: true })).toBeVisible();
+    await expect(sideBySide.getByText(`Position: ${revisedPosition}`, { exact: true })).toBeVisible();
+    await expect(sideBySide.locator("pre")).toHaveText(revisedInterpretation);
+    await expect(sideBySide.getByText("Extraction unconfirmed", { exact: true })).toBeVisible();
+    await expect(record.getByText("Extracted", { exact: true })).toHaveCount(0);
+    await record.getByText("Version history", { exact: true }).click();
+    await expect(record.getByText("Extraction: Extraction unconfirmed · Interpretation entered by a contributor; not verified", { exact: true })).toHaveCount(2);
+    await record.getByRole("button", { name: "Open version 1", exact: true }).click();
+    await expect(record.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
+    await expect(sideBySide.getByText(`Position: ${position}`, { exact: true })).toBeVisible();
+    await expect(sideBySide.locator("pre")).toHaveText(interpretation);
+    await expect(sideBySide.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", `/api/topics/${topic}/materials/${registered.target_id}/original?version=1`);
+    for (const [version, bytes, mediaType] of [[1, onePixelPng, PNG_TYPE], [2, revisedImage, JPEG_TYPE]] as const) {
+      const original = await member.request.get(`/api/topics/${topic}/materials/${registered.target_id}/original?version=${version}`);
+      expect(original.status()).toBe(200);
+      expect(original.headers()["content-type"]).toBe(mediaType);
+      expect((await original.body()).equals(bytes)).toBe(true);
+    }
+    const [revisedDownload] = await Promise.all([
+      member.waitForEvent("download"),
+      record.getByRole("link", { name: "Open original version 2", exact: true }).click(),
+    ]);
+    expect(revisedDownload.suggestedFilename()).toMatch(/\.jpg$/);
+    const revisedPath = await revisedDownload.path();
+    expect(revisedPath).toBeTruthy();
+    expect(readFileSync(revisedPath!).equals(revisedImage)).toBe(true);
   } finally {
     await ownerContext.close(); await memberContext.close();
     rmSync(directory, { recursive: true, force: true });

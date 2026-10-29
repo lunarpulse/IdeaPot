@@ -778,6 +778,7 @@ fn channel_name(channel: InputChannel) -> &'static str {
     match channel {
         InputChannel::Pdf => "Pdf",
         InputChannel::Docx => "Docx",
+        InputChannel::Image => "Image",
     }
 }
 
@@ -785,6 +786,7 @@ fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
     match text {
         "Pdf" => Ok(InputChannel::Pdf),
         "Docx" => Ok(InputChannel::Docx),
+        "Image" => Ok(InputChannel::Image),
         other => Err(storage_error(format!(
             "unknown attachment channel {other:?}"
         ))),
@@ -817,6 +819,7 @@ fn issue_name(issue: ExtractionIssue) -> &'static str {
         ExtractionIssue::NoText => "NoText",
         ExtractionIssue::LimitExceeded => "LimitExceeded",
         ExtractionIssue::TimedOut => "TimedOut",
+        ExtractionIssue::ContributorInterpretation => "ContributorInterpretation",
     }
 }
 
@@ -829,6 +832,7 @@ fn parse_issue(text: &str) -> Result<ExtractionIssue, PortError> {
         "NoText" => Ok(ExtractionIssue::NoText),
         "LimitExceeded" => Ok(ExtractionIssue::LimitExceeded),
         "TimedOut" => Ok(ExtractionIssue::TimedOut),
+        "ContributorInterpretation" => Ok(ExtractionIssue::ContributorInterpretation),
         other => Err(storage_error(format!(
             "unknown attachment extraction issue {other:?}"
         ))),
