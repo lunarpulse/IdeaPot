@@ -93,6 +93,9 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
         ai_question_limit: Some(10),
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
     });
     let before = store.event_count();
     let denied = open_topic_ai_session(opened.topic_id.to_string())

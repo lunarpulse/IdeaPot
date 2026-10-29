@@ -828,8 +828,8 @@ pub async fn compose_summary(
         {
             return Err(AiSessionCommandError::NotFound);
         }
-        // Unconfirmed extraction (e.g. a PDF original) is never AI context.
-        if material.registration.is_unconfirmed() {
+        // Unconfirmed extraction of the current version is never AI context.
+        if material.is_unconfirmed() {
             return Err(AiSessionCommandError::Denied);
         }
         materials.push(material);

@@ -1,5 +1,10 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-05: PDF original upload and authorized download.
+//! S-05: PDF/DOCX original upload and authorized download.
+//!
+//! The upload picks the channel from the `?filename=` extension (`.pdf` or
+//! `.docx`), bounds the body by that channel's `max_bytes` and checks its
+//! signature (`%PDF-` / `PK\x03\x04`). The download serves the current
+//! version's original, or a specific one with `?version=N`.
 //!
 //! Both routes sit inside the cookie-session/Origin layer. The upload stores
 //! the verified bytes before any commit and answers the digest-bound
@@ -16,24 +21,82 @@ use axum::{
 };
 use ideapot_application::{
     attachment_lifecycle::attachment_lifecycle, input_budget::input_budget,
-    services::attachments::store_attachment, AccessService, Principal, TopicWorkbenchService, Uuid,
-    WorkbenchError, PDF_MEDIA_TYPE,
+    services::attachments::store_attachment, AccessService, InputChannel, Principal,
+    TopicWorkbenchService, Uuid, WorkbenchError, DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
 };
 use ideapot_web::app_state::{app_state, AppState};
 use ideapot_wire::workbench::MaterialAttachmentWire;
 
-/// Upload a PDF original for a topic; the raw request body is the file.
+/// Upload a PDF or DOCX original for a topic; the raw request body is the file.
 pub const UPLOAD_PATH: &str = "/api/topics/{topic_id}/attachments";
 /// Download the original bytes of a visible material.
 pub const ORIGINAL_PATH: &str = "/api/topics/{topic_id}/materials/{material_id}/original";
 
-const TOO_LARGE: &str = "The PDF exceeds the input size limit";
 const NOT_PDF: &str = "The file is not a PDF";
-const PDF_MAGIC: &[u8] = b"%PDF-";
+
+/// The upload channel chosen by the filename extension.
+#[derive(Clone, Copy)]
+enum Channel {
+    Pdf,
+    Docx,
+}
+
+impl Channel {
+    fn from_filename(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        if name.ends_with(".pdf") {
+            Some(Self::Pdf)
+        } else if name.ends_with(".docx") {
+            Some(Self::Docx)
+        } else {
+            None
+        }
+    }
+
+    fn max_bytes(self) -> u64 {
+        match self {
+            Self::Pdf => input_budget().pdf.max_bytes,
+            Self::Docx => input_budget().docx.max_bytes,
+        }
+    }
+
+    fn signature(self) -> &'static [u8] {
+        match self {
+            Self::Pdf => b"%PDF-",
+            Self::Docx => b"PK\x03\x04",
+        }
+    }
+
+    fn media_type(self) -> &'static str {
+        match self {
+            Self::Pdf => PDF_MEDIA_TYPE,
+            Self::Docx => DOCX_MEDIA_TYPE,
+        }
+    }
+
+    fn too_large(self) -> &'static str {
+        match self {
+            Self::Pdf => "The PDF exceeds the input size limit",
+            Self::Docx => "The DOCX exceeds the input size limit",
+        }
+    }
+
+    fn wrong_kind(self) -> &'static str {
+        match self {
+            Self::Pdf => NOT_PDF,
+            Self::Docx => "The file is not a DOCX",
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 pub struct UploadQuery {
     filename: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct OriginalQuery {
+    version: Option<u64>,
 }
 
 fn not_found() -> Response {
@@ -89,26 +152,26 @@ pub async fn upload(
         Ok(_) => return not_found(),
         Err(error) => return workbench_error(error.into()),
     }
-    let limit = input_budget().pdf.max_bytes;
+    // A name outside both channels keeps the long-standing PDF refusal.
+    let Some(channel) = query.filename.as_deref().and_then(Channel::from_filename) else {
+        return (StatusCode::UNPROCESSABLE_ENTITY, NOT_PDF).into_response();
+    };
+    let limit = channel.max_bytes();
     let declared = parts
         .headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if declared.is_some_and(|length| length > limit) {
-        return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE).into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, channel.too_large()).into_response();
     }
     // The bounded read fails once the body passes the budget; a body that
     // cannot be read to the end is never stored either.
     let Ok(bytes) = to_bytes(body, usize::try_from(limit).unwrap_or(usize::MAX)).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE).into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, channel.too_large()).into_response();
     };
-    let is_pdf_name = query
-        .filename
-        .as_deref()
-        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".pdf"));
-    if !is_pdf_name || !bytes.starts_with(PDF_MAGIC) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, NOT_PDF).into_response();
+    if !bytes.starts_with(channel.signature()) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, channel.wrong_kind()).into_response();
     }
     // AD-12: the shared path reserves the key for this principal and topic
     // before the bytes are stored, so an unregistered upload is reclaimed.
@@ -126,7 +189,7 @@ pub async fn upload(
     {
         Ok(blob) => Json(MaterialAttachmentWire {
             blob,
-            media_type: PDF_MEDIA_TYPE.to_owned(),
+            media_type: channel.media_type().to_owned(),
         })
         .into_response(),
         Err(_) => unavailable(),
@@ -135,6 +198,7 @@ pub async fn upload(
 
 pub async fn original(
     Path((topic_id, material_id)): Path<(String, String)>,
+    Query(query): Query<OriginalQuery>,
     request: Request<Body>,
 ) -> Response {
     let state = app_state();
@@ -156,7 +220,13 @@ pub async fn original(
     };
     let service = TopicWorkbenchService::new(reads, access, content, state.clock_port.clone());
     let (attachment, title, bytes) = match service
-        .original(blobs.as_ref(), principal, topic_id, material_id)
+        .original(
+            blobs.as_ref(),
+            principal,
+            topic_id,
+            material_id,
+            query.version,
+        )
         .await
     {
         Ok(original) => original,
@@ -166,8 +236,12 @@ pub async fn original(
         return unavailable();
     };
     let Ok(disposition) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"{}.pdf\"",
-        download_name(&title)
+        "attachment; filename=\"{}.{}\"",
+        download_name(&title),
+        match attachment.channel {
+            InputChannel::Docx => "docx",
+            _ => "pdf",
+        }
     )) else {
         return unavailable();
     };

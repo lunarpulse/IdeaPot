@@ -3,8 +3,8 @@
 use crate::{
     AccessReadPort, AccessService, AiSessionReadPort, ClockPort, CommitBatch, CommitPort,
     ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, MaterialAudience, MaterialRegistered, PortError, Principal,
-    RecordedDomainEvent, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    IdempotencyRecord, MaterialAttachment, MaterialAudience, MaterialRegistered, PortError,
+    Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::sharing::{self, DerivativeInput, ShareState, SharedItem};
 use ideapot_kernel::{
@@ -64,6 +64,23 @@ fn material(snapshot: &WorkbenchSnapshot, id: Uuid) -> Option<&MaterialRegistere
             DomainEvent::MaterialRegistered(item) if item.material_id == id => Some(item),
             _ => None,
         })
+}
+/// Whether the material's current version has an unconfirmed extraction;
+/// each registration or revision replaces the current original.
+fn currently_unconfirmed(snapshot: &WorkbenchSnapshot, id: Uuid) -> bool {
+    let mut current = None;
+    for recorded in &snapshot.events {
+        match &recorded.event {
+            DomainEvent::MaterialRegistered(item) if item.material_id == id => {
+                current = item.attachment.as_ref();
+            }
+            DomainEvent::MaterialRevised(item) if item.material_id == id => {
+                current = item.attachment.as_ref();
+            }
+            _ => {}
+        }
+    }
+    current.is_some_and(MaterialAttachment::is_unconfirmed)
 }
 fn versions(snapshot: &WorkbenchSnapshot) -> BTreeMap<Uuid, u64> {
     let mut result = BTreeMap::new();
@@ -315,11 +332,13 @@ impl SharingService {
                     ) {
                         return Err(SharingError::NotFound);
                     }
-                    // Unconfirmed materials are never derivative inputs.
-                    if summary.materials.iter().any(|item| {
-                        material(snapshot, item.material_id)
-                            .is_some_and(MaterialRegistered::is_unconfirmed)
-                    }) {
+                    // Materials whose current version is unconfirmed are
+                    // never derivative inputs.
+                    if summary
+                        .materials
+                        .iter()
+                        .any(|item| currently_unconfirmed(snapshot, item.material_id))
+                    {
                         return Err(SharingError::NotFound);
                     }
                     excluded.summaries = excluded.summaries.saturating_sub(1);

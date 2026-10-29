@@ -2,7 +2,8 @@
 use ideapot_application::{
     ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
     AttachmentReservation, BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef,
-    ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment, ReservationState,
+    ExtractionIssue, ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment,
+    ReservationState,
 };
 use ideapot_kernel::{
     canonical::Hash,
@@ -24,6 +25,7 @@ pub(crate) enum Cell {
     Integer(i64),
     Text(String),
     Blob(Vec<u8>),
+    Null,
 }
 pub(crate) use Cell::{Blob as B, Integer as I, Text as T};
 impl Cell {
@@ -32,6 +34,7 @@ impl Cell {
             Self::Integer(v) => ::turso::Value::Integer(v),
             Self::Text(v) => ::turso::Value::Text(v),
             Self::Blob(v) => ::turso::Value::Blob(v),
+            Self::Null => ::turso::Value::Null,
         }
     }
 }
@@ -53,6 +56,13 @@ impl Row {
         match self.0.get_value(index).map_err(storage_error)? {
             ::turso::Value::Blob(v) => Ok(v),
             _ => Err(storage_error("expected blob")),
+        }
+    }
+    pub(crate) fn optional_text(&self, index: usize) -> Result<Option<String>, PortError> {
+        match self.0.get_value(index).map_err(storage_error)? {
+            ::turso::Value::Text(v) => Ok(Some(v)),
+            ::turso::Value::Null => Ok(None),
+            _ => Err(storage_error("expected text or null")),
         }
     }
 }
@@ -338,10 +348,10 @@ async fn commit_batch(
             return Err(storage_error("duplicate content reference"));
         }
     }
-    let mut materials = HashSet::with_capacity(batch.attachment_writes.len());
+    let mut material_versions = HashSet::with_capacity(batch.attachment_writes.len());
     for write in &batch.attachment_writes {
-        if !materials.insert(write.material_id) {
-            return Err(storage_error("duplicate attachment material"));
+        if !material_versions.insert((write.material_id, write.version)) {
+            return Err(storage_error("duplicate attachment material version"));
         }
     }
     let mut tails = HashMap::with_capacity(versions.len());
@@ -404,8 +414,11 @@ async fn commit_batch(
     for write in &batch.attachment_writes {
         if !query(
             connection,
-            "SELECT 1 FROM material_attachment WHERE material_id=?",
-            vec![T(write.material_id.to_string())],
+            "SELECT 1 FROM material_attachment WHERE material_id=? AND version=?",
+            vec![
+                T(write.material_id.to_string()),
+                I(i64::try_from(write.version).map_err(storage_error)?),
+            ],
         )
         .await?
         .is_empty()
@@ -466,9 +479,10 @@ async fn commit_batch(
         let blob = &write.attachment.blob;
         execute(
             connection,
-            "INSERT INTO material_attachment(material_id,topic_id,blob_key,digest,size_bytes,media_type,channel,extraction) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO material_attachment(material_id,version,topic_id,blob_key,digest,size_bytes,media_type,channel,extraction,extraction_issue) VALUES (?,?,?,?,?,?,?,?,?,?)",
             vec![
                 T(write.material_id.to_string()),
+                I(i64::try_from(write.version).map_err(storage_error)?),
                 T(write.topic_id.to_string()),
                 T(blob.key.0.to_string()),
                 T(blob.digest.to_string()),
@@ -476,6 +490,10 @@ async fn commit_batch(
                 T(write.attachment.media_type.clone()),
                 T(channel_name(write.attachment.channel).to_owned()),
                 T(extraction_name(write.attachment.extraction).to_owned()),
+                write
+                    .attachment
+                    .extraction_issue
+                    .map_or(Cell::Null, |issue| T(issue_name(issue).to_owned())),
             ],
         )
         .await?;
@@ -558,12 +576,19 @@ impl ContentStorePort for TursoCommit {
         rows.first().map(|row| row.text(0)).transpose()
     }
 
-    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError> {
         let rows = query(
             &super::connect(&self.database)?,
-            "SELECT blob_key,digest,size_bytes,media_type,channel,extraction \
-             FROM material_attachment WHERE material_id=?",
-            vec![T(material_id.to_string())],
+            "SELECT blob_key,digest,size_bytes,media_type,channel,extraction,extraction_issue \
+             FROM material_attachment WHERE material_id=? AND version=?",
+            vec![
+                T(material_id.to_string()),
+                I(i64::try_from(version).map_err(storage_error)?),
+            ],
         )
         .await?;
         let Some(row) = rows.first() else {
@@ -579,6 +604,11 @@ impl ContentStorePort for TursoCommit {
             },
             media_type: row.text(3)?,
             extraction: parse_extraction(&row.text(5)?)?,
+            extraction_issue: row
+                .optional_text(6)?
+                .as_deref()
+                .map(parse_issue)
+                .transpose()?,
         }))
     }
 
@@ -747,12 +777,14 @@ fn reservation_row(row: &Row) -> Result<AttachmentReservation, PortError> {
 fn channel_name(channel: InputChannel) -> &'static str {
     match channel {
         InputChannel::Pdf => "Pdf",
+        InputChannel::Docx => "Docx",
     }
 }
 
 fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
     match text {
         "Pdf" => Ok(InputChannel::Pdf),
+        "Docx" => Ok(InputChannel::Docx),
         other => Err(storage_error(format!(
             "unknown attachment channel {other:?}"
         ))),
@@ -762,14 +794,43 @@ fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
 fn extraction_name(extraction: ExtractionState) -> &'static str {
     match extraction {
         ExtractionState::Unconfirmed => "Unconfirmed",
+        ExtractionState::Extracted => "Extracted",
     }
 }
 
 fn parse_extraction(text: &str) -> Result<ExtractionState, PortError> {
     match text {
         "Unconfirmed" => Ok(ExtractionState::Unconfirmed),
+        "Extracted" => Ok(ExtractionState::Extracted),
         other => Err(storage_error(format!(
             "unknown attachment extraction {other:?}"
+        ))),
+    }
+}
+
+fn issue_name(issue: ExtractionIssue) -> &'static str {
+    match issue {
+        ExtractionIssue::ReadFailed => "ReadFailed",
+        ExtractionIssue::Encrypted => "Encrypted",
+        ExtractionIssue::PageWithoutText => "PageWithoutText",
+        ExtractionIssue::UnreadableText => "UnreadableText",
+        ExtractionIssue::NoText => "NoText",
+        ExtractionIssue::LimitExceeded => "LimitExceeded",
+        ExtractionIssue::TimedOut => "TimedOut",
+    }
+}
+
+fn parse_issue(text: &str) -> Result<ExtractionIssue, PortError> {
+    match text {
+        "ReadFailed" => Ok(ExtractionIssue::ReadFailed),
+        "Encrypted" => Ok(ExtractionIssue::Encrypted),
+        "PageWithoutText" => Ok(ExtractionIssue::PageWithoutText),
+        "UnreadableText" => Ok(ExtractionIssue::UnreadableText),
+        "NoText" => Ok(ExtractionIssue::NoText),
+        "LimitExceeded" => Ok(ExtractionIssue::LimitExceeded),
+        "TimedOut" => Ok(ExtractionIssue::TimedOut),
+        other => Err(storage_error(format!(
+            "unknown attachment extraction issue {other:?}"
         ))),
     }
 }

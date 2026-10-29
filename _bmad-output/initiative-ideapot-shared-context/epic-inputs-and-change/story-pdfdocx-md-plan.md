@@ -3,14 +3,14 @@ title: 'PDF·DOCX 추출, 미확인 처리와 비MD 개정'
 type: 'feature'
 ticket: '5'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '4456dbea5746fc9ee22baf6c477fa508da9da1a0'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -133,54 +133,54 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `config/input-budget.json`, `crates/application/src/input_budget.rs` -- version 2로 올린다(fixture 기준 값).
+- [x] `config/input-budget.json`, `crates/application/src/input_budget.rs` -- version 2로 올린다(fixture 기준 값).
   - `pdf{max_bytes, max_pages}`
   - `docx{max_bytes, max_uncompressed_bytes, max_entries}`
   - `extraction{timeout_ms, max_chars, max_concurrent}`
   - 파싱·검증 테스트를 둔다.
-- [ ] `crates/domain/src/source.rs`, `crates/domain/tests/{workbench_golden.rs,context_change_golden.rs}`(+새 `.hex`) -- domain을 확장한다.
+- [x] `crates/domain/src/source.rs`, `crates/domain/tests/{workbench_golden.rs,context_change_golden.rs}`(+새 `.hex`) -- domain을 확장한다.
   - `InputChannel::Docx`, `DOCX_MEDIA_TYPE`, `ExtractionState::Extracted`
   - `MaterialRevised.attachment: Option<MaterialAttachment>`(생략 가능)
   - `MaterialState`에 현재 attachment를 둔다.
   - decide는 채널별로 검증하고, 개정은 같은 채널만 받는다.
   - 새 golden: DOCX 등록, 첨부 개정
-- [ ] `crates/application/src/ports/extraction.rs`, `ports/mod.rs`, `lib.rs`, `testkit/extraction_stub.rs` -- `ExtractionPort`를 만든다.
+- [x] `crates/application/src/ports/extraction.rs`, `ports/mod.rs`, `lib.rs`, `testkit/extraction_stub.rs` -- `ExtractionPort`를 만든다.
   - `extract(channel, bytes, &budget) -> ExtractionOutcome{Extracted{text}|Unconfirmed{reason}}`
   - 위치 표지 형식은 Design Notes를 따른다.
   - fake를 둔다.
-- [ ] `crates/adapters/Cargo.toml`, `crates/adapters/src/extraction.rs`, `crates/adapters/src/lib.rs`, `crates/adapters/tests/extraction.rs` -- `extract` feature에 구현한다.
+- [x] `crates/adapters/Cargo.toml`, `crates/adapters/src/extraction.rs`, `crates/adapters/src/lib.rs`, `crates/adapters/tests/extraction.rs` -- `extract` feature에 구현한다.
   - PDF는 `pdf-extract`, DOCX는 `zip`과 `quick-xml`이다.
   - `spawn_blocking`, `catch_unwind`, timeout, semaphore로 감싼다.
   - 상한과 판정 규칙을 적용한다.
   - 정상·손상·암호화·빈 쪽·상한·zip bomb·잘못된 XML 테스트를 둔다.
-- [ ] `crates/application/src/services/workbench.rs`, `services/ai_session.rs`, `services/sharing.rs`, `crates/wire/src/workbench.rs` -- service를 연결한다.
+- [x] `crates/application/src/services/workbench.rs`, `services/ai_session.rs`, `services/sharing.rs`, `crates/wire/src/workbench.rs` -- service를 연결한다.
   - RegisterMaterial에 DOCX 분기를 더하고 PDF와 같이 처리한다. verified·reservation을 확인한 뒤 추출해 상태와 본문을 기록한다.
   - ReviseMaterial에 optional attachment를 둔다. 같은 채널을 검증하고, 예약·추출·`attachment_writes`(새 버전)를 처리하며, keyless digest와 맥락 전진을 쓴다.
   - Fold는 버전별 attachment를 유지한다.
   - 근거 판정은 인용 버전 기준, AI·공유는 현재 버전 기준이다.
   - `MaterialWire.extraction`은 '추출됨'/'Extraction unconfirmed'와 이유다.
   - 모든 `handle_workbench` 호출자에 extraction port를 넘긴다.
-- [ ] `crates/application/src/ports/persistence.rs`, `testkit/commit_memory.rs`, `testkit/conformance/persistence.rs`, `crates/adapters/src/pg/topic_store.rs`, `crates/adapters/src/turso/{mod.rs,commit.rs}`, `migrations/0018_material_attachment_version.sql`, `migrations-turso/0007_material_attachment_version.sql` -- 첨부를 (material_id, version) 단위로 바꾼다.
+- [x] `crates/application/src/ports/persistence.rs`, `testkit/commit_memory.rs`, `testkit/conformance/persistence.rs`, `crates/adapters/src/pg/topic_store.rs`, `crates/adapters/src/turso/{mod.rs,commit.rs}`, `migrations/0018_material_attachment_version.sql`, `migrations-turso/0007_material_attachment_version.sql` -- 첨부를 (material_id, version) 단위로 바꾼다.
   - 기존 행을 version 1로 옮긴다.
   - `attachment(material_id, version)`과 이름 변환에 Docx·Extracted를 더한다.
   - 세 backend conformance 시나리오를 버전 단위로 늘린다.
-- [ ] `crates/server/src/{attachments.rs,main.rs}`, `crates/server/Cargo.toml`, `crates/cli/{Cargo.toml,src/main.rs}`, `crates/server/tests/attachment_access.rs` -- 업로드와 원본 경로를 바꾼다.
+- [x] `crates/server/src/{attachments.rs,main.rs}`, `crates/server/Cargo.toml`, `crates/cli/{Cargo.toml,src/main.rs}`, `crates/server/tests/attachment_access.rs` -- 업로드와 원본 경로를 바꾼다.
   - 업로드는 `.docx`(zip 서명 + 이름)와 채널별 `max_bytes`를 받는다.
   - 원본 다운로드는 버전을 고를 수 있고 기본은 최신이다.
   - composition에 extraction 구현을 넣는다.
   - route 테스트를 둔다.
-- [ ] `crates/web/src/workbench.rs` -- web을 바꾼다.
+- [x] `crates/web/src/workbench.rs` -- web을 바꾼다.
   - `.md,.pdf,.docx`를 받는다. 개정 폼은 같은 채널 원본을 받는다.
   - `MaterialRecord`에 추출 상태와 이유, 원본·추출본 나란히 보기(원본 → 추출 순서)를 둔다.
   - 근거 후보 필터를 '미확인만 제외'로 바꾼다.
   - 안내와 오류 표를 갱신한다.
-- [ ] `e2e/attachments.spec.ts`, `e2e/fixtures/`(작은 텍스트 PDF·DOCX), `README.md`, `.env.example` -- e2e를 늘린다.
+- [x] `e2e/attachments.spec.ts`, `e2e/fixtures/`(작은 텍스트 PDF·DOCX), `README.md`, `.env.example` -- e2e를 늘린다.
   - 텍스트 PDF·DOCX는 추출본이 보이고 근거로 인용할 수 있다.
   - 손상 PDF는 미확인이며 근거·AI에서 제외된다.
   - 예산 초과는 413이다.
   - PDF 개정 뒤 재추출된다.
   - 문서를 갱신한다.
-- [ ] `about.toml`, `deny.toml`(clarify만), `NOTICE` -- 새 의존성 라이선스를 확인하고 재생성한다. 허용 목록 밖이 나오면 HALT한다.
+- [x] `about.toml`, `deny.toml`(clarify만), `NOTICE` -- 새 의존성 라이선스를 확인하고 재생성한다. 허용 목록 밖이 나오면 HALT한다.
 
 **Acceptance Criteria:**
 - Given 텍스트 PDF와 DOCX, when PG·Turso compose e2e에서 등록하면, then S-05에 원본 열기와 위치 표지가 붙은 추출본이 함께 보이고 그 자료를 주장 근거로 인용할 수 있다.
@@ -191,9 +191,26 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 Opus subagent 4개(추출 adapter, 영속 backend, server·CLI, web·e2e·문서)와 통합 agent가 했다. 계획 밖 결정은 다음과 같다.
+  - 미확인 이유를 남기려고 `MaterialAttachment.extraction_issue: Option<ExtractionIssue>`를 더했다. None이면 canonical·저장 JSON에서 key가 빠지므로 기존 PDF golden과 이벤트 바이트는 그대로다. 이유 표시는 `ExtractionIssue::describe()`이고, 이유 없는 3.2 시절 원본은 "Not extracted"로 보인다.
+  - `ExtractionIssue`는 ReadFailed, Encrypted, PageWithoutText, UnreadableText, NoText, LimitExceeded, TimedOut이다. application은 비어 있는 `Extracted` 텍스트도 NoText 미확인으로 바꾼다.
+  - DB `material_attachment`에 `extraction_issue` 열을 더했다(PG 0018, Turso 0007). Turso 0007은 table 재구성이라 `version` 열이 없을 때만 IMMEDIATE transaction 안에서 돈다.
+  - `SourceError::ChannelChanged`를 더했다. 비MD 개정 파일명이 다른 채널이면 application이 먼저 "Choose a .pdf file"/"Choose a .docx file"로 거부한다.
+  - U+FFFD 판정 기준은 비공백 문자의 1%(`MAX_REPLACEMENT_PERCENT`)이며 adapter 상수다. 예산 항목이 아니라 판정 규칙이어서 config에 두지 않았다.
+  - timeout은 semaphore 대기까지 포함한다. permit은 blocking 작업으로 옮겨 가서, timeout 뒤에도 실제 parse가 끝날 때까지 잡힌다.
+  - lopdf가 빈 암호로 열 수 있는 PDF도 암호화로 보고 미확인으로 둔다.
+  - 업로드 route에서 지원하지 않는 확장자는 기존처럼 422 "The file is not a PDF"이며, 이제 크기 검사보다 먼저 거부된다. `?version=`이 숫자가 아니면 axum 기본 400이다.
+  - web의 AI 요약 자료 선택(`crates/web/src/sharing.rs`)도 근거 후보와 같은 `citable()` 규칙(미확인만 제외)을 쓴다.
+  - `zip`의 `deflate` feature가 `zopfli`·`nix`(MIT)를 함께 가져온다. 새 의존성은 모두 허용 목록 안이며 `deny.toml`·`about.toml`은 바꾸지 않았다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-28 - Review pass
+- verdicts: 1 finding - high 0, medium 1, low 0, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` 인용한 PDF·DOCX가 미확인 버전으로 개정되면 주장 검토가 막힌다. web `initial_evidence`가 인용을 현재 버전으로 옮겨 미리 선택하지만, 근거 목록은 `citable` 자료만 그리므로 선택 해제할 수 없고 서버가 미확인 인용을 거부한다. patch: `initial_evidence`가 현재 버전이 미확인인 보이는 자료의 인용을 넘기지 않고, 검토 도움말에 이를 적었다. web 단위 테스트(`review_evidence_drops_citations_whose_current_version_is_unconfirmed`)와 e2e 단계(인용 PDF를 미확인 v3로 개정한 뒤 검토가 commit됨)를 더했다. 서버 규칙은 그대로다. e2e 검토는 "Verified fact" 대신 "Uncertainty"로 바꾼다. 유일한 근거가 빠진 Verified fact는 별도 규칙("A verified fact requires readable evidence")이 거부하기 때문이다.
 
 ## Design Notes
 
@@ -209,3 +226,11 @@ deferred: []
 - `DATABASE_URL=… cargo xtask conformance`; PG ignored suite(`pg_workbench`, `pg_ledger`, `pg_access_upgrade`) -- expected: exit 0
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
+
+## Auto Run Result
+
+- status: built (2026-10-28)
+- gate 1회차(`/tmp/ideapot-35-gates-run1`, 리뷰 전): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 0, extraction 23 passed, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend transcript 동일) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 22 passed, Turso compose e2e 22 passed.
+- gate 2회차(`/tmp/ideapot-35-gates-run2`, 리뷰 patch 뒤): fmt·clippy·workspace test(672 passed, 새 web 테스트 포함)·`cargo xtask verify`·wasm build 0, PG·Turso compose e2e 각 22 passed(extraction spec의 미확인 개정 뒤 검토 단계 포함).
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`). 3.2 이전부터 있는 실패이며 deferred-work에 있다.
+- 남은 위험: 빈 암호 PDF도 미확인, timeout 뒤 parse가 상한 안에서 계속 돎, U+FFFD 1% 기준은 adapter 상수, extraction 테스트가 e2e fixture 출력에 묶임, Docker 빌드의 `wasm-opt` SIGABRT(빌드는 끝남).

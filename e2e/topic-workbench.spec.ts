@@ -76,7 +76,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const registration = await form(owner, "Register material");
     await registration.getByLabel("Material title").fill("Shared source");
     for (const [name, bytes, reason] of [
-      ["bad.txt", Buffer.from("Text"), "Only .md or .pdf files are supported."],
+      ["bad.txt", Buffer.from("Text"), "Only .md, .pdf or .docx files are supported."],
       ["empty.md", Buffer.from(" \n"), "The Markdown file must not be empty."],
       ["binary.md", Buffer.from([0xff, 0xfe, 0x80]), "The file must be valid UTF-8."],
     ] as const) {

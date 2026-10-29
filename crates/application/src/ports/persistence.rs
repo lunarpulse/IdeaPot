@@ -35,12 +35,15 @@ pub struct ContentWrite {
     pub body: String,
 }
 
-/// Attachment metadata for a material registered in the same batch. Backends
-/// record it in the same transaction as the events; the bytes were already
-/// stored through the `BlobStorePort`.
+/// Attachment metadata for a material version registered or revised in the
+/// same batch. Backends record it per `(material_id, version)` in the same
+/// transaction as the events; the bytes were already stored through the
+/// `BlobStorePort`. An existing `(material_id, version)` is a `Conflict`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentWrite {
     pub material_id: Uuid,
+    /// Material version the original belongs to (1 for the registration).
+    pub version: u64,
     pub topic_id: Uuid,
     pub attachment: MaterialAttachment,
 }
@@ -151,8 +154,12 @@ pub trait CommitPort: Send + Sync {
 pub trait ContentStorePort: Send + Sync {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError>;
 
-    /// Attachment metadata committed for `material_id`, if any.
-    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError>;
+    /// Attachment metadata committed for version `version` of `material_id`, if any.
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError>;
 
     /// Records a new `Reserved` reservation before the blob upload. An
     /// existing key is a `Conflict`; a state other than `Reserved` is rejected.

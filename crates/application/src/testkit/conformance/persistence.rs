@@ -6,8 +6,8 @@ use crate::{
     canonicalize,
     ports::realtime::{EventScope, ReplayBatch},
     ports::*,
-    BlobKey, BlobRef, CommentAdded, CommentVisibility, ContentRef, DomainEvent, ExtractionState,
-    InputChannel, MaterialAttachment, RecordedDomainEvent, PDF_MEDIA_TYPE,
+    BlobKey, BlobRef, CommentAdded, CommentVisibility, ContentRef, DomainEvent, ExtractionIssue,
+    ExtractionState, InputChannel, MaterialAttachment, RecordedDomainEvent, PDF_MEDIA_TYPE,
 };
 use async_trait::async_trait;
 use ideapot_kernel::{
@@ -1107,7 +1107,9 @@ const RESERVATION_JUDGED_AT: i64 = 1_700_000_000_000_000;
 
 /// PDF tracer: attachment metadata commits in the same transaction as its
 /// `MaterialRegistered` event and reads back exactly; a rejected or faulted
-/// commit leaves no attachment row, and a material id owns at most one row.
+/// commit leaves no attachment row, and a material version owns at most one
+/// row. Story 3.5: a revision records its own original under its version,
+/// next to (never over) the earlier ones.
 async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
     let topic = Uuid::from_u128(400);
     let open = |identity: u128| {
@@ -1131,6 +1133,24 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         ),
         media_type: PDF_MEDIA_TYPE.into(),
         extraction: ExtractionState::Unconfirmed,
+        extraction_issue: None,
+    };
+    // An extraction outcome of story 3.5: `None` is a clean extraction.
+    let original = |identity: u128, channel: InputChannel, issue: Option<ExtractionIssue>| {
+        MaterialAttachment {
+            channel,
+            blob: BlobRef::of(
+                BlobKey(fixture_uuid(identity + 22_000)),
+                format!("{channel:?} conformance {identity}").as_bytes(),
+            ),
+            media_type: channel.media_type().into(),
+            extraction: if issue.is_some() {
+                ExtractionState::Unconfirmed
+            } else {
+                ExtractionState::Extracted
+            },
+            extraction_issue: issue,
+        }
     };
     let registered = |identity: u128,
                       stream: Uuid,
@@ -1158,6 +1178,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
             .into_iter()
             .map(|attachment| AttachmentWrite {
                 material_id,
+                version: 1,
                 topic_id: topic,
                 attachment,
             })
@@ -1187,8 +1208,18 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
     };
     let read = |p: &PersistencePorts, material_id: Uuid, scenario: &'static str| {
         let content = p.content.clone();
-        async move { content.attachment(material_id).await.expect(scenario) }
+        async move { content.attachment(material_id, 1).await.expect(scenario) }
     };
+    let read_version =
+        |p: &PersistencePorts, material_id: Uuid, version: u64, scenario: &'static str| {
+            let content = p.content.clone();
+            async move {
+                content
+                    .attachment(material_id, version)
+                    .await
+                    .expect(scenario)
+            }
+        };
 
     let p = h.fresh().await;
     p.commit
@@ -1343,6 +1374,194 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         "material_attachment_fault: recovery commits the attachment"
     );
     transcript.push_str("material_attachment_fault: unavailable atomic recovered\n");
+
+    // Story 3.5: a non-Markdown revision records the new version's original
+    // in its own row; every version reads back independently.
+    let revised = |identity: u128,
+                   stream: Uuid,
+                   material_id: Uuid,
+                   version: u64,
+                   attachment: MaterialAttachment| {
+        let mut candidate = batch(owner, identity, &[(stream, version - 1, 1)]);
+        let reference = candidate.content_writes[0].reference.clone();
+        let event = DomainEvent::MaterialRevised(crate::MaterialRevised {
+            schema_version: 1,
+            material_id,
+            topic_id: topic,
+            version,
+            body: reference.clone(),
+            reason: reference,
+            revised_by: owner,
+            attachment: Some(attachment.clone()),
+        });
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        candidate.attachment_writes = vec![AttachmentWrite {
+            material_id,
+            version,
+            topic_id: topic,
+            attachment,
+        }];
+        candidate.reservation_judged_at_micros = Some(RESERVATION_JUDGED_AT);
+        candidate
+    };
+    for identity in [432, 433, 434, 437] {
+        reserve(&p, identity).await;
+    }
+    let versioned = Uuid::from_u128(430);
+    let versioned_stream = Uuid::from_u128(431);
+    let extracted = original(432, InputChannel::Pdf, None);
+    let unconfirmed = original(
+        433,
+        InputChannel::Pdf,
+        Some(ExtractionIssue::PageWithoutText),
+    );
+    p.commit
+        .commit(registered(
+            432,
+            versioned_stream,
+            0,
+            versioned,
+            Some(extracted.clone()),
+        ))
+        .await
+        .expect("material_attachment_version: v1 commit");
+    p.commit
+        .commit(revised(
+            433,
+            versioned_stream,
+            versioned,
+            2,
+            unconfirmed.clone(),
+        ))
+        .await
+        .expect("material_attachment_version: v2 commit");
+    assert_eq!(
+        read_version(&p, versioned, 1, "material_attachment_version: v1 read").await,
+        Some(extracted.clone()),
+        "material_attachment_version: the extracted v1 original must stay readable"
+    );
+    assert_eq!(
+        read_version(&p, versioned, 2, "material_attachment_version: v2 read").await,
+        Some(unconfirmed.clone()),
+        "material_attachment_version: the unconfirmed v2 original keeps its issue"
+    );
+    assert_eq!(
+        read_version(&p, versioned, 3, "material_attachment_version: v3 read").await,
+        None,
+        "material_attachment_version: an unwritten version has none"
+    );
+    assert_eq!(
+        read_version(&p, material, 2, "material_attachment_version: other read").await,
+        None,
+        "material_attachment_version: versions are per material"
+    );
+    transcript.push_str(
+        "material_attachment_version: v2_committed versions_independent \
+         extracted_unconfirmed_issue unwritten_none\n",
+    );
+
+    let duplicate = revised(
+        434,
+        versioned_stream,
+        versioned,
+        3,
+        original(434, InputChannel::Pdf, None),
+    );
+    // Same (material, version) as the committed v2 at the current stream
+    // version: only the attachment row can conflict.
+    let mut duplicate_version = duplicate.clone();
+    duplicate_version.expected_versions[0].version = 2;
+    duplicate_version.attachment_writes[0].version = 2;
+    assert_eq!(
+        p.commit.commit(duplicate_version.clone()).await,
+        Err(PortError::Conflict),
+        "material_attachment_version_duplicate: an existing material version must conflict"
+    );
+    assert_eq!(
+        p.reader
+            .load_events(versioned_stream)
+            .await
+            .expect("material_attachment_version_duplicate: stream read")
+            .len(),
+        2,
+        "material_attachment_version_duplicate: conflicting commit must append no events"
+    );
+    assert!(
+        p.content
+            .get(&duplicate_version.content_writes[0].reference)
+            .await
+            .expect("material_attachment_version_duplicate: content read")
+            .is_none(),
+        "material_attachment_version_duplicate: conflicting commit must write no content"
+    );
+    assert!(
+        p.commit
+            .lookup_idempotent(
+                &duplicate_version.idempotency.key,
+                duplicate_version.idempotency.request_digest
+            )
+            .await
+            .expect("material_attachment_version_duplicate: receipt lookup")
+            .is_none(),
+        "material_attachment_version_duplicate: conflicting commit must leave no receipt"
+    );
+    assert_eq!(
+        read_version(
+            &p,
+            versioned,
+            2,
+            "material_attachment_version_duplicate: read"
+        )
+        .await,
+        Some(unconfirmed),
+        "material_attachment_version_duplicate: the committed v2 must stay unchanged"
+    );
+    assert_eq!(
+        p.content
+            .reservation(&original(434, InputChannel::Pdf, None).blob.key)
+            .await
+            .expect("material_attachment_version_duplicate: reservation read")
+            .map(|reservation| reservation.state),
+        Some(ReservationState::Reserved),
+        "material_attachment_version_duplicate: the conflicting reservation stays reserved"
+    );
+    p.commit
+        .commit(duplicate)
+        .await
+        .expect("material_attachment_version_duplicate: next version commits");
+    assert_eq!(
+        read_version(
+            &p,
+            versioned,
+            3,
+            "material_attachment_version_duplicate: v3 read"
+        )
+        .await,
+        Some(original(434, InputChannel::Pdf, None)),
+        "material_attachment_version_duplicate: the next version keeps its original"
+    );
+    transcript
+        .push_str("material_attachment_version_duplicate: conflict atomic unchanged next_ok\n");
+
+    let docx = Uuid::from_u128(435);
+    let docx_original = original(437, InputChannel::Docx, None);
+    p.commit
+        .commit(registered(
+            437,
+            Uuid::from_u128(436),
+            0,
+            docx,
+            Some(docx_original.clone()),
+        ))
+        .await
+        .expect("material_attachment_docx: commit");
+    assert_eq!(
+        read(&p, docx, "material_attachment_docx: read").await,
+        Some(docx_original),
+        "material_attachment_docx: a DOCX original must round-trip"
+    );
+    transcript.push_str("material_attachment_docx: round_trip\n");
 }
 
 async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {

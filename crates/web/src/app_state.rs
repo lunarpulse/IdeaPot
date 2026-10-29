@@ -30,6 +30,8 @@ pub struct AppState {
     pub topic_content: Option<Arc<dyn ideapot_application::ContentStorePort>>,
     /// Binary originals (PDF attachments); bytes are stored before commit.
     pub blob_store: Option<Arc<dyn ideapot_application::BlobStorePort>>,
+    /// PDF·DOCX text extraction of registered and revised originals.
+    pub extraction: Option<Arc<dyn ideapot_application::ExtractionPort>>,
     pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     pub workbench_read: Option<Arc<dyn ideapot_application::ports::workbench::WorkbenchReadPort>>,

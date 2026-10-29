@@ -2,10 +2,14 @@
 use ideapot_domain::{
     alignment::AlignmentInvalidated,
     canonicalize,
-    source::MaterialRevised,
+    source::{
+        ExtractionIssue, ExtractionState, InputChannel, MaterialAttachment, MaterialRevised,
+        PDF_MEDIA_TYPE,
+    },
     topic::{ContentRef, TopicContextAdvanced},
     DomainEvent,
 };
+use ideapot_kernel::blob::{BlobKey, BlobRef};
 use ideapot_kernel::Uuid;
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -28,8 +32,28 @@ fn context_events_replay_static_canonical_goldens() {
                 body: r(3),
                 reason: r(4),
                 revised_by: id(5),
+                attachment: None,
             }),
             include_str!("golden/material_revised.canonical.hex"),
+        ),
+        (
+            DomainEvent::MaterialRevised(MaterialRevised {
+                schema_version: 1,
+                material_id: id(2),
+                topic_id: id(1),
+                version: 2,
+                body: r(3),
+                reason: r(4),
+                revised_by: id(5),
+                attachment: Some(MaterialAttachment {
+                    channel: InputChannel::Pdf,
+                    blob: BlobRef::of(BlobKey(id(7)), b"%PDF-1.7\n%%EOF\n"),
+                    media_type: PDF_MEDIA_TYPE.into(),
+                    extraction: ExtractionState::Unconfirmed,
+                    extraction_issue: Some(ExtractionIssue::PageWithoutText),
+                }),
+            }),
+            include_str!("golden/material_revised_pdf.canonical.hex"),
         ),
         (
             DomainEvent::TopicContextAdvanced(TopicContextAdvanced {

@@ -1,5 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-05: the PDF upload and original download routes keep the AD-8 boundary.
+//! S-05: the PDF/DOCX upload and original download routes keep the AD-8 boundary.
 #![cfg(feature = "server")]
 
 use axum::{
@@ -18,11 +18,12 @@ use ideapot_application::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
+        extraction_stub::StubExtractionPort,
         fakes::make_in_memory_ledger,
         render_stub::StubContentRenderPort,
     },
     ContentDigest, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
-    PDF_MEDIA_TYPE,
+    DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -35,6 +36,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << >>\n%%EOF\n";
+const DOCX: &[u8] = b"PK\x03\x04\x14\x00\x00\x00word/document.xml";
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -85,8 +87,20 @@ async fn download_as(
     topic: Uuid,
     material: Uuid,
 ) -> (StatusCode, Vec<u8>, Response<()>) {
+    download_version(who, topic, material, None).await
+}
+
+async fn download_version(
+    who: Option<Uuid>,
+    topic: Uuid,
+    material: Uuid,
+    version: Option<u64>,
+) -> (StatusCode, Vec<u8>, Response<()>) {
+    let query = version.map(|v| format!("?version={v}")).unwrap_or_default();
     let request = Request::builder()
-        .uri(format!("/api/topics/{topic}/materials/{material}/original"))
+        .uri(format!(
+            "/api/topics/{topic}/materials/{material}/original{query}"
+        ))
         .body(Body::empty())
         .expect("request should build");
     call(who, request).await
@@ -141,6 +155,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     .await
     .expect("admit member");
     let blobs = MemoryBlobStore::new();
+    let extractor = StubExtractionPort::new();
     let (writer, reader) = make_in_memory_ledger();
     init_app_state(AppState {
         ledger_writer: Box::new(writer),
@@ -167,6 +182,9 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         ai_question_limit: None,
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
     });
 
     // Upload: the owner receives the digest-bound reference of the stored bytes.
@@ -234,6 +252,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         store.clone(),
         &blobs,
         store.as_ref(),
+        &extractor,
         &ids,
         clock.as_ref(),
         &actor(owner),
@@ -253,6 +272,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         store.clone(),
         &blobs,
         store.as_ref(),
+        &extractor,
         &ids,
         clock.as_ref(),
         &actor(owner),
@@ -299,4 +319,70 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
             .get(header::CONTENT_DISPOSITION)
             .is_none());
     }
+
+    // DOCX: accepted with its media type, refused when not a zip or too big.
+    let (status, body) = upload_as(Some(owner), topic, "Notes.DOCX", DOCX.to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let docx: MaterialAttachmentWire = serde_json::from_slice(&body).expect("docx wire");
+    assert_eq!(docx.media_type, DOCX_MEDIA_TYPE);
+    assert_eq!(docx.blob.digest, ContentDigest::of(DOCX));
+    let (status, body) = upload_as(Some(owner), topic, "notes.docx", PDF.to_vec()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body, b"The file is not a DOCX");
+    let docx_limit = usize::try_from(input_budget().docx.max_bytes).expect("budget fits");
+    let mut big_docx = DOCX.to_vec();
+    big_docx.resize(docx_limit + 1, 0);
+    let (status, body) = upload_as(Some(owner), topic, "big.docx", big_docx).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"The DOCX exceeds the input size limit");
+
+    // A PDF revision: the default original is v2, `?version=1` still v1.
+    let revised_pdf = b"%PDF-1.7\nrevised original\n%%EOF\n".to_vec();
+    let (status, body) = upload_as(Some(owner), topic, "report-v2.pdf", revised_pdf.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let revised_upload: MaterialAttachmentWire =
+        serde_json::from_slice(&body).expect("revised attachment wire");
+    handle_workbench(
+        store.as_ref(),
+        store.clone(),
+        store.clone(),
+        &blobs,
+        store.as_ref(),
+        &extractor,
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::ReviseMaterial {
+                material_id: shared,
+                version: 1,
+                filename: "report-v2.pdf".into(),
+                body: String::new(),
+                reason: "Updated figures".into(),
+                attachment: Some(revised_upload),
+            },
+        },
+    )
+    .await
+    .expect("revise shared PDF");
+    let (status, body, _) = download_as(Some(member), topic, shared).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, revised_pdf);
+    let (status, body, _) = download_version(Some(member), topic, shared, Some(2)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, revised_pdf);
+    let (status, body, response) = download_version(Some(member), topic, shared, Some(1)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, PDF);
+    assert_eq!(
+        header_value(&response, header::CONTENT_TYPE),
+        PDF_MEDIA_TYPE
+    );
+    let (status, body, _) = download_version(Some(owner), topic, shared, Some(9)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, missing_body);
+    let (status, _, _) = download_version(Some(outsider), topic, shared, Some(1)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

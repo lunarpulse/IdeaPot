@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Upgrade coverage for existing topic/session access and topic stream versions.
+//! Upgrade coverage for existing topic/session access, topic stream versions
+//! and material attachments.
 //! Requires DATABASE_URL with CREATE permission on that database; no CREATEDB is needed.
 
 #![allow(clippy::unwrap_used)]
@@ -603,5 +604,141 @@ async fn pg_0015_leaves_zero_checkpoint_unseeded() {
             std::panic::resume_unwind(error.into_panic());
         }
         panic!("zero-checkpoint scenario task failed: {error}");
+    }
+}
+
+/// Story 3.5: 0018 keys `material_attachment` by `(material_id, version)`.
+/// A row recorded under 0016 becomes version 1 with no extraction issue, a
+/// second version of the same material can then be recorded, and the same
+/// `(material_id, version)` stays unique.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL with schema CREATE permission"]
+async fn pg_0018_keeps_existing_attachments_as_version_one() {
+    use ideapot_application::{
+        ports::ContentStorePort, BlobKey, BlobRef, ExtractionState, InputChannel,
+        MaterialAttachment, PDF_MEDIA_TYPE,
+    };
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
+    let options = PgConnectOptions::from_str(&url).expect("valid DATABASE_URL");
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone())
+        .await
+        .expect("PostgreSQL connection");
+    let schema = format!("ideapot_attachment_upgrade_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(&admin)
+        .await
+        .expect("create isolated upgrade schema");
+    let scenario_options = options.options([("search_path", schema.clone())]);
+    let outcome = tokio::spawn(async move {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(scenario_options)
+            .await
+            .expect("isolated schema pool");
+        migrate_through(&pool, 17).await;
+        let material = Uuid::from_u128(0x3501);
+        let blob = BlobRef::of(BlobKey(Uuid::from_u128(0x3502)), b"%PDF-1.7 pre-0018");
+        let insert_v1 = |pool: PgPool| async move {
+            sqlx::query(
+                "INSERT INTO material_attachment \
+                     (material_id, topic_id, blob_key, digest, size_bytes, media_type, \
+                      channel, extraction) \
+                     VALUES ($1, $2, $3, $4, $5, $6, 'Pdf', 'Unconfirmed')",
+            )
+            .bind(material.to_string())
+            .bind(Uuid::from_u128(0x3503).to_string())
+            .bind(blob.key.0.to_string())
+            .bind(blob.digest.to_string())
+            .bind(i64::try_from(blob.size_bytes).unwrap())
+            .bind(PDF_MEDIA_TYPE)
+            .execute(&pool)
+            .await
+        };
+        insert_v1(pool.clone())
+            .await
+            .expect("pre-0018 attachment row");
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let store = PgTopicStore::new(pool.clone(), [7; 32]);
+        assert_eq!(
+            store.attachment(material, 1).await.unwrap(),
+            Some(MaterialAttachment {
+                channel: InputChannel::Pdf,
+                blob,
+                media_type: PDF_MEDIA_TYPE.into(),
+                extraction: ExtractionState::Unconfirmed,
+                extraction_issue: None,
+            }),
+            "0018 keeps the registration original as version 1"
+        );
+        assert_eq!(store.attachment(material, 2).await.unwrap(), None);
+        // The version column keeps no default: every writer names the version.
+        assert!(
+            insert_v1(pool.clone())
+                .await
+                .unwrap_err()
+                .as_database_error()
+                .is_some_and(|error| error.kind() == sqlx::error::ErrorKind::NotNullViolation),
+            "0018 drops the version default after the backfill"
+        );
+        let copy_as = |version: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO material_attachment \
+                     (material_id, version, topic_id, blob_key, digest, size_bytes, media_type, \
+                      channel, extraction, extraction_issue) \
+                     SELECT material_id, $2, topic_id, blob_key, digest, size_bytes, media_type, \
+                            channel, extraction, 'ReadFailed' \
+                     FROM material_attachment WHERE material_id = $1 AND version = 1",
+                )
+                .bind(material.to_string())
+                .bind(version)
+                .execute(&pool)
+                .await
+            }
+        };
+        copy_as(2)
+            .await
+            .expect("a second version of the same material");
+        assert!(
+            copy_as(2)
+                .await
+                .unwrap_err()
+                .as_database_error()
+                .is_some_and(|error| error.is_unique_violation()),
+            "(material_id, version) stays unique"
+        );
+        assert_eq!(
+            store
+                .attachment(material, 2)
+                .await
+                .unwrap()
+                .and_then(|attachment| attachment.extraction_issue),
+            Some(ideapot_application::ExtractionIssue::ReadFailed)
+        );
+        // Re-running the migration entry point is stable.
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM material_attachment")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 2);
+        pool.close().await;
+    })
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA \"{schema}\" CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop only this test's schema");
+    admin.close().await;
+    if let Err(error) = outcome {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("attachment upgrade scenario task failed: {error}");
     }
 }

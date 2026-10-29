@@ -906,6 +906,7 @@ async fn dev_runtime_workbench_child() {
         store,
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         &observed.inner,
+        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         &ids,
         &clock,
         &principal,

@@ -249,6 +249,11 @@ fn main() {
                 let _ = hub.ring(cursor);
             })
         };
+        // S-05: one PDF/DOCX extractor serves both PG and Turso compositions.
+        let extraction: Arc<dyn ideapot_application::ExtractionPort> =
+            Arc::new(ideapot_adapters::extraction::DocumentExtractor::new(
+                ideapot_application::input_budget::input_budget(),
+            ));
         init_app_state(AppState {
             ledger_writer: composition.ledger_writer,
             ledger_reader: composition.app_ledger_reader,
@@ -270,6 +275,7 @@ fn main() {
             ai_question_limit,
             ai_context_input_budget,
             durable_doorbell,
+            extraction: Some(extraction),
         });
 
         let auth_state = composition.auth_state.clone();

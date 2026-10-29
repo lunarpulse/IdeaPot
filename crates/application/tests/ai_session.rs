@@ -423,8 +423,9 @@ impl ContentStorePort for RemoveOwnerOnRead {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.commit.attachment(material_id).await
+        self.commit.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -508,6 +509,7 @@ impl ContentStorePort for Content {
     async fn attachment(
         &self,
         _material_id: Uuid,
+        _version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
         Ok(None)
     }
@@ -661,8 +663,9 @@ impl ContentStorePort for SummaryContent {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -742,12 +745,22 @@ async fn append_summary_fixture(
     stream: Uuid,
     writes: Vec<ideapot_application::ContentWrite>,
 ) {
+    append_summary_fixture_at(store, ids, event, stream, 0, writes).await;
+}
+async fn append_summary_fixture_at(
+    store: &MemoryCommitPort,
+    ids: &FakeId,
+    event: DomainEvent,
+    stream: Uuid,
+    stream_version: u64,
+    writes: Vec<ideapot_application::ContentWrite>,
+) {
     store
         .commit(CommitBatch {
             topic_guard: None,
             expected_versions: vec![ExpectedStreamVersion {
                 stream_id: stream,
-                version: 0,
+                version: stream_version,
             }],
             events: vec![RecordedDomainEvent {
                 header: EventHeader {
@@ -1051,6 +1064,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         store.clone(),
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         store.as_ref(),
+        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         &ids,
         &FakeClock::new(1),
         &principal(Uuid::from_u128(31)),
@@ -1063,6 +1077,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
                 filename: "selected.md".into(),
                 body: "Revised selected source body".into(),
                 reason: "Update selected evidence".into(),
+                attachment: None,
             },
         },
     )
@@ -1215,11 +1230,43 @@ async fn summary_rejects_existing_private_material_before_protected_reads_model_
     assert_eq!(store.events(), baseline, "no summary or budget commit");
 }
 
-#[tokio::test]
-async fn summary_rejects_unconfirmed_pdf_material_before_protected_reads_model_or_commit() {
+fn pdf_original(
+    key: u128,
+    extraction: ideapot_application::ExtractionState,
+) -> ideapot_application::MaterialAttachment {
+    ideapot_application::MaterialAttachment {
+        channel: ideapot_application::InputChannel::Pdf,
+        blob: ideapot_application::BlobRef::of(
+            ideapot_application::BlobKey(Uuid::from_u128(key)),
+            format!("%PDF-1.4\n% original {key}\n%%EOF\n").as_bytes(),
+        ),
+        media_type: ideapot_application::PDF_MEDIA_TYPE.into(),
+        extraction,
+        extraction_issue: (extraction == ideapot_application::ExtractionState::Unconfirmed)
+            .then_some(ideapot_application::ExtractionIssue::PageWithoutText),
+    }
+}
+
+/// Composes a summary from a PDF material registered with `first` and,
+/// when given, revised to a version with `current`; returns the result and
+/// whether anything was read, asked or committed.
+async fn summary_with_pdf_versions(
+    first: ideapot_application::ExtractionState,
+    current: Option<ideapot_application::ExtractionState>,
+) -> (
+    Result<ideapot_application::AiSessionResult, AiSessionCommandError>,
+    bool,
+) {
     let (store, reader, ids) =
         summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
     let pdf = Uuid::from_u128(110);
+    let body = |extraction| {
+        if extraction == ideapot_application::ExtractionState::Extracted {
+            "[page 1]\nExtracted PDF text".to_owned()
+        } else {
+            String::new()
+        }
+    };
     append_summary_fixture(
         store.as_ref(),
         &ids,
@@ -1234,29 +1281,50 @@ async fn summary_rejects_unconfirmed_pdf_material_before_protected_reads_model_o
             authored_at_micros: None,
             audience: ideapot_application::MaterialAudience::TopicMembers,
             registered_by: Uuid::from_u128(31),
-            attachment: Some(ideapot_application::MaterialAttachment {
-                channel: ideapot_application::InputChannel::Pdf,
-                blob: ideapot_application::BlobRef::of(
-                    ideapot_application::BlobKey(Uuid::from_u128(113)),
-                    b"%PDF-1.4\n% Unconfirmed\n%%EOF\n",
-                ),
-                media_type: ideapot_application::PDF_MEDIA_TYPE.into(),
-                extraction: ideapot_application::ExtractionState::Unconfirmed,
-            }),
+            attachment: Some(pdf_original(113, first)),
         }),
         pdf,
         vec![
             ideapot_application::ContentWrite {
                 reference: content_ref(111),
-                body: "Unconfirmed PDF title".into(),
+                body: "PDF title".into(),
             },
             ideapot_application::ContentWrite {
                 reference: content_ref(112),
-                body: String::new(),
+                body: body(first),
             },
         ],
     )
     .await;
+    if let Some(current) = current {
+        append_summary_fixture_at(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialRevised(ideapot_application::MaterialRevised {
+                schema_version: 1,
+                material_id: pdf,
+                topic_id: reader.topic,
+                version: 2,
+                body: content_ref(114),
+                reason: content_ref(115),
+                revised_by: Uuid::from_u128(31),
+                attachment: Some(pdf_original(116, current)),
+            }),
+            pdf,
+            1,
+            vec![
+                ideapot_application::ContentWrite {
+                    reference: content_ref(114),
+                    body: body(current),
+                },
+                ideapot_application::ContentWrite {
+                    reference: content_ref(115),
+                    body: "New scan".into(),
+                },
+            ],
+        )
+        .await;
+    }
     let baseline = store.events();
     let (content, _entered, _release) = summary_content(store.clone(), None);
     let model = Model {
@@ -1280,10 +1348,36 @@ async fn summary_rejects_unconfirmed_pdf_material_before_protected_reads_model_o
         Some(12000),
     )
     .await;
+    let untouched = content.reads.lock().is_empty()
+        && model.calls.load(Ordering::SeqCst) == 0
+        && store.events() == baseline;
+    (result, untouched)
+}
+
+#[tokio::test]
+async fn summary_rejects_unconfirmed_pdf_material_before_protected_reads_model_or_commit() {
+    let (result, untouched) =
+        summary_with_pdf_versions(ideapot_application::ExtractionState::Unconfirmed, None).await;
     assert_eq!(result, Err(AiSessionCommandError::Denied));
-    assert!(content.reads.lock().is_empty());
-    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(store.events(), baseline, "no summary or budget commit");
+    assert!(
+        untouched,
+        "no protected read, model call, summary or budget commit"
+    );
+}
+
+#[tokio::test]
+async fn summary_judges_pdf_material_by_its_current_version() {
+    use ideapot_application::ExtractionState::{Extracted, Unconfirmed};
+    // Extracted v1 revised to an unconfirmed v2 is no longer AI context.
+    let (result, untouched) = summary_with_pdf_versions(Extracted, Some(Unconfirmed)).await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert!(untouched);
+    // An unconfirmed v1 revised to an extracted v2 is usable again.
+    let (result, untouched) = summary_with_pdf_versions(Unconfirmed, Some(Extracted)).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!untouched);
+    let (result, _) = summary_with_pdf_versions(Extracted, None).await;
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[tokio::test]

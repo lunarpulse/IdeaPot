@@ -63,12 +63,56 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    version_material_attachment(database).await?;
     // Files written by the first adapter (f003219) still carry numeric event
     // ids and the old payload/hash encoding; upgrade them atomically before
     // the attribution backfill reads `events` through the current codec.
     legacy_upgrade::upgrade(database).await?;
     backfill_topic_attribution(database).await?;
     Ok(())
+}
+
+/// Apply 0007 (the `(material_id, version)` rebuild of `material_attachment`)
+/// once: the table rebuild is not re-runnable, so it runs only while the
+/// table lacks the `version` column, and the check and the rebuild share one
+/// IMMEDIATE transaction so concurrent openers apply it exactly once and a
+/// failure leaves the 0005 table and its rows unchanged.
+async fn version_material_attachment(database: &::turso::Database) -> Result<(), PortError> {
+    let mut connection = connect(database)?;
+    let transaction = connection
+        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+        .await
+        .map_err(commit::storage_error)?;
+    let outcome = async {
+        let columns = commit::query(
+            &transaction,
+            "PRAGMA table_info(material_attachment)",
+            vec![],
+        )
+        .await?;
+        for column in &columns {
+            if column.text(1)? == "version" {
+                return Ok(());
+            }
+        }
+        transaction
+            .execute_batch(include_str!(
+                "../../../../migrations-turso/0007_material_attachment_version.sql"
+            ))
+            .await
+            .map_err(commit::storage_error)
+    }
+    .await;
+    match outcome {
+        Ok(()) => transaction.commit().await.map_err(commit::storage_error),
+        Err(error) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(commit::storage_error)?;
+            Err(error)
+        }
+    }
 }
 
 /// Open the shared development database file. The registered e2e suite drives

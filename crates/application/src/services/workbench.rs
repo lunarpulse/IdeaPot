@@ -4,10 +4,10 @@ use crate::{
     AccessReadPort, AccessService, AttachmentWrite, BlobKey, BlobRef, BlobStoreError,
     BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
-    ExpectedStreamVersion, ExtractionState, IdPort, IdempotencyKey, IdempotencyRecord,
-    InputChannel, MaterialAttachment, MaterialAudience, MaterialCitation, MaterialRegistered,
-    PortError, Principal, RecordedDomainEvent, RelationKind, ReservationState, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot, PDF_MEDIA_TYPE,
+    ExpectedStreamVersion, ExtractionOutcome, ExtractionPort, ExtractionState, IdPort,
+    IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment, MaterialAudience,
+    MaterialCitation, MaterialRegistered, PortError, Principal, RecordedDomainEvent, RelationKind,
+    ReservationState, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
@@ -81,6 +81,16 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) reason: Option<ContentRef>,
     pub(crate) by: Uuid,
     pub(crate) at: i64,
+    /// This version's binary original; `None` for Markdown.
+    pub(crate) attachment: Option<MaterialAttachment>,
+}
+impl MaterialVersionRefs {
+    /// Unconfirmed extraction of this version: never claim evidence.
+    fn is_unconfirmed(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_some_and(MaterialAttachment::is_unconfirmed)
+    }
 }
 pub(crate) struct MaterialRefs {
     pub(crate) registration: MaterialRegistered,
@@ -88,6 +98,22 @@ pub(crate) struct MaterialRefs {
     pub(crate) version: u64,
     pub(crate) registered_at: i64,
     pub(crate) history: Vec<MaterialVersionRefs>,
+}
+impl MaterialRefs {
+    /// The version entry recorded as `version`.
+    fn at_version(&self, version: u64) -> Option<&MaterialVersionRefs> {
+        self.history.iter().find(|entry| entry.version == version)
+    }
+    /// The current version's original; `None` for Markdown.
+    fn current_attachment(&self) -> Option<&MaterialAttachment> {
+        self.at_version(self.version)
+            .and_then(|entry| entry.attachment.as_ref())
+    }
+    /// AI context and shared derivatives judge the current version.
+    pub(crate) fn is_unconfirmed(&self) -> bool {
+        self.current_attachment()
+            .is_some_and(MaterialAttachment::is_unconfirmed)
+    }
 }
 pub(crate) struct Fold {
     title: Option<ContentRef>,
@@ -179,6 +205,7 @@ impl Fold {
                                 reason: None,
                                 by: e.registered_by,
                                 at: recorded.header.recorded_at,
+                                attachment: e.attachment.clone(),
                             }],
                         },
                     );
@@ -193,6 +220,7 @@ impl Fold {
                             reason: Some(e.reason.clone()),
                             by: e.revised_by,
                             at: recorded.header.recorded_at,
+                            attachment: e.attachment.clone(),
                         });
                     }
                 }
@@ -368,13 +396,19 @@ impl TopicWorkbenchService {
             .map(|id| handle(snapshot, id)).collect();
         let mut versions = Vec::with_capacity(refs.history.len());
         for version in &refs.history {
+            let (extraction, extraction_reason) = extraction_labels(version.attachment.as_ref());
             versions.push(MaterialVersionWire {
                 version: version.version,
                 recorded_by: handle(snapshot, version.by),
                 recorded_at_micros: version.at,
                 reason: self.optional_body(version.reason.as_ref()).await?,
+                extraction,
+                extraction_reason,
+                has_original: version.attachment.is_some(),
             });
         }
+        let current = refs.current_attachment();
+        let (extraction, extraction_reason) = extraction_labels(current);
         Ok(MaterialWire {
             material_id: material.material_id,
             title: self.body(&material.title).await?,
@@ -384,8 +418,7 @@ impl TopicWorkbenchService {
             can_share: principal == material.registered_by
                 && material.audience == MaterialAudience::Registrant,
             can_revise: principal == material.registered_by
-                && material.audience == MaterialAudience::TopicMembers
-                && material.attachment.is_none(),
+                && material.audience == MaterialAudience::TopicMembers,
             versions,
             audience: match material.audience {
                 MaterialAudience::TopicMembers => "Topic members".into(),
@@ -408,23 +441,21 @@ impl TopicWorkbenchService {
                 .await?
                 .unwrap_or_else(|| "Unknown".into()),
             authored_at_micros: material.authored_at_micros,
-            channel: match material.attachment.as_ref().map(|a| a.channel) {
+            channel: match current.map(|a| a.channel) {
                 None => "Markdown".into(),
                 Some(InputChannel::Pdf) => "PDF".into(),
+                Some(InputChannel::Docx) => "DOCX".into(),
             },
-            digest: material
-                .attachment
-                .as_ref()
-                .map(|a| a.blob.digest.to_string()),
-            size_bytes: material.attachment.as_ref().map(|a| a.blob.size_bytes),
-            extraction: material.attachment.as_ref().map(|a| match a.extraction {
-                ExtractionState::Unconfirmed => "Extraction unconfirmed".into(),
-            }),
-            has_original: material.attachment.is_some(),
+            digest: current.map(|a| a.blob.digest.to_string()),
+            size_bytes: current.map(|a| a.blob.size_bytes),
+            extraction,
+            extraction_reason,
+            has_original: current.is_some(),
         })
     }
-    /// The binary original of a material the principal can see (AD-8): the
-    /// committed attachment metadata and the verified bytes. Not visible or no
+    /// The binary original of version `version` (default: the current one)
+    /// of a material the principal can see (AD-8): the committed attachment
+    /// metadata and the verified bytes. Not visible, no such version or no
     /// original → `NotFound`, which never reveals existence.
     pub async fn original(
         &self,
@@ -432,25 +463,34 @@ impl TopicWorkbenchService {
         principal: Uuid,
         topic_id: Uuid,
         material_id: Uuid,
+        version: Option<u64>,
     ) -> Result<(MaterialAttachment, String, Vec<u8>), WorkbenchError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
         if !allowed_materials(principal, &snapshot, &fold).contains(&material_id) {
             return Err(WorkbenchError::NotFound);
         }
-        let material = &fold
+        let refs = fold
             .materials
             .get(&material_id)
-            .ok_or(WorkbenchError::NotFound)?
-            .registration;
-        let attachment = material
+            .ok_or(WorkbenchError::NotFound)?;
+        let selected = refs
+            .at_version(version.unwrap_or(refs.version))
+            .ok_or(WorkbenchError::NotFound)?;
+        let attachment = selected
             .attachment
             .as_ref()
             .ok_or(WorkbenchError::NotFound)?;
-        if self.content.attachment(material_id).await?.as_ref() != Some(attachment) {
+        if self
+            .content
+            .attachment(material_id, selected.version)
+            .await?
+            .as_ref()
+            != Some(attachment)
+        {
             return Err(WorkbenchError::Unavailable);
         }
-        let title = self.body(&material.title).await?;
+        let title = self.body(&refs.registration.title).await?;
         let bytes = blobs.get(&attachment.blob).await.map_err(blob_error)?;
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = Fold::from_snapshot(&current);
@@ -489,9 +529,7 @@ impl TopicWorkbenchService {
             .get(&material_id)
             .ok_or(WorkbenchError::NotFound)?;
         let selected = material
-            .history
-            .iter()
-            .find(|entry| entry.version == version.unwrap_or(material.version))
+            .at_version(version.unwrap_or(material.version))
             .ok_or(WorkbenchError::NotFound)?;
         let detail = MaterialDetailWire {
             material: self
@@ -846,6 +884,24 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
     sections
 }
 
+/// `MaterialWire::extraction` label and reason of one version's original.
+fn extraction_labels(attachment: Option<&MaterialAttachment>) -> (Option<String>, Option<String>) {
+    match attachment {
+        None => (None, None),
+        Some(attachment) => match attachment.extraction {
+            ExtractionState::Extracted => (Some("Extracted".into()), None),
+            ExtractionState::Unconfirmed => (
+                Some("Extraction unconfirmed".into()),
+                Some(
+                    attachment
+                        .extraction_issue
+                        .map_or("Not extracted", |issue| issue.describe())
+                        .into(),
+                ),
+            ),
+        },
+    }
+}
 pub(crate) fn required(value: &str, reason: &'static str) -> Result<(), WorkbenchError> {
     if value.trim().is_empty() {
         Err(WorkbenchError::Invalid(reason.into()))
@@ -911,7 +967,11 @@ fn citations(
         if !allowed.contains(&citation.material_id) {
             return Err(WorkbenchError::NotFound);
         }
-        if material.registration.is_unconfirmed() {
+        // Evidence is judged by the cited version's own extraction state.
+        if material
+            .at_version(citation.version)
+            .is_some_and(MaterialVersionRefs::is_unconfirmed)
+        {
             return Err(WorkbenchError::Invalid(
                 "Material with unconfirmed extraction cannot be cited as evidence".into(),
             ));
@@ -962,33 +1022,93 @@ fn blob_error(error: BlobStoreError) -> WorkbenchError {
 }
 /// `%PDF-` signature every PDF file starts with.
 const PDF_SIGNATURE: &[u8] = b"%PDF-";
+/// Local file header signature every DOCX (zip) archive starts with.
+const DOCX_SIGNATURE: &[u8] = b"PK\x03\x04";
 
-/// Verifies an uploaded PDF original before commit (AD-12): the bytes exist,
-/// match the reference, fit the versioned input budget and carry the PDF
-/// signature. Returns the attachment to record.
-async fn verified_pdf(
+/// The binary channel a filename names; `None` for anything else.
+fn channel_of(filename: &str) -> Option<InputChannel> {
+    let filename = filename.to_ascii_lowercase();
+    if filename.ends_with(".pdf") {
+        Some(InputChannel::Pdf)
+    } else if filename.ends_with(".docx") {
+        Some(InputChannel::Docx)
+    } else {
+        None
+    }
+}
+
+fn channel_label(channel: InputChannel) -> &'static str {
+    match channel {
+        InputChannel::Pdf => "PDF",
+        InputChannel::Docx => "DOCX",
+    }
+}
+
+/// Verifies an uploaded original before commit (AD-12): the bytes exist,
+/// match the reference, fit the channel's versioned input budget and carry
+/// the channel's signature. Returns the verified bytes.
+async fn verified_original(
     blobs: &dyn BlobStorePort,
-    blob: &BlobRef,
-    media_type: &str,
-) -> Result<MaterialAttachment, WorkbenchError> {
-    if media_type != PDF_MEDIA_TYPE {
-        return Err(WorkbenchError::Invalid("The file is not a PDF".into()));
+    channel: InputChannel,
+    upload: &MaterialAttachmentWire,
+) -> Result<Vec<u8>, WorkbenchError> {
+    let label = channel_label(channel);
+    let not_channel = || WorkbenchError::Invalid(format!("The file is not a {label}"));
+    if upload.media_type != channel.media_type() {
+        return Err(not_channel());
     }
-    if blob.size_bytes > crate::input_budget::input_budget().pdf.max_bytes {
-        return Err(WorkbenchError::Invalid(
-            "The PDF exceeds the input size limit".into(),
-        ));
+    let budget = crate::input_budget::input_budget();
+    let (max_bytes, signature) = match channel {
+        InputChannel::Pdf => (budget.pdf.max_bytes, PDF_SIGNATURE),
+        InputChannel::Docx => (budget.docx.max_bytes, DOCX_SIGNATURE),
+    };
+    if upload.blob.size_bytes > max_bytes {
+        return Err(WorkbenchError::Invalid(format!(
+            "The {label} exceeds the input size limit"
+        )));
     }
-    let bytes = blobs.get(blob).await.map_err(blob_error)?;
-    if !bytes.starts_with(PDF_SIGNATURE) {
-        return Err(WorkbenchError::Invalid("The file is not a PDF".into()));
+    let bytes = blobs.get(&upload.blob).await.map_err(blob_error)?;
+    if !bytes.starts_with(signature) {
+        return Err(not_channel());
     }
-    Ok(MaterialAttachment {
-        channel: InputChannel::Pdf,
-        blob: *blob,
-        media_type: PDF_MEDIA_TYPE.into(),
-        extraction: ExtractionState::Unconfirmed,
-    })
+    Ok(bytes)
+}
+
+/// Extracts a verified original (entry 5). A clean extraction becomes the
+/// version body; anything else leaves the version 'Extraction unconfirmed'
+/// with its reason and an empty body, never failing the command.
+async fn extracted_original(
+    extraction: &dyn ExtractionPort,
+    channel: InputChannel,
+    blob: BlobRef,
+    bytes: Vec<u8>,
+) -> (MaterialAttachment, String) {
+    let outcome = extraction
+        .extract(channel, bytes, crate::input_budget::input_budget())
+        .await;
+    let (state, issue, body) = match outcome {
+        ExtractionOutcome::Extracted { text } if !text.trim().is_empty() => {
+            (ExtractionState::Extracted, None, text)
+        }
+        ExtractionOutcome::Extracted { .. } => (
+            ExtractionState::Unconfirmed,
+            Some(crate::ExtractionIssue::NoText),
+            String::new(),
+        ),
+        ExtractionOutcome::Unconfirmed { reason } => {
+            (ExtractionState::Unconfirmed, Some(reason), String::new())
+        }
+    };
+    (
+        MaterialAttachment {
+            channel,
+            blob,
+            media_type: channel.media_type().into(),
+            extraction: state,
+            extraction_issue: issue,
+        },
+        body,
+    )
 }
 
 /// AD-12 pre-check: the upload's reservation must still be reserved, unexpired
@@ -998,12 +1118,12 @@ async fn verified_pdf(
 async fn active_reservation(
     content: &dyn ContentStorePort,
     clock: &dyn ClockPort,
-    attachment: &MaterialAttachment,
+    blob: &BlobRef,
     principal_id: Uuid,
     topic_id: Uuid,
 ) -> Result<(), WorkbenchError> {
     let active = content
-        .reservation(&attachment.blob.key)
+        .reservation(&blob.key)
         .await?
         .is_some_and(|reservation| {
             reservation.state == ReservationState::Reserved
@@ -1021,18 +1141,27 @@ async fn active_reservation(
 }
 
 /// AD-2 idempotency digest of a workbench command. An attachment registration
-/// names its upload by file digest and size, never by blob key, so a retry
-/// that re-uploaded the same file under a new key replays the original
-/// result and `BlobRef`; the unused upload is reclaimed after it expires.
+/// or revision names its upload by file digest and size, never by blob key,
+/// so a retry that re-uploaded the same file under a new key replays the
+/// original result and `BlobRef`; the unused upload is reclaimed after it
+/// expires.
 fn request_digest(request: &WorkbenchCommandWire) -> Result<[u8; 32], WorkbenchError> {
     let keyless;
     let subject = match &request.action {
         WorkbenchActionWire::RegisterMaterial {
             attachment: Some(_),
             ..
+        }
+        | WorkbenchActionWire::ReviseMaterial {
+            attachment: Some(_),
+            ..
         } => {
             let mut copy = request.clone();
             if let WorkbenchActionWire::RegisterMaterial {
+                attachment: Some(attachment),
+                ..
+            }
+            | WorkbenchActionWire::ReviseMaterial {
                 attachment: Some(attachment),
                 ..
             } = &mut copy.action
@@ -1058,6 +1187,7 @@ pub async fn handle_workbench(
     access: Arc<dyn AccessReadPort>,
     blobs: &dyn BlobStorePort,
     content_store: &dyn ContentStorePort,
+    extraction: &dyn ExtractionPort,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -1084,6 +1214,7 @@ pub async fn handle_workbench(
             access,
             blobs,
             content_store,
+            extraction,
             ids,
             clock,
             principal,
@@ -1101,6 +1232,7 @@ async fn handle_workbench_inner(
     access: Arc<dyn AccessReadPort>,
     blobs: &dyn BlobStorePort,
     content_store: &dyn ContentStorePort,
+    extraction: &dyn ExtractionPort,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -1263,18 +1395,26 @@ async fn handle_workbench_inner(
             authored_at_micros,
             attachment,
         } => {
-            let is_pdf = filename.to_ascii_lowercase().ends_with(".pdf");
-            if !is_pdf && !filename.to_ascii_lowercase().ends_with(".md") {
-                return Err(WorkbenchError::Invalid("Choose a .md or .pdf file".into()));
+            let channel = channel_of(&filename);
+            if channel.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
+                return Err(WorkbenchError::Invalid(
+                    "Choose a .md, .pdf or .docx file".into(),
+                ));
             }
-            let pdf = match (is_pdf, attachment) {
-                (true, Some(attachment)) => Some(attachment),
-                (true, None) | (false, Some(_)) => {
+            let upload = match (channel, attachment) {
+                (Some(channel), Some(upload)) => Some((channel, upload)),
+                (Some(channel), None) => {
+                    return Err(WorkbenchError::Invalid(format!(
+                        "Upload the {} original before registering",
+                        channel_label(channel)
+                    )))
+                }
+                (None, Some(_)) => {
                     return Err(WorkbenchError::Invalid(
-                        "Upload the PDF original before registering".into(),
+                        "Choose a .pdf or .docx file for an uploaded original".into(),
                     ))
                 }
-                (false, None) => {
+                (None, None) => {
                     required(&body, "The Markdown file must not be empty")?;
                     None
                 }
@@ -1289,26 +1429,29 @@ async fn handle_workbench_inner(
                     ))
                 }
             };
-            let attachment = match pdf {
-                Some(pdf) => {
-                    let attachment = verified_pdf(blobs, &pdf.blob, &pdf.media_type).await?;
+            let (attachment, body) = match upload {
+                Some((channel, upload)) => {
+                    let bytes = verified_original(blobs, channel, &upload).await?;
                     active_reservation(
                         content_store,
                         clock,
-                        &attachment,
+                        &upload.blob,
                         principal_id,
                         request.topic_id,
                     )
                     .await?;
-                    Some(attachment)
+                    let (attachment, body) =
+                        extracted_original(extraction, channel, upload.blob, bytes).await;
+                    (Some(attachment), body)
                 }
-                None => None,
+                None => (None, body),
             };
             let material_id = ids.next_uuid();
             expected.insert(material_id, 0);
             if let Some(attachment) = &attachment {
                 attachment_writes.push(AttachmentWrite {
                     material_id,
+                    version: 1,
                     topic_id: request.topic_id,
                     attachment: attachment.clone(),
                 });
@@ -1319,16 +1462,9 @@ async fn handle_workbench_inner(
                     material_id,
                     topic_id: request.topic_id,
                     title: content(&mut writes, ids, title),
-                    // A PDF has no extracted text yet; its body stays empty.
-                    body: content(
-                        &mut writes,
-                        ids,
-                        if attachment.is_some() {
-                            String::new()
-                        } else {
-                            body
-                        },
-                    ),
+                    // An original's body is its position-marked extraction,
+                    // empty while the extraction is unconfirmed.
+                    body: content(&mut writes, ids, body),
                     original_location: optional_content(&mut writes, ids, original_location),
                     source_revision: optional_content(&mut writes, ids, source_revision),
                     authored_at_micros,
@@ -1346,6 +1482,7 @@ async fn handle_workbench_inner(
             filename,
             body,
             reason,
+            attachment,
         } => {
             let material = fold
                 .materials
@@ -1356,7 +1493,6 @@ async fn handle_workbench_inner(
             }
             if material.registration.registered_by != principal_id
                 || material.registration.audience != MaterialAudience::TopicMembers
-                || material.registration.attachment.is_some()
             {
                 return Err(WorkbenchError::Invalid(
                     "Only the registrant can register a new version of Topic members material"
@@ -1366,11 +1502,53 @@ async fn handle_workbench_inner(
             if material.version != version {
                 return Err(WorkbenchError::Conflict);
             }
-            if !filename.to_ascii_lowercase().ends_with(".md") {
-                return Err(WorkbenchError::Invalid("Choose a .md file".into()));
-            }
-            required(&body, "The Markdown file must not be empty")?;
+            // A new version keeps the material's channel: Markdown stays
+            // Markdown, an original is replaced by one of the same channel.
+            let upload = match material.current_attachment().map(|a| a.channel) {
+                None => {
+                    if channel_of(&filename).is_some()
+                        || !filename.to_ascii_lowercase().ends_with(".md")
+                        || attachment.is_some()
+                    {
+                        return Err(WorkbenchError::Invalid("Choose a .md file".into()));
+                    }
+                    required(&body, "The Markdown file must not be empty")?;
+                    None
+                }
+                Some(channel) => {
+                    if channel_of(&filename) != Some(channel) {
+                        return Err(WorkbenchError::Invalid(format!(
+                            "Choose a .{} file",
+                            channel_label(channel).to_ascii_lowercase()
+                        )));
+                    }
+                    let upload = attachment.ok_or_else(|| {
+                        WorkbenchError::Invalid(format!(
+                            "Upload the {} original before registering",
+                            channel_label(channel)
+                        ))
+                    })?;
+                    Some((channel, upload))
+                }
+            };
             required(&reason, "Reason for new version is required")?;
+            let (attachment, body) = match upload {
+                Some((channel, upload)) => {
+                    let bytes = verified_original(blobs, channel, &upload).await?;
+                    active_reservation(
+                        content_store,
+                        clock,
+                        &upload.blob,
+                        principal_id,
+                        request.topic_id,
+                    )
+                    .await?;
+                    let (attachment, body) =
+                        extracted_original(extraction, channel, upload.blob, bytes).await;
+                    (Some(attachment), body)
+                }
+                None => (None, body),
+            };
             let mut state = source::MaterialState::default();
             for recorded in snapshot
                 .events
@@ -1388,9 +1566,18 @@ async fn handle_workbench_inner(
                     body: content(&mut writes, ids, body),
                     reason: content(&mut writes, ids, reason),
                     revised_by: principal_id,
+                    attachment: attachment.clone(),
                 },
             )
             .map_err(domain_error)?;
+            if let Some(attachment) = attachment {
+                attachment_writes.push(AttachmentWrite {
+                    material_id,
+                    version: revised.version,
+                    topic_id: request.topic_id,
+                    attachment,
+                });
+            }
             let advanced = topic::decide_advance_context(
                 &topic_state,
                 topic::AdvanceTopicContext {

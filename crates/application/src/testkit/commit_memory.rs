@@ -28,7 +28,7 @@ use crate::{
 struct State {
     events: Vec<(LedgerPosition, RecordedDomainEvent)>,
     content: HashMap<(Uuid, u64), String>,
-    attachments: HashMap<Uuid, MaterialAttachment>,
+    attachments: HashMap<(Uuid, u64), MaterialAttachment>,
     reservations: HashMap<BlobKey, AttachmentReservation>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
@@ -202,9 +202,9 @@ impl CommitPort for MemoryCommitPort {
         }
         let mut materials = HashSet::with_capacity(batch.attachment_writes.len());
         for write in &batch.attachment_writes {
-            if !materials.insert(write.material_id) {
+            if !materials.insert((write.material_id, write.version)) {
                 return Err(PortError::Unavailable(
-                    "duplicate attachment material".into(),
+                    "duplicate attachment material version".into(),
                 ));
             }
         }
@@ -237,7 +237,7 @@ impl CommitPort for MemoryCommitPort {
         }
         if materials
             .iter()
-            .any(|material_id| state.attachments.contains_key(material_id))
+            .any(|material_version| state.attachments.contains_key(material_version))
         {
             return Err(PortError::Conflict);
         }
@@ -318,7 +318,7 @@ impl CommitPort for MemoryCommitPort {
         for write in batch.attachment_writes {
             state
                 .attachments
-                .insert(write.material_id, write.attachment);
+                .insert((write.material_id, write.version), write.attachment);
         }
         for key in committed_reservations {
             if let Some(reservation) = state.reservations.get_mut(&key) {
@@ -339,8 +339,17 @@ impl ContentStorePort for MemoryCommitPort {
         Ok(self.content(reference))
     }
 
-    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
-        Ok(self.state.lock().attachments.get(&material_id).cloned())
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError> {
+        Ok(self
+            .state
+            .lock()
+            .attachments
+            .get(&(material_id, version))
+            .cloned())
     }
 
     async fn reserve_attachment(

@@ -26,33 +26,102 @@ impl CanonicalEncode for MaterialAudience {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputChannel {
     Pdf,
+    Docx,
+}
+
+impl InputChannel {
+    /// The media type an original of this channel must carry.
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::Pdf => PDF_MEDIA_TYPE,
+            Self::Docx => DOCX_MEDIA_TYPE,
+        }
+    }
 }
 
 impl CanonicalEncode for InputChannel {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_enum_tag(match self {
             Self::Pdf => "Pdf",
+            Self::Docx => "Docx",
         });
     }
 }
 
-/// Whether text was extracted from the original and confirmed. Unconfirmed
-/// materials are never used as AI context or claim evidence.
+/// Whether text was cleanly extracted from the original. Unconfirmed
+/// materials are never used as AI context or claim evidence; extracted ones
+/// carry the position-marked text as their body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExtractionState {
     Unconfirmed,
+    Extracted,
 }
 
 impl CanonicalEncode for ExtractionState {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_enum_tag(match self {
             Self::Unconfirmed => "Unconfirmed",
+            Self::Extracted => "Extracted",
+        });
+    }
+}
+
+/// Why extraction stayed unconfirmed (EXPERIENCE S-05: unclear or failed
+/// reads wait for confirmation). The application records the validated
+/// outcome of its extraction port; the domain only stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExtractionIssue {
+    /// Parser error, panic, or a structurally broken original.
+    ReadFailed,
+    /// The original needs a password.
+    Encrypted,
+    /// At least one page carries no extractable text (e.g. a scan).
+    PageWithoutText,
+    /// Too many U+FFFD replacement characters in the extracted text.
+    UnreadableText,
+    /// The document holds no paragraph text.
+    NoText,
+    /// A page, size, entry or character limit of the input budget was exceeded.
+    LimitExceeded,
+    /// Extraction ran past the input budget's time limit.
+    TimedOut,
+}
+
+impl ExtractionIssue {
+    /// User-facing reason shown next to 'Extraction unconfirmed'.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::ReadFailed => "The original could not be read",
+            Self::Encrypted => "The original is encrypted",
+            Self::PageWithoutText => "A page has no extractable text",
+            Self::UnreadableText => "The extracted text is unreadable",
+            Self::NoText => "The document has no paragraph text",
+            Self::LimitExceeded => "The original exceeds the extraction limits",
+            Self::TimedOut => "Extraction timed out",
+        }
+    }
+}
+
+impl CanonicalEncode for ExtractionIssue {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::ReadFailed => "ReadFailed",
+            Self::Encrypted => "Encrypted",
+            Self::PageWithoutText => "PageWithoutText",
+            Self::UnreadableText => "UnreadableText",
+            Self::NoText => "NoText",
+            Self::LimitExceeded => "LimitExceeded",
+            Self::TimedOut => "TimedOut",
         });
     }
 }
 
 /// Media type of a PDF original.
 pub const PDF_MEDIA_TYPE: &str = "application/pdf";
+
+/// Media type of a DOCX original.
+pub const DOCX_MEDIA_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 /// Binary original attached to a material; the bytes live in the blob store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,12 +130,27 @@ pub struct MaterialAttachment {
     pub blob: BlobRef,
     pub media_type: String,
     pub extraction: ExtractionState,
+    /// Why extraction stayed unconfirmed; absent when extracted and for
+    /// originals recorded before extraction existed. Omitted from canonical
+    /// and stored JSON when absent so existing event bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_issue: Option<ExtractionIssue>,
 }
 
 impl MaterialAttachment {
     /// Unconfirmed attachments are excluded from AI context and claim evidence.
     pub fn is_unconfirmed(&self) -> bool {
         self.extraction == ExtractionState::Unconfirmed
+    }
+
+    /// Channel, media type, size and extraction outcome agree.
+    fn is_valid(&self) -> bool {
+        self.media_type == self.channel.media_type()
+            && self.blob.size_bytes > 0
+            && match self.extraction {
+                ExtractionState::Extracted => self.extraction_issue.is_none(),
+                ExtractionState::Unconfirmed => true,
+            }
     }
 }
 
@@ -76,6 +160,7 @@ impl CanonicalEncode for MaterialAttachment {
         enc.field("blob", &self.blob);
         enc.field("channel", &self.channel);
         enc.field("extraction", &self.extraction);
+        enc.field("extraction_issue", &self.extraction_issue);
         enc.field("media_type", self.media_type.as_str());
         enc.finish_map();
     }
@@ -145,11 +230,14 @@ pub struct MaterialState {
     pub material: Option<MaterialRegistered>,
     pub version: u64,
     pub body: Option<ContentRef>,
+    /// The current version's original; `None` for Markdown materials.
+    pub attachment: Option<MaterialAttachment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceError {
     AlreadyRegistered,
+    ChannelChanged,
     InvalidAttachment,
     InvalidContentReference,
     NotRegistered,
@@ -160,8 +248,9 @@ impl core::fmt::Display for SourceError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::AlreadyRegistered => "material already registered",
+            Self::ChannelChanged => "a new version must keep the input channel of the material",
             Self::InvalidAttachment => {
-                "a PDF attachment needs a non-empty application/pdf original awaiting extraction"
+                "an attachment needs a non-empty original whose media type matches its channel"
             }
             Self::NotRegistered => "material not registered",
             Self::RevisionDenied => "only the registrant may revise a Topic members material",
@@ -194,17 +283,12 @@ pub fn decide(
     {
         return Err(SourceError::InvalidContentReference);
     }
-    if let Some(attachment) = &command.attachment {
-        let valid = match attachment.channel {
-            InputChannel::Pdf => {
-                attachment.media_type == PDF_MEDIA_TYPE
-                    && attachment.blob.size_bytes > 0
-                    && attachment.extraction == ExtractionState::Unconfirmed
-            }
-        };
-        if !valid {
-            return Err(SourceError::InvalidAttachment);
-        }
+    if command
+        .attachment
+        .as_ref()
+        .is_some_and(|attachment| !attachment.is_valid())
+    {
+        return Err(SourceError::InvalidAttachment);
     }
     Ok(MaterialRegistered {
         schema_version: 1,
@@ -227,6 +311,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.material = Some(material.clone());
             state.version = 1;
             state.body = Some(material.body.clone());
+            state.attachment = material.attachment.clone();
         }
         crate::DomainEvent::MaterialRevised(revision)
             if state.material.as_ref().is_some_and(|m| {
@@ -235,6 +320,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
         {
             state.version = revision.version;
             state.body = Some(revision.body.clone());
+            state.attachment = revision.attachment.clone();
         }
         _ => {}
     }
@@ -249,11 +335,16 @@ pub struct MaterialRevised {
     pub body: ContentRef,
     pub reason: ContentRef,
     pub revised_by: Uuid,
+    /// The new version's original for a non-Markdown material; omitted from
+    /// canonical and stored JSON when absent so existing bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<MaterialAttachment>,
 }
 
 impl CanonicalEncode for MaterialRevised {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
+        enc.field("attachment", &self.attachment);
         enc.field("body", &self.body);
         enc.field("material_id", &self.material_id);
         enc.field("reason", &self.reason);
@@ -273,6 +364,9 @@ pub struct ReviseMaterial {
     pub body: ContentRef,
     pub reason: ContentRef,
     pub revised_by: Uuid,
+    /// Required for, and only for, a material whose current version has an
+    /// original; it must keep the material's channel.
+    pub attachment: Option<MaterialAttachment>,
 }
 
 pub fn decide_revise_material(
@@ -298,6 +392,15 @@ pub fn decide_revise_material(
     if command.body.version == 0 || command.reason.version == 0 {
         return Err(SourceError::InvalidContentReference);
     }
+    match (&state.attachment, &command.attachment) {
+        (None, None) => {}
+        (Some(current), Some(next)) if current.channel == next.channel => {
+            if !next.is_valid() {
+                return Err(SourceError::InvalidAttachment);
+            }
+        }
+        _ => return Err(SourceError::ChannelChanged),
+    }
     Ok(MaterialRevised {
         schema_version: 1,
         material_id: command.material_id,
@@ -306,5 +409,6 @@ pub fn decide_revise_material(
         body: command.body,
         reason: command.reason,
         revised_by: command.revised_by,
+        attachment: command.attachment,
     })
 }

@@ -210,6 +210,9 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         backend.access.clone(),
         blobs.as_ref(),
         backend.content.as_ref(),
+        &ideapot_adapters::extraction::DocumentExtractor::new(
+            ideapot_application::input_budget::input_budget(),
+        ),
         &UuidV7Id,
         &SystemClock::default(),
         &admin_principal(principal_id),
@@ -733,6 +736,9 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 backend.access.clone(),
                 blobs.as_ref(),
                 backend.content.as_ref(),
+                &ideapot_adapters::extraction::DocumentExtractor::new(
+                    ideapot_application::input_budget::input_budget(),
+                ),
                 &ids,
                 &clock,
                 &admin_principal(registrant_id),

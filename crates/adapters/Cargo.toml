@@ -18,6 +18,8 @@ render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep
 local_fs = ["dep:yaml-rust2", "dep:tokio"]
 # S3 (RustFS) blob store (AD-12): object_store over signed HTTP, no AWS SDK.
 s3 = ["dep:object_store", "dep:tokio", "tokio/time"]
+# PDF·DOCX text extraction (entry 5): pure Rust, untrusted input behind limits.
+extract = ["dep:pdf-extract", "dep:zip", "dep:quick-xml", "dep:tokio", "tokio/time", "tokio/sync", "tokio/rt"]
 
 [dependencies]
 ideapot-application = { workspace = true }
@@ -50,6 +52,10 @@ yaml-rust2 = { version = "0.10", optional = true }
 syntect = { version = "5.3", optional = true, default-features = false, features = ["default-fancy"] }
 merman = { version = "0.7", optional = true, features = ["render"] }
 latex2mathml = { version = "0.2", optional = true }
+# extract-gated
+pdf-extract = { version = "0.12.1", optional = true }
+zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
+quick-xml = { version = "0.41", optional = true }
 
 [dev-dependencies]
 # No ideapot-domain here — Guard A forbids adapters from depending on domain.
@@ -69,6 +75,11 @@ required-features = ["s3"]
 name = "local_blob_store"
 path = "tests/local_blob_store.rs"
 required-features = ["local_fs"]
+
+[[test]]
+name = "extraction"
+path = "tests/extraction.rs"
+required-features = ["extract"]
 
 [[test]]
 name = "anchoring"

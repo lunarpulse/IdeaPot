@@ -51,3 +51,6 @@ pub mod presence;
 
 #[cfg(feature = "render")]
 pub mod render;
+
+#[cfg(feature = "extract")]
+pub mod extraction;

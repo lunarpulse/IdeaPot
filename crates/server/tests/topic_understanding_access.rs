@@ -52,8 +52,9 @@ impl ContentStorePort for PausedContent {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -239,6 +240,9 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         ai_question_limit: None,
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
     });
     use ideapot_application::ports::CursorTokenPort;
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);

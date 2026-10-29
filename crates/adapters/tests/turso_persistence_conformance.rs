@@ -560,6 +560,70 @@ async fn populated_database_upgrade_backfills_topic_attribution() {
     );
 }
 
+// Story 3.5: a file whose 0005 `material_attachment` predates per-version
+// originals keeps every row as version 1 after the 0007 rebuild, and a rerun
+// of the migrations leaves the rebuilt table as it is.
+#[tokio::test]
+async fn pre_0007_attachment_rows_become_version_one() {
+    use ideapot_application::{
+        ports::ContentStorePort, BlobKey, BlobRef, ExtractionState, InputChannel,
+        MaterialAttachment, PDF_MEDIA_TYPE,
+    };
+    let (_file, database) = UpgradeDb::open().await;
+    let connection = connect(&database).expect("pre-0007 connection");
+    connection
+        .execute_batch(include_str!(
+            "../../../migrations-turso/0005_material_attachment.sql"
+        ))
+        .await
+        .expect("0005 schema");
+    let material = Uuid::from_u128(0x3501);
+    let blob = BlobRef::of(BlobKey(Uuid::from_u128(0x3502)), b"%PDF-1.7 pre-0007");
+    connection
+        .execute(
+            "INSERT INTO material_attachment\
+             (material_id,topic_id,blob_key,digest,size_bytes,media_type,channel,extraction) \
+             VALUES (?,?,?,?,?,?,'Pdf','Unconfirmed')",
+            vec![
+                turso::Value::Text(material.to_string()),
+                turso::Value::Text(Uuid::from_u128(0x3503).to_string()),
+                turso::Value::Text(blob.key.0.to_string()),
+                turso::Value::Text(blob.digest.to_string()),
+                turso::Value::Integer(i64::try_from(blob.size_bytes).unwrap()),
+                turso::Value::Text(PDF_MEDIA_TYPE.into()),
+            ],
+        )
+        .await
+        .expect("pre-0007 attachment row");
+    migrate(&database).await.expect("0007 upgrade");
+    migrate(&database)
+        .await
+        .expect("idempotent re-run of migrations");
+    let commit = TursoCommit::new(database.clone());
+    assert_eq!(
+        commit.attachment(material, 1).await,
+        Ok(Some(MaterialAttachment {
+            channel: InputChannel::Pdf,
+            blob,
+            media_type: PDF_MEDIA_TYPE.into(),
+            extraction: ExtractionState::Unconfirmed,
+            extraction_issue: None,
+        })),
+        "the registration original becomes version 1"
+    );
+    assert_eq!(commit.attachment(material, 2).await, Ok(None));
+    let connection = connect(&database).expect("post-0007 connection");
+    assert_eq!(
+        upgrade_scalar(
+            &connection,
+            "SELECT COUNT(*) FROM material_attachment WHERE version = 1"
+        )
+        .await,
+        1,
+        "the rebuild copies every row exactly once"
+    );
+}
+
 // Regression for the review 2.8 finding: the shared suite only fails a
 // publication before any entry mutation (transition guards and the version
 // CAS), so a rollback regression that commits a partially applied

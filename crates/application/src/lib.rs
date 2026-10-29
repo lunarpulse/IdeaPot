@@ -106,6 +106,7 @@ pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, Anchori
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
+pub use ports::extraction::{position_marked, ExtractionOutcome, ExtractionPort, PositionUnit};
 pub use ports::identity::{with_request_principal, IdentityPort, Principal, RequestIdentity};
 pub use ports::ledger::LedgerReaderPort;
 pub use ports::notification::{
@@ -144,8 +145,8 @@ pub use ideapot_domain::claim::{
     RelationKind,
 };
 pub use ideapot_domain::source::{
-    ExtractionState, InputChannel, MaterialAttachment, MaterialAudience, MaterialRegistered,
-    MaterialRevised, PDF_MEDIA_TYPE,
+    ExtractionIssue, ExtractionState, InputChannel, MaterialAttachment, MaterialAudience,
+    MaterialRegistered, MaterialRevised, DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::{
     TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,

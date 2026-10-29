@@ -48,6 +48,10 @@ pub enum WorkbenchActionWire {
         filename: String,
         body: String,
         reason: String,
+        /// Uploaded original of the new version; required for, and only for,
+        /// a non-Markdown material, in the material's own channel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment: Option<MaterialAttachmentWire>,
     },
     RecordClaim {
         body: String,
@@ -142,17 +146,21 @@ pub struct MaterialWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
-    /// `Markdown` or `PDF`.
+    /// `Markdown`, `PDF` or `DOCX`.
     #[serde(default = "markdown_channel")]
     pub channel: String,
-    /// Lowercase SHA-256 hex of the original.
+    /// Lowercase SHA-256 hex of the current version's original.
     #[serde(default)]
     pub digest: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
-    /// `Extraction unconfirmed` while no extracted text is confirmed.
+    /// Current version: `Extracted`, or `Extraction unconfirmed` (never
+    /// AI context or claim evidence). Absent for Markdown.
     #[serde(default)]
     pub extraction: Option<String>,
+    /// Why the current version's extraction stayed unconfirmed.
+    #[serde(default)]
+    pub extraction_reason: Option<String>,
     #[serde(default)]
     pub has_original: bool,
 }
@@ -165,6 +173,14 @@ pub struct MaterialVersionWire {
     pub recorded_by: String,
     pub recorded_at_micros: i64,
     pub reason: Option<String>,
+    /// This version's extraction state, as on [`MaterialWire::extraction`].
+    #[serde(default)]
+    pub extraction: Option<String>,
+    #[serde(default)]
+    pub extraction_reason: Option<String>,
+    /// This version has its own binary original to open.
+    #[serde(default)]
+    pub has_original: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialDetailWire {

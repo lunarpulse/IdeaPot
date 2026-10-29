@@ -358,6 +358,7 @@ fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
         blob: BlobRef::of(BlobKey(id(6)), b"%PDF-1.7\n"),
         media_type: PDF_MEDIA_TYPE.into(),
         extraction: ExtractionState::Unconfirmed,
+        extraction_issue: None,
     };
     let command = RegisterMaterial {
         material_id: id(3),
@@ -402,6 +403,15 @@ fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
             blob: BlobRef::of(BlobKey(id(6)), b""),
             ..attachment.clone()
         },
+        MaterialAttachment {
+            media_type: ideapot_domain::source::DOCX_MEDIA_TYPE.into(),
+            ..attachment.clone()
+        },
+        MaterialAttachment {
+            extraction: ExtractionState::Extracted,
+            extraction_issue: Some(ideapot_domain::source::ExtractionIssue::ReadFailed),
+            ..attachment.clone()
+        },
     ] {
         assert_eq!(
             ideapot_domain::source::decide(
@@ -414,4 +424,67 @@ fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
             Err(SourceError::InvalidAttachment)
         );
     }
+}
+#[test]
+fn docx_and_extracted_attachments_register_and_issues_stay_optional_keys() {
+    use ideapot_domain::source::{
+        ExtractionIssue, ExtractionState, InputChannel, MaterialAttachment, DOCX_MEDIA_TYPE,
+    };
+    use ideapot_kernel::blob::{BlobKey, BlobRef};
+    let docx = MaterialAttachment {
+        channel: InputChannel::Docx,
+        blob: BlobRef::of(BlobKey(id(6)), b"PK\x03\x04"),
+        media_type: DOCX_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Extracted,
+        extraction_issue: None,
+    };
+    let command = RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(2),
+        attachment: Some(docx.clone()),
+    };
+    let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
+    assert!(!event.is_unconfirmed());
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["attachment"]["channel"], "Docx");
+    assert_eq!(json["attachment"]["extraction"], "Extracted");
+    assert!(json["attachment"].get("extraction_issue").is_none());
+    let unconfirmed = MaterialAttachment {
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::NoText),
+        ..docx.clone()
+    };
+    let event = ideapot_domain::source::decide(
+        &MaterialState::default(),
+        RegisterMaterial {
+            attachment: Some(unconfirmed),
+            ..command.clone()
+        },
+    )
+    .unwrap();
+    assert!(event.is_unconfirmed());
+    assert_eq!(
+        serde_json::to_value(&event).unwrap()["attachment"]["extraction_issue"],
+        "NoText"
+    );
+    assert_eq!(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                attachment: Some(MaterialAttachment {
+                    media_type: ideapot_domain::source::PDF_MEDIA_TYPE.into(),
+                    ..docx
+                }),
+                ..command
+            }
+        ),
+        Err(SourceError::InvalidAttachment)
+    );
 }

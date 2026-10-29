@@ -233,6 +233,7 @@ impl Fixture {
             self.store.clone(),
             &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
             self.store.as_ref(),
+            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
             self.ids.as_ref(),
             &Clock,
             &principal(self.owner),
@@ -269,6 +270,7 @@ impl Fixture {
                 filename: "memo.md".into(),
                 body: "Revised".into(),
                 reason: format!("Evidence revision {}", version + 1),
+                attachment: None,
             },
         )
         .await;
@@ -622,8 +624,9 @@ impl ContentStorePort for ContentSpy {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,

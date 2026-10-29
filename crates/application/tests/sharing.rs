@@ -122,8 +122,9 @@ impl ContentStorePort for StopOnRead {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -885,6 +886,226 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
     .unwrap();
     assert_eq!(
         service.own_shares(owner, topic).await,
+        Err(SharingError::NotFound)
+    );
+}
+
+/// A Topic members PDF summarized while extracted; `revise_to` appends a new
+/// version with that extraction state before the summary is shared.
+async fn share_summary_of_pdf(
+    revise_to: Option<ExtractionState>,
+) -> Result<Vec<Uuid>, SharingError> {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(200, 2000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let original = |key: u128, extraction: ExtractionState| MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob: BlobRef::of(BlobKey(Uuid::from_u128(key)), b"%PDF-1.4\n%%EOF\n"),
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction,
+        extraction_issue: (extraction == ExtractionState::Unconfirmed)
+            .then_some(ExtractionIssue::PageWithoutText),
+    };
+    let material = Uuid::from_u128(30);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(31),
+            body: reference(32),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::TopicMembers,
+            registered_by: owner,
+            attachment: Some(original(33, ExtractionState::Extracted)),
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(31),
+                body: "Pilot PDF".into(),
+            },
+            ContentWrite {
+                reference: reference(32),
+                body: "[page 1]\nExtracted".into(),
+            },
+        ],
+    )
+    .await;
+    if let Some(extraction) = revise_to {
+        append(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialRevised(MaterialRevised {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                version: 2,
+                body: reference(34),
+                reason: reference(35),
+                revised_by: owner,
+                attachment: Some(original(36, extraction)),
+            }),
+            material,
+            1,
+            vec![
+                ContentWrite {
+                    reference: reference(34),
+                    body: String::new(),
+                },
+                ContentWrite {
+                    reference: reference(35),
+                    body: "New scan".into(),
+                },
+            ],
+        )
+        .await;
+    }
+    let session_id = Uuid::from_u128(50);
+    let opened = AiSessionEvent::SessionOpened {
+        session_id,
+        topic_id: topic,
+        owner_id: owner,
+        title: reference(31),
+        purpose: reference(32),
+        question_limit: 10,
+    };
+    let mut state = None;
+    ideapot_domain::ai_session::evolve(&mut state, &opened);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(opened),
+        session_id,
+        0,
+        vec![],
+    )
+    .await;
+    let output = reference(51);
+    let cited = vec![MaterialCitation {
+        material_id: material,
+        version: 1,
+    }];
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+            session_id,
+            owner_id: owner,
+            summary_id: output.content_id,
+            turns: vec![],
+            materials: cited.clone(),
+            output: output.clone(),
+        }),
+        session_id,
+        1,
+        vec![ContentWrite {
+            reference: output.clone(),
+            body: serde_json::to_string(&ModelAnswer {
+                evidence: vec!["Derived".into()],
+                hypotheses: vec![],
+                unknowns: vec![],
+                follow_up: None,
+                inaccessible_evidence_count: 0,
+                partial_perspective: Default::default(),
+            })
+            .unwrap(),
+        }],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(
+        store.clone(),
+        Some(AiSessionView {
+            state: state.unwrap(),
+            version: 2,
+            authorization_position: LedgerPosition(1),
+            turns: vec![],
+            insights: vec![],
+            summaries: vec![SessionSummary {
+                summary_id: output.content_id,
+                turns: vec![],
+                materials: cited,
+                output: output.clone(),
+            }],
+        }),
+    ));
+    let selection = ShareSelectionWire::Summary {
+        session_id,
+        summary_id: output.content_id,
+    };
+    let preview = SharingService::new(store.clone(), sessions.clone(), store.clone())
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: vec![selection.clone()],
+                recipients: vec![recipient],
+            },
+        )
+        .await?;
+    handle_share_items(
+        store.as_ref(),
+        store.clone(),
+        sessions,
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        ShareItemsWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            items: vec![selection],
+            recipients: vec![recipient],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn shared_summary_inputs_are_judged_by_the_current_material_version() {
+    let shared = share_summary_of_pdf(None).await;
+    assert!(shared.is_ok(), "{shared:?}");
+    let shared = share_summary_of_pdf(Some(ExtractionState::Extracted)).await;
+    assert!(shared.is_ok(), "{shared:?}");
+    assert_eq!(
+        share_summary_of_pdf(Some(ExtractionState::Unconfirmed)).await,
         Err(SharingError::NotFound)
     );
 }

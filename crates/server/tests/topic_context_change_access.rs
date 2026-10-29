@@ -103,6 +103,7 @@ fn revision(material_id: Uuid) -> WorkbenchActionWire {
         filename: "memo.md".into(),
         body: "# Revised public evidence".into(),
         reason: "Public revision reason".into(),
+        attachment: None,
     }
 }
 // Inspect the raw JSON shape before decoding the notification DTO.
@@ -214,6 +215,9 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         ai_question_limit: None,
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
     });
     let shared = workbench(
         owner,

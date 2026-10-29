@@ -147,6 +147,7 @@ impl<H: PersistenceHarness> Suite<'_, H> {
         candidate.events[0].event = event;
         candidate.attachment_writes = vec![AttachmentWrite {
             material_id: material,
+            version: 1,
             topic_id: self.topic,
             attachment,
         }];
@@ -203,7 +204,7 @@ impl<H: PersistenceHarness> Suite<'_, H> {
             assert_eq!(
                 self.p
                     .content
-                    .attachment(write.material_id)
+                    .attachment(write.material_id, write.version)
                     .await
                     .expect(scenario),
                 None,
@@ -231,6 +232,7 @@ fn attachment(blob: BlobRef) -> MaterialAttachment {
         blob,
         media_type: PDF_MEDIA_TYPE.into(),
         extraction: ExtractionState::Unconfirmed,
+        extraction_issue: None,
     }
 }
 
@@ -329,7 +331,7 @@ async fn registered<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut St
     );
     assert_eq!(
         s.p.content
-            .attachment(material)
+            .attachment(material, 1)
             .await
             .expect("attachment_lifecycle_register: attachment"),
         Some(attachment(blob))
@@ -583,7 +585,7 @@ async fn retry<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String)
     );
     assert_eq!(
         s.p.content
-            .attachment(material)
+            .attachment(material, 1)
             .await
             .expect("attachment_lifecycle_retry: attachment"),
         Some(attachment(original)),
@@ -724,6 +726,7 @@ async fn commit_faults<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut
         candidate.events[1].event = registered;
         candidate.attachment_writes = vec![AttachmentWrite {
             material_id: material,
+            version: 1,
             topic_id: s.topic,
             attachment: attachment(blob),
         }];

@@ -290,8 +290,9 @@ impl ContentStorePort for PausedContent {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -449,6 +450,9 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         ai_question_limit: Some(10),
         ai_context_input_budget: Some(1500),
         durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
     });
     let material = with_request_principal(
         Some(actor(consultant)),

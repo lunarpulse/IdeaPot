@@ -107,6 +107,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         store.clone(),
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         store.as_ref(),
+        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         &ids,
         clock.as_ref(),
         &principal,
@@ -176,6 +177,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         filename: "memo.md".into(),
         body: "Revised evidence".into(),
         reason: "Pilot constraints clarified".into(),
+        attachment: None,
     });
     let revised = handle_workbench(
         store.as_ref(),
@@ -183,6 +185,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         store.clone(),
         &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
         store.as_ref(),
+        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         &ids,
         clock.as_ref(),
         &principal,
@@ -198,6 +201,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             store.clone(),
             &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
             store.as_ref(),
+            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
             &ids,
             clock.as_ref(),
             &principal,
@@ -214,6 +218,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             store.clone(),
             &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
             store.as_ref(),
+            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
             &ids,
             clock.as_ref(),
             &principal,
@@ -222,7 +227,8 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
                 version: 1,
                 filename: "memo.md".into(),
                 body: "Stale evidence".into(),
-                reason: "Stale request".into()
+                reason: "Stale request".into(),
+                attachment: None,
             })
         )
         .await,

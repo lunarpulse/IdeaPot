@@ -1,7 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
   "basis": "fixture",
   "pdf": {
-    "max_bytes": 1048576
+    "max_bytes": 1048576,
+    "max_pages": 64
+  },
+  "docx": {
+    "max_bytes": 1048576,
+    "max_uncompressed_bytes": 8388608,
+    "max_entries": 256
+  },
+  "extraction": {
+    "timeout_ms": 10000,
+    "max_chars": 200000,
+    "max_concurrent": 2
   }
 }

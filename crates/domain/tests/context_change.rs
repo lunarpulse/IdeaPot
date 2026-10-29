@@ -34,6 +34,7 @@ fn revision() -> ReviseMaterial {
         body: r(6),
         reason: r(7),
         revised_by: id(5),
+        attachment: None,
     }
 }
 #[test]
@@ -104,6 +105,96 @@ fn revisions_preserve_registration_and_enforce_actor_audience_version_and_reason
         decide_revise_material(&state, revision()),
         Err(SourceError::RevisionDenied)
     );
+    Ok(())
+}
+fn original(channel: InputChannel, key: u128, bytes: &[u8]) -> MaterialAttachment {
+    MaterialAttachment {
+        channel,
+        blob: ideapot_kernel::blob::BlobRef::of(ideapot_kernel::blob::BlobKey(id(key)), bytes),
+        media_type: channel.media_type().into(),
+        extraction: ExtractionState::Extracted,
+        extraction_issue: None,
+    }
+}
+#[test]
+fn non_markdown_revisions_keep_the_channel_and_track_the_current_original(
+) -> Result<(), SourceError> {
+    let first = original(InputChannel::Pdf, 20, b"%PDF-1.7 v1");
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(
+        &mut state,
+        &DomainEvent::MaterialRegistered(MaterialRegistered {
+            attachment: Some(first.clone()),
+            ..material()
+        }),
+    );
+    assert_eq!(state.attachment, Some(first));
+    let second = MaterialAttachment {
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::PageWithoutText),
+        ..original(InputChannel::Pdf, 21, b"%PDF-1.7 v2")
+    };
+    for (attachment, expected) in [
+        (None, SourceError::ChannelChanged),
+        (
+            Some(original(InputChannel::Docx, 22, b"PK\x03\x04")),
+            SourceError::ChannelChanged,
+        ),
+        (
+            Some(MaterialAttachment {
+                media_type: "text/markdown".into(),
+                ..second.clone()
+            }),
+            SourceError::InvalidAttachment,
+        ),
+        (
+            Some(MaterialAttachment {
+                extraction: ExtractionState::Extracted,
+                ..second.clone()
+            }),
+            SourceError::InvalidAttachment,
+        ),
+    ] {
+        assert_eq!(
+            decide_revise_material(
+                &state,
+                ReviseMaterial {
+                    attachment,
+                    ..revision()
+                }
+            ),
+            Err(expected)
+        );
+    }
+    let event = decide_revise_material(
+        &state,
+        ReviseMaterial {
+            attachment: Some(second.clone()),
+            ..revision()
+        },
+    )?;
+    assert_eq!(event.attachment.as_ref(), Some(&second));
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRevised(event));
+    assert_eq!(state.attachment, Some(second));
+    assert_eq!(state.version, 2);
+    // A Markdown material never takes an original on revision.
+    let mut markdown = MaterialState::default();
+    ideapot_domain::source::evolve(&mut markdown, &DomainEvent::MaterialRegistered(material()));
+    assert_eq!(
+        decide_revise_material(
+            &markdown,
+            ReviseMaterial {
+                attachment: Some(original(InputChannel::Pdf, 23, b"%PDF-")),
+                ..revision()
+            }
+        ),
+        Err(SourceError::ChannelChanged)
+    );
+    let plain = decide_revise_material(&markdown, revision())?;
+    assert!(serde_json::to_value(&plain)
+        .map_err(|_| SourceError::InvalidAttachment)?
+        .get("attachment")
+        .is_none());
     Ok(())
 }
 fn alignment() -> AlignmentRecorded {
@@ -277,6 +368,7 @@ fn context_notification_and_access_version_are_scoped_and_private() {
         body: r(6),
         reason: r(7),
         revised_by: id(5),
+        attachment: None,
     });
     assert_eq!(
         notification_decision(id(6), &revised, &facts, &[&material()], &[], None),

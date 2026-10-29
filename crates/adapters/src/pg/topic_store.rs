@@ -10,8 +10,8 @@ use ideapot_application::{
         PortError, TopicAccessSnapshot,
     },
     AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
-    ContentRef, DataProcessingApproved, ExtractionState, InputChannel, MaterialAttachment,
-    ReservationState,
+    ContentRef, DataProcessingApproved, ExtractionIssue, ExtractionState, InputChannel,
+    MaterialAttachment, ReservationState,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
@@ -205,11 +205,13 @@ impl CommitPort for PgTopicStore {
                 return Err(storage_error("duplicate content reference in batch"));
             }
         }
-        let mut attachment_materials =
+        let mut attachment_versions =
             std::collections::HashSet::with_capacity(batch.attachment_writes.len());
         for write in &batch.attachment_writes {
-            if !attachment_materials.insert(write.material_id) {
-                return Err(storage_error("duplicate attachment material in batch"));
+            if !attachment_versions.insert((write.material_id, write.version)) {
+                return Err(storage_error(
+                    "duplicate attachment material version in batch",
+                ));
             }
         }
         let mut versions = HashMap::with_capacity(expected.len());
@@ -317,11 +319,12 @@ impl CommitPort for PgTopicStore {
             let blob = &write.attachment.blob;
             sqlx::query(
                 "INSERT INTO material_attachment \
-                 (material_id, topic_id, blob_key, digest, size_bytes, media_type, \
-                  channel, extraction) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                 (material_id, version, topic_id, blob_key, digest, size_bytes, media_type, \
+                  channel, extraction, extraction_issue) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(write.material_id.to_string())
+            .bind(i64::try_from(write.version).map_err(storage_error)?)
             .bind(write.topic_id.to_string())
             .bind(blob.key.0.to_string())
             .bind(blob.digest.to_string())
@@ -329,6 +332,7 @@ impl CommitPort for PgTopicStore {
             .bind(&write.attachment.media_type)
             .bind(channel_name(write.attachment.channel))
             .bind(extraction_name(write.attachment.extraction))
+            .bind(write.attachment.extraction_issue.map(issue_name))
             .execute(&mut *tx)
             .await
             .map_err(content_insert_error)?;
@@ -434,12 +438,18 @@ impl ContentStorePort for PgTopicStore {
         .map_err(database_error)
     }
 
-    async fn attachment(&self, material_id: Uuid) -> Result<Option<MaterialAttachment>, PortError> {
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError> {
         let Some(row) = sqlx::query(
-            "SELECT blob_key, digest, size_bytes, media_type, channel, extraction \
-             FROM material_attachment WHERE material_id = $1",
+            "SELECT blob_key, digest, size_bytes, media_type, channel, extraction, \
+                    extraction_issue \
+             FROM material_attachment WHERE material_id = $1 AND version = $2",
         )
         .bind(material_id.to_string())
+        .bind(i64::try_from(version).map_err(storage_error)?)
         .fetch_optional(&self.pool)
         .await
         .map_err(database_error)?
@@ -453,6 +463,9 @@ impl ContentStorePort for PgTopicStore {
         let size_bytes: i64 = row
             .try_get("size_bytes")
             .map_err(|error| storage_error(format!("size_bytes column: {error}")))?;
+        let extraction_issue: Option<String> = row
+            .try_get("extraction_issue")
+            .map_err(|error| storage_error(format!("extraction_issue column: {error}")))?;
         Ok(Some(MaterialAttachment {
             channel: parse_channel(&column("channel")?)?,
             blob: BlobRef {
@@ -462,6 +475,7 @@ impl ContentStorePort for PgTopicStore {
             },
             media_type: column("media_type")?,
             extraction: parse_extraction(&column("extraction")?)?,
+            extraction_issue: extraction_issue.as_deref().map(parse_issue).transpose()?,
         }))
     }
 
@@ -1443,12 +1457,14 @@ fn storage_error(error: impl std::fmt::Display) -> PortError {
 fn channel_name(channel: InputChannel) -> &'static str {
     match channel {
         InputChannel::Pdf => "Pdf",
+        InputChannel::Docx => "Docx",
     }
 }
 
 fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
     match text {
         "Pdf" => Ok(InputChannel::Pdf),
+        "Docx" => Ok(InputChannel::Docx),
         other => Err(storage_error(format!(
             "unknown attachment channel {other:?}"
         ))),
@@ -1458,14 +1474,43 @@ fn parse_channel(text: &str) -> Result<InputChannel, PortError> {
 fn extraction_name(extraction: ExtractionState) -> &'static str {
     match extraction {
         ExtractionState::Unconfirmed => "Unconfirmed",
+        ExtractionState::Extracted => "Extracted",
     }
 }
 
 fn parse_extraction(text: &str) -> Result<ExtractionState, PortError> {
     match text {
         "Unconfirmed" => Ok(ExtractionState::Unconfirmed),
+        "Extracted" => Ok(ExtractionState::Extracted),
         other => Err(storage_error(format!(
             "unknown attachment extraction {other:?}"
+        ))),
+    }
+}
+
+fn issue_name(issue: ExtractionIssue) -> &'static str {
+    match issue {
+        ExtractionIssue::ReadFailed => "ReadFailed",
+        ExtractionIssue::Encrypted => "Encrypted",
+        ExtractionIssue::PageWithoutText => "PageWithoutText",
+        ExtractionIssue::UnreadableText => "UnreadableText",
+        ExtractionIssue::NoText => "NoText",
+        ExtractionIssue::LimitExceeded => "LimitExceeded",
+        ExtractionIssue::TimedOut => "TimedOut",
+    }
+}
+
+fn parse_issue(text: &str) -> Result<ExtractionIssue, PortError> {
+    match text {
+        "ReadFailed" => Ok(ExtractionIssue::ReadFailed),
+        "Encrypted" => Ok(ExtractionIssue::Encrypted),
+        "PageWithoutText" => Ok(ExtractionIssue::PageWithoutText),
+        "UnreadableText" => Ok(ExtractionIssue::UnreadableText),
+        "NoText" => Ok(ExtractionIssue::NoText),
+        "LimitExceeded" => Ok(ExtractionIssue::LimitExceeded),
+        "TimedOut" => Ok(ExtractionIssue::TimedOut),
+        other => Err(storage_error(format!(
+            "unknown attachment extraction issue {other:?}"
         ))),
     }
 }

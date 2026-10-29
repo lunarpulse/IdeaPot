@@ -114,7 +114,7 @@ The production app is published on all interfaces at port 8080; PostgreSQL is
 published only at `127.0.0.1:5432`. Sign in as `jimin`, `junho`, or `minseo`
 with the corresponding `DEMO_*` password. The seed mounts `demo/` read-only;
 the fixture and presentation documents are not bundled into the runtime image.
-Uploaded PDF originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
+Uploaded PDF/DOCX originals are stored in the `blobs` named volume (`IDEAPOT_BLOB_DIR=/blobs`
 in `app`, `daemon` and `demo-seed`); `docker compose down -v` deletes them with the database.
 It creates **Pilot onboarding scope**, three related members with participation
 reasons, and **Pilot onboarding plan** plus **Client interview notes**.
@@ -331,7 +331,7 @@ regressions on the same PostgreSQL 18.6 service, because fresh-database
 conformance cannot catch an upgrade regression: `pg_ledger` (legacy event
 identity, source-stream evidence references, `TopicMember` receipt rewrite,
 rollback and rerun no-op) and `pg_access_upgrade` (0010 access/command-version
-backfill and 0015 checkpoint carryover), next to the `pg_workbench` rebuild
+backfill, 0015 checkpoint carryover and 0018 version-1 attachment rows), next to the `pg_workbench` rebuild
 scenarios. All three need `DATABASE_URL`:
 
 ```bash
@@ -357,10 +357,11 @@ needs Docker (on the host when working in the devcontainer).
 
 ## Attachment upload lifecycle (AD-12)
 
-Every PDF upload goes through one application path (`store_attachment`): the
+Every PDF or DOCX upload goes through one application path (`store_attachment`): the
 server first records a **reservation** for a fresh blob key, bound to the
 uploader and the topic and expiring after `reservation_ttl_seconds`, and only then
-stores the bytes. Registering the material commits the reservation in the same
+stores the bytes. Registering the material, or registering a new version of a
+PDF/DOCX material, commits the reservation in the same
 transaction as the material event. An expired, already-claimed, unknown or
 someone else's reservation is refused with "The uploaded original expired; upload
 the file again" before the commit (the form then uploads the file anew); the
@@ -407,7 +408,7 @@ reservation becomes `reclaimed`; the registered PDF's 'Open original' still work
 
 ## S3 blob backend (RustFS)
 
-`IDEAPOT_BLOB_BACKEND` selects where the server, daemon and CLI keep PDF originals:
+`IDEAPOT_BLOB_BACKEND` selects where the server, daemon and CLI keep PDF/DOCX originals:
 `local` (default; files under `IDEAPOT_BLOB_DIR`) or `s3` (AD-12, `object_store`
 0.14 against RustFS). The default `app` and `daemon` compose services stay on
 local files; the `e2e` and `turso-e2e` profiles use RustFS.
@@ -552,8 +553,8 @@ small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
 `IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 13 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey and
-`attachments.spec.ts` (PDF originals). app-e2e, seed and Playwright store PDF
-originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
+`attachments.spec.ts` (PDF/DOCX originals and extraction). app-e2e, seed and
+Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
 Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
@@ -735,7 +736,7 @@ and UTC timestamp; newly proposed invariants have no revision reason yet.
 
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview
-(or a `.pdf` original, below) through **Material file**,
+(or a `.pdf` or `.docx` original, below) through **Material file**,
 record/review claims, and connect distinct claims in the same topic. Material
 Audience has no default: explicitly choose **Topic members** or **Only me**.
 Optional original location, original version, and authored-on date display
@@ -746,35 +747,65 @@ true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
 Validation errors appear inline and are linked to the offending controls' accessible descriptions; editing a field clears its error.
 
-**PDF originals (S-05).** **Register material** also accepts a `.pdf` file that
-starts with the `%PDF-` signature. On submit the browser posts the bytes to
+**PDF and DOCX originals (S-05).** **Register material** also accepts a `.pdf`
+file that starts with the `%PDF-` signature and a `.docx` file that starts with
+the zip signature `PK\x03\x04`. On submit the browser posts the bytes to
 `POST /api/topics/{topic}/attachments?filename=…` (same session, inside the auth
-layer); the server stores them through `BlobStorePort` (`IDEAPOT_BLOB_BACKEND`:
-local files in `IDEAPOT_BLOB_DIR` or an S3 bucket) and
-returns a `BlobRef` (UUIDv7 key, lowercase SHA-256 digest, size in bytes). The
-registration command carries only that reference; before commit the server checks
-that the bytes exist, match the digest, fit the budget and carry the signature.
-A retry reuses the uploaded reference and the same command ID. The size limit is the
-versioned input budget in `config/input-budget.json` (`version` 1, `pdf.max_bytes`);
-larger uploads get **The PDF exceeds the input size limit** on
-**Material file** and nothing is committed. The record shows **Channel: PDF**, the
-contributor, a 12-digit digest prefix (full digest on hover), **Size**, and
-**Extraction unconfirmed**; **Open original** downloads the stored bytes from
-`GET /api/topics/{topic}/materials/{material}/original` only after the material
-visibility check (otherwise 404, without revealing whether it exists). PDF text is
-not extracted, so PDF materials have no new versions, are not offered as claim
-evidence or shared-summary inputs, and are rejected if cited.
-`attachments.spec.ts` covers registration, download, the size and signature
-errors, the 404 for a member who cannot see the material, and the composer
-exclusion on both the PostgreSQL and Turso e2e profiles. It reads the size limit
+layer; the extension picks the channel); the server stores them through
+`BlobStorePort` (`IDEAPOT_BLOB_BACKEND`: local files in `IDEAPOT_BLOB_DIR` or an
+S3 bucket) and returns a `BlobRef` (UUIDv7 key, lowercase SHA-256 digest, size in
+bytes) with the channel's media type. The registration command carries only that
+reference; before commit the server checks that the bytes exist, match the
+digest, fit the budget and carry the signature. A retry reuses the uploaded
+reference and the same command ID.
+
+The limits are the versioned input budget in `config/input-budget.json`
+(`version` 2): `pdf.max_bytes` / `pdf.max_pages`,
+`docx.max_bytes` / `docx.max_uncompressed_bytes` / `docx.max_entries`, and
+`extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`.
+Larger uploads get **The PDF exceeds the input size limit** or **The DOCX exceeds
+the input size limit** (413) on **Material file**, a wrong signature **The file is
+not a PDF** / **The file is not a DOCX** (422), and nothing is committed.
+
+During registration the server extracts the original's text with the
+`ExtractionPort` (adapters feature `extract`: pure-Rust `pdf-extract` for PDF,
+`zip` + `quick-xml` over `word/document.xml` for DOCX; no OCR, no AI), bounded by
+the budget's page, uncompressed-size, entry, character, time and concurrency
+limits. A clean extraction becomes the material body as position-marked blocks
+(`[page N]` per PDF page, `[paragraph N]` per non-empty DOCX paragraph, separated
+by a blank line) and the record shows **Extracted**. Any failure — unreadable or
+encrypted file, a page without text, unreadable characters, no paragraph text,
+an exceeded limit or a timeout — still registers the material with an empty body,
+**Extraction unconfirmed** and an **Extraction reason**. The record shows
+**Channel: PDF**/**DOCX**, the contributor, a 12-digit digest prefix (full digest
+on hover) and **Size** of the current version, then the **Original and
+extraction** group: **Open original** first, the extraction state beside it, and
+the extracted text once the material is opened. **Open original** downloads the
+stored bytes from `GET /api/topics/{topic}/materials/{material}/original`
+(current version; `?version=N` for an older one) only after the material
+visibility check (otherwise 404, without revealing whether it exists).
+Extracted materials are offered as claim evidence and shared-summary inputs like
+Markdown; unconfirmed ones are not, and are rejected if cited (claim evidence by
+the cited version's state, AI inputs by the current version's).
+
+`attachments.spec.ts` covers the corrupt (header-only) PDF as unconfirmed,
+download, both channels' size and signature errors, the 404 for a member who
+cannot see the material and the composer exclusion; and the checked-in text
+fixtures `e2e/fixtures/extraction-text.pdf`, `extraction-revised.pdf` and
+`extraction-text.docx` as extracted, cited and attachable to an AI summary, plus
+a PDF revision that is re-extracted while version 1's original still opens —
+on both the PostgreSQL and Turso e2e profiles. It reads the size limits
 from `../config/input-budget.json` relative to `e2e/`: compose mounts `./config`
 read-only at `/config` in the Playwright services, and a native run from `e2e/`
 resolves the repository's `config/` directly.
 
 Registrants can use **Register new version** on their **Topic members**
-materials with a non-empty UTF-8 `.md` file and **Reason for new version**.
+materials with a non-empty UTF-8 `.md` file and **Reason for new version**; a
+PDF or DOCX material takes a new original of the same channel only (**Material
+file** accepts `.pdf` or `.docx` accordingly), uploaded and extracted as above.
 Titles and original source metadata remain unchanged. **Version history**
-retains each version's contributor, time and reason; **Open version k** reads
+retains each version's contributor, time and reason (and, for originals, its
+extraction state and **Open original version k**); **Open version k** reads
 that authorized historical body. Open current bodies follow material updates.
 Conflicts retain the file and reason; **Reload material** enables comparison
 before resubmitting. Outcome-unknown retries reuse the original request.

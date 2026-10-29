@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use ideapot_application::testkit::{
     blob_memory::MemoryBlobStore, commit_memory::MemoryCommitPort,
-    conformance::persistence::CommitStage,
+    conformance::persistence::CommitStage, extraction_stub::StubExtractionPort,
 };
 use ideapot_application::*;
 use ideapot_wire::workbench::*;
@@ -56,6 +56,7 @@ struct Fixture {
     member: Uuid,
     topic: Uuid,
     blobs: MemoryBlobStore,
+    extraction: StubExtractionPort,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -118,6 +119,7 @@ impl Fixture {
             member,
             topic,
             blobs: MemoryBlobStore::new(),
+            extraction: StubExtractionPort::new(),
         }
     }
     fn service(&self) -> TopicWorkbenchService {
@@ -153,6 +155,7 @@ impl Fixture {
             self.store.clone(),
             &self.blobs,
             self.store.as_ref(),
+            &self.extraction,
             self.ids.as_ref(),
             &Clock,
             &principal(who),
@@ -299,8 +302,9 @@ impl ContentStorePort for ContentSpy {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -2198,8 +2202,9 @@ impl ContentStorePort for StopMaterialShareOnRead {
     async fn attachment(
         &self,
         material_id: Uuid,
+        version: u64,
     ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
-        self.store.attachment(material_id).await
+        self.store.attachment(material_id, version).await
     }
     async fn reserve_attachment(
         &self,
@@ -2433,21 +2438,39 @@ async fn pdf_material_records_verified_original_and_unconfirmed_extraction() {
         material.extraction.as_deref(),
         Some("Extraction unconfirmed")
     );
+    assert_eq!(
+        material.extraction_reason.as_deref(),
+        Some("The original could not be read")
+    );
     assert!(material.has_original);
-    assert!(!material.can_revise);
+    assert!(material.can_revise);
     let expected = MaterialAttachment {
         channel: InputChannel::Pdf,
         blob,
         media_type: PDF_MEDIA_TYPE.into(),
         extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::ReadFailed),
     };
     assert_eq!(
-        f.store.attachment(pdf).await.unwrap(),
+        f.store.attachment(pdf, 1).await.unwrap(),
         Some(expected.clone())
+    );
+    // An unconfirmed original keeps an empty body.
+    assert_eq!(
+        f.service()
+            .material(f.owner, f.topic, pdf, None)
+            .await
+            .unwrap()
+            .body,
+        ""
+    );
+    assert_eq!(
+        f.extraction.calls(),
+        vec![(InputChannel::Pdf, PILOT_PDF.to_vec())]
     );
     let (attachment, title, bytes) = f
         .service()
-        .original(&f.blobs, f.owner, f.topic, pdf)
+        .original(&f.blobs, f.owner, f.topic, pdf, None)
         .await
         .unwrap();
     assert_eq!(attachment, expected);
@@ -2456,7 +2479,7 @@ async fn pdf_material_records_verified_original_and_unconfirmed_extraction() {
     // A topic member sees a Topic members PDF; a non-member never does.
     assert_eq!(
         f.service()
-            .original(&f.blobs, f.member, f.topic, pdf)
+            .original(&f.blobs, f.member, f.topic, pdf, None)
             .await
             .unwrap()
             .2,
@@ -2464,7 +2487,7 @@ async fn pdf_material_records_verified_original_and_unconfirmed_extraction() {
     );
     assert_eq!(
         f.service()
-            .original(&f.blobs, Uuid::from_u128(77), f.topic, pdf)
+            .original(&f.blobs, Uuid::from_u128(77), f.topic, pdf, None)
             .await,
         Err(WorkbenchError::NotFound)
     );
@@ -2481,19 +2504,21 @@ async fn only_me_pdf_original_is_not_found_for_other_members() {
         .target_id;
     assert_eq!(
         f.service()
-            .original(&f.blobs, f.owner, f.topic, pdf)
+            .original(&f.blobs, f.owner, f.topic, pdf, None)
             .await
             .unwrap()
             .2,
         PILOT_PDF
     );
     assert_eq!(
-        f.service().original(&f.blobs, f.member, f.topic, pdf).await,
+        f.service()
+            .original(&f.blobs, f.member, f.topic, pdf, None)
+            .await,
         Err(WorkbenchError::NotFound)
     );
     assert_eq!(
         f.service()
-            .original(&f.blobs, f.member, f.topic, Uuid::from_u128(999))
+            .original(&f.blobs, f.member, f.topic, Uuid::from_u128(999), None)
             .await,
         Err(WorkbenchError::NotFound)
     );
@@ -2514,11 +2539,13 @@ async fn markdown_material_keeps_markdown_channel_without_original() {
     assert_eq!(material.digest, None);
     assert_eq!(material.size_bytes, None);
     assert_eq!(material.extraction, None);
+    assert_eq!(material.extraction_reason, None);
     assert!(material.can_revise);
-    assert_eq!(f.store.attachment(markdown).await.unwrap(), None);
+    assert_eq!(f.store.attachment(markdown, 1).await.unwrap(), None);
+    assert!(f.extraction.calls().is_empty());
     assert_eq!(
         f.service()
-            .original(&f.blobs, f.owner, f.topic, markdown)
+            .original(&f.blobs, f.owner, f.topic, markdown, None)
             .await,
         Err(WorkbenchError::NotFound)
     );
@@ -2621,14 +2648,22 @@ async fn register_material_requires_matching_filename_and_attachment() {
     .await;
     f.rejected(
         register("memo.md", Some(attachment.clone())),
-        "Upload the PDF original before registering",
+        "Choose a .pdf or .docx file for an uploaded original",
     )
     .await;
-    f.rejected(register("memo.txt", None), "Choose a .md or .pdf file")
-        .await;
+    f.rejected(
+        register("memo.docx", None),
+        "Upload the DOCX original before registering",
+    )
+    .await;
+    f.rejected(
+        register("memo.txt", None),
+        "Choose a .md, .pdf or .docx file",
+    )
+    .await;
     f.rejected(
         register("memo.txt", Some(attachment)),
-        "Choose a .md or .pdf file",
+        "Choose a .md, .pdf or .docx file",
     )
     .await;
 }
@@ -2705,7 +2740,7 @@ async fn pdf_registration_retry_with_a_new_upload_key_replays_the_original_blob(
     assert_eq!(f.store.event_count(), count);
     assert_eq!(
         f.store
-            .attachment(first.target_id)
+            .attachment(first.target_id, 1)
             .await
             .unwrap()
             .map(|attachment| attachment.blob),
@@ -2768,4 +2803,437 @@ async fn pdf_registration_with_a_stale_upload_asks_for_a_new_upload() {
     );
     f.rejected(pdf_action("Topic members", "Pilot PDF", expired), EXPIRED)
         .await;
+}
+
+const PILOT_DOCX: &[u8] = b"PK\x03\x04 pilot docx bytes";
+const PAGE_TEXT: &str = "[page 1]\nPilot findings\n\n[page 2]\nNext steps";
+
+fn docx_action(title: &str, blob: BlobRef) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: "pilot.docx".into(),
+        title: title.into(),
+        body: String::new(),
+        audience: "Topic members".into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        attachment: Some(MaterialAttachmentWire {
+            blob,
+            media_type: DOCX_MEDIA_TYPE.into(),
+        }),
+    }
+}
+
+fn revise_action(
+    material_id: Uuid,
+    version: u64,
+    filename: &str,
+    attachment: Option<MaterialAttachmentWire>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseMaterial {
+        material_id,
+        version,
+        filename: filename.into(),
+        body: String::new(),
+        reason: "Updated original".into(),
+        attachment,
+    }
+}
+
+fn pdf_upload(blob: BlobRef) -> Option<MaterialAttachmentWire> {
+    Some(MaterialAttachmentWire {
+        blob,
+        media_type: PDF_MEDIA_TYPE.into(),
+    })
+}
+
+impl Fixture {
+    fn material_wire(view: &TopicWorkbenchWire, id: Uuid) -> MaterialWire {
+        view.materials
+            .iter()
+            .find(|material| material.material_id == id)
+            .cloned()
+            .unwrap()
+    }
+    async fn extracted_pdf(&self, key: u128, text: &str) -> Uuid {
+        self.extraction
+            .set_outcome(ExtractionOutcome::Extracted { text: text.into() });
+        let blob = self.upload(key, PILOT_PDF).await;
+        self.execute(self.owner, pdf_action("Topic members", "Pilot PDF", blob))
+            .await
+            .unwrap()
+            .target_id
+    }
+}
+
+#[tokio::test]
+async fn extracted_pdf_shows_position_marked_body_and_can_be_cited() {
+    let f = Fixture::new().await;
+    let pdf = f.extracted_pdf(1100, PAGE_TEXT).await;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, pdf);
+    assert_eq!(material.extraction.as_deref(), Some("Extracted"));
+    assert_eq!(material.extraction_reason, None);
+    assert!(material.has_original);
+    assert_eq!(
+        material.versions[0].extraction.as_deref(),
+        Some("Extracted")
+    );
+    assert!(material.versions[0].has_original);
+    let detail = f
+        .service()
+        .material(f.owner, f.topic, pdf, None)
+        .await
+        .unwrap();
+    assert_eq!(detail.body, PAGE_TEXT);
+    assert_eq!(
+        f.store
+            .attachment(pdf, 1)
+            .await
+            .unwrap()
+            .map(|a| (a.extraction, a.extraction_issue)),
+        Some((ExtractionState::Extracted, None))
+    );
+    let claim = f
+        .execute(
+            f.owner,
+            claim_action("Uncertainty", "Cites the extracted PDF", vec![cite(pdf)]),
+        )
+        .await;
+    assert!(claim.is_ok(), "{claim:?}");
+}
+
+#[tokio::test]
+async fn extracted_text_that_is_blank_stays_unconfirmed() {
+    let f = Fixture::new().await;
+    let pdf = f.extracted_pdf(1105, "  \n ").await;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, pdf);
+    assert_eq!(
+        material.extraction.as_deref(),
+        Some("Extraction unconfirmed")
+    );
+    assert_eq!(
+        material.extraction_reason.as_deref(),
+        Some("The document has no paragraph text")
+    );
+    assert_eq!(
+        f.service()
+            .material(f.owner, f.topic, pdf, None)
+            .await
+            .unwrap()
+            .body,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn docx_material_registers_with_its_channel_and_extraction() {
+    let f = Fixture::new().await;
+    f.extraction.set_outcome(ExtractionOutcome::Extracted {
+        text: "[paragraph 1]\nPilot memo".into(),
+    });
+    let blob = f.upload(1110, PILOT_DOCX).await;
+    let docx = f
+        .execute(f.owner, docx_action("Pilot DOCX", blob))
+        .await
+        .unwrap()
+        .target_id;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, docx);
+    assert_eq!(material.channel, "DOCX");
+    assert_eq!(material.extraction.as_deref(), Some("Extracted"));
+    assert_eq!(
+        f.extraction.calls(),
+        vec![(InputChannel::Docx, PILOT_DOCX.to_vec())]
+    );
+    assert_eq!(
+        f.store
+            .attachment(docx, 1)
+            .await
+            .unwrap()
+            .map(|a| a.media_type),
+        Some(DOCX_MEDIA_TYPE.to_owned())
+    );
+    let (attachment, _, bytes) = f
+        .service()
+        .original(&f.blobs, f.member, f.topic, docx, None)
+        .await
+        .unwrap();
+    assert_eq!(attachment.channel, InputChannel::Docx);
+    assert_eq!(bytes, PILOT_DOCX);
+    assert_eq!(
+        f.service()
+            .material(f.owner, f.topic, docx, None)
+            .await
+            .unwrap()
+            .body,
+        "[paragraph 1]\nPilot memo"
+    );
+}
+
+#[tokio::test]
+async fn docx_registration_rejects_unverified_originals_before_commit() {
+    let f = Fixture::new().await;
+    let stored = f.upload(1120, PILOT_DOCX).await;
+    f.rejected(
+        docx_action(
+            "Too large",
+            BlobRef {
+                size_bytes: ideapot_application::input_budget::input_budget()
+                    .docx
+                    .max_bytes
+                    + 1,
+                ..stored
+            },
+        ),
+        "The DOCX exceeds the input size limit",
+    )
+    .await;
+    let not_zip = f.upload(1121, b"plain text named .docx").await;
+    f.rejected(docx_action("Not a DOCX", not_zip), "The file is not a DOCX")
+        .await;
+    f.rejected(
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "pilot.docx".into(),
+            title: "PDF media type".into(),
+            body: String::new(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment: pdf_upload(stored),
+        },
+        "The file is not a DOCX",
+    )
+    .await;
+    assert!(f.extraction.calls().is_empty());
+}
+
+#[tokio::test]
+async fn pdf_revision_re_extracts_and_keeps_the_previous_version_evidence_and_original() {
+    let f = Fixture::new().await;
+    let pdf = f.extracted_pdf(1130, PAGE_TEXT).await;
+    let first_claim = f
+        .execute(
+            f.owner,
+            claim_action("Uncertainty", "Cites v1", vec![cite(pdf)]),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let before = f
+        .service()
+        .read(f.owner, f.topic)
+        .await
+        .unwrap()
+        .topic_version;
+    const V2: &[u8] = b"%PDF-1.7\n% scanned v2\n%%EOF\n";
+    f.extraction.set_outcome(ExtractionOutcome::Unconfirmed {
+        reason: ExtractionIssue::PageWithoutText,
+    });
+    let blob = f.upload(1131, V2).await;
+    let revised = f
+        .execute(
+            f.owner,
+            revise_action(pdf, 1, "pilot-v2.pdf", pdf_upload(blob)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revised.target_id, pdf);
+    assert_eq!(
+        f.extraction.calls().last(),
+        Some(&(InputChannel::Pdf, V2.to_vec()))
+    );
+    assert_eq!(
+        f.store.reservation(&blob.key).await.unwrap().unwrap().state,
+        ReservationState::Committed
+    );
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    // The revision advances the shared context like a Markdown revision.
+    assert_eq!(view.topic_version, before + 1);
+    let material = Fixture::material_wire(&view, pdf);
+    assert_eq!(material.version, 2);
+    assert_eq!(
+        material.extraction.as_deref(),
+        Some("Extraction unconfirmed")
+    );
+    assert_eq!(
+        material.extraction_reason.as_deref(),
+        Some("A page has no extractable text")
+    );
+    assert_eq!(material.size_bytes, Some(V2.len() as u64));
+    assert_eq!(material.versions.len(), 2);
+    assert_eq!(
+        material.versions[0].extraction.as_deref(),
+        Some("Extracted")
+    );
+    assert_eq!(
+        material.versions[1].extraction.as_deref(),
+        Some("Extraction unconfirmed")
+    );
+    assert!(material.versions.iter().all(|version| version.has_original));
+    // Version-scoped attachment rows; the first original is untouched.
+    assert_eq!(
+        f.store
+            .attachment(pdf, 1)
+            .await
+            .unwrap()
+            .map(|a| a.extraction),
+        Some(ExtractionState::Extracted)
+    );
+    assert_eq!(
+        f.store.attachment(pdf, 2).await.unwrap().map(|a| a.blob),
+        Some(blob)
+    );
+    // Default original is the current version; v1 still opens.
+    let service = f.service();
+    assert_eq!(
+        service
+            .original(&f.blobs, f.owner, f.topic, pdf, None)
+            .await
+            .unwrap()
+            .2,
+        V2
+    );
+    assert_eq!(
+        service
+            .original(&f.blobs, f.member, f.topic, pdf, Some(1))
+            .await
+            .unwrap()
+            .2,
+        PILOT_PDF
+    );
+    assert_eq!(
+        service
+            .original(&f.blobs, f.owner, f.topic, pdf, Some(3))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        service
+            .material(f.owner, f.topic, pdf, Some(1))
+            .await
+            .unwrap()
+            .body,
+        PAGE_TEXT
+    );
+    assert_eq!(
+        service
+            .material(f.owner, f.topic, pdf, None)
+            .await
+            .unwrap()
+            .body,
+        ""
+    );
+    // The v1 citation stays valid evidence; citing the unconfirmed v2 is refused.
+    let claim = view
+        .claims
+        .iter()
+        .find(|claim| claim.claim_id == first_claim)
+        .unwrap();
+    assert_eq!(
+        claim.evidence,
+        vec![MaterialCitationWire {
+            material_id: pdf,
+            version: 1
+        }]
+    );
+    let before = f.store.event_count();
+    assert_eq!(
+        f.execute(
+            f.owner,
+            claim_action(
+                "Uncertainty",
+                "Cites v2",
+                vec![MaterialCitationWire {
+                    material_id: pdf,
+                    version: 2
+                }]
+            )
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            "Material with unconfirmed extraction cannot be cited as evidence".into()
+        ))
+    );
+    assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn non_markdown_revision_keeps_its_channel() {
+    let f = Fixture::new().await;
+    let pdf = f.extracted_pdf(1140, PAGE_TEXT).await;
+    let docx_blob = f.upload(1141, PILOT_DOCX).await;
+    let docx_upload = Some(MaterialAttachmentWire {
+        blob: docx_blob,
+        media_type: DOCX_MEDIA_TYPE.into(),
+    });
+    f.rejected(
+        revise_action(pdf, 1, "pilot.docx", docx_upload.clone()),
+        "Choose a .pdf file",
+    )
+    .await;
+    f.rejected(
+        revise_action(pdf, 1, "pilot.md", None),
+        "Choose a .pdf file",
+    )
+    .await;
+    f.rejected(
+        revise_action(pdf, 1, "pilot.pdf", None),
+        "Upload the PDF original before registering",
+    )
+    .await;
+    f.rejected(
+        revise_action(pdf, 1, "pilot.pdf", docx_upload),
+        "The file is not a PDF",
+    )
+    .await;
+    let markdown = f.material("Topic members", "Markdown memo").await;
+    let pdf_blob = f.upload(1142, PILOT_PDF).await;
+    f.rejected(
+        revise_action(markdown, 1, "memo.pdf", pdf_upload(pdf_blob)),
+        "Choose a .md file",
+    )
+    .await;
+    f.rejected(
+        revise_action(markdown, 1, "memo.md", pdf_upload(pdf_blob)),
+        "Choose a .md file",
+    )
+    .await;
+    assert_eq!(
+        f.store
+            .reservation(&pdf_blob.key)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        ReservationState::Reserved
+    );
+}
+
+#[tokio::test]
+async fn pdf_revision_retry_with_a_new_upload_key_replays_the_first_result() {
+    let f = Fixture::new().await;
+    let pdf = f.extracted_pdf(1150, PAGE_TEXT).await;
+    const V2: &[u8] = b"%PDF-1.7\n% v2\n%%EOF\n";
+    let first_upload = f.upload(1151, V2).await;
+    let request = f.request(revise_action(pdf, 1, "pilot.pdf", pdf_upload(first_upload)));
+    f.retry(f.owner, request.clone()).await.unwrap();
+    let count = f.store.event_count();
+    let calls = f.extraction.calls().len();
+    let reupload = f.upload(1152, V2).await;
+    let mut again = request;
+    again.action = revise_action(pdf, 1, "pilot.pdf", pdf_upload(reupload));
+    assert_eq!(f.retry(f.owner, again).await.unwrap().target_id, pdf);
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(
+        f.extraction.calls().len(),
+        calls,
+        "a replay never re-extracts"
+    );
+    assert_eq!(
+        f.store.attachment(pdf, 2).await.unwrap().map(|a| a.blob),
+        Some(first_upload)
+    );
 }
