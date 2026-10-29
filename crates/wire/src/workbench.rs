@@ -49,6 +49,10 @@ pub enum WorkbenchActionWire {
         /// "top-right sign"); required for, and only for, an image.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<String>,
+        /// An offline record (meeting or paper record) instead of a file;
+        /// then `filename` and `body` are empty and no attachment is sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offline: Option<OfflineRecordWire>,
     },
     ReviseMaterial {
         material_id: Uuid,
@@ -101,6 +105,24 @@ pub struct MaterialCitationWire {
 pub struct MaterialAttachmentWire {
     pub blob: BlobRef,
     pub media_type: String,
+}
+/// An offline record's structured input; the server builds the version body
+/// from `[quote]`, `[interpretation]` and `[missing record]` blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineRecordWire {
+    /// `Record` (a direct quote, optional interpretation), `Explanation`
+    /// (the recorder's interpretation, no quote) or `Missing` (no record,
+    /// only its reason).
+    pub kind: String,
+    /// Who was there in which role, as free text; required for every kind.
+    pub participation_context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpretation: Option<String>,
+    /// Why no record exists; required for, and only for, `Missing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbenchResultWire {
@@ -161,7 +183,7 @@ pub struct MaterialWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
-    /// `Markdown`, `PDF`, `DOCX` or `Image`.
+    /// `Markdown`, `PDF`, `DOCX`, `Image` or `Offline record`.
     #[serde(default = "markdown_channel")]
     pub channel: String,
     /// Lowercase SHA-256 hex of the current version's original.
@@ -178,6 +200,26 @@ pub struct MaterialWire {
     pub extraction_reason: Option<String>,
     #[serde(default)]
     pub has_original: bool,
+    /// The current version is never claim evidence, AI context or shared
+    /// derivative input: an unconfirmed extraction (every image), a recorder
+    /// explanation or a missing record.
+    #[serde(default)]
+    pub unconfirmed: bool,
+    /// Present only for an offline record.
+    #[serde(default)]
+    pub offline: Option<OfflineMaterialWire>,
+}
+/// How S-05 shows an offline record; the recorder is `MaterialWire::contributor`
+/// and the known time `MaterialWire::authored_at_micros`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineMaterialWire {
+    /// `Direct record`, `Recorder explanation` or `Missing record`.
+    pub kind: String,
+    pub participation_context: String,
+    /// `Recorder explanation — not verified` or `Missing record — not
+    /// evidence`; absent for a citable direct record.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 fn markdown_channel() -> String {
     "Markdown".into()

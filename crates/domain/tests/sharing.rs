@@ -38,6 +38,7 @@ fn material(owner: u128) -> MaterialRegistered {
         audience: MaterialAudience::Registrant,
         registered_by: id(owner),
         attachment: None,
+        offline: None,
     }
 }
 fn grant(sharer: u128, recipients: Vec<Uuid>, item: SharedItem) -> ShareState {

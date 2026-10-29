@@ -62,6 +62,7 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
         audience: MaterialAudience::Registrant,
         registered_by: owner,
         attachment: None,
+        offline: None,
     };
     let mut public = material.clone();
     public.material_id = Uuid::from_u128(202);

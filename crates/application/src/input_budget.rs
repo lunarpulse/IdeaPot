@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 const SOURCE: &str = include_str!("../../../config/input-budget.json");
 
 /// Highest config version this build understands.
-pub const SUPPORTED_VERSION: u32 = 3;
+pub const SUPPORTED_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +20,7 @@ pub struct InputBudget {
     pub pdf: PdfBudget,
     pub docx: DocxBudget,
     pub image: ImageBudget,
+    pub offline: OfflineBudget,
     pub extraction: ExtractionBudget,
 }
 
@@ -52,6 +53,19 @@ pub struct ImageBudget {
     pub max_interpretation_chars: u32,
     /// Longest free-text position in the image, in Unicode scalar values.
     pub max_position_chars: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineBudget {
+    /// Longest direct quote of an offline record, in Unicode scalar values.
+    pub max_quote_chars: u32,
+    /// Longest recorder interpretation or explanation, in Unicode scalar values.
+    pub max_interpretation_chars: u32,
+    /// Longest participation context (who was there in which role).
+    pub max_context_chars: u32,
+    /// Longest reason a record is missing.
+    pub max_reason_chars: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -97,6 +111,22 @@ impl InputBudget {
                 "image.max_position_chars",
                 u64::from(budget.image.max_position_chars),
             ),
+            (
+                "offline.max_quote_chars",
+                u64::from(budget.offline.max_quote_chars),
+            ),
+            (
+                "offline.max_interpretation_chars",
+                u64::from(budget.offline.max_interpretation_chars),
+            ),
+            (
+                "offline.max_context_chars",
+                u64::from(budget.offline.max_context_chars),
+            ),
+            (
+                "offline.max_reason_chars",
+                u64::from(budget.offline.max_reason_chars),
+            ),
             ("extraction.timeout_ms", budget.extraction.timeout_ms),
             ("extraction.max_chars", budget.extraction.max_chars),
             (
@@ -128,16 +158,17 @@ pub fn input_budget() -> &'static InputBudget {
 mod tests {
     use super::*;
 
-    const VALID: &str = r#"{"version":3,"basis":"fixture",
+    const VALID: &str = r#"{"version":4,"basis":"fixture",
         "pdf":{"max_bytes":1,"max_pages":1},
         "docx":{"max_bytes":1,"max_uncompressed_bytes":1,"max_entries":1},
         "image":{"max_bytes":1,"max_interpretation_chars":1,"max_position_chars":1},
+        "offline":{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1},
         "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1}}"#;
 
     #[test]
     fn committed_budget_parses_with_fixture_values() {
         let budget = InputBudget::parse(SOURCE).unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(budget.version, 3);
+        assert_eq!(budget.version, 4);
         assert_eq!(budget.basis, "fixture");
         assert_eq!(
             budget.pdf,
@@ -163,6 +194,15 @@ mod tests {
             }
         );
         assert_eq!(
+            budget.offline,
+            OfflineBudget {
+                max_quote_chars: 20_000,
+                max_interpretation_chars: 4000,
+                max_context_chars: 1000,
+                max_reason_chars: 1000
+            }
+        );
+        assert_eq!(
             budget.extraction,
             ExtractionBudget {
                 timeout_ms: 10_000,
@@ -180,9 +220,9 @@ mod tests {
 
     #[test]
     fn invalid_budgets_are_rejected() {
-        let mut texts =
+        let texts =
             vec![
-            VALID.replace(r#""version":3"#, r#""version":2"#),
+            VALID.replace(r#""version":4"#, r#""version":3"#),
             VALID.replace(r#""basis":"fixture""#, r#""basis":"""#),
             VALID.replace(r#""max_pages":1}"#, r#""max_pages":1,"extra":1}"#),
             VALID.replace(r#""extraction":{"#, r#""extra":{},"extraction":{"#),
@@ -192,27 +232,51 @@ mod tests {
                 "",
             ),
             VALID.replace(r#""max_position_chars":1}"#, r#""max_position_chars":1,"extra":1}"#),
+            // Version 4 requires the offline section.
+            VALID.replace(
+                r#""offline":{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1},"#,
+                "",
+            ),
+            VALID.replace(r#""max_reason_chars":1}"#, r#""max_reason_chars":1,"extra":1}"#),
             r#"{"version":1,"basis":"fixture","pdf":{"max_bytes":1}}"#.into(),
             "not json".into(),
         ];
-        // Every limit must be positive (first `max_bytes` is the PDF one).
-        texts.push(VALID.replacen(r#""max_bytes":1"#, r#""max_bytes":0"#, 1));
-        texts.push(VALID.replace(r#""docx":{"max_bytes":1"#, r#""docx":{"max_bytes":0"#));
-        texts.push(VALID.replace(r#""image":{"max_bytes":1"#, r#""image":{"max_bytes":0"#));
-        for key in [
-            "max_pages",
-            "max_uncompressed_bytes",
-            "max_entries",
-            "timeout_ms",
-            "max_chars",
-            "max_concurrent",
-            "max_interpretation_chars",
-            "max_position_chars",
-        ] {
-            texts.push(VALID.replace(&format!("\"{key}\":1"), &format!("\"{key}\":0")));
-        }
         for text in texts {
             assert!(InputBudget::parse(&text).is_err(), "{text}");
+        }
+        // Every limit must be positive; each case zeroes exactly one key, so
+        // keys shared by two sections are checked apart.
+        for (section, key) in [
+            ("pdf", "max_bytes"),
+            ("pdf", "max_pages"),
+            ("docx", "max_bytes"),
+            ("docx", "max_uncompressed_bytes"),
+            ("docx", "max_entries"),
+            ("image", "max_bytes"),
+            ("image", "max_interpretation_chars"),
+            ("image", "max_position_chars"),
+            ("offline", "max_quote_chars"),
+            ("offline", "max_interpretation_chars"),
+            ("offline", "max_context_chars"),
+            ("offline", "max_reason_chars"),
+            ("extraction", "timeout_ms"),
+            ("extraction", "max_chars"),
+            ("extraction", "max_concurrent"),
+        ] {
+            let section_at = VALID
+                .find(&format!(r#""{section}":{{"#))
+                .unwrap_or_else(|| panic!("section {section}"));
+            let needle = format!(r#""{key}":1"#);
+            let key_at = section_at
+                + VALID[section_at..]
+                    .find(&needle)
+                    .unwrap_or_else(|| panic!("{section}.{key}"));
+            let mut text = VALID.to_string();
+            text.replace_range(key_at..key_at + needle.len(), &format!(r#""{key}":0"#));
+            assert_eq!(
+                InputBudget::parse(&text),
+                Err(format!("input budget: {section}.{key} must be positive"))
+            );
         }
     }
 }

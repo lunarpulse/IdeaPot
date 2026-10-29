@@ -440,6 +440,17 @@ fn close_preview(mut open: Signal<bool>, focus_return: String) {
     crate::workbench::restore_focus(&focus_return);
 }
 
+/// The channel of shared material whose body carries S-05 markers (an
+/// offline record's blocks, an image's region); `None` for plain text.
+fn structured_channel(content: &SharingContentWire) -> Option<String> {
+    content
+        .material_metadata
+        .as_ref()
+        .map(|metadata| metadata.channel.clone())
+        .filter(|channel| {
+            !content.body.is_empty() && (channel == "Offline record" || channel == "Image")
+        })
+}
 #[component]
 pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>) -> Element {
     rsx! {
@@ -457,9 +468,26 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
                     dt { "Source revision" } dd { "{metadata.source_revision}" }
                     dt { "Authored at" }
                     dd { "{metadata.authored_at_micros.map(crate::workbench::utc).unwrap_or_else(|| \"Unknown\".into())}" }
+                    dt { "Channel" } dd { "{metadata.channel}" }
+                }
+                // The status S-05 shows travels with the shared material.
+                if let Some(extraction) = &metadata.extraction { p { "{extraction}" } }
+                if let Some(reason) = &metadata.extraction_reason { p { "Extraction reason: {reason}" } }
+                if let Some(offline) = &metadata.offline {
+                    div { role: "group", "aria-label": "Offline record", class: "mt-3",
+                        p { "Kind: {offline.kind}" }
+                        if let Some(status) = &offline.status { p { class: "font-semibold", "{status}" } }
+                        p { "Recorder: {content.author}" }
+                        p { class: "whitespace-pre-wrap", "Participation context: {offline.participation_context}" }
+                    }
                 }
             }
-            if !content.body.is_empty() { p { class: "whitespace-pre-wrap", "{content.body}" } }
+            // An offline record's or image's body shows as S-05 shows it.
+            if let Some(channel) = structured_channel(&content) {
+                crate::workbench::MaterialBody { channel, body: content.body.clone() }
+            } else if !content.body.is_empty() {
+                p { class: "whitespace-pre-wrap", "{content.body}" }
+            }
             if let Some(question) = &content.question { h4 { "Question" } p { "{question}" } }
             if let Some(answer) = &content.answer { SharingAnswer { answer: answer.clone(), onfollow } }
             if !content.inputs.is_empty() {
@@ -829,5 +857,83 @@ pub(crate) fn ReceivedShares(
                 None => rsx! { p { role: "status", "Reading shared content…" } },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn SharedHarness(content: SharingContentWire) -> Element {
+        rsx! { SharedContent { content, onfollow: move |_: String| {} } }
+    }
+
+    fn render(channel: &str, body: &str, offline: Option<OfflineMaterialWire>) -> String {
+        let content = SharingContentWire {
+            kind: "Material".into(),
+            title: "Prep meeting".into(),
+            author: "junho".into(),
+            body: body.into(),
+            question: None,
+            answer: None,
+            inputs: Vec::new(),
+            material_metadata: Some(SharingMaterialMetadataWire {
+                original_location: "Unknown".into(),
+                source_revision: "Unknown".into(),
+                authored_at_micros: None,
+                channel: channel.into(),
+                extraction: (channel == "Image").then(|| "Extraction unconfirmed".into()),
+                extraction_reason: (channel == "Image")
+                    .then(|| "Interpretation entered by a contributor; not verified".into()),
+                unconfirmed: channel != "Markdown",
+                offline,
+            }),
+        };
+        let mut vdom = VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn shared_material_shows_its_s05_status_and_blocks_without_markers() {
+        let missing = render(
+            "Offline record",
+            "[missing record]\nNobody took notes",
+            Some(OfflineMaterialWire {
+                kind: "Missing record".into(),
+                participation_context: "junho (owner)".into(),
+                status: Some("Missing record — not evidence".into()),
+            }),
+        );
+        for text in [
+            "Kind: Missing record",
+            "Missing record — not evidence",
+            "Participation context: junho (owner)",
+            "Reason no record exists",
+            "Nobody took notes",
+        ] {
+            assert!(missing.contains(text), "{text}: {missing}");
+        }
+        assert!(!missing.contains("[missing record]"), "{missing}");
+        let explanation = render(
+            "Offline record",
+            "[interpretation]\nRead as a pause",
+            Some(OfflineMaterialWire {
+                kind: "Recorder explanation".into(),
+                participation_context: "junho (owner)".into(),
+                status: Some("Recorder explanation — not verified".into()),
+            }),
+        );
+        assert!(explanation.contains("Recorder explanation — not verified"));
+        assert!(explanation.contains("Recorder interpretation"));
+        assert!(!explanation.contains("[interpretation]"), "{explanation}");
+        let image = render("Image", "[region: top-right sign]\n\nExit B", None);
+        assert!(image.contains("Extraction unconfirmed"));
+        assert!(image.contains("Position: top-right sign"));
+        assert!(!image.contains("[region:"), "{image}");
+        // Plain text stays as it was shared.
+        let markdown = render("Markdown", "[quote] is plain here", None);
+        assert!(markdown.contains("[quote] is plain here"));
     }
 }

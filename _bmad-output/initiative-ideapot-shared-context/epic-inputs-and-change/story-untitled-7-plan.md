@@ -3,14 +3,14 @@ title: '오프라인 기록 입력: 기록자·시각·참여 맥락, 인용과 
 type: 'feature'
 ticket: '7'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '233ccdb78b1765b49e48625d8d5290a5639cb11e'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -82,12 +82,12 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- 오프라인 타입·검증·미확인 판정, 테스트와 golden
-- [ ] wire·budget -- 새 필드와 config 증가, 파싱 테스트, e2e·서버 config 테스트 갱신
-- [ ] application -- 등록 분기·본문 블록·개정 거부·label, I/O matrix 단위 테스트, 근거·AI·공유 제외 테스트
-- [ ] testkit -- 세 backend conformance 시나리오
-- [ ] web -- 등록 폼 오프라인 입력, S-05 표시, `citable()` 교체, 오류 매핑과 단위 테스트
-- [ ] e2e·README -- 직접 기록·설명·누락 흐름
+- [x] domain -- 오프라인 타입·검증·미확인 판정, 테스트와 golden
+- [x] wire·budget -- 새 필드와 config 증가, 파싱 테스트, e2e·서버 config 테스트 갱신
+- [x] application -- 등록 분기·본문 블록·개정 거부·label, I/O matrix 단위 테스트, 근거·AI·공유 제외 테스트
+- [x] testkit -- 세 backend conformance 시나리오
+- [x] web -- 등록 폼 오프라인 입력, S-05 표시, `citable()` 교체, 오류 매핑과 단위 테스트
+- [x] e2e·README -- 직접 기록·설명·누락 흐름
 
 **Acceptance Criteria:**
 
@@ -97,9 +97,22 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 integration owner(domain·wire·budget·application·testkit·테스트)와 subagent 1개(web·e2e·README)가 했다. 계획 밖 결정은 다음과 같다.
+  - domain: `OfflineKind{Record, Explanation, Missing}`, `OfflineRecord{kind, participation_context: ContentRef}`, `MaterialRegistered.offline`(None이면 canonical·JSON key 생략). 단일 판정은 domain 순수 함수 `version_is_unconfirmed(attachment, offline)`이고, `MaterialRegistered::is_unconfirmed`, application `MaterialVersionRefs::is_unconfirmed`(→ `MaterialRefs::is_unconfirmed`)가 이것만 쓴다. sharing의 별도 `currently_unconfirmed`는 없애고 workbench `Fold`의 판정을 쓴다. 새 `SourceError::InvalidOfflineRecord`(오프라인 + 첨부)와 `OfflineRevision`(문구 "Offline records cannot be revised; register a new record").
+  - wire: 입력은 `RegisterMaterial.offline: Option<OfflineRecordWire{kind, participation_context, quote, interpretation, reason}>`(kind 문자열 `Record`/`Explanation`/`Missing`). 표시는 `MaterialWire.unconfirmed`와 `MaterialWire.offline: Option<OfflineMaterialWire{kind, participation_context, status}>`. kind label은 "Direct record"/"Recorder explanation"/"Missing record", status는 직접 기록이면 없음. 오프라인 자료의 `can_revise`는 false다.
+  - application: 오프라인 등록은 `filename`·`body`가 비고 첨부·해석·위치가 없어야 한다("An offline record takes no file; register the original separately"). 각 필드는 앞뒤 공백을 자르고 빈 값은 없음으로 본다. 빠진 필드 문구는 "Enter who took part and in which role", "Enter the direct quote of the record", "Enter the recorder's interpretation", "Enter why no record exists", 금지 조합은 "A recorder explanation has no direct quote; choose a direct record", "A missing record has no quote or interpretation", "Only a missing record takes a reason", 종류 오류는 "Choose the kind of offline record", 길이는 "The {participation context|quote|interpretation|reason} exceeds N characters"(Unicode scalar 수). 필드 안에 표지 줄(`[quote]` 등)이 있으면 블록이 깨지므로 "The {field} must not contain a [quote], [interpretation] or [missing record] line"으로 거부한다. 본문 블록은 `[quote]\n…`, `[interpretation]\n…`, `[missing record]\n…`을 빈 줄로 잇는다. 개정 거부는 가시성 확인 바로 뒤, 등록자 확인보다 먼저다.
+  - testkit: conformance는 `material_offline: round_trip missing no_attachment` 줄을 더한다(이벤트·canonical payload 왕복, 첨부 행 없음).
+  - web: 등록 폼에 "Material input"(File / Offline record) 선택, "Offline record kind", "Participation context", "Direct quote", "Recorder interpretation", "Reason no record exists". S-05 오프라인 묶음(aria-label "Offline record")은 Kind·상태 label·"Recorder:"·"Known time:"(없으면 Unknown)·"Participation context:"와, 열면 표지 없이 나눈 블록을 보인다. `citable()`은 `MaterialWire.unconfirmed`만 본다. 빈 필수 필드는 브라우저에서도 서버와 같은 문구로 막는다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-28 - Review pass
+- verdicts: 2 findings - high 0, medium 1, low 1, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` 직접 공유한 "Only me" 기록자 설명·누락 기록(3.6 이미지 포함)의 수신자 화면이 표지 원문(`[interpretation]`, `[missing record]`, `[region: …]`)을 그대로 보이고 종류·상태 label·참여 맥락이 없었다. patch: `SharingMaterialMetadataWire`에 channel·extraction·unconfirmed·offline 필드(serde default), application `MaterialRefs::status()`를 S-05와 공유 화면이 함께 쓰고, web `MaterialBody` 컴포넌트로 S-05의 블록·위치 표시를 공유 화면에서도 쓴다. 공유는 계속 허용하며 수신자가 이미 보던 자료라 새로 새는 것은 없다. 테스트: application `directly_shared_offline_records_keep_their_status_and_context`, web `shared_material_shows_its_s05_status_and_blocks_without_markers`, `e2e/offline-records.spec.ts` 공유 단계. 남은 것: 공유 목록의 120자 `excerpt()`는 원문을 써서 등록자 자신의 목록에 표지가 보일 수 있다(자신의 자료, 정보 노출 없음) - 그대로 둔다.
+  - `[low]` `[patch]` `invalid_budgets_are_rejected`의 문자열 치환이 `image`·`offline`의 `max_interpretation_chars`를 함께 0으로 바꿔 offline 검사가 따로 검증되지 않았다. patch: 15개 (section, key) 쌍마다 JSON 값의 한 필드만 0으로 바꾸고 정확한 오류 문구를 확인한다.
 
 ## Design Notes
 
@@ -124,3 +137,12 @@ deferred: []
 - `DATABASE_URL=… cargo xtask conformance`; PG ignored suite(`pg_workbench`, `pg_ledger`, `pg_access_upgrade`, `pg_context_change`) -- expected: exit 0
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
+
+## Auto Run Result
+
+- status: built (2026-10-29)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-37-gates-run3`, 환경 오류 단계는 `/tmp/ideapot-37-gates-run4`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 696 passed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend transcript 동일) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG·Turso compose e2e 각 24 passed(새 `offline-records.spec.ts` 포함).
+- 처음 patch 뒤 실행에서 clippy가 `invalid_budgets_are_rejected`의 `serde_json::Value`(disallowed type)로 실패해 구간 문자열 치환으로 바꿨다. 공유 기계 `/mnt/build` 간섭으로 local blob·s3 blob·conformance가 `E0463`/sccache rmeta 오류를 냈고 그 단계만 다시 돌려 0이었다.
+- e2e 오류 두 건: 공유 단계의 Share 버튼 locator가 잘못돼(`#material-…` 안이 아니라 형제 `#share-material-…`) 3분 timeout이 났고 고쳐 통과했다. PG의 `consensus.spec.ts:166`은 같은 실행에서 한 번 닫힌 page 오류로 실패했으나 변경과 무관한 흐름이고 다시 돌린 전체 e2e에서 24/24 통과했다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`). 3.2 이전부터 있는 실패이며 deferred-work에 있다.
+- 남은 위험: 공유 목록의 120자 `excerpt()`는 원문을 써서 등록자 자신의 목록에 표지가 보일 수 있다.

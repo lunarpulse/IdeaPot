@@ -836,6 +836,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
                 audience: crate::MaterialAudience::TopicMembers,
                 registered_by: owner,
                 attachment: None,
+                offline: None,
             });
             candidate.events[0].header.payload = canonicalize(&event);
             candidate.events[0].event = event;
@@ -1172,6 +1173,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
             audience: crate::MaterialAudience::TopicMembers,
             registered_by: owner,
             attachment: attachment.clone(),
+            offline: None,
         });
         candidate.events[0].header.payload = canonicalize(&event);
         candidate.events[0].event = event;
@@ -1608,6 +1610,57 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         "material_attachment_image: the JPEG v2 original must round-trip"
     );
     transcript.push_str("material_attachment_image: round_trip contributor_unconfirmed v2\n");
+
+    // Story 3.7: an offline record commits with no attachment row; its kind
+    // and participation context round-trip in the stored event.
+    let offline = Uuid::from_u128(442);
+    let offline_stream = Uuid::from_u128(443);
+    let mut candidate = batch(owner, 444, &[(offline_stream, 0, 1)]);
+    let reference = candidate.content_writes[0].reference.clone();
+    let event = DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+        schema_version: 1,
+        material_id: offline,
+        topic_id: topic,
+        title: reference.clone(),
+        body: reference.clone(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: Some(RESERVATION_JUDGED_AT),
+        audience: crate::MaterialAudience::TopicMembers,
+        registered_by: owner,
+        attachment: None,
+        offline: Some(crate::OfflineRecord {
+            kind: crate::OfflineKind::Missing,
+            participation_context: reference,
+        }),
+    });
+    candidate.events[0].header.payload = canonicalize(&event);
+    candidate.events[0].event = event.clone();
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("material_offline: commit");
+    let stream = p
+        .reader
+        .load_events(offline_stream)
+        .await
+        .expect("material_offline: stream read");
+    assert_eq!(stream.len(), 1, "material_offline: one registration");
+    assert_eq!(
+        stream[0].event, event,
+        "material_offline: the offline record must round-trip"
+    );
+    assert_eq!(
+        stream[0].header.payload,
+        canonicalize(&event),
+        "material_offline: the canonical payload must round-trip"
+    );
+    assert_eq!(
+        read(&p, offline, "material_offline: attachment read").await,
+        None,
+        "material_offline: an offline record has no attachment row"
+    );
+    transcript.push_str("material_offline: round_trip missing no_attachment\n");
 }
 
 async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {

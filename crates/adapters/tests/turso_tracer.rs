@@ -537,6 +537,7 @@ fn attributed_event(owner: Uuid, identity: u128, topic: Uuid) -> DomainEvent {
         audience: ideapot_application::MaterialAudience::TopicMembers,
         registered_by: owner,
         attachment: None,
+        offline: None,
     })
 }
 

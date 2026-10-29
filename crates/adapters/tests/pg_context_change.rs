@@ -122,6 +122,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             attachment: None,
             interpretation: None,
             position: None,
+            offline: None,
         }),
     )
     .await

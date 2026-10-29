@@ -306,6 +306,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             attachment: None,
             interpretation: None,
             position: None,
+            offline: None,
         }),
     )
     .await
@@ -356,6 +357,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             attachment: None,
             interpretation: None,
             position: None,
+            offline: None,
         }),
     )
     .await

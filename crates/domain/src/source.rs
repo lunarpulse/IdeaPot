@@ -233,6 +233,64 @@ impl CanonicalEncode for MaterialAttachment {
     }
 }
 
+/// What an offline record (a meeting note, a paper record) holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OfflineKind {
+    /// The member's own record with a direct quote; citable as evidence.
+    Record,
+    /// The recorder's explanation without a quote; never verified.
+    Explanation,
+    /// The fact that no record exists, with its reason; never evidence.
+    Missing,
+}
+
+impl OfflineKind {
+    /// A recorder explanation and a missing record are never claim
+    /// evidence, AI context or shared derivative input.
+    pub fn is_unconfirmed(self) -> bool {
+        self != Self::Record
+    }
+}
+
+impl CanonicalEncode for OfflineKind {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Record => "Record",
+            Self::Explanation => "Explanation",
+            Self::Missing => "Missing",
+        });
+    }
+}
+
+/// An offline record's kind and who took part in which role. The recorder
+/// is the registrant and the known time is `authored_at_micros`; the quote,
+/// interpretation or missing reason live in marked blocks of the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineRecord {
+    pub kind: OfflineKind,
+    pub participation_context: ContentRef,
+}
+
+impl CanonicalEncode for OfflineRecord {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("kind", &self.kind);
+        enc.field("participation_context", &self.participation_context);
+        enc.finish_map();
+    }
+}
+
+/// Whether one material version is excluded as claim evidence, AI context
+/// and shared derivative input: its original's extraction is unconfirmed, or
+/// it is an offline explanation or missing record.
+pub fn version_is_unconfirmed(
+    attachment: Option<&MaterialAttachment>,
+    offline: Option<&OfflineRecord>,
+) -> bool {
+    attachment.is_some_and(MaterialAttachment::is_unconfirmed)
+        || offline.is_some_and(|record| record.kind.is_unconfirmed())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialRegistered {
     pub schema_version: u32,
@@ -249,14 +307,16 @@ pub struct MaterialRegistered {
     /// when absent so existing event bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<MaterialAttachment>,
+    /// Present only for an offline record; omitted from canonical and stored
+    /// JSON when absent so existing event bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<OfflineRecord>,
 }
 
 impl MaterialRegistered {
-    /// Whether the material is excluded as AI context and claim evidence.
+    /// Whether the first version is excluded as AI context and claim evidence.
     pub fn is_unconfirmed(&self) -> bool {
-        self.attachment
-            .as_ref()
-            .is_some_and(MaterialAttachment::is_unconfirmed)
+        version_is_unconfirmed(self.attachment.as_ref(), self.offline.as_ref())
     }
 }
 
@@ -268,6 +328,7 @@ impl CanonicalEncode for MaterialRegistered {
         enc.field("authored_at_micros", &self.authored_at_micros);
         enc.field("body", &self.body);
         enc.field("material_id", &self.material_id);
+        enc.field("offline", &self.offline);
         enc.field("original_location", &self.original_location);
         enc.field("registered_by", &self.registered_by);
         enc.field("schema_version", &self.schema_version);
@@ -290,6 +351,8 @@ pub struct RegisterMaterial {
     pub audience: MaterialAudience,
     pub registered_by: Uuid,
     pub attachment: Option<MaterialAttachment>,
+    /// An offline record carries no attachment.
+    pub offline: Option<OfflineRecord>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -307,7 +370,9 @@ pub enum SourceError {
     ChannelChanged,
     InvalidAttachment,
     InvalidContentReference,
+    InvalidOfflineRecord,
     NotRegistered,
+    OfflineRevision,
     RevisionDenied,
     VersionMismatch,
 }
@@ -319,7 +384,9 @@ impl core::fmt::Display for SourceError {
             Self::InvalidAttachment => {
                 "an attachment needs a non-empty original whose media type matches its channel"
             }
+            Self::InvalidOfflineRecord => "an offline record carries no attachment",
             Self::NotRegistered => "material not registered",
+            Self::OfflineRevision => "Offline records cannot be revised; register a new record",
             Self::RevisionDenied => "only the registrant may revise a Topic members material",
             Self::VersionMismatch => "material version does not match",
             Self::InvalidContentReference => {
@@ -347,8 +414,15 @@ pub fn decide(
             .source_revision
             .as_ref()
             .is_some_and(|r| r.version == 0)
+        || command
+            .offline
+            .as_ref()
+            .is_some_and(|r| r.participation_context.version == 0)
     {
         return Err(SourceError::InvalidContentReference);
+    }
+    if command.offline.is_some() && command.attachment.is_some() {
+        return Err(SourceError::InvalidOfflineRecord);
     }
     if command
         .attachment
@@ -369,6 +443,7 @@ pub fn decide(
         audience: command.audience,
         registered_by: command.registered_by,
         attachment: command.attachment,
+        offline: command.offline,
     })
 }
 
@@ -443,6 +518,9 @@ pub fn decide_revise_material(
     let material = state.material.as_ref().ok_or(SourceError::NotRegistered)?;
     if material.material_id != command.material_id || material.topic_id != command.topic_id {
         return Err(SourceError::NotRegistered);
+    }
+    if material.offline.is_some() {
+        return Err(SourceError::OfflineRevision);
     }
     if material.registered_by != command.revised_by
         || material.audience != MaterialAudience::TopicMembers

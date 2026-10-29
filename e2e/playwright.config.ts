@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["topic-workbench.spec.ts", "access-boundary.spec.ts", "tracer.spec.ts", "ai-session.spec.ts", "partial-perspective.spec.ts", "sharing.spec.ts", "live-updates.spec.ts", "alignment-stance.spec.ts", "consensus.spec.ts", "stale.spec.ts", "kf2-demo.spec.ts", "smoke.spec.ts", "attachments.spec.ts"],
+  testMatch: ["topic-workbench.spec.ts", "access-boundary.spec.ts", "tracer.spec.ts", "ai-session.spec.ts", "partial-perspective.spec.ts", "sharing.spec.ts", "live-updates.spec.ts", "alignment-stance.spec.ts", "consensus.spec.ts", "stale.spec.ts", "kf2-demo.spec.ts", "smoke.spec.ts", "attachments.spec.ts", "offline-records.spec.ts"],
   fullyParallel: false,
   workers: 1,
   reporter: "list",

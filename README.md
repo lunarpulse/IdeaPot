@@ -551,9 +551,10 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 13 spec files, including
-the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey and
-`attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations). app-e2e, seed and
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 14 spec files, including
+the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
+`attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations) and
+`offline-records.spec.ts` (direct records, recorder explanations and missing records). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
@@ -737,6 +738,7 @@ and UTC timestamp; newly proposed invariants have no revision reason yet.
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview
 (or a `.pdf`, `.docx`, `.png`, `.jpg`/`.jpeg` or `.webp` original, below) through **Material file**,
+or enter an offline record instead (below),
 record/review claims, and connect distinct claims in the same topic. Material
 Audience has no default: explicitly choose **Topic members** or **Only me**.
 Optional original location, original version, and authored-on date display
@@ -760,10 +762,12 @@ digest, fit the budget and carry the signature. A retry reuses the uploaded
 reference and the same command ID.
 
 The limits are the versioned input budget in `config/input-budget.json`
-(`version` 3): `pdf.max_bytes` / `pdf.max_pages`,
+(`version` 4): `pdf.max_bytes` / `pdf.max_pages`,
 `docx.max_bytes` / `docx.max_uncompressed_bytes` / `docx.max_entries`,
-`extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`, and
-`image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`.
+`extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`,
+`image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`, and
+`offline.max_context_chars` / `offline.max_quote_chars` /
+`offline.max_interpretation_chars` / `offline.max_reason_chars` (offline records, below).
 Larger uploads get **The PDF exceeds the input size limit**, **The DOCX exceeds
 the input size limit** or **The image exceeds the input size limit** (413) on
 **Material file**, a wrong signature **The file is not a PDF** / **The file is not
@@ -816,6 +820,50 @@ attachment named after the title with its real extension (`.png`, `.jpg`,
 offered as claim evidence, AI context or a shared-summary input, and is
 rejected if cited.
 
+**Offline records (S-05).** A meeting or paper record you hold is registered
+as text, without a file: in **Register material** choose **Material input** →
+**Offline record** (the default is **File**), then **Offline record kind**:
+
+- **Direct record** — **Direct quote** (required: the record's own words) and
+  **Recorder interpretation** (optional, shown apart from the quote);
+- **Recorder explanation** — **Recorder interpretation** only (required; there
+  is no quote);
+- **Missing record** — **Reason no record exists** (required; there is no quote
+  or interpretation, and nothing is reconstructed).
+
+Every kind also requires **Participation context** (who took part and in which
+role, free text), plus the usual title, Audience, original location and version.
+The recorder is the registering member and the known time is **Authored on**
+(blank for **Unknown**). Blank required fields give **Choose the kind of offline
+record**, **Enter who took part and in which role**, **Enter the direct quote of
+the record**, **Enter the recorder's interpretation** or **Enter why no record
+exists**; fields longer than `offline.max_context_chars` (1000),
+`offline.max_quote_chars` (20000), `offline.max_interpretation_chars` (4000) or
+`offline.max_reason_chars` (1000) are refused with **The … exceeds N
+characters**, and the server refuses a quote on an explanation, a quote or
+interpretation on a missing record, a reason on any other kind, a field
+containing a marker line, and an offline record that carries a file (**An
+offline record takes no file; register the original separately**); nothing is
+committed. The server builds the version body from blocks joined by a blank line —
+`[quote]`, `[interpretation]` and `[missing record]`, each a marker line followed
+by its text, in that order and only those present. The record shows **Channel:
+Offline record** and the **Offline record** group: the kind, **Recorder**,
+**Known time**, **Participation context** and, once opened, the **Direct quote**,
+**Recorder interpretation** and **Reason no record exists** blocks separately,
+never the markers. Only a direct record is citable: it is offered as claim
+evidence, AI material and a shared-summary input like Markdown. A recorder
+explanation shows **Recorder explanation — not verified** and a missing record
+**Missing record — not evidence**; both are unconfirmed, so they are never
+offered as claim evidence, AI context or shared-summary inputs and are rejected
+if cited (**Material with unconfirmed extraction cannot be cited as evidence**).
+Offline records have no new versions (**Offline records cannot be revised;
+register a new record**): register a new record instead, so a later direct
+record never overwrites what an explanation or missing record said.
+An "Only me" record shared directly with members keeps the same presentation
+for its recipients: kind, status label, participation context and the quote,
+interpretation or missing reason blocks without their markers (a shared image
+likewise keeps "Extraction unconfirmed", its reason and its position).
+
 `attachments.spec.ts` covers the corrupt (header-only) PDF as unconfirmed,
 download, both channels' size and signature errors, the 404 for a member who
 cannot see the material and the composer exclusion; the checked-in text
@@ -831,8 +879,16 @@ from `../config/input-budget.json` relative to `e2e/`: compose mounts `./config`
 read-only at `/config` in the Playwright services, and a native run from `e2e/`
 resolves the repository's `config/` directly.
 
+`offline-records.spec.ts` registers a direct record with a quote,
+interpretation, participation context and known date (recorder, known time and
+the separate quote and interpretation in S-05, offered and cited as claim
+evidence), a recorder explanation and a missing record without a date
+(**Unknown**, their status labels and text, absent from claim evidence and AI
+material), and checks that a blank participation context is refused inline
+without a commit.
+
 Registrants can use **Register new version** on their **Topic members**
-materials with a non-empty UTF-8 `.md` file and **Reason for new version**; a
+materials (never on offline records) with a non-empty UTF-8 `.md` file and **Reason for new version**; a
 PDF, DOCX or image material takes a new original of the same channel only
 (**Material file** accepts `.pdf`, `.docx` or `.png`/`.jpg`/`.jpeg`/`.webp`
 accordingly), uploaded (and, for PDF and DOCX, extracted) as above; a new image version also takes a

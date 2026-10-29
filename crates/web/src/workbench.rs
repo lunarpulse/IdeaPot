@@ -476,6 +476,10 @@ fn MaterialRecord(
     } else {
         "Original and extraction"
     };
+    let known_time = material
+        .authored_at_micros
+        .map(utc_date)
+        .unwrap_or_else(|| "Unknown".into());
     rsx! {
         article { id: "material-{material.material_id}", class: "mt-3 rounded border border-rule p-4",
             h3 { class: "font-semibold", "{material.title}" }
@@ -499,12 +503,7 @@ fn MaterialRecord(
                             if let Some(extraction) = &extraction { p { "{extraction}" } }
                             if let Some(reason) = &extraction_reason { p { "Extraction reason: {reason}" } }
                             if let Some(value) = &shown {
-                                if let Some((position, interpretation)) = image_interpretation(&value.body) {
-                                    p { "Position: {position}" }
-                                    pre { class: "mt-3 whitespace-pre-wrap", "{interpretation}" }
-                                } else {
-                                    pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
-                                }
+                                MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
                             } else {
                                 p { "Open material to read the interpretation and its position." }
                             }
@@ -529,9 +528,28 @@ fn MaterialRecord(
             } else if let Some(extraction) = &extraction {
                 p { "{extraction}" }
             }
+            // S-05: an offline record shows who recorded it, when and who took
+            // part, then its direct quote and the recorder's interpretation
+            // apart, or why no record exists; never its raw block markers.
+            if let Some(offline) = &material.offline {
+                div { role: "group", "aria-label": "Offline record", class: "mt-3",
+                    p { "Kind: {offline.kind}" }
+                    if let Some(status) = &offline.status { p { class: "font-semibold", "{status}" } }
+                    p { "Recorder: {material.contributor}" }
+                    p { "Known time: {known_time}" }
+                    p { class: "whitespace-pre-wrap", "Participation context: {offline.participation_context}" }
+                    if let Some(value) = &shown {
+                        MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
+                    } else {
+                        p { "Open material to read the record." }
+                    }
+                }
+            }
             p { "Original location: {material.original_location}" }
             p { "Original version: {material.source_revision}" }
-            p { "Authored on: {material.authored_at_micros.map(utc_date).unwrap_or_else(|| \"Unknown\".into())}" }
+            if material.offline.is_none() {
+                p { "Authored on: {known_time}" }
+            }
             button { r#type: "button", disabled: pending(), onclick: move |_| {
                 if selected().is_some() { selected.set(None); detail.set(None); }
                 else { error.set(false); selected.set(Some(None)); }
@@ -560,8 +578,9 @@ fn MaterialRecord(
                 } else {
                     p { "Showing version {shown_version}; the current version is {latest_version}." }
                 }
-                // A Markdown body is the material itself; an original's extraction shows beside it.
-                if !has_original {
+                // A Markdown body is the material itself; an original's extraction
+                // and an offline record's blocks show above.
+                if !has_original && material.offline.is_none() {
                     pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
                 }
             }
@@ -571,13 +590,12 @@ fn MaterialRecord(
 
 /// `MaterialWire::extraction` of a clean, citable extraction.
 const EXTRACTED: &str = "Extracted";
-/// `MaterialWire::extraction` of an extraction kept out of evidence and AI context.
-const UNCONFIRMED: &str = "Extraction unconfirmed";
 
-/// Markdown and cleanly extracted originals are readable evidence and AI
-/// material; an unconfirmed extraction (every image) is never offered for either.
+/// Markdown, cleanly extracted originals and direct offline records are
+/// readable evidence and AI material; an unconfirmed version (every image, a
+/// recorder explanation, a missing record) is never offered for either.
 pub(crate) fn citable(material: &MaterialWire) -> bool {
-    material.extraction.as_deref() != Some(UNCONFIRMED)
+    !material.unconfirmed
 }
 
 /// Splits an image version body (`[region: <position>]`, a blank line, the
@@ -586,6 +604,91 @@ fn image_interpretation(body: &str) -> Option<(&str, &str)> {
     let (marker, interpretation) = body.split_once('\n').unwrap_or((body, ""));
     let position = marker.strip_prefix("[region: ")?.strip_suffix(']')?;
     Some((position, interpretation.trim_start_matches('\n')))
+}
+
+/// `MaterialWire::channel` of an offline record.
+const OFFLINE_CHANNEL: &str = "Offline record";
+
+/// A version body as S-05 presents it for its `channel`: an offline record's
+/// direct quote, recorder interpretation and missing reason apart, an image's
+/// position and interpretation, never their raw markers; anything else as is.
+/// Shared material content renders through the same component.
+#[component]
+pub(crate) fn MaterialBody(channel: String, body: String) -> Element {
+    if channel == OFFLINE_CHANNEL {
+        if let Some(blocks) = offline_blocks(&body) {
+            return rsx! {
+                if let Some(quote) = blocks.quote {
+                    div { role: "group", "aria-label": DIRECT_QUOTE, class: "mt-3",
+                        h4 { class: "font-semibold", "{DIRECT_QUOTE}" }
+                        pre { class: "whitespace-pre-wrap", "{quote}" }
+                    }
+                }
+                if let Some(interpretation) = blocks.interpretation {
+                    div { role: "group", "aria-label": RECORDER_INTERPRETATION, class: "mt-3",
+                        h4 { class: "font-semibold", "{RECORDER_INTERPRETATION}" }
+                        pre { class: "whitespace-pre-wrap", "{interpretation}" }
+                    }
+                }
+                if let Some(reason) = blocks.reason {
+                    div { role: "group", "aria-label": MISSING_REASON, class: "mt-3",
+                        h4 { class: "font-semibold", "{MISSING_REASON}" }
+                        pre { class: "whitespace-pre-wrap", "{reason}" }
+                    }
+                }
+            };
+        }
+    } else if OriginalKind::of_channel(&channel) == Some(OriginalKind::Image) {
+        if let Some((position, interpretation)) = image_interpretation(&body) {
+            return rsx! {
+                p { "Position: {position}" }
+                pre { class: "mt-3 whitespace-pre-wrap", "{interpretation}" }
+            };
+        }
+    }
+    rsx! { pre { class: "mt-3 whitespace-pre-wrap", "{body}" } }
+}
+
+/// An offline record's version body, split into its blocks.
+#[derive(Debug, PartialEq, Eq)]
+struct OfflineBlocks<'a> {
+    quote: Option<&'a str>,
+    interpretation: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
+/// Splits an offline record body (`[quote]`, `[interpretation]` and
+/// `[missing record]` marker lines, each followed by its text, blocks joined
+/// by a blank line) into its blocks; `None` without any marker line. A field
+/// never contains a marker line, so a block's text may hold blank lines.
+fn offline_blocks(body: &str) -> Option<OfflineBlocks<'_>> {
+    let mut slots: [Option<&str>; 3] = [None; 3];
+    // The open block's slot and the byte offset its text starts at.
+    let mut open: Option<(usize, usize)> = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let slot = match line.trim() {
+            "[quote]" => Some(0),
+            "[interpretation]" => Some(1),
+            "[missing record]" => Some(2),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            if let Some((previous, start)) = open {
+                slots[previous] = Some(body[start..offset].trim_end());
+            }
+            open = Some((slot, offset + line.len()));
+        }
+        offset += line.len();
+    }
+    let (last, start) = open?;
+    slots[last] = Some(body[start..].trim_end());
+    let [quote, interpretation, reason] = slots;
+    Some(OfflineBlocks {
+        quote,
+        interpretation,
+        reason,
+    })
 }
 
 /// The download route of a material's original; `None` opens the current version.
@@ -711,6 +814,144 @@ const INTERPRETATION: &str = "Interpretation";
 const POSITION: &str = "Position in image";
 /// Mirrors the server's message for a missing or blank interpretation or position.
 const INTERPRETATION_REQUIRED: &str = "Enter the interpretation and its position in the image";
+
+/// The kinds of offline record a registration offers, as the wire names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfflineKind {
+    /// A direct quote of the record and, optionally, the recorder's interpretation.
+    Record,
+    /// Only the recorder's interpretation; never evidence.
+    Explanation,
+    /// No record exists, only why; never evidence.
+    Missing,
+}
+
+impl OfflineKind {
+    const ALL: [Self; 3] = [Self::Record, Self::Explanation, Self::Missing];
+
+    fn of_wire(kind: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|candidate| candidate.wire() == kind)
+    }
+
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Record => "Record",
+            Self::Explanation => "Explanation",
+            Self::Missing => "Missing",
+        }
+    }
+
+    /// The choice's label, as S-05 names the kind.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Record => "Direct record",
+            Self::Explanation => "Recorder explanation",
+            Self::Missing => "Missing record",
+        }
+    }
+
+    /// The text controls the kind takes besides the participation context.
+    fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Record => &[DIRECT_QUOTE, RECORDER_INTERPRETATION],
+            Self::Explanation => &[RECORDER_INTERPRETATION],
+            Self::Missing => &[MISSING_REASON],
+        }
+    }
+
+    /// The control the kind requires, and the server's message when it is blank.
+    fn required(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Record => (DIRECT_QUOTE, QUOTE_REQUIRED),
+            Self::Explanation => (RECORDER_INTERPRETATION, RECORDER_INTERPRETATION_REQUIRED),
+            Self::Missing => (MISSING_REASON, MISSING_REASON_REQUIRED),
+        }
+    }
+}
+
+/// What a registration or new-version form takes: a file (Markdown, or the
+/// original channel the chosen file or the material names) or, for a
+/// registration only, an offline record of the chosen kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaterialInput {
+    File(Option<OriginalKind>),
+    Offline(Option<OfflineKind>),
+}
+
+impl MaterialInput {
+    fn original(self) -> Option<OriginalKind> {
+        match self {
+            Self::File(original) => original,
+            Self::Offline(_) => None,
+        }
+    }
+}
+
+/// The registration choice between a file and an offline record, and its options.
+const MATERIAL_INPUT: &str = "Material input";
+const FILE_INPUT: &str = "File";
+const OFFLINE_INPUT: &str = "Offline record";
+/// The offline record controls; only an offline registration renders them.
+const OFFLINE_KIND: &str = "Offline record kind";
+const PARTICIPATION_CONTEXT: &str = "Participation context";
+const DIRECT_QUOTE: &str = "Direct quote";
+const RECORDER_INTERPRETATION: &str = "Recorder interpretation";
+const MISSING_REASON: &str = "Reason no record exists";
+/// Mirror the server's messages for a missing kind or a blank required field.
+const KIND_REQUIRED: &str = "Choose the kind of offline record";
+const CONTEXT_REQUIRED: &str = "Enter who took part and in which role";
+const QUOTE_REQUIRED: &str = "Enter the direct quote of the record";
+const RECORDER_INTERPRETATION_REQUIRED: &str = "Enter the recorder's interpretation";
+const MISSING_REASON_REQUIRED: &str = "Enter why no record exists";
+
+/// A registration takes an offline record once chosen, otherwise a file of
+/// `original`'s channel (the chosen file's, or the revised material's).
+fn material_input(mode: &str, original: Option<OriginalKind>, fields: &Fields) -> MaterialInput {
+    if mode == "Register material" && value(fields, MATERIAL_INPUT) == OFFLINE_INPUT {
+        MaterialInput::Offline(OfflineKind::of_wire(&value(fields, OFFLINE_KIND)))
+    } else {
+        MaterialInput::File(original)
+    }
+}
+
+/// The offline record controls left blank that the chosen kind requires, with
+/// the server's message, in the order the server checks them.
+fn offline_missing(
+    kind: Option<OfflineKind>,
+    fields: &Fields,
+) -> Vec<(&'static str, &'static str)> {
+    let mut missing = Vec::new();
+    if kind.is_none() {
+        missing.push((OFFLINE_KIND, KIND_REQUIRED));
+    }
+    if value(fields, PARTICIPATION_CONTEXT).trim().is_empty() {
+        missing.push((PARTICIPATION_CONTEXT, CONTEXT_REQUIRED));
+    }
+    if let Some((field, message)) = kind.map(OfflineKind::required) {
+        if value(fields, field).trim().is_empty() {
+            missing.push((field, message));
+        }
+    }
+    missing
+}
+
+/// The offline record a registration sends: only the fields its kind takes;
+/// a direct record's blank interpretation is absent.
+fn offline_record(kind: OfflineKind, fields: &Fields) -> OfflineRecordWire {
+    OfflineRecordWire {
+        kind: kind.wire().into(),
+        participation_context: value(fields, PARTICIPATION_CONTEXT),
+        quote: (kind == OfflineKind::Record).then(|| value(fields, DIRECT_QUOTE)),
+        interpretation: match kind {
+            OfflineKind::Record => optional(fields, RECORDER_INTERPRETATION),
+            OfflineKind::Explanation => Some(value(fields, RECORDER_INTERPRETATION)),
+            OfflineKind::Missing => None,
+        },
+        reason: (kind == OfflineKind::Missing).then(|| value(fields, MISSING_REASON)),
+    }
+}
 
 pub(crate) type Fields = BTreeMap<String, String>;
 fn value(fields: &Fields, name: &str) -> String {
@@ -1014,22 +1255,65 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "Readable evidence",
     ),
     ("Choose a relation kind", "Relation kind"),
+    (KIND_REQUIRED, OFFLINE_KIND),
+    (CONTEXT_REQUIRED, PARTICIPATION_CONTEXT),
+    (QUOTE_REQUIRED, DIRECT_QUOTE),
+    (RECORDER_INTERPRETATION_REQUIRED, RECORDER_INTERPRETATION),
+    (MISSING_REASON_REQUIRED, MISSING_REASON),
+    // The form sends only the fields the chosen kind takes; a refused
+    // combination asks for another kind.
+    ("Only a missing record takes a reason", OFFLINE_KIND),
+    (
+        "A recorder explanation has no direct quote; choose a direct record",
+        OFFLINE_KIND,
+    ),
+    (
+        "A missing record has no quote or interpretation",
+        OFFLINE_KIND,
+    ),
+    (
+        "The participation context must not contain a [quote], [interpretation] or [missing record] line",
+        PARTICIPATION_CONTEXT,
+    ),
+    (
+        "The quote must not contain a [quote], [interpretation] or [missing record] line",
+        DIRECT_QUOTE,
+    ),
+    (
+        "The interpretation must not contain a [quote], [interpretation] or [missing record] line",
+        RECORDER_INTERPRETATION,
+    ),
+    (
+        "The reason must not contain a [quote], [interpretation] or [missing record] line",
+        MISSING_REASON,
+    ),
+    (
+        "An offline record takes no file; register the original separately",
+        MATERIAL_INPUT,
+    ),
 ];
 
 /// Server messages naming a configured limit (`<prefix><N> characters`), linked
-/// to their field whatever `N` the input budget sets.
+/// to their field whatever `N` the input budget sets. The interpretation limit
+/// names the image's or the offline record's control, whichever the form renders.
 const SERVER_LIMIT_ERRORS: &[(&str, &str)] = &[
     ("The interpretation exceeds ", INTERPRETATION),
     ("The position exceeds ", POSITION),
+    ("The participation context exceeds ", PARTICIPATION_CONTEXT),
+    ("The quote exceeds ", DIRECT_QUOTE),
+    ("The interpretation exceeds ", RECORDER_INTERPRETATION),
+    ("The reason exceeds ", MISSING_REASON),
 ];
 
-fn limit_error_field(message: &str) -> Option<&'static str> {
+/// The first `rendered` field a limit message names.
+fn limit_error_field(message: &str, rendered: impl Fn(&str) -> bool) -> Option<&'static str> {
     SERVER_LIMIT_ERRORS.iter().find_map(|(prefix, field)| {
         message
             .strip_prefix(prefix)
             .and_then(|rest| rest.strip_suffix(" characters"))
             .is_some_and(|limit| !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit()))
             .then_some(*field)
+            .filter(|field| rendered(field))
     })
 }
 
@@ -1061,16 +1345,17 @@ fn file_accept(mode: &str, original: Option<OriginalKind>) -> &'static str {
 }
 
 /// Whether the form registers or revises an image, so it takes an interpretation and position.
-fn takes_interpretation(mode: &str, original: Option<OriginalKind>) -> bool {
-    original == Some(OriginalKind::Image)
+fn takes_interpretation(mode: &str, input: MaterialInput) -> bool {
+    input == MaterialInput::File(Some(OriginalKind::Image))
         && matches!(mode, "Register material" | "Register new version")
 }
 
-/// `original` is a new version's channel or, for registration, the chosen
-/// original's; an image form adds its interpretation and position controls.
-fn renders_field(mode: &str, original: Option<OriginalKind>, field: &str) -> bool {
+/// `input` is a new version's channel or, for registration, the chosen
+/// original's or offline record's; an image form adds its interpretation and
+/// position controls, an offline record its kind's controls instead of a file.
+fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
     let interpretation =
-        takes_interpretation(mode, original) && (field == INTERPRETATION || field == POSITION);
+        takes_interpretation(mode, input) && (field == INTERPRETATION || field == POSITION);
     interpretation
         || match mode {
             "Revise purpose" => matches!(field, "Purpose" | "Change reason"),
@@ -1080,10 +1365,17 @@ fn renders_field(mode: &str, original: Option<OriginalKind>, field: &str) -> boo
                 "Statement" | "Source" | "Applicability" | "Change reason"
             ),
             "Register material" => {
-                matches!(field, "Material file" | "Material title" | "Audience")
+                matches!(field, MATERIAL_INPUT | "Material title" | "Audience")
+                    || match input {
+                        MaterialInput::File(_) => field == "Material file",
+                        MaterialInput::Offline(kind) => {
+                            matches!(field, OFFLINE_KIND | PARTICIPATION_CONTEXT)
+                                || kind.is_some_and(|kind| kind.fields().contains(&field))
+                        }
+                    }
             }
             "Register new version" => {
-                field == file_field(mode, original) || field == "Reason for new version"
+                field == file_field(mode, input.original()) || field == "Reason for new version"
             }
             "Record claim" => matches!(
                 field,
@@ -1106,20 +1398,16 @@ fn renders_field(mode: &str, original: Option<OriginalKind>, field: &str) -> boo
         }
 }
 
-fn server_field_errors(
-    mode: &str,
-    original: Option<OriginalKind>,
-    error: &ServerFnError,
-) -> Fields {
+fn server_field_errors(mode: &str, input: MaterialInput, error: &ServerFnError) -> Fields {
     let mut errors = Fields::new();
     if let ServerFnError::ServerError { message, .. } = error {
         if let Some((text, field)) = SERVER_FIELD_ERRORS
             .iter()
-            .find(|(text, field)| *text == message.as_str() && renders_field(mode, original, field))
+            .find(|(text, field)| *text == message.as_str() && renders_field(mode, input, field))
         {
             errors.insert((*field).into(), (*text).into());
         } else if let Some(field) =
-            limit_error_field(message).filter(|field| renders_field(mode, original, field))
+            limit_error_field(message, |field| renders_field(mode, input, field))
         {
             errors.insert(field.into(), message.clone());
         }
@@ -1194,16 +1482,26 @@ async fn upload_original(
 
 fn workbench_field_errors(
     mode: &str,
-    original: Option<OriginalKind>,
+    input: MaterialInput,
     fields: &Fields,
     file_valid: bool,
 ) -> Fields {
     let mut errors = Fields::new();
-    if matches!(mode, "Register material" | "Register new version") && !file_valid {
-        errors.insert(
-            file_field(mode, original).into(),
-            file_required(mode, original).into(),
-        );
+    match input {
+        // An offline record takes no file, only its kind's controls.
+        MaterialInput::Offline(kind) => {
+            for (field, message) in offline_missing(kind, fields) {
+                errors.insert(field.into(), format!("{message}."));
+            }
+        }
+        MaterialInput::File(original) => {
+            if matches!(mode, "Register material" | "Register new version") && !file_valid {
+                errors.insert(
+                    file_field(mode, original).into(),
+                    file_required(mode, original).into(),
+                );
+            }
+        }
     }
     if mode == "Register new version" && value(fields, "Reason for new version").trim().is_empty() {
         errors.insert(
@@ -1211,7 +1509,7 @@ fn workbench_field_errors(
             "Reason for new version is required.".into(),
         );
     }
-    if takes_interpretation(mode, original) {
+    if takes_interpretation(mode, input) {
         for field in [INTERPRETATION, POSITION] {
             if value(fields, field).trim().is_empty() {
                 errors.insert(field.into(), format!("{INTERPRETATION_REQUIRED}."));
@@ -1298,9 +1596,19 @@ fn WorkbenchForm(
     let mut uploaded = use_signal(|| None::<MaterialAttachmentWire>);
     let file_label = file_field(mode, original);
     let file_accept = file_accept(mode, original);
-    // A new version keeps the material's channel; registration follows the chosen original.
-    let kind = original.or(chosen_original.read().as_ref().map(|(kind, _)| *kind));
-    let interpreted = takes_interpretation(mode, kind);
+    // A new version keeps the material's channel; registration follows the
+    // chosen original, or takes an offline record instead of a file.
+    let input = material_input(
+        mode,
+        original.or(chosen_original.read().as_ref().map(|(kind, _)| *kind)),
+        &fields.read(),
+    );
+    let offline_mode = matches!(input, MaterialInput::Offline(_));
+    let offline_kind = match input {
+        MaterialInput::Offline(kind) => kind,
+        MaterialInput::File(_) => None,
+    };
+    let interpreted = takes_interpretation(mode, input);
     let state_options = [
         "Verified fact",
         "Conditional assumption",
@@ -1315,6 +1623,7 @@ fn WorkbenchForm(
         target.unwrap_or(topic_id)
     );
     let file_error = field_errors.read().get(file_label).cloned();
+    let input_error = field_errors.read().get(MATERIAL_INPUT).cloned();
     let date_error = field_errors.read().get(AUTHORED_ON).cloned();
     let evidence_error = field_errors.read().get("Readable evidence").cloned();
     rsx! {
@@ -1327,8 +1636,9 @@ fn WorkbenchForm(
                 onsubmit: move |event| {
                 event.prevent_default();
                 if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
-                field_errors.set(workbench_field_errors(mode, kind, &fields.read(), file_valid()));
-                if (mode == "Register material" || mode == "Register new version") && !file_valid() { message.set(Some(file_required(mode, original).into())); return; }
+                field_errors.set(workbench_field_errors(mode, input, &fields.read(), file_valid()));
+                if (mode == "Register material" || mode == "Register new version") && !offline_mode && !file_valid() { message.set(Some(file_required(mode, original).into())); return; }
+                if offline_mode { if let Some((_, missing)) = offline_missing(offline_kind, &fields.read()).first() { message.set(Some(format!("{missing}."))); return; } }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
@@ -1343,7 +1653,10 @@ fn WorkbenchForm(
                         let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
                             Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
                         };
-                        WorkbenchActionWire::RegisterMaterial { filename: get("Filename"), title: get("Material title"), body: get("Markdown"), audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded(), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)) }
+                        // An offline record sends no file: an empty name and body, no attachment.
+                        let offline = offline_kind.map(|kind| offline_record(kind, &f));
+                        let file = offline.is_none();
+                        WorkbenchActionWire::RegisterMaterial { filename: if file { get("Filename") } else { String::new() }, title: get("Material title"), body: if file { get("Markdown") } else { String::new() }, audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded().filter(|_| file), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)), offline }
                     },
                     "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
                     "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
@@ -1355,7 +1668,7 @@ fn WorkbenchForm(
                 };
                 // A PDF/DOCX original is uploaded once, before the first commit attempt.
                 let upload = match &action {
-                    WorkbenchActionWire::RegisterMaterial { filename, attachment: None, .. }
+                    WorkbenchActionWire::RegisterMaterial { filename, attachment: None, offline: None, .. }
                     | WorkbenchActionWire::ReviseMaterial { filename, attachment: None, .. } => chosen_original().map(|(_, bytes)| (filename.clone(), bytes)),
                     _ => None,
                 };
@@ -1399,6 +1712,7 @@ fn WorkbenchForm(
                                 fields.write().remove("Filename");
                                 fields.write().remove(INTERPRETATION);
                                 fields.write().remove(POSITION);
+                                for field in [OFFLINE_KIND, PARTICIPATION_CONTEXT, DIRECT_QUOTE, RECORDER_INTERPRETATION, MISSING_REASON] { fields.write().remove(field); }
                                 chosen_original.set(None);
                                 uploaded.set(None);
                                 file_input_generation += 1;
@@ -1409,7 +1723,7 @@ fn WorkbenchForm(
                             oncommitted.call(());
                         },
                         Err(error) => {
-                            field_errors.set(server_field_errors(mode, kind, &error));
+                            field_errors.set(server_field_errors(mode, input, &error));
                             // The stored original is gone or altered: the next submit uploads it again.
                             if matches!(&error, ServerFnError::ServerError { message, .. } if message.ends_with("upload the file again")) { uploaded.set(None); }
                             let (text, conflict) = submission_failure(error);
@@ -1432,6 +1746,59 @@ fn WorkbenchForm(
                     if mode == "Register new version" { TextField { name: "Reason for new version", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Register material" || mode == "Register new version" {
                         if mode == "Register material" { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
+                        if mode == "Register material" {
+                            fieldset { class: "mt-3",
+                                "aria-describedby": input_error.as_ref().map(|_| field_error_id(&feedback_id, MATERIAL_INPUT)),
+                                legend { "{MATERIAL_INPUT}" }
+                                label { class: "mr-4",
+                                    input { r#type: "radio", name: "{feedback_id}-input", value: FILE_INPUT, checked: !offline_mode,
+                                        onchange: move |_| { fields.write().insert(MATERIAL_INPUT.into(), FILE_INPUT.into()); field_errors.write().remove(MATERIAL_INPUT); }
+                                    }
+                                    " {FILE_INPUT}"
+                                }
+                                label {
+                                    input { r#type: "radio", name: "{feedback_id}-input", value: OFFLINE_INPUT, checked: offline_mode,
+                                        onchange: move |_| {
+                                            // An offline record takes no file: any chosen or uploaded original is dropped.
+                                            fields.write().insert(MATERIAL_INPUT.into(), OFFLINE_INPUT.into());
+                                            fields.write().remove("Filename");
+                                            fields.write().remove("Markdown");
+                                            field_errors.write().remove(MATERIAL_INPUT);
+                                            field_errors.write().remove(file_label);
+                                            file_generation += 1;
+                                            file_pending.set(false);
+                                            file_valid.set(false);
+                                            chosen_original.set(None);
+                                            uploaded.set(None);
+                                            file_input_generation += 1;
+                                            message.set(None);
+                                        }
+                                    }
+                                    " {OFFLINE_INPUT}"
+                                }
+                            }
+                            FieldError { name: MATERIAL_INPUT, errors: field_errors, scope: feedback_id.clone() }
+                        }
+                        if offline_mode {
+                            p { class: "mt-3", "An offline record is a meeting or paper record you hold, entered as text. It takes no file: register a scan or file of it separately. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. Offline records are not revised: register a new record instead." }
+                            Choice { name: OFFLINE_KIND, fields, errors: field_errors, scope: feedback_id.clone(), options: OfflineKind::ALL.map(|kind| (kind.wire().to_owned(), kind.label().to_owned())).to_vec() }
+                            TextField { name: PARTICIPATION_CONTEXT, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                            p { "Who took part and in which role, for example \"Mina (chair), Joon (note-taker)\"." }
+                            if offline_kind == Some(OfflineKind::Record) {
+                                TextField { name: DIRECT_QUOTE, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                                TextField { name: RECORDER_INTERPRETATION, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                                p { "The direct quote is the record's own words. The recorder interpretation is optional and is shown apart from the quote." }
+                            }
+                            if offline_kind == Some(OfflineKind::Explanation) {
+                                TextField { name: RECORDER_INTERPRETATION, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                                p { "Without a direct quote, the explanation is shown as not verified." }
+                            }
+                            if offline_kind == Some(OfflineKind::Missing) {
+                                TextField { name: MISSING_REASON, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                                p { "Nothing is reconstructed: the record is shown as missing and is not evidence." }
+                            }
+                        }
+                        if !offline_mode {
                         label { class: "mt-3 block", "{file_label}"
                             input { key: "markdown-{file_input_generation}", r#type: "file", accept: file_accept,
                                 "aria-invalid": file_error.as_ref().map(|_| "true"),
@@ -1483,6 +1850,7 @@ fn WorkbenchForm(
                             p { class: "mt-3", "You enter the interpretation and where in the image it applies. It is never verified: it is recorded as unconfirmed and is not offered as evidence or AI context. Describe the position in free text, for example \"top-right sign\"." }
                             TextField { name: INTERPRETATION, fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                             TextField { name: POSITION, fields, errors: field_errors, scope: feedback_id.clone() }
+                        }
                         }
                         if mode == "Register material" {
                         Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
@@ -1558,10 +1926,15 @@ fn WorkbenchForm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use MaterialInput::{File, Offline};
+
+    /// `MaterialWire::extraction` of an unconfirmed extraction, which the
+    /// server also marks `unconfirmed`.
+    const UNCONFIRMED_EXTRACTION: &str = "Extraction unconfirmed";
 
     #[test]
     fn server_errors_link_only_exact_messages_to_rendered_fields() {
-        let mut forms: Vec<(&str, Option<OriginalKind>)> = [
+        let mut forms: Vec<(&str, MaterialInput)> = [
             "Revise purpose",
             "Propose invariant",
             "Revise invariant",
@@ -1571,12 +1944,16 @@ mod tests {
             "Review claim",
             "Relate claims",
         ]
-        .map(|mode| (mode, None))
+        .map(|mode| (mode, File(None)))
         .to_vec();
-        forms.push(("Register new version", Some(OriginalKind::Pdf)));
-        forms.push(("Register new version", Some(OriginalKind::Docx)));
-        forms.push(("Register new version", Some(OriginalKind::Image)));
-        forms.push(("Register material", Some(OriginalKind::Image)));
+        forms.push(("Register new version", File(Some(OriginalKind::Pdf))));
+        forms.push(("Register new version", File(Some(OriginalKind::Docx))));
+        forms.push(("Register new version", File(Some(OriginalKind::Image))));
+        forms.push(("Register material", File(Some(OriginalKind::Image))));
+        forms.push(("Register material", Offline(None)));
+        for kind in OfflineKind::ALL {
+            forms.push(("Register material", Offline(Some(kind))));
+        }
         for (message, field) in SERVER_FIELD_ERRORS {
             let mut rendered = false;
             for &(mode, original) in &forms {
@@ -1597,18 +1974,22 @@ mod tests {
         assert_eq!(
             server_field_errors(
                 "Revise purpose",
-                None,
+                File(None),
                 &ServerFnError::new("Purpose is required")
             ),
             Fields::from([("Purpose".into(), "Purpose is required".into())])
         );
         let empty = "The Markdown file must not be empty";
         assert_eq!(
-            server_field_errors("Register material", None, &ServerFnError::new(empty)),
+            server_field_errors("Register material", File(None), &ServerFnError::new(empty)),
             Fields::from([("Material file".into(), empty.into())])
         );
         assert_eq!(
-            server_field_errors("Register new version", None, &ServerFnError::new(empty)),
+            server_field_errors(
+                "Register new version",
+                File(None),
+                &ServerFnError::new(empty)
+            ),
             Fields::from([("Markdown file".into(), empty.into())])
         );
         // A new version of an original links its channel's errors to its file control.
@@ -1638,14 +2019,14 @@ mod tests {
                 assert_eq!(
                     server_field_errors(
                         "Register new version",
-                        Some(original),
+                        File(Some(original)),
                         &ServerFnError::new(message)
                     ),
                     Fields::from([("Material file".into(), message.into())])
                 );
                 assert!(server_field_errors(
                     "Register new version",
-                    None,
+                    File(None),
                     &ServerFnError::new(message)
                 )
                 .is_empty());
@@ -1664,7 +2045,11 @@ mod tests {
             "Only an image takes an interpretation and position",
         ] {
             assert_eq!(
-                server_field_errors("Register material", None, &ServerFnError::new(message)),
+                server_field_errors(
+                    "Register material",
+                    File(None),
+                    &ServerFnError::new(message)
+                ),
                 Fields::from([("Material file".into(), message.into())])
             );
         }
@@ -1690,14 +2075,14 @@ mod tests {
                 assert_eq!(
                     server_field_errors(
                         mode,
-                        Some(OriginalKind::Image),
+                        File(Some(OriginalKind::Image)),
                         &ServerFnError::new(message)
                     ),
                     Fields::from([(field.into(), message.into())])
                 );
                 assert!(server_field_errors(
                     mode,
-                    Some(OriginalKind::Pdf),
+                    File(Some(OriginalKind::Pdf)),
                     &ServerFnError::new(message)
                 )
                 .is_empty());
@@ -1710,7 +2095,7 @@ mod tests {
         ] {
             assert!(server_field_errors(
                 "Register material",
-                Some(OriginalKind::Image),
+                File(Some(OriginalKind::Image)),
                 &ServerFnError::new(message)
             )
             .is_empty());
@@ -1718,7 +2103,7 @@ mod tests {
         assert_eq!(
             server_field_errors(
                 "Register new version",
-                Some(OriginalKind::Image),
+                File(Some(OriginalKind::Image)),
                 &ServerFnError::new("Choose a .png, .jpg or .webp file")
             ),
             Fields::from([(
@@ -1728,7 +2113,7 @@ mod tests {
         );
         let unconfirmed = "Material with unconfirmed extraction cannot be cited as evidence";
         assert_eq!(
-            server_field_errors("Record claim", None, &ServerFnError::new(unconfirmed)),
+            server_field_errors("Record claim", File(None), &ServerFnError::new(unconfirmed)),
             Fields::from([("Readable evidence".into(), unconfirmed.into())])
         );
         for message in [
@@ -1738,22 +2123,308 @@ mod tests {
             "Context changed since you loaded it; reload to compare",
             "Unmapped validation",
         ] {
-            assert!(
-                server_field_errors("Revise purpose", None, &ServerFnError::new(message))
-                    .is_empty()
-            );
+            assert!(server_field_errors(
+                "Revise purpose",
+                File(None),
+                &ServerFnError::new(message)
+            )
+            .is_empty());
         }
         assert!(server_field_errors(
             "Revise purpose",
-            None,
+            File(None),
             &ServerFnError::StreamError("Purpose is required".into())
         )
         .is_empty());
     }
 
     #[test]
+    fn offline_record_errors_link_to_the_offline_controls_the_kind_renders() {
+        let register = |input, message: &str| {
+            server_field_errors("Register material", input, &ServerFnError::new(message))
+        };
+        let linked = |field: &str, message: &str| Fields::from([(field.into(), message.into())]);
+        let record = Offline(Some(OfflineKind::Record));
+        let explanation = Offline(Some(OfflineKind::Explanation));
+        let missing = Offline(Some(OfflineKind::Missing));
+        for input in [Offline(None), record, explanation, missing] {
+            for (message, field) in [
+                (KIND_REQUIRED, OFFLINE_KIND),
+                (CONTEXT_REQUIRED, PARTICIPATION_CONTEXT),
+                ("Only a missing record takes a reason", OFFLINE_KIND),
+                (
+                    "A recorder explanation has no direct quote; choose a direct record",
+                    OFFLINE_KIND,
+                ),
+                ("A missing record has no quote or interpretation", OFFLINE_KIND),
+                ("The participation context exceeds 1000 characters", PARTICIPATION_CONTEXT),
+                (
+                    "The participation context must not contain a [quote], [interpretation] or [missing record] line",
+                    PARTICIPATION_CONTEXT,
+                ),
+                (
+                    "An offline record takes no file; register the original separately",
+                    MATERIAL_INPUT,
+                ),
+                ("Material title is required", "Material title"),
+            ] {
+                assert_eq!(register(input, message), linked(field, message));
+            }
+            // An offline registration renders no file control.
+            assert!(
+                register(input, "Choose a .md, .pdf, .docx, .png, .jpg or .webp file").is_empty()
+            );
+        }
+        for (input, message, field) in [
+            (record, QUOTE_REQUIRED, DIRECT_QUOTE),
+            (record, "The quote exceeds 20000 characters", DIRECT_QUOTE),
+            (
+                record,
+                "The quote must not contain a [quote], [interpretation] or [missing record] line",
+                DIRECT_QUOTE,
+            ),
+            (record, "The interpretation exceeds 4000 characters", RECORDER_INTERPRETATION),
+            (explanation, RECORDER_INTERPRETATION_REQUIRED, RECORDER_INTERPRETATION),
+            (explanation, "The interpretation exceeds 4000 characters", RECORDER_INTERPRETATION),
+            (
+                explanation,
+                "The interpretation must not contain a [quote], [interpretation] or [missing record] line",
+                RECORDER_INTERPRETATION,
+            ),
+            (missing, MISSING_REASON_REQUIRED, MISSING_REASON),
+            (missing, "The reason exceeds 1000 characters", MISSING_REASON),
+            (
+                missing,
+                "The reason must not contain a [quote], [interpretation] or [missing record] line",
+                MISSING_REASON,
+            ),
+        ] {
+            assert_eq!(register(input, message), linked(field, message));
+        }
+        // A kind's message never links to a control the kind does not render.
+        assert!(register(explanation, QUOTE_REQUIRED).is_empty());
+        assert!(register(missing, "The interpretation exceeds 4000 characters").is_empty());
+        assert!(register(Offline(None), "The quote exceeds 20000 characters").is_empty());
+        // The interpretation limit keeps naming an image's own control.
+        assert_eq!(
+            register(
+                File(Some(OriginalKind::Image)),
+                "The interpretation exceeds 4000 characters"
+            ),
+            linked(INTERPRETATION, "The interpretation exceeds 4000 characters")
+        );
+        assert!(register(File(None), CONTEXT_REQUIRED).is_empty());
+        assert!(server_field_errors(
+            "Register new version",
+            File(None),
+            &ServerFnError::new(MISSING_REASON_REQUIRED)
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn offline_registration_renders_only_its_kinds_controls() {
+        let rendered = |input| {
+            [
+                MATERIAL_INPUT,
+                "Material file",
+                OFFLINE_KIND,
+                PARTICIPATION_CONTEXT,
+                DIRECT_QUOTE,
+                RECORDER_INTERPRETATION,
+                MISSING_REASON,
+                INTERPRETATION,
+            ]
+            .into_iter()
+            .filter(|field| renders_field("Register material", input, field))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(rendered(File(None)), [MATERIAL_INPUT, "Material file"]);
+        assert_eq!(
+            rendered(File(Some(OriginalKind::Image))),
+            [MATERIAL_INPUT, "Material file", INTERPRETATION]
+        );
+        assert_eq!(
+            rendered(Offline(None)),
+            [MATERIAL_INPUT, OFFLINE_KIND, PARTICIPATION_CONTEXT]
+        );
+        assert_eq!(
+            rendered(Offline(Some(OfflineKind::Record))),
+            [
+                MATERIAL_INPUT,
+                OFFLINE_KIND,
+                PARTICIPATION_CONTEXT,
+                DIRECT_QUOTE,
+                RECORDER_INTERPRETATION
+            ]
+        );
+        assert_eq!(
+            rendered(Offline(Some(OfflineKind::Explanation))),
+            [
+                MATERIAL_INPUT,
+                OFFLINE_KIND,
+                PARTICIPATION_CONTEXT,
+                RECORDER_INTERPRETATION
+            ]
+        );
+        assert_eq!(
+            rendered(Offline(Some(OfflineKind::Missing))),
+            [
+                MATERIAL_INPUT,
+                OFFLINE_KIND,
+                PARTICIPATION_CONTEXT,
+                MISSING_REASON
+            ]
+        );
+        // Only a registration takes an offline record.
+        let offline = Fields::from([
+            (MATERIAL_INPUT.into(), OFFLINE_INPUT.into()),
+            (OFFLINE_KIND.into(), "Missing".into()),
+        ]);
+        assert_eq!(
+            material_input("Register material", None, &offline),
+            Offline(Some(OfflineKind::Missing))
+        );
+        assert_eq!(
+            material_input("Register new version", Some(OriginalKind::Pdf), &offline),
+            File(Some(OriginalKind::Pdf))
+        );
+        let unchosen = Fields::from([(MATERIAL_INPUT.into(), OFFLINE_INPUT.into())]);
+        assert_eq!(
+            material_input("Register material", None, &unchosen),
+            Offline(None)
+        );
+        let file = Fields::from([(MATERIAL_INPUT.into(), FILE_INPUT.into())]);
+        assert_eq!(
+            material_input("Register material", Some(OriginalKind::Image), &file),
+            File(Some(OriginalKind::Image))
+        );
+        assert_eq!(
+            material_input("Register material", None, &Fields::new()),
+            File(None)
+        );
+        for kind in OfflineKind::ALL {
+            assert_eq!(OfflineKind::of_wire(kind.wire()), Some(kind));
+        }
+        assert_eq!(OfflineKind::of_wire("Direct record"), None);
+        assert_eq!(OfflineKind::of_wire(""), None);
+    }
+
+    #[test]
+    fn offline_records_send_only_the_fields_their_kind_takes() {
+        let fields = Fields::from([
+            (
+                PARTICIPATION_CONTEXT.into(),
+                "Mina (chair), Joon (note-taker)".into(),
+            ),
+            (DIRECT_QUOTE.into(), "\"Draft by Friday\"".into()),
+            (RECORDER_INTERPRETATION.into(), "Read as a deadline".into()),
+            (MISSING_REASON.into(), "Nobody took notes".into()),
+        ]);
+        let context = || "Mina (chair), Joon (note-taker)".to_owned();
+        assert_eq!(
+            offline_record(OfflineKind::Record, &fields),
+            OfflineRecordWire {
+                kind: "Record".into(),
+                participation_context: context(),
+                quote: Some("\"Draft by Friday\"".into()),
+                interpretation: Some("Read as a deadline".into()),
+                reason: None,
+            }
+        );
+        assert_eq!(
+            offline_record(OfflineKind::Explanation, &fields),
+            OfflineRecordWire {
+                kind: "Explanation".into(),
+                participation_context: context(),
+                quote: None,
+                interpretation: Some("Read as a deadline".into()),
+                reason: None,
+            }
+        );
+        assert_eq!(
+            offline_record(OfflineKind::Missing, &fields),
+            OfflineRecordWire {
+                kind: "Missing".into(),
+                participation_context: context(),
+                quote: None,
+                interpretation: None,
+                reason: Some("Nobody took notes".into()),
+            }
+        );
+        // A direct record's blank interpretation is absent, not empty.
+        let quoted = Fields::from([
+            (PARTICIPATION_CONTEXT.into(), context()),
+            (DIRECT_QUOTE.into(), "Draft by Friday".into()),
+            (RECORDER_INTERPRETATION.into(), "  ".into()),
+        ]);
+        assert_eq!(
+            offline_record(OfflineKind::Record, &quoted).interpretation,
+            None
+        );
+    }
+
+    #[test]
+    fn offline_client_errors_name_each_blank_required_control() {
+        let offline = |kind| {
+            workbench_field_errors("Register material", Offline(kind), &Fields::new(), false)
+        };
+        let error = |message: &str| format!("{message}.");
+        assert_eq!(
+            offline(None),
+            Fields::from([
+                (OFFLINE_KIND.into(), error(KIND_REQUIRED)),
+                (PARTICIPATION_CONTEXT.into(), error(CONTEXT_REQUIRED)),
+            ])
+        );
+        for (kind, field, message) in [
+            (OfflineKind::Record, DIRECT_QUOTE, QUOTE_REQUIRED),
+            (
+                OfflineKind::Explanation,
+                RECORDER_INTERPRETATION,
+                RECORDER_INTERPRETATION_REQUIRED,
+            ),
+            (
+                OfflineKind::Missing,
+                MISSING_REASON,
+                MISSING_REASON_REQUIRED,
+            ),
+        ] {
+            // No file is required, only the context and the kind's own field.
+            assert_eq!(
+                offline(Some(kind)),
+                Fields::from([
+                    (PARTICIPATION_CONTEXT.into(), error(CONTEXT_REQUIRED)),
+                    (field.into(), error(message)),
+                ])
+            );
+        }
+        // A whitespace-only context is blank; a direct record's interpretation is optional.
+        let fields = Fields::from([
+            (PARTICIPATION_CONTEXT.into(), " \n ".into()),
+            (DIRECT_QUOTE.into(), "Draft by Friday".into()),
+        ]);
+        assert_eq!(
+            offline_missing(Some(OfflineKind::Record), &fields),
+            [(PARTICIPATION_CONTEXT, CONTEXT_REQUIRED)]
+        );
+        let fields = Fields::from([
+            (PARTICIPATION_CONTEXT.into(), "Mina (chair)".into()),
+            (DIRECT_QUOTE.into(), "Draft by Friday".into()),
+        ]);
+        assert!(workbench_field_errors(
+            "Register material",
+            Offline(Some(OfflineKind::Record)),
+            &fields,
+            false
+        )
+        .is_empty());
+    }
+
+    #[test]
     fn client_errors_cover_file_reason_date_and_each_claim_choice() {
-        let errors = workbench_field_errors("Register new version", None, &Fields::new(), false);
+        let errors =
+            workbench_field_errors("Register new version", File(None), &Fields::new(), false);
         assert_eq!(
             errors,
             Fields::from([
@@ -1768,13 +2439,20 @@ mod tests {
             ])
         );
         let fields = Fields::from([("Reason for new version".into(), "A revision".into())]);
-        assert!(workbench_field_errors("Register new version", None, &fields, true).is_empty());
+        assert!(
+            workbench_field_errors("Register new version", File(None), &fields, true).is_empty()
+        );
         for (original, required) in [
             (OriginalKind::Pdf, "Choose a .pdf file."),
             (OriginalKind::Docx, "Choose a .docx file."),
         ] {
             assert_eq!(
-                workbench_field_errors("Register new version", Some(original), &fields, false),
+                workbench_field_errors(
+                    "Register new version",
+                    File(Some(original)),
+                    &fields,
+                    false
+                ),
                 Fields::from([("Material file".into(), required.into())])
             );
         }
@@ -1782,7 +2460,7 @@ mod tests {
         assert_eq!(
             workbench_field_errors(
                 "Register new version",
-                Some(OriginalKind::Image),
+                File(Some(OriginalKind::Image)),
                 &fields,
                 false
             ),
@@ -1802,7 +2480,7 @@ mod tests {
         assert_eq!(
             workbench_field_errors(
                 "Register material",
-                Some(OriginalKind::Image),
+                File(Some(OriginalKind::Image)),
                 &interpreted,
                 true
             ),
@@ -1814,7 +2492,7 @@ mod tests {
         ]);
         assert!(workbench_field_errors(
             "Register material",
-            Some(OriginalKind::Image),
+            File(Some(OriginalKind::Image)),
             &interpreted,
             true
         )
@@ -1822,13 +2500,13 @@ mod tests {
         // A PDF or Markdown form never asks for an interpretation.
         assert!(workbench_field_errors(
             "Register material",
-            Some(OriginalKind::Pdf),
+            File(Some(OriginalKind::Pdf)),
             &Fields::new(),
             true
         )
         .is_empty());
         assert_eq!(
-            workbench_field_errors("Register material", None, &Fields::new(), false),
+            workbench_field_errors("Register material", File(None), &Fields::new(), false),
             Fields::from([(
                 "Material file".into(),
                 "Choose a non-empty UTF-8 .md file, a .pdf or .docx file, or a .png, .jpg or .webp image.".into()
@@ -1836,16 +2514,19 @@ mod tests {
         );
         let fields = Fields::from([(AUTHORED_ON.into(), "not a date".into())]);
         assert_eq!(
-            workbench_field_errors("Register material", None, &fields, true),
+            workbench_field_errors("Register material", File(None), &fields, true),
             Fields::from([(
                 AUTHORED_ON.into(),
                 "Authored on must be a calendar date, or blank for Unknown.".into()
             )])
         );
-        assert!(workbench_field_errors("Register material", None, &Fields::new(), true).is_empty());
+        assert!(
+            workbench_field_errors("Register material", File(None), &Fields::new(), true)
+                .is_empty()
+        );
         let mut fields = Fields::new();
         assert_eq!(
-            workbench_field_errors("Relate claims", None, &fields, true),
+            workbench_field_errors("Relate claims", File(None), &fields, true),
             Fields::from([
                 ("From claim".into(), "Choose a claim.".into()),
                 ("To claim".into(), "Choose a claim.".into()),
@@ -1853,11 +2534,11 @@ mod tests {
         );
         fields.insert("From claim".into(), Uuid::from_u128(1).to_string());
         assert_eq!(
-            workbench_field_errors("Relate claims", None, &fields, true).len(),
+            workbench_field_errors("Relate claims", File(None), &fields, true).len(),
             1
         );
         fields.insert("To claim".into(), Uuid::from_u128(2).to_string());
-        assert!(workbench_field_errors("Relate claims", None, &fields, true).is_empty());
+        assert!(workbench_field_errors("Relate claims", File(None), &fields, true).is_empty());
     }
 
     #[test]
@@ -1944,7 +2625,46 @@ mod tests {
     }
 
     #[test]
-    fn only_unconfirmed_extraction_is_withheld_from_evidence_and_ai_material() {
+    fn offline_bodies_split_into_quote_interpretation_and_reason_blocks() {
+        let blocks = |quote, interpretation, reason| {
+            Some(OfflineBlocks {
+                quote,
+                interpretation,
+                reason,
+            })
+        };
+        assert_eq!(
+            offline_blocks("[quote]\n\"Draft by Friday\" — minutes p. 2\n\n[interpretation]\nRead as a deadline"),
+            blocks(
+                Some("\"Draft by Friday\" — minutes p. 2"),
+                Some("Read as a deadline"),
+                None
+            )
+        );
+        // A block's text keeps its own blank lines; only the separator goes.
+        assert_eq!(
+            offline_blocks("[quote]\nFirst line\n\nSecond paragraph\n\n[interpretation]\nA\n\nB"),
+            blocks(Some("First line\n\nSecond paragraph"), Some("A\n\nB"), None)
+        );
+        assert_eq!(
+            offline_blocks("[quote]\nOnly the quote"),
+            blocks(Some("Only the quote"), None, None)
+        );
+        assert_eq!(
+            offline_blocks("[interpretation]\nThe recorder recalls agreement"),
+            blocks(None, Some("The recorder recalls agreement"), None)
+        );
+        assert_eq!(
+            offline_blocks("[missing record]\nNobody took notes"),
+            blocks(None, None, Some("Nobody took notes"))
+        );
+        assert_eq!(offline_blocks("Plain Markdown"), None);
+        assert_eq!(offline_blocks("[region: top]\n\nText"), None);
+        assert_eq!(offline_blocks(""), None);
+    }
+
+    #[test]
+    fn only_unconfirmed_versions_are_withheld_from_evidence_and_ai_material() {
         let material = |extraction: Option<&str>| MaterialWire {
             material_id: Uuid::from_u128(1),
             title: "Brief".into(),
@@ -1964,17 +2684,41 @@ mod tests {
             extraction: extraction.map(Into::into),
             extraction_reason: None,
             has_original: extraction.is_some(),
+            unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
+            offline: None,
         };
         assert!(citable(&material(None)));
         assert!(citable(&material(Some(EXTRACTED))));
-        assert!(!citable(&material(Some(UNCONFIRMED))));
+        assert!(!citable(&material(Some(UNCONFIRMED_EXTRACTION))));
         // An image is always an unconfirmed contributor interpretation.
         let image = MaterialWire {
             channel: "Image".into(),
             extraction_reason: Some("Interpretation entered by a contributor; not verified".into()),
-            ..material(Some(UNCONFIRMED))
+            ..material(Some(UNCONFIRMED_EXTRACTION))
         };
         assert!(!citable(&image));
+        // The server's judgment decides, not the extraction label: an offline
+        // record has none, and only a direct record is citable.
+        let offline = |kind: &str, status: Option<&str>| MaterialWire {
+            channel: "Offline record".into(),
+            unconfirmed: status.is_some(),
+            offline: Some(OfflineMaterialWire {
+                kind: kind.into(),
+                participation_context: "Mina (chair)".into(),
+                status: status.map(Into::into),
+            }),
+            can_revise: false,
+            ..material(None)
+        };
+        assert!(citable(&offline("Direct record", None)));
+        assert!(!citable(&offline(
+            "Recorder explanation",
+            Some("Recorder explanation — not verified")
+        )));
+        assert!(!citable(&offline(
+            "Missing record",
+            Some("Missing record — not evidence")
+        )));
     }
 
     #[test]
@@ -2167,6 +2911,8 @@ mod tests {
             extraction: extraction.map(Into::into),
             extraction_reason: None,
             has_original: extraction.is_some(),
+            unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
+            offline: None,
         };
         let cite = |id: u128, version: u64| MaterialCitationWire {
             material_id: Uuid::from_u128(id),
@@ -2190,7 +2936,7 @@ mod tests {
         // → dropped; 3: not visible to the reviewer → kept unchanged.
         let materials = [
             material(1, 2, Some(EXTRACTED)),
-            material(2, 2, Some(UNCONFIRMED)),
+            material(2, 2, Some(UNCONFIRMED_EXTRACTION)),
         ];
         assert_eq!(
             initial_evidence("Review claim", Some(claim_id), &claims, &materials),

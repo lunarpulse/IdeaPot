@@ -6,8 +6,9 @@ use crate::{
     ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
     ExpectedStreamVersion, ExtractionOutcome, ExtractionPort, ExtractionState, IdPort,
     IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment, MaterialAudience,
-    MaterialCitation, MaterialRegistered, PortError, Principal, RecordedDomainEvent, RelationKind,
-    ReservationState, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    MaterialCitation, MaterialRegistered, OfflineKind, OfflineRecord, PortError, Principal,
+    RecordedDomainEvent, RelationKind, ReservationState, Uuid, WorkbenchReadPort,
+    WorkbenchSnapshot,
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
@@ -83,13 +84,14 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) at: i64,
     /// This version's binary original; `None` for Markdown.
     pub(crate) attachment: Option<MaterialAttachment>,
+    /// The offline record of the only version an offline material has.
+    pub(crate) offline: Option<OfflineRecord>,
 }
 impl MaterialVersionRefs {
-    /// Unconfirmed extraction of this version: never claim evidence.
-    fn is_unconfirmed(&self) -> bool {
-        self.attachment
-            .as_ref()
-            .is_some_and(MaterialAttachment::is_unconfirmed)
+    /// The single judgment of whether this version is excluded as claim
+    /// evidence, AI context and shared derivative input.
+    pub(crate) fn is_unconfirmed(&self) -> bool {
+        crate::version_is_unconfirmed(self.attachment.as_ref(), self.offline.as_ref())
     }
 }
 pub(crate) struct MaterialRefs {
@@ -111,9 +113,46 @@ impl MaterialRefs {
     }
     /// AI context and shared derivatives judge the current version.
     pub(crate) fn is_unconfirmed(&self) -> bool {
-        self.current_attachment()
-            .is_some_and(MaterialAttachment::is_unconfirmed)
+        self.at_version(self.version)
+            .is_some_and(MaterialVersionRefs::is_unconfirmed)
     }
+    /// The current version's channel and status labels as S-05 shows them;
+    /// shared material content carries the same ones.
+    pub(crate) fn status(&self) -> MaterialStatus {
+        let current = self.current_attachment();
+        let offline = self.registration.offline.as_ref();
+        let (extraction, extraction_reason) = extraction_labels(current);
+        MaterialStatus {
+            channel: match current.map(|a| a.channel) {
+                None if offline.is_some() => OFFLINE_CHANNEL,
+                None => "Markdown",
+                Some(InputChannel::Pdf) => "PDF",
+                Some(InputChannel::Docx) => "DOCX",
+                Some(InputChannel::Image) => "Image",
+            },
+            extraction,
+            extraction_reason,
+            unconfirmed: self.is_unconfirmed(),
+            offline: offline.map(|record| OfflineStatus {
+                kind: offline_kind_label(record.kind),
+                status: offline_status_label(record.kind),
+                participation_context: record.participation_context.clone(),
+            }),
+        }
+    }
+}
+/// [`MaterialRefs::status`]; the participation context is still a reference.
+pub(crate) struct MaterialStatus {
+    pub(crate) channel: &'static str,
+    pub(crate) extraction: Option<String>,
+    pub(crate) extraction_reason: Option<String>,
+    pub(crate) unconfirmed: bool,
+    pub(crate) offline: Option<OfflineStatus>,
+}
+pub(crate) struct OfflineStatus {
+    pub(crate) kind: &'static str,
+    pub(crate) status: Option<&'static str>,
+    pub(crate) participation_context: ContentRef,
 }
 pub(crate) struct Fold {
     title: Option<ContentRef>,
@@ -206,6 +245,7 @@ impl Fold {
                                 by: e.registered_by,
                                 at: recorded.header.recorded_at,
                                 attachment: e.attachment.clone(),
+                                offline: e.offline.clone(),
                             }],
                         },
                     );
@@ -221,6 +261,7 @@ impl Fold {
                             by: e.revised_by,
                             at: recorded.header.recorded_at,
                             attachment: e.attachment.clone(),
+                            offline: None,
                         });
                     }
                 }
@@ -408,7 +449,15 @@ impl TopicWorkbenchService {
             });
         }
         let current = refs.current_attachment();
-        let (extraction, extraction_reason) = extraction_labels(current);
+        let status = refs.status();
+        let offline = match status.offline {
+            Some(record) => Some(OfflineMaterialWire {
+                kind: record.kind.into(),
+                participation_context: self.body(&record.participation_context).await?,
+                status: record.status.map(Into::into),
+            }),
+            None => None,
+        };
         Ok(MaterialWire {
             material_id: material.material_id,
             title: self.body(&material.title).await?,
@@ -417,8 +466,10 @@ impl TopicWorkbenchService {
             version: refs.version,
             can_share: principal == material.registered_by
                 && material.audience == MaterialAudience::Registrant,
+            // An offline record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
-                && material.audience == MaterialAudience::TopicMembers,
+                && material.audience == MaterialAudience::TopicMembers
+                && material.offline.is_none(),
             versions,
             audience: match material.audience {
                 MaterialAudience::TopicMembers => "Topic members".into(),
@@ -441,17 +492,14 @@ impl TopicWorkbenchService {
                 .await?
                 .unwrap_or_else(|| "Unknown".into()),
             authored_at_micros: material.authored_at_micros,
-            channel: match current.map(|a| a.channel) {
-                None => "Markdown".into(),
-                Some(InputChannel::Pdf) => "PDF".into(),
-                Some(InputChannel::Docx) => "DOCX".into(),
-                Some(InputChannel::Image) => "Image".into(),
-            },
+            channel: status.channel.into(),
             digest: current.map(|a| a.blob.digest.to_string()),
             size_bytes: current.map(|a| a.blob.size_bytes),
-            extraction,
-            extraction_reason,
+            extraction: status.extraction,
+            extraction_reason: status.extraction_reason,
             has_original: current.is_some(),
+            unconfirmed: status.unconfirmed,
+            offline,
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -885,6 +933,27 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
     sections
 }
 
+/// `MaterialWire::channel` of an offline record.
+const OFFLINE_CHANNEL: &str = "Offline record";
+
+/// `OfflineMaterialWire::kind` of an offline record.
+fn offline_kind_label(kind: OfflineKind) -> &'static str {
+    match kind {
+        OfflineKind::Record => "Direct record",
+        OfflineKind::Explanation => "Recorder explanation",
+        OfflineKind::Missing => "Missing record",
+    }
+}
+
+/// `OfflineMaterialWire::status` of an offline record; a direct record is citable.
+fn offline_status_label(kind: OfflineKind) -> Option<&'static str> {
+    match kind {
+        OfflineKind::Record => None,
+        OfflineKind::Explanation => Some("Recorder explanation — not verified"),
+        OfflineKind::Missing => Some("Missing record — not evidence"),
+    }
+}
+
 /// `MaterialWire::extraction` label and reason of one version's original.
 fn extraction_labels(attachment: Option<&MaterialAttachment>) -> (Option<String>, Option<String>) {
     match attachment {
@@ -1127,6 +1196,108 @@ fn interpreted_body(
         ));
     }
     Ok(Some(format!("[region: {position}]\n\n{interpretation}")))
+}
+
+/// Marker lines of an offline record's body blocks, as images carry
+/// `[region: …]` and extractions `[page N]` and `[paragraph N]`.
+const QUOTE_MARKER: &str = "[quote]";
+const INTERPRETATION_MARKER: &str = "[interpretation]";
+const MISSING_MARKER: &str = "[missing record]";
+
+/// Validates an offline record (entry 7) and returns its kind, participation
+/// context and version body. A direct record takes a quote and optionally the
+/// recorder's interpretation, an explanation only the interpretation, a
+/// missing record only its reason; every kind names who took part. The body
+/// holds a `[quote]`, `[interpretation]` or `[missing record]` block per field.
+fn offline_record(
+    record: OfflineRecordWire,
+) -> Result<(OfflineKind, String, String), WorkbenchError> {
+    let invalid = |reason: &str| Err(WorkbenchError::Invalid(reason.into()));
+    let kind = match record.kind.as_str() {
+        "Record" => OfflineKind::Record,
+        "Explanation" => OfflineKind::Explanation,
+        "Missing" => OfflineKind::Missing,
+        _ => return invalid("Choose the kind of offline record"),
+    };
+    let text = |value: Option<String>| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let context = record.participation_context.trim().to_owned();
+    let quote = text(record.quote);
+    let interpretation = text(record.interpretation);
+    let reason = text(record.reason);
+    if context.is_empty() {
+        return invalid("Enter who took part and in which role");
+    }
+    match kind {
+        OfflineKind::Record if reason.is_some() => {
+            return invalid("Only a missing record takes a reason")
+        }
+        OfflineKind::Record if quote.is_none() => {
+            return invalid("Enter the direct quote of the record")
+        }
+        OfflineKind::Explanation if quote.is_some() => {
+            return invalid("A recorder explanation has no direct quote; choose a direct record")
+        }
+        OfflineKind::Explanation if reason.is_some() => {
+            return invalid("Only a missing record takes a reason")
+        }
+        OfflineKind::Explanation if interpretation.is_none() => {
+            return invalid("Enter the recorder's interpretation")
+        }
+        OfflineKind::Missing if quote.is_some() || interpretation.is_some() => {
+            return invalid("A missing record has no quote or interpretation")
+        }
+        OfflineKind::Missing if reason.is_none() => return invalid("Enter why no record exists"),
+        _ => {}
+    }
+    let budget = &crate::input_budget::input_budget().offline;
+    for (name, value, limit) in [
+        (
+            "participation context",
+            Some(&context),
+            budget.max_context_chars,
+        ),
+        ("quote", quote.as_ref(), budget.max_quote_chars),
+        (
+            "interpretation",
+            interpretation.as_ref(),
+            budget.max_interpretation_chars,
+        ),
+        ("reason", reason.as_ref(), budget.max_reason_chars),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        let limit_chars = usize::try_from(limit).unwrap_or(usize::MAX);
+        if value.chars().nth(limit_chars).is_some() {
+            return Err(WorkbenchError::Invalid(format!(
+                "The {name} exceeds {limit} characters"
+            )));
+        }
+        // A marker line inside a field would split its block on display.
+        if value.lines().any(|line| {
+            matches!(
+                line.trim(),
+                QUOTE_MARKER | INTERPRETATION_MARKER | MISSING_MARKER
+            )
+        }) {
+            return Err(WorkbenchError::Invalid(format!(
+                "The {name} must not contain a [quote], [interpretation] or [missing record] line"
+            )));
+        }
+    }
+    let blocks: Vec<String> = [
+        (QUOTE_MARKER, quote),
+        (INTERPRETATION_MARKER, interpretation),
+        (MISSING_MARKER, reason),
+    ]
+    .into_iter()
+    .filter_map(|(marker, value)| value.map(|value| format!("{marker}\n{value}")))
+    .collect();
+    Ok((kind, context, blocks.join("\n\n")))
 }
 
 /// Records a verified original. An image keeps its contributor's
@@ -1463,33 +1634,58 @@ async fn handle_workbench_inner(
             attachment,
             interpretation,
             position,
+            offline,
         } => {
-            let kind = crate::original_kind(&filename);
-            if kind.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
-                return Err(WorkbenchError::Invalid(
-                    "Choose a .md, .pdf, .docx, .png, .jpg or .webp file".into(),
-                ));
-            }
-            let upload =
-                match (kind, attachment) {
-                    (Some(kind), Some(upload)) => Some((kind, upload)),
-                    (Some((channel, _)), None) => {
-                        return Err(WorkbenchError::Invalid(format!(
-                            "Upload the {} original before registering",
-                            channel_label(channel)
-                        )))
+            let (upload, interpreted, body, offline) = match offline {
+                // An offline record has no file; an original is registered
+                // through its own channel.
+                Some(record) => {
+                    if attachment.is_some()
+                        || !filename.is_empty()
+                        || !body.is_empty()
+                        || interpretation.is_some()
+                        || position.is_some()
+                    {
+                        return Err(WorkbenchError::Invalid(
+                            "An offline record takes no file; register the original separately"
+                                .into(),
+                        ));
                     }
-                    (None, Some(_)) => return Err(WorkbenchError::Invalid(
-                        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
-                            .into(),
-                    )),
-                    (None, None) => {
-                        required(&body, "The Markdown file must not be empty")?;
-                        None
+                    let (kind, context, body) = offline_record(record)?;
+                    (None, None, body, Some((kind, context)))
+                }
+                None => {
+                    let kind = crate::original_kind(&filename);
+                    if kind.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
+                        return Err(WorkbenchError::Invalid(
+                            "Choose a .md, .pdf, .docx, .png, .jpg or .webp file".into(),
+                        ));
                     }
-                };
-            let interpreted =
-                interpreted_body(kind.map(|(channel, _)| channel), interpretation, position)?;
+                    let upload = match (kind, attachment) {
+                        (Some(kind), Some(upload)) => Some((kind, upload)),
+                        (Some((channel, _)), None) => {
+                            return Err(WorkbenchError::Invalid(format!(
+                                "Upload the {} original before registering",
+                                channel_label(channel)
+                            )))
+                        }
+                        (None, Some(_)) => return Err(WorkbenchError::Invalid(
+                            "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
+                                .into(),
+                        )),
+                        (None, None) => {
+                            required(&body, "The Markdown file must not be empty")?;
+                            None
+                        }
+                    };
+                    let interpreted = interpreted_body(
+                        kind.map(|(channel, _)| channel),
+                        interpretation,
+                        position,
+                    )?;
+                    (upload, interpreted, body, None)
+                }
+            };
             required(&title, "Material title is required")?;
             let audience = match audience.as_str() {
                 "Topic members" => MaterialAudience::TopicMembers,
@@ -1542,7 +1738,9 @@ async fn handle_workbench_inner(
                     title: content(&mut writes, ids, title),
                     // An original's body is its position-marked extraction,
                     // empty while the extraction is unconfirmed, or an image's
-                    // region-marked contributor interpretation.
+                    // region-marked contributor interpretation; an offline
+                    // record's body is its quote, interpretation or missing
+                    // reason blocks.
                     body: content(&mut writes, ids, body),
                     original_location: optional_content(&mut writes, ids, original_location),
                     source_revision: optional_content(&mut writes, ids, source_revision),
@@ -1550,6 +1748,10 @@ async fn handle_workbench_inner(
                     audience,
                     registered_by: principal_id,
                     attachment,
+                    offline: offline.map(|(kind, context)| OfflineRecord {
+                        kind,
+                        participation_context: content(&mut writes, ids, context),
+                    }),
                 },
             )
             .map_err(domain_error)?;
@@ -1571,6 +1773,11 @@ async fn handle_workbench_inner(
                 .ok_or(WorkbenchError::NotFound)?;
             if !allowed.contains(&material_id) {
                 return Err(WorkbenchError::NotFound);
+            }
+            if material.registration.offline.is_some() {
+                return Err(WorkbenchError::Invalid(
+                    "Offline records cannot be revised; register a new record".into(),
+                ));
             }
             if material.registration.registered_by != principal_id
                 || material.registration.audience != MaterialAudience::TopicMembers

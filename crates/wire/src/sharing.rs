@@ -52,6 +52,24 @@ pub struct SharingMaterialMetadataWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
+    /// As `MaterialWire::channel`: `Markdown`, `PDF`, `DOCX`, `Image` or
+    /// `Offline record`.
+    #[serde(default = "markdown_channel")]
+    pub channel: String,
+    /// As `MaterialWire::extraction` and `extraction_reason`.
+    #[serde(default)]
+    pub extraction: Option<String>,
+    #[serde(default)]
+    pub extraction_reason: Option<String>,
+    /// As `MaterialWire::unconfirmed`: never evidence or AI context.
+    #[serde(default)]
+    pub unconfirmed: bool,
+    /// As `MaterialWire::offline`; present only for an offline record.
+    #[serde(default)]
+    pub offline: Option<crate::workbench::OfflineMaterialWire>,
+}
+fn markdown_channel() -> String {
+    "Markdown".into()
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingContentWire {

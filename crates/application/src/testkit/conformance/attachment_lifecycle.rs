@@ -174,6 +174,7 @@ impl<H: PersistenceHarness> Suite<'_, H> {
             audience: crate::MaterialAudience::TopicMembers,
             registered_by: self.owner,
             attachment: Some(attachment.clone()),
+            offline: None,
         })
     }
 

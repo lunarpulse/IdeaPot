@@ -3,15 +3,15 @@
 use crate::{
     AccessReadPort, AccessService, AiSessionReadPort, ClockPort, CommitBatch, CommitPort,
     ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, MaterialAttachment, MaterialAudience, MaterialRegistered, PortError,
-    Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    IdempotencyRecord, MaterialAudience, MaterialRegistered, PortError, Principal,
+    RecordedDomainEvent, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::sharing::{self, DerivativeInput, ShareState, SharedItem};
 use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
-use ideapot_wire::sharing::*;
+use ideapot_wire::{sharing::*, workbench::OfflineMaterialWire};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -64,23 +64,6 @@ fn material(snapshot: &WorkbenchSnapshot, id: Uuid) -> Option<&MaterialRegistere
             DomainEvent::MaterialRegistered(item) if item.material_id == id => Some(item),
             _ => None,
         })
-}
-/// Whether the material's current version has an unconfirmed extraction;
-/// each registration or revision replaces the current original.
-fn currently_unconfirmed(snapshot: &WorkbenchSnapshot, id: Uuid) -> bool {
-    let mut current = None;
-    for recorded in &snapshot.events {
-        match &recorded.event {
-            DomainEvent::MaterialRegistered(item) if item.material_id == id => {
-                current = item.attachment.as_ref();
-            }
-            DomainEvent::MaterialRevised(item) if item.material_id == id => {
-                current = item.attachment.as_ref();
-            }
-            _ => {}
-        }
-    }
-    current.is_some_and(MaterialAttachment::is_unconfirmed)
 }
 fn versions(snapshot: &WorkbenchSnapshot) -> BTreeMap<Uuid, u64> {
     let mut result = BTreeMap::new();
@@ -333,12 +316,13 @@ impl SharingService {
                         return Err(SharingError::NotFound);
                     }
                     // Materials whose current version is unconfirmed are
-                    // never derivative inputs.
-                    if summary
-                        .materials
-                        .iter()
-                        .any(|item| currently_unconfirmed(snapshot, item.material_id))
-                    {
+                    // never derivative inputs (the workbench's judgment).
+                    let fold = super::workbench::Fold::from_snapshot(snapshot);
+                    if summary.materials.iter().any(|item| {
+                        fold.materials
+                            .get(&item.material_id)
+                            .is_some_and(super::workbench::MaterialRefs::is_unconfirmed)
+                    }) {
                         return Err(SharingError::NotFound);
                     }
                     excluded.summaries = excluded.summaries.saturating_sub(1);
@@ -398,6 +382,13 @@ impl SharingService {
                 result.kind = "Material".into();
                 result.title = self.text(&item.title).await?;
                 result.body = self.text(&item.body).await?;
+                // The same channel and status S-05 shows: a shared image,
+                // recorder explanation or missing record stays unconfirmed.
+                let status = super::workbench::Fold::from_snapshot(snapshot)
+                    .materials
+                    .get(material_id)
+                    .ok_or(SharingError::NotFound)?
+                    .status();
                 result.material_metadata = Some(SharingMaterialMetadataWire {
                     original_location: match &item.original_location {
                         Some(reference) => self.text(reference).await?,
@@ -408,6 +399,18 @@ impl SharingService {
                         None => "Unknown".into(),
                     },
                     authored_at_micros: item.authored_at_micros,
+                    channel: status.channel.into(),
+                    extraction: status.extraction,
+                    extraction_reason: status.extraction_reason,
+                    unconfirmed: status.unconfirmed,
+                    offline: match status.offline {
+                        Some(record) => Some(OfflineMaterialWire {
+                            kind: record.kind.into(),
+                            participation_context: self.text(&record.participation_context).await?,
+                            status: record.status.map(Into::into),
+                        }),
+                        None => None,
+                    },
                 });
             }
             SharedItem::Insight { body, .. } => {

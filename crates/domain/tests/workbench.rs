@@ -327,6 +327,7 @@ fn material_registration_is_single_and_replays_provenance_and_explicit_audience(
         audience: MaterialAudience::Registrant,
         registered_by: id(2),
         attachment: None,
+        offline: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert_eq!(event.audience, MaterialAudience::Registrant);
@@ -371,6 +372,7 @@ fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
         audience: MaterialAudience::TopicMembers,
         registered_by: id(2),
         attachment: Some(attachment.clone()),
+        offline: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert_eq!(event.attachment.as_ref(), Some(&attachment));
@@ -449,6 +451,7 @@ fn docx_and_extracted_attachments_register_and_issues_stay_optional_keys() {
         audience: MaterialAudience::TopicMembers,
         registered_by: id(2),
         attachment: Some(docx.clone()),
+        offline: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert!(!event.is_unconfirmed());
@@ -513,6 +516,7 @@ fn image_attachments_register_only_as_contributor_interpretations() {
         audience: MaterialAudience::TopicMembers,
         registered_by: id(2),
         attachment: Some(attachment),
+        offline: None,
     };
     for media_type in IMAGE_MEDIA_TYPES {
         let event =
@@ -600,4 +604,126 @@ fn original_kinds_follow_extension_and_signature() {
     ] {
         assert_eq!(signature_media_type(bytes), expected, "{bytes:?}");
     }
+}
+#[test]
+fn offline_records_register_without_attachment_and_never_revise() {
+    use ideapot_domain::source::{
+        decide_revise_material, version_is_unconfirmed, ExtractionState, InputChannel,
+        MaterialAttachment, OfflineKind, OfflineRecord, ReviseMaterial, PDF_MEDIA_TYPE,
+    };
+    use ideapot_kernel::blob::{BlobKey, BlobRef};
+    let command = |kind: OfflineKind| RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: Some(1_700_000_000_000_000),
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(2),
+        attachment: None,
+        offline: Some(OfflineRecord {
+            kind,
+            participation_context: r(6, 1),
+        }),
+    };
+    // Only a direct record (with a quote) is citable evidence.
+    for (kind, unconfirmed, tag) in [
+        (OfflineKind::Record, false, "Record"),
+        (OfflineKind::Explanation, true, "Explanation"),
+        (OfflineKind::Missing, true, "Missing"),
+    ] {
+        let event =
+            ideapot_domain::source::decide(&MaterialState::default(), command(kind)).unwrap();
+        assert_eq!(event.is_unconfirmed(), unconfirmed, "{tag}");
+        assert_eq!(kind.is_unconfirmed(), unconfirmed, "{tag}");
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["offline"]["kind"], tag);
+        assert!(json.get("attachment").is_none());
+        // An offline record is never revised; a new record is registered.
+        let mut state = MaterialState::default();
+        ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
+        assert_eq!(
+            decide_revise_material(
+                &state,
+                ReviseMaterial {
+                    material_id: id(3),
+                    topic_id: id(1),
+                    version: 1,
+                    body: r(7, 1),
+                    reason: r(8, 1),
+                    revised_by: id(2),
+                    attachment: None,
+                }
+            ),
+            Err(SourceError::OfflineRevision)
+        );
+    }
+    assert_eq!(
+        SourceError::OfflineRevision.to_string(),
+        "Offline records cannot be revised; register a new record"
+    );
+    // A Markdown registration keeps no offline key in its stored JSON.
+    let markdown = ideapot_domain::source::decide(
+        &MaterialState::default(),
+        RegisterMaterial {
+            offline: None,
+            ..command(OfflineKind::Record)
+        },
+    )
+    .unwrap();
+    assert!(serde_json::to_value(&markdown)
+        .unwrap()
+        .get("offline")
+        .is_none());
+    // An offline record carries no file.
+    let pdf = MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob: BlobRef::of(BlobKey(id(9)), b"%PDF-1.4"),
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Extracted,
+        extraction_issue: None,
+    };
+    assert_eq!(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                attachment: Some(pdf.clone()),
+                ..command(OfflineKind::Record)
+            }
+        ),
+        Err(SourceError::InvalidOfflineRecord)
+    );
+    assert_eq!(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                offline: Some(OfflineRecord {
+                    kind: OfflineKind::Missing,
+                    participation_context: r(6, 0),
+                }),
+                ..command(OfflineKind::Missing)
+            }
+        ),
+        Err(SourceError::InvalidContentReference)
+    );
+    // The one version-level judgment covers attachments and offline kinds.
+    let unconfirmed_pdf = MaterialAttachment {
+        extraction: ExtractionState::Unconfirmed,
+        ..pdf.clone()
+    };
+    let explanation = OfflineRecord {
+        kind: OfflineKind::Explanation,
+        participation_context: r(6, 1),
+    };
+    let direct = OfflineRecord {
+        kind: OfflineKind::Record,
+        ..explanation.clone()
+    };
+    assert!(!version_is_unconfirmed(None, None));
+    assert!(!version_is_unconfirmed(Some(&pdf), None));
+    assert!(version_is_unconfirmed(Some(&unconfirmed_pdf), None));
+    assert!(!version_is_unconfirmed(None, Some(&direct)));
+    assert!(version_is_unconfirmed(None, Some(&explanation)));
 }

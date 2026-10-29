@@ -96,6 +96,7 @@ fn material(title: &str, body: &str, audience: &str) -> WorkbenchActionWire {
         attachment: None,
         interpretation: None,
         position: None,
+        offline: None,
     }
 }
 fn revision(material_id: Uuid) -> WorkbenchActionWire {

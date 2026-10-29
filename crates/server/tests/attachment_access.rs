@@ -257,6 +257,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
                 attachment: Some(attachment),
                 interpretation: None,
                 position: None,
+                offline: None,
             },
         };
     let shared = handle_workbench(
@@ -460,6 +461,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
                 attachment: Some(png_upload),
                 interpretation: Some("Exit B closes at 22:00".into()),
                 position: Some("top-right sign".into()),
+                offline: None,
             },
         },
     )

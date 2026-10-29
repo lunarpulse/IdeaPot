@@ -260,6 +260,7 @@ impl Fixture {
                 attachment: None,
                 interpretation: None,
                 position: None,
+                offline: None,
             },
         )
         .await

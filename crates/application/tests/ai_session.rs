@@ -866,6 +866,7 @@ async fn summary_material_fixture(
                 audience,
                 registered_by: Uuid::from_u128(31),
                 attachment: None,
+                offline: None,
             }),
             Uuid::from_u128(id),
             vec![
@@ -1284,6 +1285,7 @@ async fn summary_with_pdf_versions(
             audience: ideapot_application::MaterialAudience::TopicMembers,
             registered_by: Uuid::from_u128(31),
             attachment: Some(pdf_original(113, first)),
+            offline: None,
         }),
         pdf,
         vec![
@@ -1380,6 +1382,97 @@ async fn summary_judges_pdf_material_by_its_current_version() {
     assert!(!untouched);
     let (result, _) = summary_with_pdf_versions(Extracted, None).await;
     assert!(result.is_ok(), "{result:?}");
+}
+
+/// Composes a summary from one offline record of `kind`; returns the result
+/// and whether anything was read, asked or committed.
+async fn summary_with_offline_record(
+    kind: ideapot_application::OfflineKind,
+) -> (
+    Result<ideapot_application::AiSessionResult, AiSessionCommandError>,
+    bool,
+) {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    let record = Uuid::from_u128(120);
+    append_summary_fixture(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+            schema_version: 1,
+            material_id: record,
+            topic_id: reader.topic,
+            title: content_ref(121),
+            body: content_ref(122),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: ideapot_application::MaterialAudience::TopicMembers,
+            registered_by: Uuid::from_u128(31),
+            attachment: None,
+            offline: Some(ideapot_application::OfflineRecord {
+                kind,
+                participation_context: content_ref(123),
+            }),
+        }),
+        record,
+        vec![
+            ideapot_application::ContentWrite {
+                reference: content_ref(121),
+                body: "Prep meeting".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(122),
+                body: "[missing record]\nNobody took notes".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(123),
+                body: "junho (owner), jimin (product)".into(),
+            },
+        ],
+    )
+    .await;
+    let baseline = store.events();
+    let (content, _entered, _release) = summary_content(store.clone(), None);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        store.as_ref(),
+        &reader,
+        store.as_ref(),
+        &content,
+        &model,
+        &ids,
+        &FakeClock::new(1),
+        &principal(reader.owner),
+        Uuid::from_u128(10),
+        Uuid::from_u128(77),
+        vec![Uuid::from_u128(61)],
+        vec![record],
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    let untouched = content.reads.lock().is_empty()
+        && model.calls.load(Ordering::SeqCst) == 0
+        && store.events() == baseline;
+    (result, untouched)
+}
+
+#[tokio::test]
+async fn summary_never_reads_offline_explanations_or_missing_records() {
+    use ideapot_application::OfflineKind::{Explanation, Missing, Record};
+    for kind in [Explanation, Missing] {
+        let (result, untouched) = summary_with_offline_record(kind).await;
+        assert_eq!(result, Err(AiSessionCommandError::Denied), "{kind:?}");
+        assert!(untouched, "{kind:?}: no read, model call or commit");
+    }
+    // A direct record with a quote is AI material like Markdown.
+    let (result, untouched) = summary_with_offline_record(Record).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!untouched);
 }
 
 #[tokio::test]

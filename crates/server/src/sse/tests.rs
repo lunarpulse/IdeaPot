@@ -35,6 +35,7 @@ fn material(position: u64, private: bool) -> SequencedEvent {
         },
         registered_by: Uuid::from_u128(2),
         attachment: None,
+        offline: None,
     });
     SequencedEvent {
         cursor: LedgerPosition(position),

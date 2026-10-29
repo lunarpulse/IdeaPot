@@ -6,7 +6,7 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::*;
-use ideapot_wire::sharing::*;
+use ideapot_wire::{sharing::*, workbench::OfflineMaterialWire};
 use std::sync::Arc;
 
 struct Sessions(Arc<MemoryCommitPort>, Option<AiSessionView>);
@@ -222,6 +222,7 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             audience: MaterialAudience::Registrant,
             registered_by: owner,
             attachment: None,
+            offline: None,
         }),
         material,
         0,
@@ -271,6 +272,11 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             original_location: "https://private.example/source".into(),
             source_revision: "Private revision 7".into(),
             authored_at_micros: Some(1_700_000_000_000_000),
+            channel: "Markdown".into(),
+            extraction: None,
+            extraction_reason: None,
+            unconfirmed: false,
+            offline: None,
         })
     );
     assert!(preview.blocks.is_empty());
@@ -491,6 +497,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
             audience: MaterialAudience::Registrant,
             registered_by: registrant,
             attachment: None,
+            offline: None,
         }),
         material,
         0,
@@ -891,9 +898,11 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
 }
 
 /// A Topic members PDF summarized while extracted; `revise_to` appends a new
-/// version with that extraction state before the summary is shared.
+/// version with that extraction state before the summary is shared. With
+/// `offline`, the summarized material is instead an offline record of that kind.
 async fn share_summary_of_pdf(
     revise_to: Option<ExtractionState>,
+    offline: Option<OfflineKind>,
 ) -> Result<Vec<Uuid>, SharingError> {
     let store = Arc::new(MemoryCommitPort::default());
     let ids = FakeId::new(200, 2000);
@@ -952,7 +961,13 @@ async fn share_summary_of_pdf(
             authored_at_micros: None,
             audience: MaterialAudience::TopicMembers,
             registered_by: owner,
-            attachment: Some(original(33, ExtractionState::Extracted)),
+            attachment: offline
+                .is_none()
+                .then(|| original(33, ExtractionState::Extracted)),
+            offline: offline.map(|kind| OfflineRecord {
+                kind,
+                participation_context: reference(37),
+            }),
         }),
         material,
         0,
@@ -964,6 +979,10 @@ async fn share_summary_of_pdf(
             ContentWrite {
                 reference: reference(32),
                 body: "[page 1]\nExtracted".into(),
+            },
+            ContentWrite {
+                reference: reference(37),
+                body: "junho (owner)".into(),
             },
         ],
     )
@@ -1100,12 +1119,180 @@ async fn share_summary_of_pdf(
 
 #[tokio::test]
 async fn shared_summary_inputs_are_judged_by_the_current_material_version() {
-    let shared = share_summary_of_pdf(None).await;
+    let shared = share_summary_of_pdf(None, None).await;
     assert!(shared.is_ok(), "{shared:?}");
-    let shared = share_summary_of_pdf(Some(ExtractionState::Extracted)).await;
+    let shared = share_summary_of_pdf(Some(ExtractionState::Extracted), None).await;
     assert!(shared.is_ok(), "{shared:?}");
     assert_eq!(
-        share_summary_of_pdf(Some(ExtractionState::Unconfirmed)).await,
+        share_summary_of_pdf(Some(ExtractionState::Unconfirmed), None).await,
         Err(SharingError::NotFound)
     );
+}
+
+#[tokio::test]
+async fn shared_summary_inputs_exclude_offline_explanations_and_missing_records() {
+    let shared = share_summary_of_pdf(None, Some(OfflineKind::Record)).await;
+    assert!(shared.is_ok(), "{shared:?}");
+    for kind in [OfflineKind::Explanation, OfflineKind::Missing] {
+        assert_eq!(
+            share_summary_of_pdf(None, Some(kind)).await,
+            Err(SharingError::NotFound),
+            "{kind:?}"
+        );
+    }
+}
+
+/// An "Only me" offline record of `kind` shared directly with a member; the
+/// recipient's received content.
+async fn received_offline_share(kind: OfflineKind, body: &str) -> SharingContentWire {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(300, 3000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let material = Uuid::from_u128(60);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(61),
+            body: reference(62),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: owner,
+            attachment: None,
+            offline: Some(OfflineRecord {
+                kind,
+                participation_context: reference(63),
+            }),
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(61),
+                body: "Prep meeting".into(),
+            },
+            ContentWrite {
+                reference: reference(62),
+                body: body.into(),
+            },
+            ContentWrite {
+                reference: reference(63),
+                body: "junho (owner), jimin (product)".into(),
+            },
+        ],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(store.clone(), None));
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = SharingService::new(store.clone(), sessions.clone(), store.clone())
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: items.clone(),
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    handle_share_items(
+        store.as_ref(),
+        store.clone(),
+        sessions.clone(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        ShareItemsWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            items,
+            recipients: vec![recipient],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap();
+    let mut received = SharingService::new(store.clone(), sessions, store.clone())
+        .received(recipient, topic)
+        .await
+        .unwrap();
+    assert_eq!(received.len(), 1);
+    received.remove(0).content
+}
+
+#[tokio::test]
+async fn directly_shared_offline_records_keep_their_status_and_context() {
+    for (kind, body, label, status) in [
+        (
+            OfflineKind::Explanation,
+            "[interpretation]\nRead as a pause",
+            "Recorder explanation",
+            "Recorder explanation — not verified",
+        ),
+        (
+            OfflineKind::Missing,
+            "[missing record]\nNobody took notes",
+            "Missing record",
+            "Missing record — not evidence",
+        ),
+    ] {
+        let content = received_offline_share(kind, body).await;
+        assert_eq!(content.body, body);
+        let metadata = content.material_metadata.unwrap();
+        assert_eq!(metadata.channel, "Offline record");
+        assert!(metadata.unconfirmed, "{label}");
+        assert_eq!(metadata.extraction, None);
+        assert_eq!(
+            metadata.offline,
+            Some(OfflineMaterialWire {
+                kind: label.into(),
+                participation_context: "junho (owner), jimin (product)".into(),
+                status: Some(status.into()),
+            })
+        );
+    }
+    // A direct record stays citable and carries no status label.
+    let content = received_offline_share(OfflineKind::Record, "[quote]\n\"Pause\"").await;
+    let metadata = content.material_metadata.unwrap();
+    assert!(!metadata.unconfirmed);
+    assert_eq!(metadata.offline.unwrap().status, None);
 }

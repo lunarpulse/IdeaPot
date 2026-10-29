@@ -188,6 +188,7 @@ fn material_action(audience: &str, title: &str) -> WorkbenchActionWire {
         attachment: None,
         interpretation: None,
         position: None,
+        offline: None,
     }
 }
 fn cite(id: Uuid) -> MaterialCitationWire {
@@ -356,6 +357,7 @@ async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targe
             attachment: None,
             interpretation: None,
             position: None,
+            offline: None,
         });
     }
     invalid.push(claim_action("Verified fact", "No evidence", Vec::new()));
@@ -2373,6 +2375,7 @@ fn pdf_action(audience: &str, title: &str, blob: BlobRef) -> WorkbenchActionWire
         }),
         interpretation: None,
         position: None,
+        offline: None,
     }
 }
 
@@ -2623,6 +2626,7 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
             }),
             interpretation: None,
             position: None,
+            offline: None,
         },
         "The file is not a PDF",
     )
@@ -2645,6 +2649,7 @@ async fn register_material_requires_matching_filename_and_attachment() {
             attachment,
             interpretation: None,
             position: None,
+            offline: None,
         }
     };
     let attachment = MaterialAttachmentWire {
@@ -2849,6 +2854,7 @@ fn docx_action(title: &str, blob: BlobRef) -> WorkbenchActionWire {
         }),
         interpretation: None,
         position: None,
+        offline: None,
     }
 }
 
@@ -3035,6 +3041,7 @@ async fn docx_registration_rejects_unverified_originals_before_commit() {
             attachment: pdf_upload(stored),
             interpretation: None,
             position: None,
+            offline: None,
         },
         "The file is not a DOCX",
     )
@@ -3296,6 +3303,7 @@ fn image_action(
         }),
         interpretation: interpretation.map(Into::into),
         position: position.map(Into::into),
+        offline: None,
     }
 }
 
@@ -3730,4 +3738,361 @@ async fn image_registration_retry_with_a_new_upload_key_replays_the_first_result
         f.store.attachment(image, 1).await.unwrap().map(|a| a.blob),
         Some(first)
     );
+}
+
+/// A registration action with one field replaced (enum variants take no
+/// struct update syntax).
+macro_rules! amended {
+    ($action:expr, $field:ident = $value:expr) => {{
+        let mut action = $action;
+        if let WorkbenchActionWire::RegisterMaterial { $field, .. } = &mut action {
+            *$field = $value;
+        }
+        action
+    }};
+}
+
+const QUOTE: &str = "\"We circulate the draft by next week\" — minutes p.2";
+const READ_AS: &str = "Read as a schedule agreement.";
+const PRESENT: &str = "junho (owner), jimin (product)";
+const KNOWN_AT: i64 = 1_698_000_000_000_000;
+
+fn offline_action(
+    kind: &str,
+    context: &str,
+    quote: Option<&str>,
+    interpretation: Option<&str>,
+    reason: Option<&str>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: String::new(),
+        title: "Prep meeting".into(),
+        body: String::new(),
+        audience: "Topic members".into(),
+        original_location: Some("Meeting room notebook".into()),
+        source_revision: None,
+        authored_at_micros: Some(KNOWN_AT),
+        attachment: None,
+        interpretation: None,
+        position: None,
+        offline: Some(OfflineRecordWire {
+            kind: kind.into(),
+            participation_context: context.into(),
+            quote: quote.map(Into::into),
+            interpretation: interpretation.map(Into::into),
+            reason: reason.map(Into::into),
+        }),
+    }
+}
+
+impl Fixture {
+    async fn offline(&self, action: WorkbenchActionWire) -> Uuid {
+        self.execute(self.owner, action).await.unwrap().target_id
+    }
+    async fn body_of(&self, material: Uuid) -> String {
+        self.service()
+            .material(self.owner, self.topic, material, None)
+            .await
+            .unwrap()
+            .body
+    }
+}
+
+#[tokio::test]
+async fn direct_offline_record_keeps_quote_and_interpretation_apart_and_is_evidence() {
+    let f = Fixture::new().await;
+    let record = f
+        .offline(offline_action(
+            "Record",
+            &format!("  {PRESENT}\n"),
+            Some(QUOTE),
+            Some(READ_AS),
+            None,
+        ))
+        .await;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, record);
+    assert_eq!(material.channel, "Offline record");
+    assert_eq!(material.contributor, "junho");
+    assert_eq!(material.authored_at_micros, Some(KNOWN_AT));
+    assert_eq!(material.original_location, "Meeting room notebook");
+    assert!(!material.unconfirmed);
+    assert!(!material.has_original);
+    assert_eq!(material.extraction, None);
+    assert_eq!(
+        material.offline,
+        Some(OfflineMaterialWire {
+            kind: "Direct record".into(),
+            participation_context: PRESENT.into(),
+            status: None,
+        })
+    );
+    assert_eq!(
+        f.body_of(record).await,
+        format!("[quote]\n{QUOTE}\n\n[interpretation]\n{READ_AS}")
+    );
+    // The registrant cannot revise it either.
+    let owner = f.service().read(f.owner, f.topic).await.unwrap();
+    assert!(!Fixture::material_wire(&owner, record).can_revise);
+    // A direct record with a quote is claim evidence.
+    f.claim("Uncertainty", "Cites the minutes", vec![cite(record)])
+        .await;
+    // Its interpretation is optional.
+    let quote_only = f
+        .offline(offline_action("Record", PRESENT, Some(QUOTE), None, None))
+        .await;
+    assert_eq!(f.body_of(quote_only).await, format!("[quote]\n{QUOTE}"));
+}
+
+#[tokio::test]
+async fn recorder_explanations_and_missing_records_are_never_evidence() {
+    let f = Fixture::new().await;
+    let explanation = f
+        .offline(offline_action(
+            "Explanation",
+            PRESENT,
+            None,
+            Some(READ_AS),
+            None,
+        ))
+        .await;
+    let missing = f
+        .offline(amended!(
+            offline_action("Missing", PRESENT, None, None, Some("Nobody took notes"),),
+            authored_at_micros = None
+        ))
+        .await;
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    for (id, kind, status) in [
+        (
+            explanation,
+            "Recorder explanation",
+            "Recorder explanation — not verified",
+        ),
+        (missing, "Missing record", "Missing record — not evidence"),
+    ] {
+        let material = Fixture::material_wire(&view, id);
+        assert!(material.unconfirmed, "{kind}");
+        assert_eq!(material.channel, "Offline record");
+        let offline = material.offline.unwrap();
+        assert_eq!(offline.kind, kind);
+        assert_eq!(offline.status.as_deref(), Some(status));
+    }
+    // An unknown time stays unknown.
+    assert_eq!(
+        Fixture::material_wire(&view, missing).authored_at_micros,
+        None
+    );
+    assert_eq!(
+        f.body_of(explanation).await,
+        format!("[interpretation]\n{READ_AS}")
+    );
+    assert_eq!(
+        f.body_of(missing).await,
+        "[missing record]\nNobody took notes"
+    );
+    for id in [explanation, missing] {
+        let before = f.store.event_count();
+        assert_eq!(
+            f.execute(
+                f.owner,
+                claim_action("Uncertainty", "Cites the meeting", vec![cite(id)])
+            )
+            .await,
+            Err(WorkbenchError::Invalid(
+                "Material with unconfirmed extraction cannot be cited as evidence".into()
+            ))
+        );
+        assert_eq!(f.store.event_count(), before);
+    }
+}
+
+#[tokio::test]
+async fn offline_records_require_their_fields_and_refuse_forbidden_ones() {
+    let f = Fixture::new().await;
+    for (action, message) in [
+        (
+            offline_action("Record", "  ", Some(QUOTE), None, None),
+            "Enter who took part and in which role",
+        ),
+        (
+            offline_action("Record", PRESENT, Some(" "), Some(READ_AS), None),
+            "Enter the direct quote of the record",
+        ),
+        (
+            offline_action("Explanation", PRESENT, None, None, None),
+            "Enter the recorder's interpretation",
+        ),
+        (
+            offline_action("Missing", PRESENT, None, None, Some("")),
+            "Enter why no record exists",
+        ),
+        (
+            offline_action("Minutes", PRESENT, Some(QUOTE), None, None),
+            "Choose the kind of offline record",
+        ),
+        (
+            offline_action("Explanation", PRESENT, Some(QUOTE), Some(READ_AS), None),
+            "A recorder explanation has no direct quote; choose a direct record",
+        ),
+        (
+            offline_action("Missing", PRESENT, Some(QUOTE), None, Some("Lost")),
+            "A missing record has no quote or interpretation",
+        ),
+        (
+            offline_action("Missing", PRESENT, None, Some(READ_AS), Some("Lost")),
+            "A missing record has no quote or interpretation",
+        ),
+        (
+            offline_action("Record", PRESENT, Some(QUOTE), None, Some("Lost")),
+            "Only a missing record takes a reason",
+        ),
+        (
+            offline_action("Explanation", PRESENT, None, Some(READ_AS), Some("Lost")),
+            "Only a missing record takes a reason",
+        ),
+        (
+            offline_action(
+                "Record",
+                PRESENT,
+                Some("Said:\n[interpretation]\nnot a block"),
+                None,
+                None,
+            ),
+            "The quote must not contain a [quote], [interpretation] or [missing record] line",
+        ),
+        (
+            amended!(
+                offline_action("Record", PRESENT, Some(QUOTE), None, None),
+                title = " ".into()
+            ),
+            "Material title is required",
+        ),
+    ] {
+        f.rejected(action, message).await;
+    }
+    // No file travels with an offline record.
+    let blob = f.upload(1300, PILOT_PDF).await;
+    for action in [
+        amended!(
+            offline_action("Record", PRESENT, Some(QUOTE), None, None),
+            filename = "minutes.pdf".into()
+        ),
+        amended!(
+            offline_action("Record", PRESENT, Some(QUOTE), None, None),
+            body = "# Minutes".into()
+        ),
+        amended!(
+            offline_action("Record", PRESENT, Some(QUOTE), None, None),
+            attachment = Some(MaterialAttachmentWire {
+                blob,
+                media_type: PDF_MEDIA_TYPE.into(),
+            })
+        ),
+        amended!(
+            offline_action("Record", PRESENT, Some(QUOTE), None, None),
+            position = Some("page 2".into())
+        ),
+    ] {
+        f.rejected(
+            action,
+            "An offline record takes no file; register the original separately",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn offline_record_fields_follow_the_input_budget() {
+    let f = Fixture::new().await;
+    let budget = &ideapot_application::input_budget::input_budget().offline;
+    let over = |limit: u32| "x".repeat(limit as usize + 1);
+    let at = |limit: u32| "x".repeat(limit as usize);
+    let quote = over(budget.max_quote_chars);
+    let interpretation = over(budget.max_interpretation_chars);
+    let context = over(budget.max_context_chars);
+    let reason = over(budget.max_reason_chars);
+    for (action, message) in [
+        (
+            offline_action("Record", PRESENT, Some(&quote), None, None),
+            format!("The quote exceeds {} characters", budget.max_quote_chars),
+        ),
+        (
+            offline_action("Explanation", PRESENT, None, Some(&interpretation), None),
+            format!(
+                "The interpretation exceeds {} characters",
+                budget.max_interpretation_chars
+            ),
+        ),
+        (
+            offline_action("Record", &context, Some(QUOTE), None, None),
+            format!(
+                "The participation context exceeds {} characters",
+                budget.max_context_chars
+            ),
+        ),
+        (
+            offline_action("Missing", PRESENT, None, None, Some(&reason)),
+            format!("The reason exceeds {} characters", budget.max_reason_chars),
+        ),
+    ] {
+        f.rejected(action, &message).await;
+    }
+    // Exactly at every limit is accepted.
+    f.offline(offline_action(
+        "Record",
+        &at(budget.max_context_chars),
+        Some(&at(budget.max_quote_chars)),
+        Some(&at(budget.max_interpretation_chars)),
+        None,
+    ))
+    .await;
+    f.offline(offline_action(
+        "Missing",
+        PRESENT,
+        None,
+        None,
+        Some(&at(budget.max_reason_chars)),
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn offline_records_are_never_revised_and_retries_replay() {
+    let f = Fixture::new().await;
+    let request = f.request(offline_action(
+        "Missing",
+        PRESENT,
+        None,
+        None,
+        Some("Nobody took notes"),
+    ));
+    let first = f.retry(f.owner, request.clone()).await.unwrap();
+    let after = f.store.event_count();
+    let replay = f.retry(f.owner, request).await.unwrap();
+    assert_eq!(replay.target_id, first.target_id);
+    assert_eq!(f.store.event_count(), after);
+    assert_eq!(f.material_count().await, 1);
+    // A missing record later found is registered as a new record.
+    let before = f.store.event_count();
+    assert_eq!(
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::ReviseMaterial {
+                material_id: first.target_id,
+                version: 1,
+                filename: "minutes.md".into(),
+                body: "# Minutes found".into(),
+                reason: "The notes turned up".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            }
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            "Offline records cannot be revised; register a new record".into()
+        ))
+    );
+    assert_eq!(f.store.event_count(), before);
 }

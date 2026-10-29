@@ -416,6 +416,7 @@ fn registered_material(owner: Uuid, topic: Uuid) -> DomainEvent {
         audience: ideapot_application::MaterialAudience::TopicMembers,
         registered_by: owner,
         attachment: None,
+        offline: None,
     })
 }
 

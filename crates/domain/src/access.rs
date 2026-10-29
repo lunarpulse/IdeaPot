@@ -647,6 +647,7 @@ mod tests {
             audience: MaterialAudience::Registrant,
             registered_by: owner,
             attachment: None,
+            offline: None,
         };
         let shared = ItemShared {
             schema_version: 1,

@@ -24,6 +24,7 @@ fn material() -> MaterialRegistered {
         audience: MaterialAudience::TopicMembers,
         registered_by: id(5),
         attachment: None,
+        offline: None,
     }
 }
 fn revision() -> ReviseMaterial {

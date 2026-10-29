@@ -267,6 +267,7 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
             audience: ideapot_application::MaterialAudience::Registrant,
             registered_by: owner,
             attachment: None,
+            offline: None,
         }),
         vec![
             ContentWrite {

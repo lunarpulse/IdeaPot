@@ -470,6 +470,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
                 attachment: None,
                 interpretation: None,
                 position: None,
+                offline: None,
             },
         }),
     )
@@ -494,6 +495,11 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             original_location: "https://hidden.example/memo".into(),
             source_revision: "Hidden source revision".into(),
             authored_at_micros: Some(1_650_000_000_000_000),
+            channel: "Markdown".into(),
+            extraction: None,
+            extraction_reason: None,
+            unconfirmed: false,
+            offline: None,
         })
     );
     let source_share = share(
