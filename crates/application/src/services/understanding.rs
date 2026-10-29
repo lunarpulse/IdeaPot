@@ -75,7 +75,6 @@ impl TopicUnderstandingService {
         };
         let mut questions = BTreeMap::new();
         let mut materials = BTreeMap::new();
-        let mut revisions = BTreeMap::new();
         let mut invalidations = BTreeMap::new();
         for recorded in &snapshot.events {
             match &recorded.event {
@@ -91,9 +90,6 @@ impl TopicUnderstandingService {
                 }
                 DomainEvent::MaterialRegistered(event) if event.topic_id == topic_id => {
                     materials.insert(event.material_id, event);
-                }
-                DomainEvent::MaterialRevised(event) if event.topic_id == topic_id => {
-                    revisions.insert((event.material_id, event.version), &event.reason);
                 }
                 DomainEvent::AlignmentInvalidated(event)
                     if event.topic_id == topic_id
@@ -135,32 +131,45 @@ impl TopicUnderstandingService {
                             meaning_unclear: answer.meaning_unclear,
                         });
                     }
-                    let invalidation =
-                        if let Some(invalidated) = invalidations.get(&event.alignment_id) {
-                            if let Some(material) =
-                                materials.get(&invalidated.material_id).filter(|material| {
-                                    AccessService::<dyn AccessReadPort>::material_visible(
-                                        principal, &snapshot, material,
-                                    )
-                                })
-                            {
-                                let reason = revisions
-                                    .get(&(invalidated.material_id, invalidated.material_version))
-                                    .ok_or(WorkbenchError::Unavailable)?;
+                    let invalidation = if let Some(invalidated) =
+                        invalidations.get(&event.alignment_id)
+                    {
+                        if let (Some(material_id), Some(version)) =
+                            (invalidated.material_id, invalidated.material_version)
+                        {
+                            if let Some(material) = materials.get(&material_id).filter(|material| {
+                                AccessService::<dyn AccessReadPort>::material_visible(
+                                    principal, &snapshot, material,
+                                )
+                            }) {
+                                let reason = super::workbench::source_change_reason(
+                                    &snapshot,
+                                    invalidated.cause.as_ref(),
+                                    material_id,
+                                    version,
+                                )
+                                .ok_or(WorkbenchError::Unavailable)?;
                                 Some(AlignmentInvalidationWire {
                                     topic_version: invalidated.topic_version,
-                                    material_id: invalidated.material_id,
+                                    material_id,
                                     material_title: self.body(&material.title).await?,
-                                    previous_version: invalidated.material_version - 1,
-                                    version: invalidated.material_version,
+                                    previous_version: version.saturating_sub(1),
+                                    version,
                                     reason: self.body(reason).await?,
+                                    cause: invalidated
+                                        .cause
+                                        .as_ref()
+                                        .map(super::workbench::cause_wire),
                                 })
                             } else {
                                 None
                             }
                         } else {
                             None
-                        };
+                        }
+                    } else {
+                        None
+                    };
                     view.my_checks.push(AlignmentCheckWire {
                         alignment_id: event.alignment_id,
                         topic_version: event.topic_version,

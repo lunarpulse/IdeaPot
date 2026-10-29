@@ -551,10 +551,11 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 14 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 15 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
-`attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations) and
-`offline-records.spec.ts` (direct records, recorder explanations and missing records). app-e2e, seed and
+`attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
+`offline-records.spec.ts` (direct records, recorder explanations and missing records), and
+`withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
@@ -1041,6 +1042,19 @@ state again at the current topic version. An open preview becomes an immediate
 invalid alert, remains invalid until explicitly closed, and never reopens itself.
 Closing returns focus to **Preview official content**. This story does not add
 officialization commands, conditional consensus, or reconsideration.
+
+`withdrawal.spec.ts` covers registrant withdrawal and a member's original-location
+access-loss report, including the S-05 reasons, citing claims' distinct review
+markers, caused understanding/consensus changes and invalidation of an open
+preview. Registrant-only withdrawal does not advance the topic or disclose the
+material to other members. Unshared/stopped-share citations show only a count
+and “a limit of independent review, not a rebuttal”, never denied titles or IDs.
+Withdrawn and unavailable materials are excluded from new evidence and AI
+selection; forged stale selections are refused by the server. Other topics keep
+their understanding and version unchanged. Source events and topic/alignment
+reactions share one atomic batch and an explicit source-event `ChangeCause`;
+legacy cause-free revision bytes remain readable. Withdrawal and access-loss
+reports cannot be undone, and one person cannot report access loss twice.
 
 `stale.spec.ts` is the tenth configured Playwright specification. It covers
 v3→v4 material registration, live preview invalidation without navigation,

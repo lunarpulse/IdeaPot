@@ -903,6 +903,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
 async fn share_summary_of_pdf(
     revise_to: Option<ExtractionState>,
     offline: Option<OfflineKind>,
+    availability_loss: Option<bool>,
 ) -> Result<Vec<Uuid>, SharingError> {
     let store = Arc::new(MemoryCommitPort::default());
     let ids = FakeId::new(200, 2000);
@@ -1084,6 +1085,37 @@ async fn share_summary_of_pdf(
             }],
         }),
     ));
+    if let Some(lost) = availability_loss {
+        use ideapot_wire::workbench::{WorkbenchActionWire, WorkbenchCommandWire};
+        handle_workbench(
+            store.as_ref(),
+            store.clone(),
+            store.clone(),
+            &testkit::blob_memory::MemoryBlobStore::new(),
+            store.as_ref(),
+            &testkit::extraction_stub::StubExtractionPort::new(),
+            &ids,
+            &clock,
+            &principal(owner),
+            WorkbenchCommandWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                action: if lost {
+                    WorkbenchActionWire::ReportMaterialAccessLost {
+                        material_id: material,
+                        reason: "Original removed".into(),
+                    }
+                } else {
+                    WorkbenchActionWire::WithdrawMaterial {
+                        material_id: material,
+                        reason: "Original withdrawn".into(),
+                    }
+                },
+            },
+        )
+        .await
+        .expect("availability change after summary generation");
+    }
     let selection = ShareSelectionWire::Summary {
         session_id,
         summary_id: output.content_id,
@@ -1119,23 +1151,23 @@ async fn share_summary_of_pdf(
 
 #[tokio::test]
 async fn shared_summary_inputs_are_judged_by_the_current_material_version() {
-    let shared = share_summary_of_pdf(None, None).await;
+    let shared = share_summary_of_pdf(None, None, None).await;
     assert!(shared.is_ok(), "{shared:?}");
-    let shared = share_summary_of_pdf(Some(ExtractionState::Extracted), None).await;
+    let shared = share_summary_of_pdf(Some(ExtractionState::Extracted), None, None).await;
     assert!(shared.is_ok(), "{shared:?}");
     assert_eq!(
-        share_summary_of_pdf(Some(ExtractionState::Unconfirmed), None).await,
+        share_summary_of_pdf(Some(ExtractionState::Unconfirmed), None, None).await,
         Err(SharingError::NotFound)
     );
 }
 
 #[tokio::test]
 async fn shared_summary_inputs_exclude_offline_explanations_and_missing_records() {
-    let shared = share_summary_of_pdf(None, Some(OfflineKind::Record)).await;
+    let shared = share_summary_of_pdf(None, Some(OfflineKind::Record), None).await;
     assert!(shared.is_ok(), "{shared:?}");
     for kind in [OfflineKind::Explanation, OfflineKind::Missing] {
         assert_eq!(
-            share_summary_of_pdf(None, Some(kind)).await,
+            share_summary_of_pdf(None, Some(kind), None).await,
             Err(SharingError::NotFound),
             "{kind:?}"
         );
@@ -1295,4 +1327,14 @@ async fn directly_shared_offline_records_keep_their_status_and_context() {
     let metadata = content.material_metadata.unwrap();
     assert!(!metadata.unconfirmed);
     assert_eq!(metadata.offline.unwrap().status, None);
+}
+
+#[tokio::test]
+async fn sharing_an_existing_summary_refuses_withdrawn_or_unavailable_material_inputs() {
+    for lost in [false, true] {
+        assert_eq!(
+            share_summary_of_pdf(None, None, Some(lost)).await,
+            Err(SharingError::NotFound)
+        );
+    }
 }

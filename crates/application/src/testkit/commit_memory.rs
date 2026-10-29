@@ -692,6 +692,8 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                 let belongs = match &recorded.event {
                     DomainEvent::MaterialRegistered(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialRevised(event) => event.topic_id == topic_id,
+                    DomainEvent::MaterialWithdrawn(event) => event.topic_id == topic_id,
+                    DomainEvent::MaterialAccessLost(event) => event.topic_id == topic_id,
                     DomainEvent::TopicContextAdvanced(event) => event.topic_id == topic_id,
                     DomainEvent::ItemShared(event) => event.topic_id == topic_id,
                     DomainEvent::ShareStopped(event) => event.topic_id == topic_id,

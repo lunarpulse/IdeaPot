@@ -92,7 +92,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await owner.goto(`/topic/${topic}`);
     await ready(owner);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
-    await expect(owner.locator(`#claim-${citedCondition}`).getByText("1 evidence item you cannot access", { exact: true })).toBeVisible();
+    await expect(owner.locator(`#claim-${citedCondition}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     const ownerRecord = await form(owner, "Record claim");
     await ownerRecord.getByLabel("Claim body").fill("If demand doubles");
     await ownerRecord.getByLabel("Contribution form").selectOption({ label: "Insight" });

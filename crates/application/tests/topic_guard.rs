@@ -18,8 +18,9 @@ fn batch(
             let event = TopicContextAdvanced {
                 schema_version: 1,
                 topic_id,
-                material_id: Uuid::from_u128(identity + 100),
-                material_version: 1,
+                material_id: Some(Uuid::from_u128(identity + 100)),
+                material_version: Some(1),
+                cause: None,
                 advanced_by: Uuid::from_u128(1),
             };
             DomainEvent::TopicContextAdvanced(event)

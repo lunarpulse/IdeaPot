@@ -343,7 +343,7 @@ pub async fn ask_question(
         return Err(AiSessionCommandError::Conflict);
     }
     let perspective_records =
-        super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot);
+        super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
     evidence_candidates.push(crate::EvidenceCandidate {
         reference: topic.title.clone(),
@@ -478,7 +478,12 @@ pub async fn ask_question(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if claim_event_ids(&refreshed_workbench) != claim_event_ids(&workbench_snapshot) {
+    if super::context_assembler::ContextAssembler::claim_context_events(&refreshed_workbench, owner)
+        != super::context_assembler::ContextAssembler::claim_context_events(
+            &workbench_snapshot,
+            owner,
+        )
+    {
         return Err(AiSessionCommandError::Conflict);
     }
     // Re-adjudicate the processing approval immediately before the provider
@@ -828,8 +833,8 @@ pub async fn compose_summary(
         {
             return Err(AiSessionCommandError::NotFound);
         }
-        // Unconfirmed extraction of the current version is never AI context.
-        if material.is_unconfirmed() {
+        // One exclusion judgment covers extraction and material availability.
+        if material.excluded() {
             return Err(AiSessionCommandError::Denied);
         }
         materials.push(material);
@@ -875,7 +880,7 @@ pub async fn compose_summary(
         });
     }
     let mut perspectives = Vec::new();
-    for record in super::context_assembler::ContextAssembler::perspectives(&snapshot) {
+    for record in super::context_assembler::ContextAssembler::perspectives(&snapshot, owner) {
         let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
             owner,
             record.candidates.clone(),
@@ -1287,24 +1292,6 @@ fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
         .id
         .parse()
         .map_err(|_| AiSessionCommandError::Unauthenticated)
-}
-/// Claim-stream fingerprint: the ledger event ids of claim records, reviews
-/// and relations. Any change between two snapshot reads means the assembled
-/// claim context is stale.
-fn claim_event_ids(snapshot: &crate::WorkbenchSnapshot) -> Vec<EventId> {
-    snapshot
-        .events
-        .iter()
-        .filter(|recorded| {
-            matches!(
-                &recorded.event,
-                DomainEvent::ClaimRecorded(_)
-                    | DomainEvent::ClaimReviewed(_)
-                    | DomainEvent::ClaimRelated(_)
-            )
-        })
-        .map(|recorded| recorded.header.event_id)
-        .collect()
 }
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()

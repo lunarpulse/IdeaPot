@@ -177,8 +177,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(summary).toContainText("Conditional assumption");
     await expect(summary).toContainText("Measure peak load");
     await expect(summary).toContainText("if-premise");
-    await expect(summary.getByText("1 evidence item you cannot access", { exact: true })).toBeVisible();
-    await expect(member.locator(`#claim-${conditional}`).getByText("1 evidence item you cannot access", { exact: true })).toBeVisible();
+    await expect(summary.getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
+    await expect(member.locator(`#claim-${conditional}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(member.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
     await expect(member.getByRole("region", { name: "Invariants", exact: true }).getByText(/^Changed by tracer_owner at .* UTC: Versions matter$/)).toBeVisible();
     await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText("Not adopted as true");

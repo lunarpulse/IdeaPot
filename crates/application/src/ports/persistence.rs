@@ -260,6 +260,8 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::AlignmentInvalidated(event) => Some(event.topic_id),
         DomainEvent::TopicContextAdvanced(event) => Some(event.topic_id),
         DomainEvent::MaterialRevised(event) => Some(event.topic_id),
+        DomainEvent::MaterialWithdrawn(event) => Some(event.topic_id),
+        DomainEvent::MaterialAccessLost(event) => Some(event.topic_id),
         DomainEvent::StanceRecorded(event) => Some(event.topic_id),
         DomainEvent::DecisionProposed(event) => Some(event.topic_id),
         DomainEvent::DecisionRevised(event) => Some(event.topic_id),

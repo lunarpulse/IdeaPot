@@ -49,7 +49,7 @@ impl From<PortError> for WorkbenchError {
 }
 
 #[derive(Clone)]
-struct ChangeRefs {
+pub(crate) struct ChangeRefs {
     reason: ContentRef,
     by: Uuid,
     at: i64,
@@ -88,8 +88,8 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) offline: Option<OfflineRecord>,
 }
 impl MaterialVersionRefs {
-    /// The single judgment of whether this version is excluded as claim
-    /// evidence, AI context and shared derivative input.
+    /// This version's extraction/offline status; material-wide availability
+    /// participates in `MaterialRefs::excluded`.
     pub(crate) fn is_unconfirmed(&self) -> bool {
         crate::version_is_unconfirmed(self.attachment.as_ref(), self.offline.as_ref())
     }
@@ -100,6 +100,8 @@ pub(crate) struct MaterialRefs {
     pub(crate) version: u64,
     pub(crate) registered_at: i64,
     pub(crate) history: Vec<MaterialVersionRefs>,
+    pub(crate) withdrawal: Option<ChangeRefs>,
+    pub(crate) access_losses: Vec<ChangeRefs>,
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
@@ -115,6 +117,12 @@ impl MaterialRefs {
     pub(crate) fn is_unconfirmed(&self) -> bool {
         self.at_version(self.version)
             .is_some_and(MaterialVersionRefs::is_unconfirmed)
+    }
+    pub(crate) fn unavailable(&self) -> bool {
+        self.withdrawal.is_some() || !self.access_losses.is_empty()
+    }
+    pub(crate) fn excluded(&self) -> bool {
+        self.unavailable() || self.is_unconfirmed()
     }
     /// The current version's channel and status labels as S-05 shows them;
     /// shared material content carries the same ones.
@@ -238,6 +246,8 @@ impl Fold {
                             body: e.body.clone(),
                             version: 1,
                             registered_at: recorded.header.recorded_at,
+                            withdrawal: None,
+                            access_losses: Vec::new(),
                             history: vec![MaterialVersionRefs {
                                 version: 1,
                                 body: e.body.clone(),
@@ -262,6 +272,24 @@ impl Fold {
                             at: recorded.header.recorded_at,
                             attachment: e.attachment.clone(),
                             offline: None,
+                        });
+                    }
+                }
+                DomainEvent::MaterialWithdrawn(e) => {
+                    if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        material.withdrawal = Some(ChangeRefs {
+                            reason: e.reason.clone(),
+                            by: e.withdrawn_by,
+                            at: recorded.header.recorded_at,
+                        });
+                    }
+                }
+                DomainEvent::MaterialAccessLost(e) => {
+                    if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        material.access_losses.push(ChangeRefs {
+                            reason: e.reason.clone(),
+                            by: e.reported_by,
+                            at: recorded.header.recorded_at,
                         });
                     }
                 }
@@ -458,6 +486,22 @@ impl TopicWorkbenchService {
             }),
             None => None,
         };
+        let mut access_losses = Vec::new();
+        for change in &refs.access_losses {
+            access_losses.push(ChangeReasonWire {
+                reason: self.body(&change.reason).await?,
+                changed_by: handle(snapshot, change.by),
+                changed_at_micros: change.at,
+            });
+        }
+        let withdrawal = match &refs.withdrawal {
+            Some(change) => Some(ChangeReasonWire {
+                reason: self.body(&change.reason).await?,
+                changed_by: handle(snapshot, change.by),
+                changed_at_micros: change.at,
+            }),
+            None => None,
+        };
         Ok(MaterialWire {
             material_id: material.material_id,
             title: self.body(&material.title).await?,
@@ -469,7 +513,8 @@ impl TopicWorkbenchService {
             // An offline record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
                 && material.audience == MaterialAudience::TopicMembers
-                && material.offline.is_none(),
+                && material.offline.is_none()
+                && refs.withdrawal.is_none(),
             versions,
             audience: match material.audience {
                 MaterialAudience::TopicMembers => "Topic members".into(),
@@ -500,6 +545,14 @@ impl TopicWorkbenchService {
             has_original: current.is_some(),
             unconfirmed: status.unconfirmed,
             offline,
+            excluded: refs.excluded(),
+            can_withdraw: principal == material.registered_by && refs.withdrawal.is_none(),
+            can_report_access_lost: !refs
+                .access_losses
+                .iter()
+                .any(|change| change.by == principal),
+            withdrawal,
+            access_losses,
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -637,6 +690,7 @@ impl TopicWorkbenchService {
             claims: Vec::new(),
             relations: Vec::new(),
             summary: Vec::new(),
+            inaccessible_evidence_count: 0,
         };
         for (id, reason) in &fold.related {
             view.related_members.push(RelatedMemberWire {
@@ -705,6 +759,7 @@ impl TopicWorkbenchService {
                 contributor: handle(&snapshot, current.contributor),
                 evidence,
                 inaccessible_evidence_count: u32::try_from(claim_denied.len()).unwrap_or(u32::MAX),
+                evidence_unavailable_count: 0,
                 condition: self.optional_body(current.condition.as_ref()).await?,
                 scope: self.optional_body(current.scope.as_ref()).await?,
                 review_history,
@@ -741,8 +796,25 @@ impl TopicWorkbenchService {
             claim.inaccessible_evidence_count = claim
                 .inaccessible_evidence_count
                 .saturating_add(u32::try_from(previous - claim.evidence.len()).unwrap_or(u32::MAX));
+            claim.evidence_unavailable_count = u32::try_from(
+                claim
+                    .evidence
+                    .iter()
+                    .filter(|citation| {
+                        still_allowed.contains(&citation.material_id)
+                            && current_fold
+                                .materials
+                                .get(&citation.material_id)
+                                .is_some_and(MaterialRefs::unavailable)
+                    })
+                    .map(|citation| citation.material_id)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+            )
+            .unwrap_or(u32::MAX);
         }
         self.reauthorize(principal, &snapshot).await?;
+        view.inaccessible_evidence_count = u32::try_from(denied.len()).unwrap_or(u32::MAX);
         view.summary = summarize(&view, denied.len());
         Ok((view, snapshot.access.authorization_position))
     }
@@ -910,10 +982,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
     }
     if denied > 0 {
         sections[4].items.push(summary_item(
-            format!(
-                "{denied} evidence item{} you cannot access",
-                if denied == 1 { "" } else { "s" }
-            ),
+            format!("{denied} cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"),
             Vec::new(),
         ));
     }
@@ -1037,13 +1106,14 @@ fn citations(
         if !allowed.contains(&citation.material_id) {
             return Err(WorkbenchError::NotFound);
         }
-        // Evidence is judged by the cited version's own extraction state.
-        if material
-            .at_version(citation.version)
-            .is_some_and(MaterialVersionRefs::is_unconfirmed)
-        {
+        if material.excluded() {
             return Err(WorkbenchError::Invalid(
-                "Material with unconfirmed extraction cannot be cited as evidence".into(),
+                if material.unavailable() {
+                    "Withdrawn or unavailable material cannot be cited as evidence"
+                } else {
+                    "Material with unconfirmed extraction cannot be cited as evidence"
+                }
+                .into(),
             ));
         }
         if citation.version != material.version {
@@ -1437,6 +1507,8 @@ pub async fn handle_workbench(
         WorkbenchActionWire::ReviseInvariant { .. } => "ReviseInvariant",
         WorkbenchActionWire::RegisterMaterial { .. } => "RegisterMaterial",
         WorkbenchActionWire::ReviseMaterial { .. } => "ReviseMaterial",
+        WorkbenchActionWire::WithdrawMaterial { .. } => "WithdrawMaterial",
+        WorkbenchActionWire::ReportMaterialAccessLost { .. } => "ReportMaterialAccessLost",
         WorkbenchActionWire::RecordClaim { .. } => "RecordClaim",
         WorkbenchActionWire::ReviewClaim { .. } => "ReviewClaim",
         WorkbenchActionWire::RelateClaim { .. } => "RelateClaim",
@@ -1530,6 +1602,7 @@ async fn handle_workbench_inner(
     {
         topic::evolve_workbench(&mut topic_state, &recorded.event);
     }
+    let source_event_id = ids.next_event_id();
     let (target_id, event) = match request.action {
         WorkbenchActionWire::RevisePurpose {
             purpose_version,
@@ -1774,6 +1847,9 @@ async fn handle_workbench_inner(
             if !allowed.contains(&material_id) {
                 return Err(WorkbenchError::NotFound);
             }
+            if material.withdrawal.is_some() {
+                return Err(domain_error(source::SourceError::Withdrawn));
+            }
             if material.registration.offline.is_some() {
                 return Err(WorkbenchError::Invalid(
                     "Offline records cannot be revised; register a new record".into(),
@@ -1873,72 +1949,65 @@ async fn handle_workbench_inner(
                     attachment,
                 });
             }
-            let advanced = topic::decide_advance_context(
-                &topic_state,
-                topic::AdvanceTopicContext {
-                    topic_id: request.topic_id,
-                    material_id,
-                    material_version: revised.version,
-                    advanced_by: principal_id,
-                },
-            )
-            .map_err(domain_error)?;
-            let next_topic_version = snapshot
-                .access
-                .facts
-                .version
-                .checked_add(1)
-                .ok_or(WorkbenchError::Conflict)?;
-            additional_events.push((
-                request.topic_id,
-                DomainEvent::TopicContextAdvanced(advanced),
-            ));
-            let mut alignments = BTreeMap::new();
-            for recorded in &snapshot.events {
-                match &recorded.event {
-                    DomainEvent::AlignmentRecorded(event) if event.topic_id == request.topic_id => {
-                        let state = alignments
-                            .entry(event.alignment_id)
-                            .or_insert_with(ideapot_domain::alignment::AlignmentState::default);
-                        ideapot_domain::alignment::evolve(state, &recorded.event);
-                    }
-                    DomainEvent::AlignmentInvalidated(event)
-                        if event.topic_id == request.topic_id =>
-                    {
-                        if let Some(state) = alignments.get_mut(&event.alignment_id) {
-                            ideapot_domain::alignment::evolve(state, &recorded.event);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for (alignment_id, state) in alignments {
-                let Some(recorded) = &state.alignment else {
-                    continue;
-                };
-                if recorded.topic_version != snapshot.access.facts.version
-                    || state.invalidated.is_some()
-                {
-                    continue;
-                }
-                let invalidated = ideapot_domain::alignment::decide_invalidate_alignment(
-                    &state,
-                    ideapot_domain::alignment::InvalidateAlignment {
-                        alignment_id,
-                        topic_id: request.topic_id,
-                        member: recorded.member,
-                        topic_version: next_topic_version,
-                        material_id,
-                        material_version: revised.version,
-                    },
-                )
-                .map_err(domain_error)?;
-                expected.insert(alignment_id, 1);
-                additional_events
-                    .push((alignment_id, DomainEvent::AlignmentInvalidated(invalidated)));
-            }
-            expected.insert(material_id, version);
+            expected.insert(
+                material_id,
+                fold.versions.get(&material_id).copied().unwrap_or_default(),
+            );
             (material_id, DomainEvent::MaterialRevised(revised))
+        }
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id,
+            reason,
+        }
+        | WorkbenchActionWire::ReportMaterialAccessLost {
+            material_id,
+            reason,
+        } => {
+            if !allowed.contains(&material_id) {
+                return Err(WorkbenchError::NotFound);
+            }
+            required(&reason, "A reason is required")?;
+            let mut state = source::MaterialState::default();
+            for recorded in snapshot
+                .events
+                .iter()
+                .filter(|recorded| recorded.header.stream_id == material_id)
+            {
+                source::evolve(&mut state, &recorded.event);
+            }
+            let reason = content(&mut writes, ids, reason);
+            let event = if command_type == "WithdrawMaterial" {
+                DomainEvent::MaterialWithdrawn(
+                    source::decide_withdraw_material(
+                        &state,
+                        source::WithdrawMaterial {
+                            material_id,
+                            topic_id: request.topic_id,
+                            withdrawn_by: principal_id,
+                            reason,
+                        },
+                    )
+                    .map_err(domain_error)?,
+                )
+            } else {
+                DomainEvent::MaterialAccessLost(
+                    source::decide_report_access_lost(
+                        &state,
+                        source::ReportMaterialAccessLost {
+                            material_id,
+                            topic_id: request.topic_id,
+                            reported_by: principal_id,
+                            reason,
+                        },
+                    )
+                    .map_err(domain_error)?,
+                )
+            };
+            expected.insert(
+                material_id,
+                fold.versions.get(&material_id).copied().unwrap_or_default(),
+            );
+            (material_id, event)
         }
         WorkbenchActionWire::RecordClaim {
             body,
@@ -2074,6 +2143,100 @@ async fn handle_workbench_inner(
             (claim_id, DomainEvent::ClaimRelated(event))
         }
     };
+    let changed_material = match &event {
+        DomainEvent::MaterialRevised(e) => Some((
+            e.material_id,
+            e.version,
+            ideapot_domain::cause::ChangeCauseKind::MaterialRevised,
+        )),
+        DomainEvent::MaterialWithdrawn(e) => Some((
+            e.material_id,
+            fold.materials[&e.material_id].version,
+            ideapot_domain::cause::ChangeCauseKind::MaterialWithdrawn,
+        )),
+        DomainEvent::MaterialAccessLost(e) => Some((
+            e.material_id,
+            fold.materials[&e.material_id].version,
+            ideapot_domain::cause::ChangeCauseKind::MaterialAccessLost,
+        )),
+        _ => None,
+    };
+    if let Some((material_id, material_version, kind)) = changed_material.filter(|(id, _, _)| {
+        fold.materials[id].registration.audience == MaterialAudience::TopicMembers
+    }) {
+        let cause = ideapot_domain::cause::ChangeCause {
+            kind,
+            target: ideapot_domain::cause::ChangeTarget::Material { id: material_id },
+            event_id: source_event_id,
+        };
+        let advanced = topic::decide_advance_context(
+            &topic_state,
+            topic::AdvanceTopicContext {
+                topic_id: request.topic_id,
+                material_id: Some(material_id),
+                material_version: Some(material_version),
+                cause: Some(cause.clone()),
+                advanced_by: principal_id,
+            },
+        )
+        .map_err(domain_error)?;
+        additional_events.push((
+            request.topic_id,
+            DomainEvent::TopicContextAdvanced(advanced),
+        ));
+        let mut alignments = BTreeMap::new();
+        for recorded in &snapshot.events {
+            let alignment_id = match &recorded.event {
+                DomainEvent::AlignmentRecorded(e) => Some(e.alignment_id),
+                DomainEvent::AlignmentInvalidated(e) => Some(e.alignment_id),
+                _ => None,
+            };
+            if let Some(id) = alignment_id {
+                ideapot_domain::alignment::evolve(
+                    alignments
+                        .entry(id)
+                        .or_insert_with(ideapot_domain::alignment::AlignmentState::default),
+                    &recorded.event,
+                );
+            }
+        }
+        for (alignment_id, state) in alignments {
+            let Some(recorded) = &state.alignment else {
+                continue;
+            };
+            if recorded.topic_version != snapshot.access.facts.version
+                || state.invalidated.is_some()
+            {
+                continue;
+            }
+            let invalidated = ideapot_domain::alignment::decide_invalidate_alignment(
+                &state,
+                ideapot_domain::alignment::InvalidateAlignment {
+                    alignment_id,
+                    topic_id: request.topic_id,
+                    member: recorded.member,
+                    topic_version: snapshot
+                        .access
+                        .facts
+                        .version
+                        .checked_add(1)
+                        .ok_or(WorkbenchError::Conflict)?,
+                    material_id: Some(material_id),
+                    material_version: Some(material_version),
+                    cause: Some(cause.clone()),
+                },
+            )
+            .map_err(domain_error)?;
+            expected.insert(
+                alignment_id,
+                fold.versions
+                    .get(&alignment_id)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+            additional_events.push((alignment_id, DomainEvent::AlignmentInvalidated(invalidated)));
+        }
+    }
     let result = WorkbenchResultWire {
         target_id: match &event {
             DomainEvent::TopicInvariantProposed(event) => event.invariant_id,
@@ -2086,11 +2249,20 @@ async fn handle_workbench_inner(
     let recorded_at = clock.now_micros();
     let events = additional_events
         .into_iter()
-        .map(|(stream_id, event)| RecordedDomainEvent {
+        .enumerate()
+        .map(|(index, (stream_id, event))| RecordedDomainEvent {
             header: EventHeader {
                 schema_version: 1,
-                event_id: ids.next_event_id(),
-                causation_id: key.key,
+                event_id: if index == 0 {
+                    source_event_id
+                } else {
+                    ids.next_event_id()
+                },
+                causation_id: if index == 0 || changed_material.is_none() {
+                    key.key
+                } else {
+                    source_event_id
+                },
                 correlation_id: key.key,
                 actor: principal.actor.clone(),
                 recorded_at,
@@ -2103,7 +2275,14 @@ async fn handle_workbench_inner(
     let reservation_judged_at_micros = (!attachment_writes.is_empty()).then_some(recorded_at);
     let receipt = commit
         .commit(CommitBatch {
-            topic_guard: None,
+            topic_guard: changed_material
+                .filter(|(_, _, kind)| {
+                    *kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
+                })
+                .map(|_| crate::TopicSnapshotGuard {
+                    topic_id: request.topic_id,
+                    snapshot_position: snapshot.access.authorization_position,
+                }),
             expected_versions: expected
                 .into_iter()
                 .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
@@ -2128,4 +2307,52 @@ async fn handle_workbench_inner(
         .last()
         .ok_or(WorkbenchError::Unavailable)?;
     Ok((result, false))
+}
+
+pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCauseWire {
+    use ideapot_domain::cause::{ChangeCauseKind as K, ChangeTarget as T};
+    ChangeCauseWire {
+        kind: match cause.kind {
+            K::MaterialRevised => "MaterialRevised",
+            K::MaterialWithdrawn => "MaterialWithdrawn",
+            K::MaterialAccessLost => "MaterialAccessLost",
+        }
+        .into(),
+        target: match cause.target {
+            T::Material { id } => ChangeTargetWire::Material { id },
+            T::Claim { id } => ChangeTargetWire::Claim { id },
+            T::Invariant { id } => ChangeTargetWire::Invariant { id },
+        },
+        event_id: cause.event_id,
+    }
+}
+pub(crate) fn source_change_reason<'a>(
+    snapshot: &'a WorkbenchSnapshot,
+    cause: Option<&ideapot_domain::cause::ChangeCause>,
+    material_id: Uuid,
+    version: u64,
+) -> Option<&'a ContentRef> {
+    snapshot.events.iter().find_map(|record| {
+        if cause.is_some_and(|cause| cause.event_id != record.header.event_id) {
+            return None;
+        }
+        match &record.event {
+            DomainEvent::MaterialRevised(e)
+                if e.material_id == material_id && e.version == version =>
+            {
+                Some(&e.reason)
+            }
+            DomainEvent::MaterialWithdrawn(e)
+                if cause.is_some() && e.material_id == material_id =>
+            {
+                Some(&e.reason)
+            }
+            DomainEvent::MaterialAccessLost(e)
+                if cause.is_some() && e.material_id == material_id =>
+            {
+                Some(&e.reason)
+            }
+            _ => None,
+        }
+    })
 }

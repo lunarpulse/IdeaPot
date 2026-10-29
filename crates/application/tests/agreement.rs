@@ -938,8 +938,9 @@ async fn held_command_conflicts_when_a_fresh_stream_event_lands_on_the_topic() {
     let event = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
         schema_version: 1,
         topic_id: f.topic,
-        material_id: Uuid::from_u128(9001),
-        material_version: 1,
+        material_id: Some(Uuid::from_u128(9001)),
+        material_version: Some(1),
+        cause: None,
         advanced_by: f.owner,
     });
     f.store

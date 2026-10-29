@@ -7,8 +7,8 @@ use crate::{
     PartialPerspective, PerspectiveKind, PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
-pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v2";
-pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v1";
+pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v3";
+pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v2";
 
 /// How one claim's bodies render: its body, then its current condition and scope if present.
 #[derive(Clone, Copy)]
@@ -16,6 +16,7 @@ struct ClaimLayout {
     label: &'static str,
     condition: bool,
     scope: bool,
+    evidence_unavailable: bool,
 }
 
 impl ClaimLayout {
@@ -24,9 +25,14 @@ impl ClaimLayout {
             label,
             condition: claim.condition.is_some(),
             scope: claim.scope.is_some(),
+            evidence_unavailable: false,
         }
     }
 
+    fn with_unavailable(mut self, unavailable: bool) -> Self {
+        self.evidence_unavailable = unavailable;
+        self
+    }
     fn len(self) -> usize {
         1 + usize::from(self.condition) + usize::from(self.scope)
     }
@@ -42,6 +48,9 @@ impl ClaimLayout {
         for (label, body) in labels.zip(bodies.iter().skip(1)) {
             text.push_str(label);
             text.push_str(body);
+        }
+        if self.evidence_unavailable {
+            text.push_str(" / cited evidence withdrawn or unavailable; review needed");
         }
         text
     }
@@ -102,6 +111,59 @@ fn current_claim_event(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> Option<E
             _ => false,
         })
         .map(|event| event.header.event_id)
+}
+
+/// Only currently cited source facts the viewer can inspect may change a
+/// perspective's membership, review marker or lineage (AD-8).
+fn visible_evidence_changes(
+    snapshot: &WorkbenchSnapshot,
+    viewer: Uuid,
+    fold: &super::workbench::Fold,
+) -> std::collections::BTreeMap<Uuid, Vec<EventId>> {
+    let cited: std::collections::BTreeSet<_> = fold
+        .claims
+        .values()
+        .flat_map(|claim| &claim.current.evidence)
+        .filter(|citation| {
+            fold.materials
+                .get(&citation.material_id)
+                .is_some_and(|material| {
+                    super::access::AccessService::<dyn crate::AccessReadPort>::material_visible(
+                        viewer,
+                        snapshot,
+                        &material.registration,
+                    )
+                })
+        })
+        .map(|citation| citation.material_id)
+        .collect();
+    let mut changes = std::collections::BTreeMap::<Uuid, Vec<EventId>>::new();
+    for record in &snapshot.events {
+        let material_id = match &record.event {
+            DomainEvent::MaterialWithdrawn(e) => e.material_id,
+            DomainEvent::MaterialAccessLost(e) => e.material_id,
+            _ => continue,
+        };
+        if cited.contains(&material_id) {
+            changes
+                .entry(material_id)
+                .or_default()
+                .push(record.header.event_id);
+        }
+    }
+    changes
+}
+
+fn unavailable_evidence_events<'a>(
+    changes: &'a std::collections::BTreeMap<Uuid, Vec<EventId>>,
+    claim: &'a ClaimRecorded,
+) -> impl Iterator<Item = EventId> + 'a {
+    claim
+        .evidence
+        .iter()
+        .filter_map(|citation| changes.get(&citation.material_id))
+        .flatten()
+        .copied()
 }
 
 /// A claim's body, current condition and scope, in `ClaimLayout` render order.
@@ -204,8 +266,12 @@ impl ContextAssembler {
         result
     }
     /// Candidates retain creation order, while references reflect the current fold.
-    pub(crate) fn perspectives(snapshot: &WorkbenchSnapshot) -> Vec<PerspectiveRecord> {
+    pub(crate) fn perspectives(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+    ) -> Vec<PerspectiveRecord> {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
+        let changes = visible_evidence_changes(snapshot, viewer, &fold);
         let mut records = Vec::new();
         for recorded in &snapshot.events {
             let record = match &recorded.event {
@@ -214,6 +280,9 @@ impl ContextAssembler {
                         continue;
                     };
                     let claim = &claim.current;
+                    let unavailable = unavailable_evidence_events(&changes, claim)
+                        .next()
+                        .is_some();
                     let (kind, label) = match claim.state {
                         EpistemicState::ConditionalAssumption => {
                             (PerspectiveKind::Condition, "조건 · 조건부 가정")
@@ -223,6 +292,9 @@ impl ContextAssembler {
                             "조건 · if 전제, 참으로 채택하지 않음",
                         ),
                         EpistemicState::Uncertainty => (PerspectiveKind::Uncertainty, "불확실성"),
+                        EpistemicState::VerifiedFact if unavailable => {
+                            (PerspectiveKind::Uncertainty, "검증된 사실")
+                        }
                         EpistemicState::VerifiedFact => continue,
                     };
                     PerspectiveRecord {
@@ -235,8 +307,10 @@ impl ContextAssembler {
                             current_claim_event(snapshot, claim.claim_id),
                         )
                         .collect(),
-                        shape: Shape::Claim(ClaimLayout::of(claim, label)),
-                        state_events: Vec::new(),
+                        shape: Shape::Claim(
+                            ClaimLayout::of(claim, label).with_unavailable(unavailable),
+                        ),
+                        state_events: unavailable_evidence_events(&changes, claim).collect(),
                     }
                 }
                 DomainEvent::TopicInvariantProposed(created) => {
@@ -302,12 +376,18 @@ impl ContextAssembler {
                             .chain(claim_candidates(to, Some(recorded.header.event_id)))
                             .collect(),
                         shape: Shape::Disputes(
-                            ClaimLayout::of(from, endpoint_label(from.state)),
-                            ClaimLayout::of(to, endpoint_label(to.state)),
+                            ClaimLayout::of(from, endpoint_label(from.state)).with_unavailable(
+                                unavailable_evidence_events(&changes, from).next().is_some(),
+                            ),
+                            ClaimLayout::of(to, endpoint_label(to.state)).with_unavailable(
+                                unavailable_evidence_events(&changes, to).next().is_some(),
+                            ),
                         ),
                         state_events: [from.claim_id, to.claim_id]
                             .into_iter()
                             .filter_map(|id| current_claim_event(snapshot, id))
+                            .chain(unavailable_evidence_events(&changes, from))
+                            .chain(unavailable_evidence_events(&changes, to))
                             .collect(),
                     }
                 }
@@ -317,6 +397,27 @@ impl ContextAssembler {
             records.push(record);
         }
         records
+    }
+
+    /// Claim history plus the authorized source facts behind its perspectives.
+    /// An unrelated or unreadable source change cannot reveal itself as a conflict.
+    pub(crate) fn claim_context_events(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> Vec<EventId> {
+        let fold = super::workbench::Fold::from_snapshot(snapshot);
+        let changes = visible_evidence_changes(snapshot, viewer, &fold);
+        snapshot
+            .events
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record.event,
+                    DomainEvent::ClaimRecorded(_)
+                        | DomainEvent::ClaimReviewed(_)
+                        | DomainEvent::ClaimRelated(_)
+                )
+            })
+            .map(|record| record.header.event_id)
+            .chain(changes.values().flatten().copied())
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -513,6 +614,7 @@ mod tests {
                     label: "불확실성",
                     condition: false,
                     scope: false,
+                    evidence_unavailable: false,
                 }),
                 state_events: Vec::new(),
             },

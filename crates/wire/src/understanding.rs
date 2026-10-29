@@ -68,6 +68,8 @@ pub struct AlignmentInvalidationWire {
     pub previous_version: u64,
     pub version: u64,
     pub reason: String,
+    #[serde(default)]
+    pub cause: Option<crate::workbench::ChangeCauseWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyQuestionAnswerWire {

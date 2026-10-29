@@ -160,8 +160,7 @@ pub(crate) fn utc(micros: i64) -> String {
 
 fn inaccessible_evidence(count: u32) -> String {
     format!(
-        "{count} evidence {} you cannot access",
-        if count == 1 { "item" } else { "items" }
+        "{count} cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"
     )
 }
 
@@ -301,6 +300,7 @@ pub fn TopicWorkbench(
                     section { "aria-label": "Materials", class: "mt-5",
                         h2 { class: "text-doc-h3", "Materials" }
                         if data.materials.is_empty() { p { "None yet" } }
+                        if data.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(data.inaccessible_evidence_count)}" } }
                         for material in &data.materials {
                             MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1 }
                             if material.can_share {
@@ -334,6 +334,7 @@ pub fn TopicWorkbench(
                                 if claim.evidence.iter().any(|citation| data.materials.iter().any(|m| m.material_id == citation.material_id && m.version != citation.version)) {
                                     p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
                                 }
+                                if claim.evidence_unavailable_count > 0 { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
                                 details {
                                     summary { "Review history" }
@@ -485,6 +486,12 @@ fn MaterialRecord(
             h3 { class: "font-semibold", "{material.title}" }
             p { "{material.contributor} · Version {material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
             p { "Channel: {material.channel}" }
+            if let Some(change) = &material.withdrawal {
+                p { "Withdrawn by {change.changed_by} on {utc(change.changed_at_micros)}: {change.reason}" }
+            }
+            for change in &material.access_losses {
+                p { "Original location unavailable (reported by {change.changed_by} on {utc(change.changed_at_micros)}): {change.reason}" }
+            }
             if let Some(digest) = &material.digest {
                 p { title: "{digest}", "Digest: {digest_prefix(digest)}…" }
             }
@@ -570,6 +577,12 @@ fn MaterialRecord(
             if material.can_revise {
                 WorkbenchForm { topic_id, mode: "Register new version", target: Some(material.material_id), viewed_version: material.version, reload_generation: reload_generation + material_reload(), original: OriginalKind::of_channel(&material.channel), materials: vec![], claims: vec![], oncommitted: move |_| { material_reload += 1; oncommitted.call(()); } }
             }
+            if material.can_withdraw {
+                WorkbenchForm { topic_id, mode: "Withdraw material", target: Some(material.material_id), viewed_version: material.version, reload_generation, materials: vec![], claims: vec![], oncommitted }
+            }
+            if material.can_report_access_lost {
+                WorkbenchForm { topic_id, mode: "Report original location unavailable", target: Some(material.material_id), viewed_version: material.version, reload_generation, materials: vec![], claims: vec![], oncommitted }
+            }
             if pending() { p { role: "status", "Loading material…" } }
             if error() { p { role: "alert", "Material unavailable" } }
             if let Some(value) = &shown {
@@ -591,11 +604,10 @@ fn MaterialRecord(
 /// `MaterialWire::extraction` of a clean, citable extraction.
 const EXTRACTED: &str = "Extracted";
 
-/// Markdown, cleanly extracted originals and direct offline records are
-/// readable evidence and AI material; an unconfirmed version (every image, a
-/// recorder explanation, a missing record) is never offered for either.
+/// The server's single evidence/AI eligibility judgment includes unconfirmed
+/// input, withdrawal and original-location access loss.
 pub(crate) fn citable(material: &MaterialWire) -> bool {
-    !material.unconfirmed
+    !material.excluded
 }
 
 /// Splits an image version body (`[region: <position>]`, a blank line, the
@@ -1122,8 +1134,8 @@ pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
 }
 
 /// A review starts from the target claim's citations moved to each visible
-/// material's current version. A citation whose material's current version is
-/// unconfirmed is not carried forward (the server refuses to cite it); one the
+/// material's current version. An excluded material is not carried forward
+/// (the server refuses to cite it); one the
 /// reviewer cannot see keeps its version.
 fn initial_evidence(
     mode: &str,
@@ -1163,6 +1175,7 @@ fn initial_evidence(
 const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Purpose is required", "Purpose"),
     ("A change reason is required", "Change reason"),
+    ("A reason is required", "Reason"),
     ("Invariant statement is required", "Statement"),
     ("Invariant source is required", "Source"),
     ("Invariant applicability is required", "Applicability"),
@@ -1377,6 +1390,7 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
             "Register new version" => {
                 field == file_field(mode, input.original()) || field == "Reason for new version"
             }
+            "Withdraw material" | "Report original location unavailable" => field == "Reason",
             "Record claim" => matches!(
                 field,
                 "Claim body"
@@ -1502,6 +1516,13 @@ fn workbench_field_errors(
                 );
             }
         }
+    }
+    if matches!(
+        mode,
+        "Withdraw material" | "Report original location unavailable"
+    ) && value(fields, "Reason").trim().is_empty()
+    {
+        errors.insert("Reason".into(), "A reason is required.".into());
     }
     if mode == "Register new version" && value(fields, "Reason for new version").trim().is_empty() {
         errors.insert(
@@ -1640,6 +1661,7 @@ fn WorkbenchForm(
                 if (mode == "Register material" || mode == "Register new version") && !offline_mode && !file_valid() { message.set(Some(file_required(mode, original).into())); return; }
                 if offline_mode { if let Some((_, missing)) = offline_missing(offline_kind, &fields.read()).first() { message.set(Some(format!("{missing}."))); return; } }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
+                if matches!(mode, "Withdraw material" | "Report original location unavailable") && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
@@ -1649,6 +1671,8 @@ fn WorkbenchForm(
                     "Propose invariant" => WorkbenchActionWire::ProposeInvariant { statement: get("Statement"), source: get("Source"), applicability: get("Applicability") },
                     "Revise invariant" => { let Some(invariant_id) = target else { return; }; WorkbenchActionWire::ReviseInvariant { invariant_id, version, statement: get("Statement"), source: get("Source"), applicability: get("Applicability"), reason: get("Change reason") } },
                     "Register new version" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReviseMaterial { material_id, version, filename: get("Filename"), body: get("Markdown"), reason: get("Reason for new version"), attachment: uploaded(), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)) } },
+                    "Withdraw material" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::WithdrawMaterial { material_id, reason: get("Reason") } },
+                    "Report original location unavailable" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReportMaterialAccessLost { material_id, reason: get("Reason") } },
                     "Register material" => {
                         let authored_at_micros = match optional(&f, AUTHORED_ON).map(|v| date_micros(&v).ok_or(())).transpose() {
                             Ok(v) => v, Err(()) => { message.set(Some("Authored on must be a calendar date, or blank for Unknown.".into())); return; }
@@ -1744,6 +1768,9 @@ fn WorkbenchForm(
                     }
                     if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Register new version" { TextField { name: "Reason for new version", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
+                    if matches!(mode, "Withdraw material" | "Report original location unavailable") {
+                        TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    }
                     if mode == "Register material" || mode == "Register new version" {
                         if mode == "Register material" { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
                         if mode == "Register material" {
@@ -1878,9 +1905,9 @@ fn WorkbenchForm(
                         TextField { name: "Review result", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                         fieldset { class: "mt-3", "aria-describedby": evidence_error.as_ref().map(|_| field_error_id(&feedback_id, "Readable evidence")), legend { "Readable evidence" }
                             if mode == "Review claim" {
-                                p { "Current readable citations start selected. Unchecking removes those citations; citations whose material's current version has unconfirmed extraction are not carried forward; existing citations you cannot access are retained by the server." }
+                                p { "Current readable citations start selected. Unchecking removes those citations; unconfirmed, withdrawn or unavailable material is not carried forward; existing citations you cannot access are retained by the server." }
                             }
-                            // Unconfirmed extraction is not readable evidence; such material is never offered.
+                            // The server's exclusion judgment also drives the AI picker.
                             if !materials.iter().any(citable) { p { "None yet" } }
                             for material in materials.iter().filter(|material| citable(material)) {
                                 {
@@ -1940,6 +1967,8 @@ mod tests {
             "Revise invariant",
             "Register material",
             "Register new version",
+            "Withdraw material",
+            "Report original location unavailable",
             "Record claim",
             "Review claim",
             "Relate claims",
@@ -2685,9 +2714,19 @@ mod tests {
             extraction_reason: None,
             has_original: extraction.is_some(),
             unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
+            excluded: extraction == Some(UNCONFIRMED_EXTRACTION),
+            can_withdraw: true,
+            can_report_access_lost: true,
+            withdrawal: None,
+            access_losses: Vec::new(),
             offline: None,
         };
         assert!(citable(&material(None)));
+        let unavailable = MaterialWire {
+            excluded: true,
+            ..material(None)
+        };
+        assert!(!citable(&unavailable));
         assert!(citable(&material(Some(EXTRACTED))));
         assert!(!citable(&material(Some(UNCONFIRMED_EXTRACTION))));
         // An image is always an unconfirmed contributor interpretation.
@@ -2702,6 +2741,7 @@ mod tests {
         let offline = |kind: &str, status: Option<&str>| MaterialWire {
             channel: "Offline record".into(),
             unconfirmed: status.is_some(),
+            excluded: status.is_some(),
             offline: Some(OfflineMaterialWire {
                 kind: kind.into(),
                 participation_context: "Mina (chair)".into(),
@@ -2875,6 +2915,7 @@ mod tests {
             contributor: "Reviewer".into(),
             evidence: vec![citation.clone()],
             inaccessible_evidence_count: 1,
+            evidence_unavailable_count: 0,
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -2912,6 +2953,11 @@ mod tests {
             extraction_reason: None,
             has_original: extraction.is_some(),
             unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
+            excluded: extraction == Some(UNCONFIRMED_EXTRACTION),
+            can_withdraw: true,
+            can_report_access_lost: true,
+            withdrawal: None,
+            access_losses: Vec::new(),
             offline: None,
         };
         let cite = |id: u128, version: u64| MaterialCitationWire {
@@ -2928,6 +2974,7 @@ mod tests {
             contributor: "Reviewer".into(),
             evidence: vec![cite(1, 1), cite(2, 1), cite(3, 1)],
             inaccessible_evidence_count: 0,
+            evidence_unavailable_count: 0,
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3003,5 +3050,33 @@ mod tests {
         let digest = "0123456789abcdef".repeat(4);
         assert_eq!(digest_prefix(&digest), "0123456789ab");
         assert_eq!(digest_prefix("abc"), "abc");
+    }
+}
+
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+    #[test]
+    fn inaccessible_evidence_is_only_a_count_and_independent_review_limit() {
+        assert_eq!(inaccessible_evidence(2), "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal");
+    }
+    #[test]
+    fn source_change_forms_require_a_reason_without_a_file() {
+        for mode in ["Withdraw material", "Report original location unavailable"] {
+            let errors =
+                workbench_field_errors(mode, MaterialInput::File(None), &Fields::new(), false);
+            assert_eq!(
+                errors,
+                Fields::from([("Reason".into(), "A reason is required.".into())])
+            );
+            assert!(workbench_field_errors(
+                mode,
+                MaterialInput::File(None),
+                &Fields::from([("Reason".into(), "Source unavailable".into())]),
+                false
+            )
+            .is_empty());
+            assert!(renders_field(mode, MaterialInput::File(None), "Reason"));
+        }
     }
 }

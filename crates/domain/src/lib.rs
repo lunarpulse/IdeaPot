@@ -15,6 +15,7 @@ pub mod agreement;
 pub mod ai_session;
 pub mod alignment;
 pub mod artifact;
+pub mod cause;
 pub mod claim;
 pub mod comment;
 pub mod constitution;
@@ -177,6 +178,8 @@ pub enum DomainEvent {
     TopicContextAdvanced(topic::TopicContextAdvanced),
     MaterialRegistered(source::MaterialRegistered),
     MaterialRevised(source::MaterialRevised),
+    MaterialWithdrawn(source::MaterialWithdrawn),
+    MaterialAccessLost(source::MaterialAccessLost),
     ItemShared(sharing::ItemShared),
     ShareStopped(sharing::ShareStopped),
     ClaimRecorded(claim::ClaimRecorded),
@@ -254,6 +257,8 @@ impl CanonicalEncode for DomainEvent {
             Self::TopicContextAdvanced(event) => enc.field("TopicContextAdvanced", event),
             Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
             Self::MaterialRevised(event) => enc.field("MaterialRevised", event),
+            Self::MaterialWithdrawn(event) => enc.field("MaterialWithdrawn", event),
+            Self::MaterialAccessLost(event) => enc.field("MaterialAccessLost", event),
             Self::ItemShared(event) => enc.field("ItemShared", event),
             Self::ShareStopped(event) => enc.field("ShareStopped", event),
             Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),

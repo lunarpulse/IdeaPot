@@ -264,6 +264,8 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::TopicInvariantRevised(_)
         | crate::DomainEvent::MaterialRegistered(_)
         | crate::DomainEvent::MaterialRevised(_)
+        | crate::DomainEvent::MaterialWithdrawn(_)
+        | crate::DomainEvent::MaterialAccessLost(_)
         | crate::DomainEvent::TopicContextAdvanced(_)
         | crate::DomainEvent::AlignmentInvalidated(_)
         | crate::DomainEvent::ClaimRecorded(_)

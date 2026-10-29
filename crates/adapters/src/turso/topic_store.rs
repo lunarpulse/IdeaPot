@@ -381,6 +381,8 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::AlignmentInvalidated(_)
         | DomainEvent::TopicContextAdvanced(_)
         | DomainEvent::MaterialRevised(_)
+        | DomainEvent::MaterialWithdrawn(_)
+        | DomainEvent::MaterialAccessLost(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)
         | DomainEvent::DecisionRevised(_)

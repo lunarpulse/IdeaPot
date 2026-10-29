@@ -198,14 +198,19 @@ pub struct AlignmentInvalidated {
     pub topic_id: Uuid,
     pub member: Uuid,
     pub topic_version: u64,
-    pub material_id: Uuid,
-    pub material_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<crate::cause::ChangeCause>,
 }
 
 impl CanonicalEncode for AlignmentInvalidated {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("alignment_id", &self.alignment_id);
+        enc.field("cause", &self.cause);
         enc.field("material_id", &self.material_id);
         enc.field("material_version", &self.material_version);
         enc.field("member", &self.member);
@@ -222,8 +227,9 @@ pub struct InvalidateAlignment {
     pub topic_id: Uuid,
     pub member: Uuid,
     pub topic_version: u64,
-    pub material_id: Uuid,
-    pub material_version: u64,
+    pub material_id: Option<Uuid>,
+    pub material_version: Option<u64>,
+    pub cause: Option<crate::cause::ChangeCause>,
 }
 
 pub fn decide_invalidate_alignment(
@@ -244,7 +250,11 @@ pub fn decide_invalidate_alignment(
         return Err(AlignmentError::AlreadyInvalidated);
     }
     if alignment.topic_version.checked_add(1) != Some(command.topic_version)
-        || command.material_version < 2
+        || !crate::cause::valid_material_change(
+            command.material_id,
+            command.material_version,
+            command.cause.as_ref(),
+        )
     {
         return Err(AlignmentError::InvalidVersion);
     }
@@ -256,6 +266,7 @@ pub fn decide_invalidate_alignment(
         topic_version: command.topic_version,
         material_id: command.material_id,
         material_version: command.material_version,
+        cause: command.cause,
     })
 }
 

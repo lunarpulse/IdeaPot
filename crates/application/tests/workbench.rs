@@ -249,8 +249,8 @@ async fn shared_material_metadata_and_private_citations_are_filtered_before_cont
     ] {
         assert!(!serialized.contains(&forbidden));
     }
-    assert!(serialized.contains("1 evidence item you cannot access"));
-    assert!(!serialized.contains("2 evidence items you cannot access"));
+    assert!(serialized.contains("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"));
+    assert!(!serialized.contains("2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"));
     let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
     let private_refs: Vec<_> = snapshot
         .events
@@ -1540,7 +1540,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     assert_eq!(f.store.event_count(), before_retry);
     assert_eq!(model.0.lock().len(), 1);
     let (answer, used, events, version) = last_perspective_answer(&f);
-    assert_eq!(version, "private-question-v2");
+    assert_eq!(version, "private-question-v3");
     assert_eq!(answer.partial_perspective.input_budget, Some(300));
     assert_eq!(
         answer.partial_perspective.missing,
@@ -1643,7 +1643,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     let (answer, _, _, version) = last_perspective_answer(&f);
     assert_eq!(answer.partial_perspective.input_budget, Some(12000));
     assert!(answer.partial_perspective.missing.is_empty());
-    assert_eq!(version, "private-question-v2");
+    assert_eq!(version, "private-question-v3");
     let prompt = &model.0.lock()[0].prompt;
     for text in [
         "VISIBLE_UNCERTAINTY",
@@ -2303,11 +2303,24 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
     )
     .await
     .unwrap();
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: material,
+            reason: "The shared original was withdrawn".into(),
+        },
+    )
+    .await
+    .unwrap();
     let initial = f.service().read(f.member, f.topic).await.unwrap();
     assert!(initial
         .claims
         .iter()
         .all(|claim| claim.evidence == vec![cite(material)]));
+    assert!(initial
+        .claims
+        .iter()
+        .all(|claim| claim.evidence_unavailable_count == 1));
     let title = f
         .store
         .events()
@@ -2341,6 +2354,7 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
     for claim in &view.claims {
         assert!(claim.evidence.is_empty());
         assert_eq!(claim.inaccessible_evidence_count, 1);
+        assert_eq!(claim.evidence_unavailable_count, 0);
     }
     let limits = view
         .summary
@@ -2350,7 +2364,7 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
     assert!(limits
         .items
         .iter()
-        .any(|item| item.text == "1 evidence item you cannot access"));
+        .any(|item| item.text == "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"));
     assert!(!serde_json::to_string(&view)
         .unwrap()
         .contains("REVOKED_SOURCE"));
@@ -4095,4 +4109,281 @@ async fn offline_records_are_never_revised_and_retries_replay() {
         ))
     );
     assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage_unchanged() {
+    for lost in [false, true] {
+        let mut worlds = Vec::new();
+        for changed in [false, true] {
+            let f = Fixture::new().await;
+            let material = f
+                .execute(f.member, material_action("Only me", "HIDDEN_ORIGINAL"))
+                .await
+                .unwrap()
+                .target_id;
+            let uncertain = f
+                .execute(
+                    f.member,
+                    claim_action(
+                        "Uncertainty",
+                        "PRIVATE_EVIDENCE_UNCERTAINTY",
+                        vec![cite(material)],
+                    ),
+                )
+                .await
+                .unwrap()
+                .target_id;
+            f.execute(
+                f.member,
+                claim_action(
+                    "Verified fact",
+                    "PRIVATE_EVIDENCE_VERIFIED_FACT",
+                    vec![cite(material)],
+                ),
+            )
+            .await
+            .unwrap();
+            let independent = f
+                .claim("Uncertainty", "INDEPENDENT_UNCERTAINTY", vec![])
+                .await;
+            f.execute(
+                f.member,
+                WorkbenchActionWire::RelateClaim {
+                    claim_id: uncertain,
+                    related_claim_id: independent,
+                    kind: "Disputes".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let reader = AiReader {
+                store: f.store.clone(),
+            };
+            let session = perspective_session(&f, &reader).await;
+            if changed {
+                f.execute(
+                    f.member,
+                    if lost {
+                        WorkbenchActionWire::ReportMaterialAccessLost {
+                            material_id: material,
+                            reason: "PRIVATE_ACCESS_LOSS".into(),
+                        }
+                    } else {
+                        WorkbenchActionWire::WithdrawMaterial {
+                            material_id: material,
+                            reason: "PRIVATE_WITHDRAWAL".into(),
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            // A separate deterministic AI id source keeps logical request
+            // references identical regardless of the hidden source command.
+            let ids = Ids(AtomicU64::new(10000));
+            let model = CaptureModel(Mutex::new(Vec::new()));
+            ask_question(
+                f.store.as_ref(),
+                &reader,
+                f.store.as_ref(),
+                f.store.as_ref(),
+                &model,
+                &ids,
+                &Clock,
+                &principal(f.owner),
+                session,
+                Uuid::from_u128(30000),
+                "Question".into(),
+                "gpt-6-luna",
+                Some(12000),
+            )
+            .await
+            .unwrap();
+            let private_context = last_perspective_answer(&f);
+            let turn = reader
+                .session_content(session)
+                .await
+                .unwrap()
+                .unwrap()
+                .turns[0]
+                .answer_ref
+                .content_id;
+            compose_summary(
+                f.store.as_ref(),
+                &reader,
+                f.store.as_ref(),
+                f.store.as_ref(),
+                &model,
+                &ids,
+                &Clock,
+                &principal(f.owner),
+                session,
+                Uuid::from_u128(30001),
+                vec![turn],
+                vec![],
+                "gpt-6-luna",
+                Some(12000),
+            )
+            .await
+            .unwrap();
+            let summary_context = last_perspective_answer(&f);
+            let prompts: Vec<_> = model
+                .0
+                .lock()
+                .iter()
+                .map(|request| request.prompt.clone())
+                .collect();
+            assert_eq!(prompts.len(), 2);
+            for prompt in &prompts {
+                assert!(prompt.contains("PRIVATE_EVIDENCE_UNCERTAINTY"));
+                assert!(!prompt.contains("PRIVATE_EVIDENCE_VERIFIED_FACT"));
+                assert!(!prompt.contains("cited evidence withdrawn or unavailable; review needed"));
+                assert!(!prompt.contains("HIDDEN_ORIGINAL"));
+                assert!(!prompt.contains("PRIVATE_ACCESS_LOSS"));
+                assert!(!prompt.contains("PRIVATE_WITHDRAWAL"));
+            }
+            for record in f.store.events() {
+                if matches!(
+                    record.event,
+                    DomainEvent::MaterialWithdrawn(_) | DomainEvent::MaterialAccessLost(_)
+                ) {
+                    assert!(!private_context.2.contains(&record.header.event_id));
+                    assert!(!summary_context.2.contains(&record.header.event_id));
+                }
+            }
+            worlds.push((prompts, private_context, summary_context));
+        }
+        assert_eq!(
+            worlds[0], worlds[1],
+            "hidden source facts must not alter either AI context"
+        );
+    }
+}
+
+/// Commits a real source change between the assembly snapshot and the
+/// pre-inference workbench refresh, without changing the reader's first view.
+struct SourceChangeBeforeAiRefresh {
+    store: Arc<MemoryCommitPort>,
+    ids: Arc<Ids>,
+    principal: Uuid,
+    topic: Uuid,
+    material: Uuid,
+    lost: bool,
+    reads: AtomicU64,
+}
+#[async_trait]
+impl WorkbenchReadPort for SourceChangeBeforeAiRefresh {
+    async fn workbench_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            handle_workbench(
+                self.store.as_ref(),
+                self.store.clone(),
+                self.store.clone(),
+                &MemoryBlobStore::new(),
+                self.store.as_ref(),
+                &StubExtractionPort::new(),
+                self.ids.as_ref(),
+                &Clock,
+                &principal(self.principal),
+                WorkbenchCommandWire {
+                    command_id: self.ids.next_uuid(),
+                    topic_id: self.topic,
+                    action: if self.lost {
+                        WorkbenchActionWire::ReportMaterialAccessLost {
+                            material_id: self.material,
+                            reason: "Original unavailable during assembly".into(),
+                        }
+                    } else {
+                        WorkbenchActionWire::WithdrawMaterial {
+                            material_id: self.material,
+                            reason: "Original withdrawn during assembly".into(),
+                        }
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        }
+        self.store.workbench_snapshot(topic).await
+    }
+}
+
+#[tokio::test]
+async fn private_source_changes_do_not_conflict_but_visible_cited_changes_block_inference() {
+    for lost in [false, true] {
+        for (audience, cited, conflicts) in [
+            ("Only me", false, false),
+            ("Only me", true, false),
+            ("Topic members", true, true),
+        ] {
+            let f = Fixture::new().await;
+            let material = f
+                .execute(f.member, material_action(audience, "Other member original"))
+                .await
+                .unwrap()
+                .target_id;
+            f.execute(
+                f.member,
+                claim_action(
+                    "Uncertainty",
+                    "A current judgment",
+                    if cited { vec![cite(material)] } else { vec![] },
+                ),
+            )
+            .await
+            .unwrap();
+            let reader = AiReader {
+                store: f.store.clone(),
+            };
+            let session = perspective_session(&f, &reader).await;
+            let workbench = SourceChangeBeforeAiRefresh {
+                store: f.store.clone(),
+                ids: f.ids.clone(),
+                principal: f.member,
+                topic: f.topic,
+                material,
+                lost,
+                reads: AtomicU64::new(0),
+            };
+            let model = CaptureModel(Mutex::new(Vec::new()));
+            let result = ask_question(
+                f.store.as_ref(),
+                &reader,
+                &workbench,
+                f.store.as_ref(),
+                &model,
+                f.ids.as_ref(),
+                &Clock,
+                &principal(f.owner),
+                session,
+                f.ids.next_uuid(),
+                "Question".into(),
+                "gpt-6-luna",
+                Some(12000),
+            )
+            .await;
+            assert_eq!(workbench.reads.load(Ordering::SeqCst), 2);
+            if conflicts {
+                assert_eq!(result, Err(AiSessionCommandError::Conflict));
+                assert!(model.0.lock().is_empty());
+                assert!(reader
+                    .session_content(session)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .turns
+                    .is_empty());
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(model.0.lock().len(), 1);
+                assert!(!model.0.lock()[0]
+                    .prompt
+                    .contains("cited evidence withdrawn or unavailable; review needed"));
+            }
+        }
+    }
 }

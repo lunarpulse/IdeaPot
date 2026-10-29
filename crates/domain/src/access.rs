@@ -230,6 +230,8 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         TopicMemberRelated(e) => Some(e.topic_id),
         MaterialRegistered(e) => Some(e.topic_id),
         MaterialRevised(e) => Some(e.topic_id),
+        MaterialWithdrawn(e) => Some(e.topic_id),
+        MaterialAccessLost(e) => Some(e.topic_id),
         ClaimRecorded(e) => Some(e.topic_id),
         ClaimReviewed(e) => Some(e.topic_id),
         ClaimRelated(e) => Some(e.topic_id),
@@ -363,6 +365,28 @@ pub fn notification_decision(
                 material.material_id == e.material_id
                     && material.topic_id == e.topic_id
                     && material_visible(principal, topic, material, shares)
+            }) {
+                N::Material
+            } else {
+                N::None
+            }
+        }
+        MaterialWithdrawn(e) => {
+            if materials.iter().any(|m| {
+                m.material_id == e.material_id
+                    && m.topic_id == e.topic_id
+                    && material_visible(principal, topic, m, shares)
+            }) {
+                N::Material
+            } else {
+                N::None
+            }
+        }
+        MaterialAccessLost(e) => {
+            if materials.iter().any(|m| {
+                m.material_id == e.material_id
+                    && m.topic_id == e.topic_id
+                    && material_visible(principal, topic, m, shares)
             }) {
                 N::Material
             } else {

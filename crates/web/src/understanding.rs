@@ -146,7 +146,7 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
                     if let Some(check) = data.my_checks.first() {
                         CheckRecord { check: check.clone() }
                         if let Some(cause) = &check.invalidation {
-                            p { role: "alert", "No longer current: “{cause.material_title}” changed from v{cause.previous_version} to v{cause.version} at Topic v{cause.topic_version}. Reason: {cause.reason}." }
+                            p { role: "alert", "{invalidation_text(cause)}" }
                             p { "Check your understanding again at Topic v{data.topic_version}; only this topic's key questions need re-checking." }
                         }
                         if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
@@ -398,5 +398,57 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+fn invalidation_text(change: &ideapot_wire::understanding::AlignmentInvalidationWire) -> String {
+    let action = match change.cause.as_ref().map(|c| c.kind.as_str()) {
+        Some("MaterialWithdrawn") => "was withdrawn".to_owned(),
+        Some("MaterialAccessLost") => "has an unavailable original location".to_owned(),
+        _ => format!(
+            "changed from v{} to v{}",
+            change.previous_version, change.version
+        ),
+    };
+    format!(
+        "No longer current: “{}” {} at Topic v{}. Reason: {}.",
+        change.material_title, action, change.topic_version, change.reason
+    )
+}
+
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+    #[test]
+    fn source_causes_do_not_render_as_version_changes() {
+        use ideapot_wire::{
+            understanding::AlignmentInvalidationWire,
+            workbench::{ChangeCauseWire, ChangeTargetWire},
+        };
+        let mut change = AlignmentInvalidationWire {
+            topic_version: 4,
+            material_id: Uuid::from_u128(1),
+            material_title: "Memo".into(),
+            previous_version: 0,
+            version: 1,
+            reason: "Gone".into(),
+            cause: None,
+        };
+        for (kind, text) in [
+            ("MaterialWithdrawn", "was withdrawn"),
+            ("MaterialAccessLost", "has an unavailable original location"),
+        ] {
+            change.cause = Some(ChangeCauseWire {
+                kind: kind.into(),
+                target: ChangeTargetWire::Material {
+                    id: change.material_id,
+                },
+                event_id: Uuid::from_u128(2),
+            });
+            let rendered = invalidation_text(&change);
+            assert!(rendered.contains(text));
+            assert!(rendered.contains("Reason: Gone"));
+            assert!(!rendered.contains("changed from"));
+        }
     }
 }

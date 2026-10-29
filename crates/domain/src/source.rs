@@ -362,6 +362,8 @@ pub struct MaterialState {
     pub body: Option<ContentRef>,
     /// The current version's original; `None` for Markdown materials.
     pub attachment: Option<MaterialAttachment>,
+    pub withdrawn: bool,
+    pub access_lost_by: std::collections::BTreeSet<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,6 +377,9 @@ pub enum SourceError {
     OfflineRevision,
     RevisionDenied,
     VersionMismatch,
+    Withdrawn,
+    WithdrawalDenied,
+    AccessLossAlreadyRecorded,
 }
 impl core::fmt::Display for SourceError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -389,6 +394,11 @@ impl core::fmt::Display for SourceError {
             Self::OfflineRevision => "Offline records cannot be revised; register a new record",
             Self::RevisionDenied => "only the registrant may revise a Topic members material",
             Self::VersionMismatch => "material version does not match",
+            Self::Withdrawn => "Withdrawn material cannot be revised or withdrawn again",
+            Self::WithdrawalDenied => "Only the registrant can withdraw this material",
+            Self::AccessLossAlreadyRecorded => {
+                "You have already reported original location access loss"
+            }
             Self::InvalidContentReference => {
                 "material content references require a positive version"
             }
@@ -464,6 +474,20 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.body = Some(revision.body.clone());
             state.attachment = revision.attachment.clone();
         }
+        crate::DomainEvent::MaterialWithdrawn(event)
+            if state.material.as_ref().is_some_and(|m| {
+                m.material_id == event.material_id && m.topic_id == event.topic_id
+            }) =>
+        {
+            state.withdrawn = true;
+        }
+        crate::DomainEvent::MaterialAccessLost(event)
+            if state.material.as_ref().is_some_and(|m| {
+                m.material_id == event.material_id && m.topic_id == event.topic_id
+            }) =>
+        {
+            state.access_lost_by.insert(event.reported_by);
+        }
         _ => {}
     }
 }
@@ -519,6 +543,9 @@ pub fn decide_revise_material(
     if material.material_id != command.material_id || material.topic_id != command.topic_id {
         return Err(SourceError::NotRegistered);
     }
+    if state.withdrawn {
+        return Err(SourceError::Withdrawn);
+    }
     if material.offline.is_some() {
         return Err(SourceError::OfflineRevision);
     }
@@ -555,5 +582,108 @@ pub fn decide_revise_material(
         reason: command.reason,
         revised_by: command.revised_by,
         attachment: command.attachment,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialWithdrawn {
+    pub schema_version: u32,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub withdrawn_by: Uuid,
+    pub reason: ContentRef,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialAccessLost {
+    pub schema_version: u32,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub reported_by: Uuid,
+    pub reason: ContentRef,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawMaterial {
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub withdrawn_by: Uuid,
+    pub reason: ContentRef,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportMaterialAccessLost {
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub reported_by: Uuid,
+    pub reason: ContentRef,
+}
+impl CanonicalEncode for MaterialWithdrawn {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("material_id", &self.material_id);
+        enc.field("reason", &self.reason);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("withdrawn_by", &self.withdrawn_by);
+        enc.finish_map();
+    }
+}
+impl CanonicalEncode for MaterialAccessLost {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("material_id", &self.material_id);
+        enc.field("reason", &self.reason);
+        enc.field("reported_by", &self.reported_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+pub fn decide_withdraw_material(
+    state: &MaterialState,
+    command: WithdrawMaterial,
+) -> Result<MaterialWithdrawn, SourceError> {
+    let material = state
+        .material
+        .as_ref()
+        .filter(|m| m.material_id == command.material_id && m.topic_id == command.topic_id)
+        .ok_or(SourceError::NotRegistered)?;
+    if material.registered_by != command.withdrawn_by {
+        return Err(SourceError::WithdrawalDenied);
+    }
+    if state.withdrawn {
+        return Err(SourceError::Withdrawn);
+    }
+    if command.reason.version == 0 {
+        return Err(SourceError::InvalidContentReference);
+    }
+    Ok(MaterialWithdrawn {
+        schema_version: 1,
+        material_id: command.material_id,
+        topic_id: command.topic_id,
+        withdrawn_by: command.withdrawn_by,
+        reason: command.reason,
+    })
+}
+/// Visibility is authorized by the application before this source decision.
+pub fn decide_report_access_lost(
+    state: &MaterialState,
+    command: ReportMaterialAccessLost,
+) -> Result<MaterialAccessLost, SourceError> {
+    state
+        .material
+        .as_ref()
+        .filter(|m| m.material_id == command.material_id && m.topic_id == command.topic_id)
+        .ok_or(SourceError::NotRegistered)?;
+    if state.access_lost_by.contains(&command.reported_by) {
+        return Err(SourceError::AccessLossAlreadyRecorded);
+    }
+    if command.reason.version == 0 {
+        return Err(SourceError::InvalidContentReference);
+    }
+    Ok(MaterialAccessLost {
+        schema_version: 1,
+        material_id: command.material_id,
+        topic_id: command.topic_id,
+        reported_by: command.reported_by,
+        reason: command.reason,
     })
 }

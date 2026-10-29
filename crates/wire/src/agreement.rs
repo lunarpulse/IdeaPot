@@ -61,6 +61,8 @@ pub struct ContextChangeWire {
     pub version: u64,
     pub topic_version: u64,
     pub reason: String,
+    #[serde(default)]
+    pub cause: Option<crate::workbench::ChangeCauseWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionWordingWire {

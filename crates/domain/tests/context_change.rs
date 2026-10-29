@@ -290,8 +290,9 @@ fn invalidation() -> InvalidateAlignment {
         topic_id: id(1),
         member: id(5),
         topic_version: 8,
-        material_id: id(2),
-        material_version: 2,
+        material_id: Some(id(2)),
+        material_version: Some(2),
+        cause: None,
     }
 }
 #[test]
@@ -327,7 +328,7 @@ fn invalidation_is_scoped_once_and_preserves_alignment() -> Result<(), Alignment
             ..invalidation()
         },
         InvalidateAlignment {
-            material_version: 1,
+            material_version: Some(1),
             ..invalidation()
         },
     ] {
@@ -406,8 +407,9 @@ fn context_notification_and_access_version_are_scoped_and_private() {
     let context = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
         schema_version: 1,
         topic_id: id(1),
-        material_id: id(2),
-        material_version: 2,
+        material_id: Some(id(2)),
+        material_version: Some(2),
+        cause: None,
         advanced_by: id(5),
     });
     evolve_topic_access(&mut facts, &context, 8);
@@ -418,8 +420,9 @@ fn context_notification_and_access_version_are_scoped_and_private() {
         topic_id: id(1),
         member: id(5),
         topic_version: 8,
-        material_id: id(2),
-        material_version: 2,
+        material_id: Some(id(2)),
+        material_version: Some(2),
+        cause: None,
     });
     for (principal, expected) in [
         (id(5), NotificationDecision::Understanding),
@@ -460,8 +463,9 @@ fn advance_context_rejects_missing_topics_and_unrevised_materials(
 ) -> Result<(), TopicWorkbenchError> {
     let command = AdvanceTopicContext {
         topic_id: id(1),
-        material_id: id(2),
-        material_version: 2,
+        material_id: Some(id(2)),
+        material_version: Some(2),
+        cause: None,
         advanced_by: id(5),
     };
     assert_eq!(
@@ -476,7 +480,7 @@ fn advance_context_rejects_missing_topics_and_unrevised_materials(
         decide_advance_context(
             &state,
             AdvanceTopicContext {
-                material_version: 1,
+                material_version: Some(1),
                 ..command.clone()
             }
         ),
@@ -485,7 +489,7 @@ fn advance_context_rejects_missing_topics_and_unrevised_materials(
     let event = decide_advance_context(&state, command)?;
     assert_eq!(
         (event.topic_id, event.material_version, event.schema_version),
-        (id(1), 2, 1)
+        (id(1), Some(2), 1)
     );
     Ok(())
 }
@@ -523,5 +527,95 @@ fn material_lineage_visibility_is_independent_of_content_and_material_versions()
         &[invalid],
         &[&material],
         &[]
+    ));
+}
+
+#[test]
+fn withdrawals_cover_all_versions_and_access_loss_is_once_per_reporter() -> Result<(), SourceError>
+{
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(material()));
+    let withdrawal = WithdrawMaterial {
+        material_id: id(2),
+        topic_id: id(1),
+        withdrawn_by: id(5),
+        reason: r(7),
+    };
+    assert_eq!(
+        decide_withdraw_material(
+            &state,
+            WithdrawMaterial {
+                withdrawn_by: id(6),
+                ..withdrawal.clone()
+            }
+        ),
+        Err(SourceError::WithdrawalDenied)
+    );
+    assert_eq!(
+        decide_withdraw_material(
+            &state,
+            WithdrawMaterial {
+                reason: ContentRef { version: 0, ..r(7) },
+                ..withdrawal.clone()
+            }
+        ),
+        Err(SourceError::InvalidContentReference)
+    );
+    let report = ReportMaterialAccessLost {
+        material_id: id(2),
+        topic_id: id(1),
+        reported_by: id(6),
+        reason: r(7),
+    };
+    let event = decide_report_access_lost(&state, report.clone())?;
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialAccessLost(event));
+    assert_eq!(
+        decide_report_access_lost(&state, report),
+        Err(SourceError::AccessLossAlreadyRecorded)
+    );
+    assert!(decide_report_access_lost(
+        &state,
+        ReportMaterialAccessLost {
+            material_id: id(2),
+            topic_id: id(1),
+            reported_by: id(5),
+            reason: r(7)
+        }
+    )
+    .is_ok());
+    let event = decide_withdraw_material(&state, withdrawal.clone())?;
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialWithdrawn(event));
+    assert!(state.withdrawn);
+    assert_eq!(state.version, 1);
+    assert_eq!(
+        decide_revise_material(&state, revision()),
+        Err(SourceError::Withdrawn)
+    );
+    assert_eq!(
+        decide_withdraw_material(&state, withdrawal),
+        Err(SourceError::Withdrawn)
+    );
+    Ok(())
+}
+
+#[test]
+fn causes_allow_withdrawal_at_v1_and_validate_the_material_target() {
+    use ideapot_domain::cause::*;
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::MaterialWithdrawn,
+        target: ChangeTarget::Material { id: id(2) },
+        event_id: id(99),
+    };
+    assert!(valid_material_change(Some(id(2)), Some(1), Some(&cause)));
+    assert!(!valid_material_change(Some(id(3)), Some(1), Some(&cause)));
+    assert!(!valid_material_change(Some(id(2)), Some(0), Some(&cause)));
+    assert!(!valid_material_change(Some(id(2)), Some(1), None));
+    assert!(!valid_material_change(
+        Some(id(2)),
+        Some(1),
+        Some(&ChangeCause {
+            kind: ChangeCauseKind::MaterialRevised,
+            ..cause
+        })
     ));
 }

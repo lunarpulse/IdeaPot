@@ -1010,7 +1010,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         })
         .expect("lineage");
     assert_eq!(used.0, "share-summary");
-    assert_eq!(used.1, "share-summary-v1");
+    assert_eq!(used.1, "share-summary-v2");
     assert!(used.2.contains(&content_ref(60)));
     assert!(used.2.contains(&content_ref(61)));
     assert!(!used.2.contains(&content_ref(70)));
@@ -2669,4 +2669,124 @@ async fn claim_reviewed_after_context_assembly_conflicts_before_inference() {
     assert_eq!(result, Err(AiSessionCommandError::Conflict));
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     assert_eq!(commit.event_count(), 0);
+}
+
+#[tokio::test]
+async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_remain_marked() {
+    use ideapot_wire::workbench::{WorkbenchActionWire, WorkbenchCommandWire};
+    for lost in [false, true] {
+        let (store, reader, ids) =
+            summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+        let material_id = Uuid::from_u128(90);
+        for action in [
+            WorkbenchActionWire::RecordClaim {
+                body: "The source supports this judgment".into(),
+                form: "Claim".into(),
+                state: "Verified fact".into(),
+                evidence: vec![ideapot_wire::workbench::MaterialCitationWire {
+                    material_id,
+                    version: 1,
+                }],
+                condition: None,
+                scope: None,
+                review_result: Some("Checked the source".into()),
+            },
+            if lost {
+                WorkbenchActionWire::ReportMaterialAccessLost {
+                    material_id,
+                    reason: "The original is gone".into(),
+                }
+            } else {
+                WorkbenchActionWire::WithdrawMaterial {
+                    material_id,
+                    reason: "The original is withdrawn".into(),
+                }
+            },
+        ] {
+            ideapot_application::handle_workbench(
+                store.as_ref(),
+                store.clone(),
+                store.clone(),
+                &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                store.as_ref(),
+                &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+                &ids,
+                &FakeClock::new(1),
+                &principal(Uuid::from_u128(31)),
+                WorkbenchCommandWire {
+                    command_id: ids.next_uuid(),
+                    topic_id: reader.topic,
+                    action,
+                },
+            )
+            .await
+            .expect("real source change");
+        }
+        let baseline = store.events();
+        let (content, _entered, _release) = summary_content(store.clone(), None);
+        let model = SummaryModel {
+            inner: Model {
+                calls: AtomicUsize::new(0),
+                fail: false,
+            },
+            prompts: Mutex::new(Vec::new()),
+        };
+        let denied = ideapot_application::compose_summary(
+            store.as_ref(),
+            &reader,
+            store.as_ref(),
+            &content,
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(reader.owner),
+            Uuid::from_u128(10),
+            ids.next_uuid(),
+            vec![Uuid::from_u128(61)],
+            vec![material_id],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await;
+        assert_eq!(denied, Err(AiSessionCommandError::Denied));
+        assert!(content.reads.lock().is_empty());
+        assert_eq!(model.inner.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.events(), baseline);
+        ideapot_application::compose_summary(
+            store.as_ref(),
+            &reader,
+            store.as_ref(),
+            &content,
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(reader.owner),
+            Uuid::from_u128(10),
+            ids.next_uuid(),
+            vec![Uuid::from_u128(61)],
+            vec![],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .expect("claims remain in context");
+        let prompts = model.prompts.lock();
+        assert!(prompts[0].contains("The source supports this judgment"));
+        assert!(prompts[0].contains("cited evidence withdrawn or unavailable; review needed"));
+        assert!(!prompts[0].contains("Selected source body"));
+        assert!(!content.reads.lock().contains(&content_ref(92)));
+        let events = store.events();
+        let source_id = events
+            .iter()
+            .find(|record| {
+                matches!(
+                    record.event,
+                    DomainEvent::MaterialWithdrawn(_) | DomainEvent::MaterialAccessLost(_)
+                )
+            })
+            .expect("source fact")
+            .header
+            .event_id;
+        assert!(events.iter().any(|record| matches!(&record.event, DomainEvent::AiSession(AiSessionEvent::EvidenceUsed { used_event_ids, .. }) if used_event_ids.contains(&source_id))));
+    }
 }

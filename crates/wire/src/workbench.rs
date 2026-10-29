@@ -72,6 +72,14 @@ pub enum WorkbenchActionWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<String>,
     },
+    WithdrawMaterial {
+        material_id: Uuid,
+        reason: String,
+    },
+    ReportMaterialAccessLost {
+        material_id: Uuid,
+        reason: String,
+    },
     RecordClaim {
         body: String,
         form: String,
@@ -146,6 +154,8 @@ pub struct TopicWorkbenchWire {
     pub claims: Vec<ClaimWire>,
     pub relations: Vec<ClaimRelationWire>,
     pub summary: Vec<SummarySectionWire>,
+    #[serde(default)]
+    pub inaccessible_evidence_count: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedMemberWire {
@@ -208,6 +218,16 @@ pub struct MaterialWire {
     /// Present only for an offline record.
     #[serde(default)]
     pub offline: Option<OfflineMaterialWire>,
+    #[serde(default)]
+    pub excluded: bool,
+    #[serde(default)]
+    pub can_withdraw: bool,
+    #[serde(default)]
+    pub can_report_access_lost: bool,
+    #[serde(default)]
+    pub withdrawal: Option<ChangeReasonWire>,
+    #[serde(default)]
+    pub access_losses: Vec<ChangeReasonWire>,
 }
 /// How S-05 shows an offline record; the recorder is `MaterialWire::contributor`
 /// and the known time `MaterialWire::authored_at_micros`.
@@ -257,6 +277,8 @@ pub struct ClaimWire {
     pub condition: Option<String>,
     pub scope: Option<String>,
     pub review_history: Vec<ClaimReviewWire>,
+    #[serde(default)]
+    pub evidence_unavailable_count: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimReviewWire {
@@ -283,4 +305,17 @@ pub struct SummarySectionWire {
 pub struct SummaryItemWire {
     pub text: String,
     pub claim_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeCauseWire {
+    pub kind: String,
+    pub target: ChangeTargetWire,
+    pub event_id: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeTargetWire {
+    Material { id: Uuid },
+    Claim { id: Uuid },
+    Invariant { id: Uuid },
 }

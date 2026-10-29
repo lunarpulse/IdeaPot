@@ -301,6 +301,79 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         TopicWorkbenchService::new(store.clone(), store.clone(), store.clone(), clock.clone());
     let understanding =
         TopicUnderstandingService::new(store.clone(), store.clone(), store.clone(), clock.clone());
+    for lost in [true, false] {
+        let request = command(if lost {
+            WorkbenchActionWire::ReportMaterialAccessLost {
+                material_id: material.target_id,
+                reason: "Original location no longer exists".into(),
+            }
+        } else {
+            WorkbenchActionWire::WithdrawMaterial {
+                material_id: material.target_id,
+                reason: "Registrant withdrew the evidence".into(),
+            }
+        });
+        let first = handle_workbench(
+            store.as_ref(),
+            store.clone(),
+            store.clone(),
+            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            store.as_ref(),
+            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            &ids,
+            clock.as_ref(),
+            &principal,
+            request.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            handle_workbench(
+                store.as_ref(),
+                store.clone(),
+                store.clone(),
+                &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                store.as_ref(),
+                &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+                &ids,
+                clock.as_ref(),
+                &principal,
+                request
+            )
+            .await
+            .unwrap(),
+            first
+        );
+    }
+    let source_events = ledger.load_events(material.target_id).await.unwrap();
+    assert_eq!(source_events.len(), 4);
+    for event in &source_events[2..] {
+        let wire = ideapot_adapters::event_wire::recorded_event_to_wire(event).unwrap();
+        let reconstructed = match wire.kind.as_str() {
+            "MaterialWithdrawn" => DomainEvent::MaterialWithdrawn(
+                serde_json::from_value::<ideapot_application::MaterialWithdrawn>(wire.payload)
+                    .unwrap(),
+            ),
+            "MaterialAccessLost" => DomainEvent::MaterialAccessLost(
+                serde_json::from_value::<ideapot_application::MaterialAccessLost>(wire.payload)
+                    .unwrap(),
+            ),
+            kind => panic!("unexpected source wire kind: {kind}"),
+        };
+        assert_eq!(reconstructed, event.event);
+        assert_eq!(
+            event.header.payload,
+            ideapot_application::canonicalize(&event.event)
+        );
+    }
+    // Compare rebuild output with the snapshot after every source change,
+    // not the earlier revision-only snapshot used by the codec assertions.
+    let snapshot = store
+        .workbench_snapshot(topic.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.access.facts.version, topic_version + 3);
     let before = workbench.read(owner, topic.topic_id).await.unwrap();
     let checks = understanding.read(owner, topic.topic_id).await.unwrap();
     assert_eq!(before.materials[0].version, 2);
@@ -347,7 +420,10 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(u64::try_from(projected).unwrap(), topic_version + 1);
+    assert_eq!(
+        u64::try_from(projected).unwrap(),
+        snapshot.access.facts.version
+    );
     pool.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
         .execute(&admin)

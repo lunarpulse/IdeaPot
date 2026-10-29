@@ -326,6 +326,16 @@ pub fn reconstruct_event(
                 .map(DomainEvent::MaterialRevised)
                 .map_err(|error| error.to_string())
         }
+        "MaterialWithdrawn" => {
+            serde_json::from_value::<ideapot_application::MaterialWithdrawn>(event_json.clone())
+                .map(DomainEvent::MaterialWithdrawn)
+                .map_err(|error| error.to_string())
+        }
+        "MaterialAccessLost" => {
+            serde_json::from_value::<ideapot_application::MaterialAccessLost>(event_json.clone())
+                .map(DomainEvent::MaterialAccessLost)
+                .map_err(|error| error.to_string())
+        }
         "StanceRecorded" => {
             serde_json::from_value::<ideapot_application::StanceRecorded>(event_json.clone())
                 .map(DomainEvent::StanceRecorded)

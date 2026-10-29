@@ -1,0 +1,232 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { expect as baseExpect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+
+const cli = process.env.IDEAPOT_CLI;
+const handles = ["tracer_owner", "tracer_observer"];
+const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
+if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
+const expect = baseExpect.configure({ timeout: 15_000 });
+const panel = (page: Page) => page.locator('[data-component="consensus-panel"]');
+const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
+const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
+
+test("withdrawal and original-location loss flag only this topic; private withdrawal and viewer limits do not imply rebuttal", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-withdrawal-"));
+  const contexts = await Promise.all(handles.map(() => browser.newContext()));
+  try {
+    const unique = randomUUID();
+    const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+    fixture.topics = ["a", "b"].map(key => ({ key: `${key}-${unique}`, owner: handles[0], title: `Withdrawal ${key} ${unique}`, purpose: "Review evidence availability without treating it as rebuttal", members: [handles[1]], related: handles.map(handle => ({ handle, reason: "Reviews evidence" })) }));
+    fixture.data_processing.approved_topics = fixture.topics.map((topic: { key: string }) => topic.key);
+    const fixturePath = join(directory, "fixture.json");
+    writeFileSync(fixturePath, JSON.stringify(fixture));
+    const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", fixturePath, "--json"], { encoding: "utf8", env: process.env }));
+    const topic = seeded.topics.find((value: { key: string }) => value.key === `a-${unique}`).topic_id;
+    const other = seeded.topics.find((value: { key: string }) => value.key === `b-${unique}`).topic_id;
+    const register = (title: string, audience = "Topic members") => workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: `# ${title}`, audience, original_location: "https://example.test/original", source_revision: null, authored_at_micros: null } }).target_id;
+    const withdrawnTitle = `Public withdrawn memo ${unique}`;
+    const lostTitle = `Public unavailable memo ${unique}`;
+    const privateTitle = `Private evidence title ${unique}`;
+    const withdrawn = register(withdrawnTitle);
+    const lost = register(lostTitle);
+    const privateMaterial = register(privateTitle, "Only me");
+    const cite = (body: string, material?: string) => workbench(directory, topic, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: material ? [{ material_id: material, version: 1 }] : [], condition: null, scope: null, review_result: null } }).target_id;
+    const dependent = cite("Claim citing withdrawn evidence", withdrawn);
+    const lostClaim = cite("Claim citing unavailable evidence", lost);
+    const privateClaim = cite("Claim citing restricted evidence", privateMaterial);
+    const independent = cite("Independent claim");
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    for (const [index, page] of pages.entries()) {
+      page.setDefaultTimeout(15_000);
+      await page.goto("/login");
+      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
+      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.waitForURL("**/");
+    }
+    const [owner, member] = pages;
+    await member.goto(`/topic/${other}`);
+    await ready(member);
+    await addQuestion(member, "Unrelated topic question");
+    await align(member, "Unrelated topic question");
+    const otherCheck = await understanding(member).getByText(/^Aligned at Topic/).innerText();
+    // The decision panel refreshes after the commit; read the baseline from a settled page.
+    await member.goto(`/topic/${other}`);
+    await ready(member);
+    const otherVersion = await topicVersion(member);
+    for (const page of pages) { await page.goto(`/topic/${topic}`); await ready(page); }
+
+    // A viewer is told only how many existing citations are inaccessible.
+    await expect(member.getByRole("region", { name: "Materials", exact: true }).getByText(limit, { exact: true })).toBeVisible();
+    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
+    await expect(member.locator("body")).not.toContainText(privateTitle);
+    expect(await member.content()).not.toContain(privateMaterial);
+
+    // Explicit sharing followed by stopping it recomputes the same limit, not a rebuttal.
+    await owner.locator(`#share-material-${privateMaterial}`).click();
+    const preview = owner.locator('[data-component="sharing-preview"]');
+    await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
+    await preview.getByRole("button", { name: "Share", exact: true }).click();
+    await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
+    await expect(member.locator(`#material-${privateMaterial}`)).toBeVisible();
+    const ownShares = owner.getByRole("region", { name: "Your shares", exact: true });
+    await ownShares.getByRole("article").filter({ hasText: privateTitle }).getByRole("button", { name: "Stop sharing", exact: true }).click();
+    await ownShares.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
+    await expect(owner.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
+    await expect(member.locator(`#material-${privateMaterial}`)).toHaveCount(0);
+    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
+    for (const text of [await member.content(), await member.locator("body").ariaSnapshot()]) {
+      expect(text).not.toContain(privateTitle);
+      expect(text).not.toContain(privateMaterial);
+    }
+    await expect(member.locator(`#claim-${privateClaim}`)).toContainText("Uncertainty");
+    await expect(member.locator(`#claim-${privateClaim}`)).not.toContainText("Evidence withdrawn/unavailable");
+
+    await addQuestion(owner, "What remains independently reviewable?");
+    for (const page of pages) await expect(understanding(page)).toContainText("What remains independently reviewable?");
+    const propose = await form(panel(owner), "Propose decision wording");
+    await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed only with reviewable evidence");
+    await submit(propose, "Propose decision wording");
+    for (const page of pages) { await align(page, "What remains independently reviewable?"); await agree(page); }
+    await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+    const before = await topicVersion(member);
+    await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
+    await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
+    const record = owner.locator(`#material-${withdrawn}`);
+    const withdrawForm = await form(record, "Withdraw material");
+    const reason = "The registrant no longer stands behind the original";
+    await withdrawForm.getByLabel("Reason", { exact: true }).fill(reason);
+    await withdrawForm.getByRole("button", { name: "Withdraw material", exact: true }).click();
+    await expect(record).toContainText(`Withdrawn by ${handles[0]} on`);
+    await expect(record).toContainText(reason);
+    await expect(record.getByRole("form", { name: "Register new version", exact: true })).toHaveCount(0);
+    await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
+    await expect(panel(member)).toContainText(`${withdrawnTitle} withdrawn`);
+    await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
+    await expect(understanding(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
+    await expect(understanding(member)).not.toContainText(`“${withdrawnTitle}” changed from`);
+    await expect(member.locator(`#claim-${dependent}`)).toContainText("Evidence withdrawn/unavailable — 1 cited evidence item(s). Review needed.");
+    await expect(member.locator(`#claim-${independent}`)).not.toContainText("Review needed");
+    await expect(member.locator(`#claim-${lostClaim}`)).not.toContainText("Review needed");
+
+    const lossRecord = member.locator(`#material-${lost}`);
+    const lossForm = await form(lossRecord, "Report original location unavailable");
+    await lossForm.getByLabel("Reason", { exact: true }).fill("The publisher removed the original location");
+    await lossForm.getByRole("button", { name: "Report original location unavailable", exact: true }).click();
+    await expect(lossRecord).toContainText(`Original location unavailable (reported by ${handles[1]} on`);
+    await expect(lossRecord).toContainText("The publisher removed the original location");
+    await expect(member.locator(`#claim-${lostClaim}`)).toContainText("Evidence withdrawn/unavailable");
+    await expect(panel(member)).toContainText(`${lostTitle} original location unavailable`);
+    await expect(panel(member)).not.toContainText(`${lostTitle} v0 → v1`);
+    await expect(panel(member).getByText(new RegExp(`^Topic v${before + 2} ·`))).toBeVisible();
+
+    const privateBefore = before + 2;
+    await expect(panel(owner).getByText(new RegExp(`^Topic v${privateBefore} ·`))).toBeVisible();
+    workbench(directory, topic, { WithdrawMaterial: { material_id: privateMaterial, reason: "Private source withdrawn" } });
+    await expect(owner.locator(`#material-${privateMaterial}`)).toContainText("Private source withdrawn");
+    expect(await topicVersion(owner)).toBe(privateBefore);
+    await expect(owner.locator(`#claim-${privateClaim}`)).toContainText("Evidence withdrawn/unavailable");
+    await expect(member.locator(`#claim-${privateClaim}`)).not.toContainText("Evidence withdrawn/unavailable");
+    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
+
+    for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
+      const claimForm = await form(owner.locator('[data-component="topic-workbench"]'), "Record claim");
+      await expect(claimForm.getByRole("checkbox", { name: `${title} v1`, exact: true })).toHaveCount(0);
+      await refuseWorkbench(owner, directory, topic, { RecordClaim: { body: "Invalid new citation", form: "Claim", state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], condition: null, scope: null, review_result: null } });
+      await refuseWorkbench(owner, directory, topic, { ReviewClaim: { claim_id: dependent, version: 1, condition: null, state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], result: "Invalid new review citation" } });
+    }
+    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await owner.getByRole("textbox", { name: "Question", exact: true }).fill("What can still be independently reviewed?");
+    await owner.getByRole("button", { name: "Ask privately", exact: true }).click();
+    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
+    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
+      await expect(owner.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
+      // A forged stale selection still reaches the server's exclusion judgment.
+      await owner.route("**/*generate_sharing_summary*", async route => {
+        const data = route.request().postDataJSON();
+        await route.continue({ postData: JSON.stringify({ ...data, material_ids: [id], command_id: randomUUID() }) });
+      }, { times: 1 });
+      const [response] = await Promise.all([
+        owner.waitForResponse(response => response.url().includes("generate_sharing_summary") && response.request().method() === "POST"),
+        owner.getByRole("button", { name: "Generate summary", exact: true }).click(),
+      ]);
+      expect(await response.text()).toContain("request denied");
+      await expect(owner.getByText("Not shared: a recipient cannot access every input. Review the preview again.", { exact: true })).toBeVisible();
+      await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toHaveCount(0);
+    }
+    await member.goto(`/topic/${other}`);
+    await ready(member);
+    expect(await topicVersion(member)).toBe(otherVersion);
+    await expect(understanding(member).getByText(otherCheck, { exact: true })).toBeVisible();
+    await expect(understanding(member)).not.toContainText("No longer current");
+    await expect(member.locator("body")).not.toContainText("Evidence withdrawn/unavailable");
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function commandFile(directory: string, topic_id: string, action: unknown): string {
+  const path = join(directory, `${randomUUID()}.json`);
+  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
+  return path;
+}
+function workbench(directory: string, topic: string, action: unknown): { target_id: string } {
+  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env }));
+}
+async function refuseWorkbench(page: Page, directory: string, topic: string, action: unknown) {
+  const claims = page.getByRole("region", { name: "Claims", exact: true }).getByRole("article");
+  const before = await claims.allTextContents();
+  const result = spawnSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env });
+  expect(result.error).toBeUndefined();
+  expect(result.status).not.toBeNull();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("ideapot-cli: workbench request failed");
+  // The CLI deliberately hides application errors. A fresh server-backed
+  // page must retain every claim, citation and review-history entry instead.
+  await page.reload();
+  await ready(page);
+  await expect(claims).toHaveCount(before.length);
+  expect(await claims.allTextContents()).toEqual(before);
+}
+async function ready(page: Page) {
+  await expect(page.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-hydrated", "true");
+  await expect(panel(page)).toHaveAttribute("data-hydrated", "true");
+}
+async function topicVersion(page: Page): Promise<number> {
+  return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+}
+async function form(root: Locator, name: string): Promise<Locator> {
+  const disclosure = root.locator("details").filter({ has: root.page().locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
+  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
+  return disclosure.getByRole("form", { name, exact: true });
+}
+async function submit(target: Locator, name: string) {
+  await target.getByRole("button", { name, exact: true }).click();
+  if (name !== "Propose decision wording") await expect(target.locator('[role="status"]')).toHaveText("Committed.");
+}
+async function addQuestion(page: Page, question: string) {
+  const target = await form(understanding(page), "Add key question");
+  await target.getByLabel("Key question", { exact: true }).fill(question);
+  await submit(target, "Add key question");
+}
+async function align(page: Page, question: string) {
+  const target = await form(understanding(page), "Check understanding");
+  await target.getByLabel(question, { exact: true }).fill("Only evidence that remains available can be independently reviewed");
+  await target.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
+  await submit(target, "Check understanding");
+}
+async function agree(page: Page) {
+  const target = await form(panel(page), "Your statement");
+  await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
+  await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
+  await target.getByLabel("Reason", { exact: true }).fill("Reviewed this context");
+  await submit(target, "Submit statement");
+}

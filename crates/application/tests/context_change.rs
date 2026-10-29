@@ -930,3 +930,351 @@ async fn inaccessible_material_history_is_not_read_or_serialized() {
         .iter()
         .all(|reference| !private_refs.contains(reference)));
 }
+
+fn withdrawal(material_id: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::WithdrawMaterial {
+        material_id,
+        reason: "The original was withdrawn".into(),
+    }
+}
+fn access_loss(material_id: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReportMaterialAccessLost {
+        material_id,
+        reason: "Original location is gone".into(),
+    }
+}
+
+#[tokio::test]
+async fn withdrawal_and_access_loss_react_atomically_with_source_causation() {
+    for lost in [false, true] {
+        let f = Fixture::new().await;
+        let material = f.material("Topic members").await;
+        let cited = f
+            .execute(claim(vec![MaterialCitationWire {
+                material_id: material,
+                version: 1,
+            }]))
+            .await
+            .target_id;
+        let independent = f.execute(claim(vec![])).await.target_id;
+        let q = f.question(f.topic).await;
+        f.understand(f.topic, f.alignment_action(f.topic, q).await)
+            .await
+            .unwrap();
+        let other = handle_open_topic(
+            f.store.as_ref(),
+            &f.ids,
+            &Clock,
+            &principal(f.owner),
+            OpenTopicRequest {
+                command_id: f.ids.next_uuid(),
+                title: "Unrelated topic".into(),
+                purpose: "Unchanged".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .topic_id;
+        f.admit(other).await;
+        let other_question = f.question(other).await;
+        f.understand(other, f.alignment_action(other, other_question).await)
+            .await
+            .unwrap();
+        let other_before = f.understanding().read(f.member, other).await.unwrap();
+        let before = f.workbench().read(f.member, f.topic).await.unwrap();
+        let request = f.request(if lost {
+            access_loss(material)
+        } else {
+            withdrawal(material)
+        });
+        let actor = if lost { f.member } else { f.owner };
+        let count = f.store.event_count();
+        let first = f.retry(actor, request.clone()).await.unwrap();
+        assert_eq!(f.store.event_count(), count + 3);
+        assert_eq!(f.retry(actor, request).await.unwrap(), first);
+        assert_eq!(f.store.event_count(), count + 3);
+        let view = f.workbench().read(f.member, f.topic).await.unwrap();
+        assert_eq!(
+            f.understanding().read(f.member, other).await.unwrap(),
+            other_before
+        );
+        assert_eq!(view.topic_version, before.topic_version + 1);
+        assert!(view.materials[0].excluded);
+        assert_eq!(
+            view.claims
+                .iter()
+                .find(|c| c.claim_id == cited)
+                .unwrap()
+                .evidence_unavailable_count,
+            1
+        );
+        assert_eq!(
+            view.claims.iter().find(|c| c.claim_id == independent),
+            before.claims.iter().find(|c| c.claim_id == independent)
+        );
+        assert_eq!(
+            view.claims
+                .iter()
+                .find(|c| c.claim_id == cited)
+                .unwrap()
+                .state,
+            "Uncertainty"
+        );
+        let understanding = f.understanding().read(f.member, f.topic).await.unwrap();
+        let invalidation = understanding.my_checks[0].invalidation.as_ref().unwrap();
+        assert_eq!(invalidation.version, 1);
+        assert_eq!(
+            invalidation.cause.as_ref().unwrap().kind,
+            if lost {
+                "MaterialAccessLost"
+            } else {
+                "MaterialWithdrawn"
+            }
+        );
+        let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+        let source = snapshot
+            .events
+            .iter()
+            .find(|e| {
+                matches!(
+                    &e.event,
+                    DomainEvent::MaterialWithdrawn(_) | DomainEvent::MaterialAccessLost(_)
+                )
+            })
+            .unwrap();
+        for record in snapshot.events.iter().filter(|e| {
+            matches!(
+                &e.event,
+                DomainEvent::TopicContextAdvanced(_) | DomainEvent::AlignmentInvalidated(_)
+            )
+        }) {
+            assert_eq!(record.header.causation_id, source.header.event_id);
+        }
+        assert_eq!(
+            invalidation.cause.as_ref().unwrap().event_id,
+            source.header.event_id
+        );
+        for action in [
+            claim(vec![MaterialCitationWire {
+                material_id: material,
+                version: 1,
+            }]),
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: cited,
+                version: 1,
+                condition: None,
+                state: "Uncertainty".into(),
+                evidence: vec![MaterialCitationWire {
+                    material_id: material,
+                    version: 1,
+                }],
+                result: "Cannot reuse withdrawn evidence".into(),
+            },
+        ] {
+            assert_eq!(
+                f.retry(f.owner, f.request(action)).await,
+                Err(WorkbenchError::Invalid(
+                    "Withdrawn or unavailable material cannot be cited as evidence".into()
+                ))
+            );
+        }
+        if lost {
+            assert_eq!(
+                f.retry(f.member, f.request(access_loss(material))).await,
+                Err(WorkbenchError::Invalid(
+                    "You have already reported original location access loss".into()
+                ))
+            );
+            f.execute(access_loss(material)).await; // another reporter is permitted
+        } else {
+            assert!(matches!(
+                f.retry(f.owner, f.request(revision(material, 1))).await,
+                Err(WorkbenchError::Invalid(_))
+            ));
+            assert!(matches!(
+                f.retry(f.owner, f.request(withdrawal(material))).await,
+                Err(WorkbenchError::Invalid(_))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn private_availability_changes_preserve_topic_and_only_mark_visible_citing_claims() {
+    for lost in [false, true] {
+        let f = Fixture::new().await;
+        let material = f.material("Only me").await;
+        let cited = f
+            .execute(claim(vec![MaterialCitationWire {
+                material_id: material,
+                version: 1,
+            }]))
+            .await
+            .target_id;
+        let q = f.question(f.topic).await;
+        f.understand(f.topic, f.alignment_action(f.topic, q).await)
+            .await
+            .unwrap();
+        let before = f.workbench().read(f.member, f.topic).await.unwrap();
+        let checks = f.understanding().read(f.member, f.topic).await.unwrap();
+        assert_eq!(before.inaccessible_evidence_count, 1);
+        for action in [withdrawal(material), access_loss(material)] {
+            assert_eq!(
+                f.retry(f.member, f.request(action)).await,
+                Err(WorkbenchError::NotFound)
+            );
+        }
+        let count = f.store.event_count();
+        f.execute(if lost {
+            access_loss(material)
+        } else {
+            withdrawal(material)
+        })
+        .await;
+        assert_eq!(f.store.event_count(), count + 1);
+        let owner = f.workbench().read(f.owner, f.topic).await.unwrap();
+        assert_eq!(owner.topic_version, before.topic_version);
+        assert_eq!(
+            owner
+                .claims
+                .iter()
+                .find(|c| c.claim_id == cited)
+                .unwrap()
+                .evidence_unavailable_count,
+            1
+        );
+        assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), before);
+        assert_eq!(
+            f.understanding().read(f.member, f.topic).await.unwrap(),
+            checks
+        );
+        let encoded = serde_json::to_string(&before).unwrap();
+        assert!(!encoded.contains("Pilot prep meeting memo"));
+        assert!(!encoded.contains(&material.to_string()));
+        assert!(encoded.contains("a limit of independent review, not a rebuttal"));
+    }
+}
+
+#[tokio::test]
+async fn withdrawal_requires_registrant_and_nonblank_reason_without_committing() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let count = f.store.event_count();
+    assert_eq!(
+        f.retry(f.member, f.request(withdrawal(material))).await,
+        Err(WorkbenchError::Invalid(
+            "Only the registrant can withdraw this material".into()
+        ))
+    );
+    for action in [
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: material,
+            reason: " ".into(),
+        },
+        WorkbenchActionWire::ReportMaterialAccessLost {
+            material_id: material,
+            reason: " ".into(),
+        },
+    ] {
+        assert_eq!(
+            f.retry(f.owner, f.request(action)).await,
+            Err(WorkbenchError::Invalid("A reason is required".into()))
+        );
+    }
+    assert_eq!(f.store.event_count(), count);
+}
+
+#[tokio::test]
+async fn each_commit_stage_rolls_back_withdrawal_and_access_loss_then_retry_replays() {
+    for lost in [false, true] {
+        for stage in [
+            CommitStage::ContentWrite,
+            CommitStage::AfterFirstEvent,
+            CommitStage::IdempotencyRecord,
+            CommitStage::TransactionCommit,
+        ] {
+            let f = Fixture::new().await;
+            let material = f.material("Topic members").await;
+            let q = f.question(f.topic).await;
+            f.understand(f.topic, f.alignment_action(f.topic, q).await)
+                .await
+                .unwrap();
+            let before = f.workbench().read(f.member, f.topic).await.unwrap();
+            let checks = f.understanding().read(f.member, f.topic).await.unwrap();
+            let count = f.store.event_count();
+            let request = f.request(if lost {
+                access_loss(material)
+            } else {
+                withdrawal(material)
+            });
+            f.store.fail_next_commit_at(stage);
+            assert_eq!(
+                f.retry(f.owner, request.clone()).await,
+                Err(WorkbenchError::Unavailable)
+            );
+            assert_eq!(f.store.event_count(), count);
+            assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), before);
+            assert_eq!(
+                f.understanding().read(f.member, f.topic).await.unwrap(),
+                checks
+            );
+            let first = f.retry(f.owner, request.clone()).await.unwrap();
+            assert_eq!(f.retry(f.owner, request).await.unwrap(), first);
+            assert_eq!(f.store.event_count(), count + 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn withdrawal_races_with_alignment_and_new_evidence_conflict_without_partial_commit() {
+    for alignment_race in [false, true] {
+        for withdrawal_first in [false, true] {
+            let f = Arc::new(Fixture::new().await);
+            let material = f.material("Topic members").await;
+            let q = f.question(f.topic).await;
+            let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+            let writer = f.clone();
+            let pending = tokio::spawn(async move {
+                if withdrawal_first {
+                    writer
+                        .retry(writer.owner, writer.request(withdrawal(material)))
+                        .await
+                } else if alignment_race {
+                    writer
+                        .understand(writer.topic, writer.alignment_action(writer.topic, q).await)
+                        .await
+                } else {
+                    writer
+                        .retry(
+                            writer.owner,
+                            writer.request(claim(vec![MaterialCitationWire {
+                                material_id: material,
+                                version: 1,
+                            }])),
+                        )
+                        .await
+                }
+            });
+            hold.wait_held().await;
+            if withdrawal_first {
+                if alignment_race {
+                    f.understand(f.topic, f.alignment_action(f.topic, q).await)
+                        .await
+                        .unwrap();
+                } else {
+                    f.execute(claim(vec![MaterialCitationWire {
+                        material_id: material,
+                        version: 1,
+                    }]))
+                    .await;
+                }
+            } else {
+                f.execute(withdrawal(material)).await;
+            }
+            let count = f.store.event_count();
+            hold.release();
+            assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+            assert_eq!(f.store.event_count(), count);
+        }
+    }
+}

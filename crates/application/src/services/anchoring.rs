@@ -50,6 +50,8 @@ where
             | DomainEvent::TopicInvariantRevised(_)
             | DomainEvent::MaterialRegistered(_)
             | DomainEvent::MaterialRevised(_)
+            | DomainEvent::MaterialWithdrawn(_)
+            | DomainEvent::MaterialAccessLost(_)
             | DomainEvent::TopicContextAdvanced(_)
             | DomainEvent::AlignmentInvalidated(_)
             | DomainEvent::ClaimRecorded(_)

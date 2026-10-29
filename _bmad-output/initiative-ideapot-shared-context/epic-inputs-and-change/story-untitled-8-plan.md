@@ -3,13 +3,13 @@ title: '자료 철회·원본 접근 상실과 변경 원인(cause) 기록'
 type: 'feature'
 ticket: '8'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '41ce28155f5296993354016e4b54543ddc40ef7d'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -92,11 +92,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- cause 타입, 두 이벤트, optional 필드, decide/evolve, 새 golden과 옛 바이트 decode 테스트
-- [ ] application -- action·반응 batch·단일 판정·주장 표지·viewer 제한, I/O matrix 단위 테스트, 롤백·재시도·경합 테스트(1.11 context_change 패턴)
-- [ ] adapters·testkit -- 매핑과 세 backend conformance 시나리오
-- [ ] wire·web -- action·표시·통제, web 단위 테스트
-- [ ] e2e·README -- 공개 자료 철회, 접근 상실, 전용 자료 철회, viewer 제한, 다른 topic 무변화
+- [x] domain -- cause 타입, 두 이벤트, optional 필드, decide/evolve, 새 golden과 옛 바이트 decode 테스트
+- [x] application -- action·반응 batch·단일 판정·주장 표지·viewer 제한, I/O matrix 단위 테스트, 롤백·재시도·경합 테스트(1.11 context_change 패턴)
+- [x] adapters·testkit -- 매핑과 세 backend conformance 시나리오
+- [x] wire·web -- action·표시·통제, web 단위 테스트
+- [x] e2e·README -- 공개 자료 철회, 접근 상실, 전용 자료 철회, viewer 제한, 다른 topic 무변화
 
 **Acceptance Criteria:**
 
@@ -108,9 +108,27 @@ deferred: []
 
 ## Implementation Notes
 
+- domain: 공용 `cause::{ChangeCause, ChangeCauseKind, ChangeTarget}`를 추가했다. target canonical map은 기존 구조화 enum처럼 `kind`·`id`를 쓴다. 현재 material kind의 decide 경로는 material target과 양의 버전을 검증하며, 개정만 v2 이상이다. `MaterialWithdrawn`·`MaterialAccessLost`의 사유는 원문이 아닌 `ContentRef`다. 자료 version은 그대로 두고 철회 여부·보고자 집합을 fold한다. 철회 뒤 접근 상실 보고는 계약에서 금지하지 않았으므로 허용하되 같은 보고자의 중복은 거부한다.
+- application: wire action은 `WithdrawMaterial`·`ReportMaterialAccessLost`, domain 명령은 `WithdrawMaterial`·`ReportMaterialAccessLost`다. 새 source 이벤트 id를 먼저 확보하고 공개 자료의 topic·alignment 반응에 같은 cause와 source-event causation을 기록한다(새 개정 포함). 사유 조회는 cause의 정확한 source 이벤트 id를 쓰고, cause 없는 옛 기록만 자료·버전으로 개정 사유를 찾는다. 두 새 action에는 topic snapshot guard를 더해 판단 도중 생긴 정렬·새 인용과 충돌시킨다. 기존 개정의 경합 의미는 유지했다. 자료 본문 version과 ledger stream version이 달라지므로 개정 expected version은 fold의 stream 길이를 쓴다.
+- 단일 제외 판정은 `MaterialRefs::excluded()`(미확인 또는 자료 전체의 철회·접근 상실)이며 새 인용·AI 선택·공유 파생 입력과 wire `excluded`를 함께 구동한다. 기존 `unconfirmed`는 채널/추출 상태 표시를 위해 유지한다. 보이는 현재 인용에는 `evidence_unavailable_count`, 보이지 않는 인용에는 기존 사실로 계산한 distinct 개수만 노출한다. 전용 자료 철회·접근 상실은 다른 viewer의 DTO를 바꾸지 않는다. `MaterialWire`에는 통제 가능 여부와 사유·보고자·시각을 담는다.
+- AI: assembly version은 `private-question-v3`·`share-summary-v2`다. viewer가 볼 수 있는 철회/접근 상실 근거를 인용한 검증된 사실도 제외하지 않고 다른 주장처럼 정확한 재검토 표지와 함께 넣는다. 표지의 source 이벤트 id도 context lineage에 포함하고 inference 전 guard가 해당 source 변경을 감지한다. 자료 본문은 선택 단계에서 거부하며 읽지 않는다. AI 파생물 stale 표시는 구현하지 않았다.
+- testkit: 세 backend 공용 persistence 시나리오에 source+topic+alignment batch의 fault rollback·복구·재시도·cause canonical 왕복을 넣었다. Turso harness가 실패 batch의 모든 stream attribution을 0으로 가정해 이미 존재하는 자료 stream에서도 실패하던 것을 발견했다. 기존 행과 새 행 모두 commit 전후 attribution을 비교하도록 강화했다(새 시나리오를 줄이거나 기존 검증을 삭제하지 않음).
+- web/e2e: 자료 레코드의 두 사유 폼과 S-05/S-06/S-07/S-08의 cause별 문구를 추가했다. viewer 제한은 S-05와 주장 카드에서 계약 문구를 그대로 쓰고 제목·id를 받지 않는다. 기존 viewer 문구·assembly version 테스트의 기대값만 의도된 변경에 맞췄다. `withdrawal.spec.ts`는 공개 철회·구성원 접근 상실·전용 자료 철회·공유 중단 제한·다른 topic 보존·새 인용/AI 선택 거부를 등록했으며, browser 실행은 orchestrator의 PG·Turso gate에 맡긴다.
+- 검증 기록과 정확한 command/result는 구현 보고에 남긴다. 기존 golden hex는 수정하지 않고 새 네 파일만 추가했다. status와 intent-contract는 변경하지 않았다.
+- 리뷰 보정(AD-8): private question·공유 요약의 perspective 조립에 viewer를 전달한다. 현재 인용 중 viewer가 볼 수 있는 자료의 source fact만 표지·검증된 사실 포함·lineage·inference 전 source fingerprint에 반영한다. 보이지 않거나 인용되지 않은 전용 자료 변경은 prompt/context/lineage나 Conflict 결과를 바꾸지 않는다. workbench의 근거 접근 상실 개수는 두 번째 snapshot에서 권한을 다시 거른 인용과 최신 fold로 계산해 읽기 도중 공유가 중단된 자료의 표지를 지운다.
+- gate 보정: PG context-change 재생성 테스트는 철회·접근 상실을 더 기록한 뒤에도 개정 직후 snapshot(7개 이벤트)과 비교하고 있었다. 세 source 변경이 끝난 최신 snapshot(11개 이벤트, topic +3)을 재생성 전후 기준으로 사용하도록 고쳤다(스토어/codec 결함 아님). CLI는 application 오류를 의도적으로 `workbench request failed`로 감추므로 e2e는 세부 오류 문자열 대신 비정상 종료와 새로 읽은 주장·인용·검토 이력의 무변화를 함께 검증한다. CLI 동작은 변경하지 않았다.
+
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-29 - Review pass
+- verdicts: 3 findings - high 1, medium 2, low 0, false 0, maybe-false 0
+- findings:
+  - `[high]` `[patch]` `context_assembler.rs` `perspectives()`가 인용 자료의 접근 가능 여부를 보지 않고 철회·접근 상실 표지·검증된 사실 포함·lineage를 만들어, 다른 구성원의 공유되지 않은 전용 자료 철회가 비등록자의 AI prompt와 lineage를 바꿨다(AD-8). patch: perspective 조립에 viewer를 넘겨 viewer가 볼 수 있는 인용 자료의 source 사실만 반영한다. 테스트: 두 AI 경로(private question·공유 요약)에서 철회·접근 상실 두 경우의 짝지은 세계(prompt·context·lineage 동일, 검증된 사실·dispute 포함).
+  - `[medium]` `[patch]` workbench의 `evidence_unavailable_count`가 두 번째 snapshot 권한 필터 전에 계산돼 읽기 도중 공유가 중단돼도 보이지 않게 된 근거의 표지가 남았다. patch: 필터 뒤 인용과 최신 fold로 다시 계산. 테스트: `revoked_evidence_during_read_updates_distinct_core_summary_limit` 확장.
+  - `[medium]` `[patch]` ai_session fingerprint가 topic의 모든 철회·접근 상실을 포함해 무관한 전용 철회가 다른 구성원의 질문을 Conflict로 만들어 존재를 드러냈다. patch: 요청자가 볼 수 있고 조립된 주장이 인용한 source 변경만 포함. 테스트: 무관·비공개 변경은 Conflict가 아니고 보이는 인용 변경은 Conflict.
 
 ## Design Notes
 
@@ -132,3 +150,11 @@ TopicContextAdvanced { topic_id, advanced_by, material_id: Some(M), material_ver
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-29)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-38-gates-run1`, 실패 단계 재실행 `run2`·`run3`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 713 passed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite(`pg_workbench`·`pg_ledger`·`pg_context_change`·`pg_sharing`·`pg_access_upgrade`) 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 25 passed, Turso compose e2e 25 passed(새 `withdrawal.spec.ts` 포함). 기존 golden hex 무변경, 새 파일 4개만 추가.
+- 첫 실행의 실패와 처리: (1) `pg_context_change` 재구성 비교가 철회·접근 상실 이벤트 이전의 snapshot을 기준으로 삼은 낡은 테스트 가정이어서 마지막 snapshot과 topic version(+3)으로 고쳤다. (2) `pg_persistence_conformance`의 `PoolTimedOut`은 부하 때문이었고 재실행에서 통과했다. (3) e2e 명세가 CLI 오류 문구를 기대했으나 CLI는 일반 오류만 출력해, 비영(0) 종료와 화면 상태 불변 확인으로 바꿨다. (4) Turso에서만 다른 topic의 버전 기준값을 갱신 전 패널에서 읽는 경합이 있어 재진입한 안정된 페이지에서 읽도록 고쳤다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: 정렬·합의는 1.11처럼 topic 맥락 전체 범위로 무효화한다(자료 단위 범위는 이벤트 바이트 변경이 필요해 하지 않았다). 철회 뒤에도 접근 상실 보고를 허용한다.

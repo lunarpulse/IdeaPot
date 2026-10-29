@@ -226,31 +226,28 @@ impl HarnessCommitPort {
         }
     }
 
-    /// Closing the masked-partial-persistence gap: a faulted commit must not
-    /// leave stream → topic attribution behind, or the shared retry would
-    /// upsert over a surviving row and mask the atomicity break.
-    async fn assert_attribution_rolled_back(&self, streams: &[String]) {
+    /// A failed transaction preserves both existing attributions and absent
+    /// rows. Checking before retry prevents its upsert from masking a leak.
+    async fn attribution(&self, streams: &[String]) -> Vec<Option<String>> {
         let connection = connect(&self.backend.database).expect("attribution check connection");
         let mut statement = connection
-            .prepare("SELECT COUNT(*) FROM topic_workbench_stream_projection WHERE stream_id = ?")
+            .prepare("SELECT topic_id FROM topic_workbench_stream_projection WHERE stream_id = ?")
             .await
             .expect("prepare attribution check");
+        let mut result = Vec::with_capacity(streams.len());
         for stream in streams {
             let mut rows = statement
                 .query(vec![::turso::Value::Text(stream.clone())])
                 .await
                 .expect("query attribution check");
-            let row = rows
-                .next()
-                .await
-                .expect("attribution check rows")
-                .expect("attribution count row");
-            assert_eq!(
-                row.get::<i64>(0).expect("attribution count"),
-                0,
-                "faulted commit left attribution for stream {stream}"
+            result.push(
+                rows.next()
+                    .await
+                    .expect("attribution check rows")
+                    .map(|row| row.get::<String>(0).expect("attribution topic")),
             );
         }
+        result
     }
 }
 
@@ -282,9 +279,18 @@ impl CommitPort for HarnessCommitPort {
             .iter()
             .map(|event| event.header.stream_id.to_string())
             .collect();
+        let before = if *self.backend.armed.lock().expect("fault state") {
+            Some(self.attribution(&streams).await)
+        } else {
+            None
+        };
         let result = self.inner.commit(batch).await;
         if result.is_err() && *self.backend.armed.lock().expect("fault state") {
-            self.assert_attribution_rolled_back(&streams).await;
+            assert_eq!(
+                self.attribution(&streams).await,
+                before.expect("armed attribution snapshot"),
+                "faulted commit changed stream attribution"
+            );
         }
         self.clear_fault().await;
         result

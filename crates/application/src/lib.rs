@@ -140,15 +140,16 @@ pub use services::topic_membership::{
 };
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};
 
+pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{
     ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
     RelationKind,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,
-    InputChannel, MaterialAttachment, MaterialAudience, MaterialRegistered, MaterialRevised,
-    OfflineKind, OfflineRecord, DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE,
-    PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    InputChannel, MaterialAccessLost, MaterialAttachment, MaterialAudience, MaterialRegistered,
+    MaterialRevised, MaterialWithdrawn, OfflineKind, OfflineRecord, DOCX_MEDIA_TYPE,
+    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::{
     TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,

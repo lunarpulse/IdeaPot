@@ -200,7 +200,12 @@ impl TopicAgreementService {
                     continue;
                 }
                 if let DomainEvent::TopicContextAdvanced(event) = &recorded.event {
-                    let Some(material) = fold.materials.get(&event.material_id) else {
+                    let (Some(material_id), Some(version)) =
+                        (event.material_id, event.material_version)
+                    else {
+                        continue;
+                    };
+                    let Some(material) = fold.materials.get(&material_id) else {
                         continue;
                     };
                     if !AccessService::<dyn AccessReadPort>::material_visible(
@@ -210,22 +215,21 @@ impl TopicAgreementService {
                     ) {
                         continue;
                     }
-                    let revision = material
-                        .history
-                        .iter()
-                        .find(|revision| revision.version == event.material_version)
-                        .ok_or(WorkbenchError::Unavailable)?;
-                    let reason = revision
-                        .reason
-                        .as_ref()
-                        .ok_or(WorkbenchError::Unavailable)?;
+                    let reason = super::workbench::source_change_reason(
+                        &snapshot,
+                        event.cause.as_ref(),
+                        material_id,
+                        version,
+                    )
+                    .ok_or(WorkbenchError::Unavailable)?;
                     changes.push(ContextChangeWire {
-                        material_id: event.material_id,
+                        material_id,
                         material_title: self.body(&material.registration.title).await?,
-                        previous_version: event.material_version - 1,
-                        version: event.material_version,
+                        previous_version: version.saturating_sub(1),
+                        version,
                         topic_version,
                         reason: self.body(reason).await?,
+                        cause: event.cause.as_ref().map(super::workbench::cause_wire),
                     });
                 } else {
                     other_topic_changes = true;

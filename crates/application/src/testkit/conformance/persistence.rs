@@ -1661,6 +1661,132 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         "material_offline: an offline record has no attachment row"
     );
     transcript.push_str("material_offline: round_trip missing no_attachment\n");
+
+    // Story 3.8: source facts and their caused topic/alignment reactions are
+    // one retryable transaction and retain the cause through stored codecs.
+    for lost in [false, true] {
+        let p = h.fresh().await;
+        p.commit
+            .commit(open(450))
+            .await
+            .expect("material_withdrawal: open");
+        let material = Uuid::from_u128(451);
+        let alignment = Uuid::from_u128(452);
+        p.commit
+            .commit(registered(453, material, 0, material, None))
+            .await
+            .expect("material_withdrawal: register");
+        let mut candidate = batch(
+            owner,
+            454,
+            &[(material, 1, 1), (topic, 1, 1), (alignment, 0, 1)],
+        );
+        let reference = candidate.content_writes[0].reference.clone();
+        let cause = crate::ChangeCause {
+            kind: if lost {
+                crate::ChangeCauseKind::MaterialAccessLost
+            } else {
+                crate::ChangeCauseKind::MaterialWithdrawn
+            },
+            target: crate::ChangeTarget::Material { id: material },
+            event_id: candidate.events[0].header.event_id,
+        };
+        let source = if lost {
+            DomainEvent::MaterialAccessLost(crate::MaterialAccessLost {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                reported_by: owner,
+                reason: reference.clone(),
+            })
+        } else {
+            DomainEvent::MaterialWithdrawn(crate::MaterialWithdrawn {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                withdrawn_by: owner,
+                reason: reference.clone(),
+            })
+        };
+        let events = [
+            source,
+            DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                advanced_by: owner,
+                material_id: Some(material),
+                material_version: Some(1),
+                cause: Some(cause.clone()),
+            }),
+            DomainEvent::AlignmentInvalidated(crate::AlignmentInvalidated {
+                schema_version: 1,
+                alignment_id: alignment,
+                topic_id: topic,
+                member: owner,
+                topic_version: 2,
+                material_id: Some(material),
+                material_version: Some(1),
+                cause: Some(cause.clone()),
+            }),
+        ];
+        for (index, (record, event)) in candidate.events.iter_mut().zip(events.iter()).enumerate() {
+            record.header.payload = canonicalize(event);
+            record.event = event.clone();
+            if index > 0 {
+                record.header.causation_id = cause.event_id;
+            }
+        }
+        h.fail_next_commit_at(CommitStage::AfterFirstEvent).await;
+        assert!(matches!(
+            p.commit.commit(candidate.clone()).await,
+            Err(PortError::Unavailable(_))
+        ));
+        assert_eq!(
+            p.reader
+                .load_events(material)
+                .await
+                .expect("material_withdrawal: rollback")
+                .len(),
+            1
+        );
+        assert!(p
+            .content
+            .get(&reference)
+            .await
+            .expect("material_withdrawal: reason rollback")
+            .is_none());
+        let receipt = p
+            .commit
+            .commit(candidate.clone())
+            .await
+            .expect("material_withdrawal: recovery");
+        assert_eq!(
+            p.commit
+                .commit(candidate.clone())
+                .await
+                .expect("material_withdrawal: retry"),
+            receipt
+        );
+        for (index, stream) in [material, topic, alignment].into_iter().enumerate() {
+            let stored = p
+                .reader
+                .load_events(stream)
+                .await
+                .expect("material_withdrawal: read");
+            let stored = stored.last().expect("material_withdrawal: appended");
+            assert_eq!(stored.event, events[index]);
+            assert_eq!(stored.header.payload, canonicalize(&events[index]));
+            assert_eq!(
+                stored.header.causation_id,
+                candidate.events[index].header.causation_id
+            );
+        }
+        transcript.push_str(if lost {
+            "material_access_lost: atomic recovered replay cause_round_trip\n"
+        } else {
+            "material_withdrawn: atomic recovered replay cause_round_trip\n"
+        });
+    }
 }
 
 async fn concurrent_reads(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {

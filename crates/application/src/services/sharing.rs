@@ -321,7 +321,7 @@ impl SharingService {
                     if summary.materials.iter().any(|item| {
                         fold.materials
                             .get(&item.material_id)
-                            .is_some_and(super::workbench::MaterialRefs::is_unconfirmed)
+                            .is_some_and(super::workbench::MaterialRefs::excluded)
                     }) {
                         return Err(SharingError::NotFound);
                     }

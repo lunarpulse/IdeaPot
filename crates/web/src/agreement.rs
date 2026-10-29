@@ -254,7 +254,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     if let Some(change) = &data.context_change {
                         section { "data-component": "feedback-message",
                             h3 { "Not current — the topic context changed to Topic v{data.topic_version}" }
-                            ul { for item in &change.changes { li { "{item.material_title} v{item.previous_version} → v{item.version} · Topic v{item.topic_version}. Reason: {item.reason}" } } }
+                            ul { for item in &change.changes { li { "{context_change_text(item)}" } } }
                             if change.other_topic_changes { p { "The topic itself also changed (purpose, invariants, key questions or members)." } }
                             p { "Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{data.topic_version}." }
                             p { "Re-check only what changed: confirm your understanding at Topic v{data.topic_version} and state again on this decision." }
@@ -517,5 +517,54 @@ mod tests {
         assert_eq!(agreement_field_errors("Revise wording", &fields).len(), 1);
         fields.insert("Reason for revision".into(), "A revision reason".into());
         assert!(agreement_field_errors("Revise wording", &fields).is_empty());
+    }
+}
+
+fn context_change_text(change: &ideapot_wire::agreement::ContextChangeWire) -> String {
+    let action = match change.cause.as_ref().map(|c| c.kind.as_str()) {
+        Some("MaterialWithdrawn") => "withdrawn".to_owned(),
+        Some("MaterialAccessLost") => "original location unavailable".to_owned(),
+        _ => format!("v{} → v{}", change.previous_version, change.version),
+    };
+    format!(
+        "{} {} · Topic v{}. Reason: {}",
+        change.material_title, action, change.topic_version, change.reason
+    )
+}
+
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+    #[test]
+    fn withdrawn_and_unavailable_context_causes_are_not_revision_arrows() {
+        use ideapot_wire::{
+            agreement::ContextChangeWire,
+            workbench::{ChangeCauseWire, ChangeTargetWire},
+        };
+        let mut change = ContextChangeWire {
+            topic_version: 4,
+            material_id: Uuid::from_u128(1),
+            material_title: "Memo".into(),
+            previous_version: 0,
+            version: 1,
+            reason: "Gone".into(),
+            cause: None,
+        };
+        for (kind, text) in [
+            ("MaterialWithdrawn", "withdrawn"),
+            ("MaterialAccessLost", "original location unavailable"),
+        ] {
+            change.cause = Some(ChangeCauseWire {
+                kind: kind.into(),
+                target: ChangeTargetWire::Material {
+                    id: change.material_id,
+                },
+                event_id: Uuid::from_u128(2),
+            });
+            let rendered = context_change_text(&change);
+            assert!(rendered.contains(text));
+            assert!(rendered.contains("Reason: Gone"));
+            assert!(!rendered.contains('→'));
+        }
     }
 }

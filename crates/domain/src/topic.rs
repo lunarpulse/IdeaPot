@@ -320,8 +320,12 @@ impl CanonicalEncode for TopicKeyQuestionPosed {
 pub struct TopicContextAdvanced {
     pub schema_version: u32,
     pub topic_id: Uuid,
-    pub material_id: Uuid,
-    pub material_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<crate::cause::ChangeCause>,
     pub advanced_by: Uuid,
 }
 
@@ -329,6 +333,7 @@ impl CanonicalEncode for TopicContextAdvanced {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("advanced_by", &self.advanced_by);
+        enc.field("cause", &self.cause);
         enc.field("material_id", &self.material_id);
         enc.field("material_version", &self.material_version);
         enc.field("schema_version", &self.schema_version);
@@ -340,8 +345,9 @@ impl CanonicalEncode for TopicContextAdvanced {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvanceTopicContext {
     pub topic_id: Uuid,
-    pub material_id: Uuid,
-    pub material_version: u64,
+    pub material_id: Option<Uuid>,
+    pub material_version: Option<u64>,
+    pub cause: Option<crate::cause::ChangeCause>,
     pub advanced_by: Uuid,
 }
 
@@ -352,7 +358,11 @@ pub fn decide_advance_context(
     if state.topic_id != Some(command.topic_id) {
         return Err(TopicWorkbenchError::TopicMismatch);
     }
-    if command.material_version < 2 {
+    if !crate::cause::valid_material_change(
+        command.material_id,
+        command.material_version,
+        command.cause.as_ref(),
+    ) {
         return Err(TopicWorkbenchError::InvalidContentReference);
     }
     Ok(TopicContextAdvanced {
@@ -360,6 +370,7 @@ pub fn decide_advance_context(
         topic_id: command.topic_id,
         material_id: command.material_id,
         material_version: command.material_version,
+        cause: command.cause,
         advanced_by: command.advanced_by,
     })
 }
