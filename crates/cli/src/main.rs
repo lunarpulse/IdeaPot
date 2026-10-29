@@ -23,14 +23,15 @@ async fn main() {
         Some("migrate") => migrate().await,
         Some("admin") => admin(&args[2..]).await,
         Some("seed") => seed(&args[2..]).await,
+        Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -50,6 +51,23 @@ async fn migrate() -> Result<(), Box<dyn std::error::Error>> {
         pool.close().await;
     }
     Ok(())
+}
+
+/// `blob-bucket create`: development and e2e only — creates the configured
+/// `IDEAPOT_S3_*` bucket without versioning or object lock (an existing bucket
+/// succeeds) and then runs the same AD-12 check the server and daemon run.
+/// Servers and the daemon never create buckets.
+async fn blob_bucket(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    match args {
+        [command] if command == "create" => {
+            let settings = ideapot_adapters::s3_blob::S3Settings::from_env()?;
+            ideapot_adapters::s3_blob::create_bucket(&settings).await?;
+            ideapot_adapters::s3_blob::inspect_bucket(&settings).await?;
+            println!("blob bucket '{}' ready", settings.bucket);
+            Ok(())
+        }
+        _ => Err("expected: blob-bucket create".into()),
+    }
 }
 
 fn turso_backend() -> bool {
@@ -185,12 +203,12 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .ok_or("workbench request failed")?;
-    let blobs = ideapot_adapters::local_blob::LocalBlobStore::from_env()?;
+    let blobs = ideapot_adapters::blob_backend::blob_store_from_env().await?;
     let result = ideapot_application::services::workbench::handle_workbench(
         backend.commit.as_ref(),
         backend.workbench.clone(),
         backend.access.clone(),
-        &blobs,
+        blobs.as_ref(),
         backend.content.as_ref(),
         &UuidV7Id,
         &SystemClock::default(),
@@ -708,12 +726,12 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let mut materials = Vec::with_capacity(topic.materials.len());
         for (material, (filename, body)) in topic.materials.iter().zip(bodies) {
             let registrant_id = account_ids[&material.registrant];
-            let blobs = ideapot_adapters::local_blob::LocalBlobStore::from_env()?;
+            let blobs = ideapot_adapters::blob_backend::blob_store_from_env().await?;
             let registered = ideapot_application::services::workbench::handle_workbench(
                 commit,
                 backend.workbench.clone(),
                 backend.access.clone(),
-                &blobs,
+                blobs.as_ref(),
                 backend.content.as_ref(),
                 &ids,
                 &clock,

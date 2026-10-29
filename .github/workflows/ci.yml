@@ -82,7 +82,7 @@ jobs:
       - run: cargo test --workspace
 
   conformance:
-    name: "Persistence conformance (memory + Turso + PostgreSQL 18.6)"
+    name: "Persistence conformance (memory + Turso + PostgreSQL 18.6 + RustFS 1.0.4)"
     runs-on: ubuntu-latest
     # Exact PostgreSQL pin required by the conformance harness; this matches
     # docker-compose.yml. The role is CREATEDB-capable (`postgres` superuser):
@@ -100,8 +100,27 @@ jobs:
           --health-interval 3s
           --health-timeout 3s
           --health-retries 20
+      # AD-12: version-pinned RustFS for the S3 BlobStorePort and attachment
+      # lifecycle suites; every test creates and removes its own bucket.
+      rustfs:
+        image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+        env:
+          RUSTFS_ACCESS_KEY: ideapot-ci
+          RUSTFS_SECRET_KEY: ideapot-ci-secret
+          RUSTFS_VOLUMES: /data
+          RUSTFS_CONSOLE_ENABLE: "false"
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9000/health/ready"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      IDEAPOT_S3_TEST_ENDPOINT: http://localhost:9000
+      IDEAPOT_S3_TEST_ACCESS_KEY_ID: ideapot-ci
+      IDEAPOT_S3_TEST_SECRET_ACCESS_KEY: ideapot-ci-secret
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -118,6 +137,8 @@ jobs:
         # (pg_access_upgrade); fresh-database conformance cannot catch an
         # upgrade regression.
         run: cargo test -p ideapot-adapters --features pg --test pg_ledger --test pg_access_upgrade -- --ignored --nocapture
+      - name: S3 BlobStorePort and attachment lifecycle suites (ignored tests, RustFS)
+        run: cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored --nocapture
 
   fmt:
     name: "Format check"

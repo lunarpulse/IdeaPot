@@ -37,6 +37,12 @@ pub mod local_file;
 #[cfg(feature = "local_fs")]
 pub mod local_blob;
 
+#[cfg(feature = "s3")]
+pub mod s3_blob;
+
+#[cfg(all(feature = "local_fs", feature = "s3"))]
+pub mod blob_backend;
+
 #[cfg(feature = "pg")]
 pub mod pg;
 

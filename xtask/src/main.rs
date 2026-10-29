@@ -219,7 +219,7 @@ fn cmd_verify() -> i32 {
         run_domain_f64_check("crates/domain/src"),
     );
     run(
-        "AC4: daemon links llm+acquisition+sandbox (+pg/turso/local_fs only)",
+        "AC4: daemon links llm+acquisition+sandbox (+pg/turso/local_fs/s3 only)",
         run_ac4_check(),
     );
     run("License headers", run_license_header_check());
@@ -615,7 +615,7 @@ fn run_domain_dep_check(manifest: Option<&str>, package: &str) -> Result<(), Str
 // ===========================================================================
 // AC4 negative control: the daemon composition root must enable the
 // llm+acquisition+sandbox adapter features, and beyond them only the
-// pg/turso/local_fs storage features its AD-12 attachment cleanup needs.
+// pg/turso/local_fs/s3 storage features its AD-12 attachment cleanup needs.
 // Reads the feature set the daemon pulls from ideapot-adapters.
 // ===========================================================================
 fn run_ac4_check() -> Result<(), String> {
@@ -653,8 +653,9 @@ fn run_ac4_check() -> Result<(), String> {
         .unwrap_or_default();
     const REQUIRED: [&str; 3] = ["llm", "acquisition", "sandbox"];
     // AD-12: the daemon reclaims expired upload reservations on either
-    // backend and deletes their blobs from the local blob directory.
-    const STORAGE: [&str; 3] = ["pg", "turso", "local_fs"];
+    // backend and deletes their blobs from the local blob directory or the
+    // S3 bucket.
+    const STORAGE: [&str; 4] = ["pg", "turso", "local_fs", "s3"];
     for want in REQUIRED {
         if !feats.iter().any(|f| f == want) {
             return Err(format!(

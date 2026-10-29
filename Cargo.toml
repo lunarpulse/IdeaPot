@@ -77,6 +77,9 @@ uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 sha2 = { version = "0.11" }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 
+# Object storage (adapters `s3` feature only; AD-12 RustFS)
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = 'z'

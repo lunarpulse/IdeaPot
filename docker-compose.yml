@@ -1,4 +1,19 @@
 # Copy .env.example to .env and set the secrets before starting the stack.
+
+# AD-12: the e2e profiles keep PDF originals in a version-pinned RustFS bucket
+# (S3 BlobStorePort); `app` and `daemon` keep local blob files. Each profile has
+# its own RustFS and volume, so `down -v` of one never wipes the other's blobs.
+x-e2e-s3-env: &e2e-s3-env
+  IDEAPOT_BLOB_BACKEND: s3
+  IDEAPOT_S3_ENDPOINT: http://rustfs:9000
+  IDEAPOT_S3_BUCKET: ideapot-e2e
+  IDEAPOT_S3_ALLOW_HTTP: "true"
+  IDEAPOT_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+  IDEAPOT_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+x-turso-e2e-s3-env: &turso-e2e-s3-env
+  <<: *e2e-s3-env
+  IDEAPOT_S3_ENDPOINT: http://rustfs-turso:9000
+
 services:
   postgres:
     image: postgres:18
@@ -98,6 +113,54 @@ services:
         condition: service_healthy
     command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json"]
 
+  # Version-pinned RustFS (S3) for the e2e profile. Internal network only; the
+  # bucket is created by `rustfs-init`, never by the server.
+  rustfs: &rustfs
+    profiles: ["e2e"]
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    environment:
+      RUSTFS_ACCESS_KEY: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+      RUSTFS_SECRET_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - rustfs-e2e-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot dev/e2e bucket creation (no versioning, no object lock); an
+  # existing bucket succeeds. Every e2e service that stores blobs waits for it.
+  rustfs-init:
+    profiles: ["e2e"]
+    build: &rustfs-init-build
+      context: .
+      dockerfile: Dockerfile
+      target: test-kit-runtime
+    environment: *e2e-s3-env
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    command: ["/app/cli", "blob-bucket", "create"]
+
+  # The same pinned RustFS and bucket setup for the turso-e2e profile.
+  rustfs-turso:
+    <<: *rustfs
+    profiles: ["turso-e2e"]
+    volumes:
+      - rustfs-turso-e2e-data:/data
+
+  rustfs-turso-init:
+    profiles: ["turso-e2e"]
+    build: *rustfs-init-build
+    environment: *turso-e2e-s3-env
+    depends_on:
+      rustfs-turso:
+        condition: service_healthy
+    command: ["/app/cli", "blob-bucket", "create"]
+
   app-e2e:
     profiles: ["e2e"]
     build:
@@ -117,14 +180,14 @@ services:
       PORT: 8080
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
-      IDEAPOT_BLOB_DIR: /blobs
-    volumes:
-      - blobs-e2e:/blobs
+      <<: *e2e-s3-env
     # Playwright reaches app-e2e through the internal Compose network.
     # app-e2e intentionally has no host port mapping.
     depends_on:
       postgres:
         condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
     command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
 
   seed:
@@ -145,14 +208,15 @@ services:
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
-      IDEAPOT_BLOB_DIR: /blobs
+      <<: *e2e-s3-env
     volumes:
       - ./e2e:/e2e:ro
       - ./demo:/demo:ro
-      - blobs-e2e:/blobs
     depends_on:
       postgres:
         condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
 
   playwright:
     profiles: ["e2e"]
@@ -178,15 +242,14 @@ services:
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
-      # Spec-driven CLI workbench commands share app-e2e's blob directory.
-      IDEAPOT_BLOB_DIR: /blobs
+      # Spec-driven CLI workbench commands share app-e2e's RustFS bucket.
+      <<: *e2e-s3-env
     command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
     volumes:
       - ./e2e:/e2e
       - ./demo:/demo:ro
       # attachments.spec.ts reads pdf.max_bytes from the versioned input budget.
       - ./config:/config:ro
-      - blobs-e2e:/blobs
     depends_on:
       app-e2e:
         condition: service_started
@@ -209,8 +272,8 @@ services:
     environment:
       IDEAPOT_BACKEND: turso
       IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
-      # Blob files live beside the database file in the shared volume.
-      IDEAPOT_BLOB_DIR: /data/blobs
+      # PDF originals live in the profile's RustFS bucket, not beside the database.
+      <<: *turso-e2e-s3-env
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
@@ -229,6 +292,9 @@ services:
       - turso-e2e-data:/data
       - ./e2e:/e2e:ro
       - ./demo:/demo:ro
+    depends_on:
+      rustfs-turso-init:
+        condition: service_completed_successfully
     command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && exec /app/server"]
 
   playwright-turso:
@@ -242,7 +308,7 @@ services:
       IDEAPOT_CLI: /app/cli
       IDEAPOT_BACKEND: turso
       IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
-      IDEAPOT_BLOB_DIR: /data/blobs
+      <<: *turso-e2e-s3-env
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
@@ -274,5 +340,6 @@ services:
 volumes:
   pgdata:
   blobs:
-  blobs-e2e:
   turso-e2e-data:
+  rustfs-e2e-data:
+  rustfs-turso-e2e-data:

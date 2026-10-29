@@ -190,10 +190,11 @@ fn main() {
         };
         // Binary originals (PDF attachments) live outside the database on
         // both backends; the commit only carries their digest-bound reference.
-        let blob_store: Arc<dyn ideapot_application::BlobStorePort> = Arc::new(
-            ideapot_adapters::local_blob::LocalBlobStore::from_env()
-                .expect("IDEAPOT_BLOB_DIR must name the blob directory"),
-        );
+        // `IDEAPOT_BLOB_BACKEND` selects local files or an S3 bucket, which
+        // must pass the AD-12 versioning/object-lock check before startup.
+        let blob_store = runtime
+            .block_on(ideapot_adapters::blob_backend::blob_store_from_env())
+            .unwrap_or_else(|error| panic!("blob store must be available: {error}"));
         // AD-12: upload reservations expire per the versioned lifecycle;
         // a bad override must stop startup, not the first upload.
         ideapot_application::attachment_lifecycle::attachment_lifecycle()

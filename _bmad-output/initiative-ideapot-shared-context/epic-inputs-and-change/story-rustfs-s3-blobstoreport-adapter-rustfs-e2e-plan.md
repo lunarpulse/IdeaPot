@@ -3,14 +3,14 @@ title: 'RustFS S3 BlobStorePort adapter와 RustFS e2e 프로필'
 type: 'feature'
 ticket: '4'
 created: '2026-10-28'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'c66c10316d3b8dd8fc1cddf97abc73fac3a41ab1'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -138,32 +138,32 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `Cargo.toml`(workspace dependency), `crates/adapters/Cargo.toml`, `crates/adapters/src/lib.rs`, `crates/adapters/src/s3_blob.rs` -- `s3` feature에 `S3BlobStore`를 구현한다.
+- [x] `Cargo.toml`(workspace dependency), `crates/adapters/Cargo.toml`, `crates/adapters/src/lib.rs`, `crates/adapters/src/s3_blob.rs` -- `s3` feature에 `S3BlobStore`를 구현한다.
   - `S3Settings{endpoint, bucket, region, access_key_id, secret_access_key, allow_http}`의 `from_env`. env 이름은 `IDEAPOT_S3_*`다.
   - `connect`가 bucket 검사를 통과한 뒤에만 store를 돌려준다.
   - put(Create, AlreadyExists면 바이트 비교), get(digest·크기 검증), delete를 구현한다.
   - `inspect_bucket`은 versioning·object lock·retention을 서명 요청으로 읽어 거부 이유를 낸다.
   - `create_bucket`은 dev·e2e 전용이다.
   - 짧은 retry·timeout을 쓰고 자격 증명을 표시하지 않는다.
-- [ ] `crates/adapters/src/blob_backend.rs`, `crates/server/{Cargo.toml,src/main.rs}`, `crates/cli/{Cargo.toml,src/main.rs}`, `crates/daemon/{Cargo.toml,src/main.rs}`, `xtask/src/main.rs` -- 공유 factory를 만든다.
+- [x] `crates/adapters/src/blob_backend.rs`, `crates/server/{Cargo.toml,src/main.rs}`, `crates/cli/{Cargo.toml,src/main.rs}`, `crates/daemon/{Cargo.toml,src/main.rs}`, `xtask/src/main.rs` -- 공유 factory를 만든다.
   - `blob_store_from_env() -> Result<Arc<dyn BlobStorePort>, String>`가 `IDEAPOT_BLOB_BACKEND`(기본 `local`, `s3`)를 본다.
   - 세 composition root가 이 factory를 쓴다.
   - CLI에 `blob-bucket create` 명령(설정 bucket 생성, 이미 있으면 성공)을 둔다.
   - AC4 허용 목록에 `s3`를 더한다.
-- [ ] `crates/adapters/tests/s3_blob_store.rs`, `crates/adapters/Cargo.toml`(`[[test]]` required-features `s3`) -- RustFS 테스트를 만든다.
+- [x] `crates/adapters/tests/s3_blob_store.rs`, `crates/adapters/Cargo.toml`(`[[test]]` required-features `s3`) -- RustFS 테스트를 만든다.
   - `#[ignore]`, `IDEAPOT_S3_TEST_ENDPOINT`·자격 증명 env가 필요하다.
   - 실행마다 고유 bucket을 만들고 지운다.
   - `BlobStorePort` suite 2회, 수명 suite transcript == 메모리 transcript, raw 덮어쓰기 변조 → `Integrity`.
   - versioning `Enabled`·`Suspended` bucket, object lock bucket, 잘못된 자격 증명, 없는 bucket이 모두 `connect` 거부임을 확인한다.
-- [ ] `docker-compose.yml`, `.env.example`, `README.md` -- compose와 문서를 바꾼다.
+- [x] `docker-compose.yml`, `.env.example`, `README.md` -- compose와 문서를 바꾼다.
   - 고정 RustFS 서비스(e2e·turso-e2e 프로필, health, 전용 volume)를 둔다.
   - bucket을 만드는 one-shot `rustfs-init`(`ideapot-cli blob-bucket create`)을 둔다.
   - `app-e2e`, `seed`, `playwright`, `app-e2e-turso`, `playwright-turso`를 `IDEAPOT_BLOB_BACKEND=s3`와 RustFS env, init 완료 의존으로 바꾼다.
   - 기본 `app`·`daemon`은 local을 유지한다.
   - S3 env·bucket 생성·테스트 실행법을 문서화한다.
-- [ ] `.github/workflows/ci.yml` -- conformance job에 RustFS service(고정 이미지, health)와 `cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored` 단계를 추가한다.
-- [ ] `_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md` -- Stack 표에 `RustFS (첨부 suite·e2e) | 1.0.4`를 더하고, RustFS 이연 행에 suite·e2e 고정 버전 적용을 기록한다.
-- [ ] `about.toml`, `deny.toml`(필요 시 clarify만), `NOTICE` -- 새 의존성 라이선스를 확인하고 NOTICE를 재생성한다. 허용 목록 밖 라이선스가 나오면 구현을 멈추고 보고한다.
+- [x] `.github/workflows/ci.yml` -- conformance job에 RustFS service(고정 이미지, health)와 `cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored` 단계를 추가한다.
+- [x] `_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md` -- Stack 표에 `RustFS (첨부 suite·e2e) | 1.0.4`를 더하고, RustFS 이연 행에 suite·e2e 고정 버전 적용을 기록한다.
+- [x] `about.toml`, `deny.toml`(필요 시 clarify만), `NOTICE` -- 새 의존성 라이선스를 확인하고 NOTICE를 재생성한다. 허용 목록 밖 라이선스가 나오면 구현을 멈추고 보고한다.
 
 **Acceptance Criteria:**
 - Given 버전 고정 로컬 RustFS, when `s3_blob_store`를 실행하면, then `BlobStorePort` suite·수명 suite·변조·설정 거부 테스트가 모두 통과한다.
@@ -175,9 +175,38 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 Opus subagent가 했다. 계획과 다른 점과 결정은 다음과 같다.
+  - XML은 quick-xml을 들이지 않고 `<Status>`·`<ObjectLockEnabled>`·`<DefaultRetention>`·`<Code>`만 문자열로 읽는다. 오류 보고에는 S3 `<Code>`와 HTTP status만 쓴다(응답 본문은 쓰지 않는다).
+  - `bucket_request`(서명된 bucket 단위 요청)를 공개한다. `inspect_bucket`·`create_bucket`과 테스트의 versioning·object lock bucket 준비가 함께 쓴다. transport 오류·5xx는 최대 2회 재시도한다.
+  - 요청 한도: connect 3s, 요청 30s, object_store retry 2회·20s. `IDEAPOT_S3_ALLOW_HTTP=true` 없이 `http://` endpoint는 설정 오류다. region 기본값은 `us-east-1`이다.
+  - 자격 증명 redaction은 외부(object_store·transport) 오류 문자열에만 적용한다. 직접 만든 메시지에는 자격 증명이 들어가지 않는다.
+  - `blob_backend`는 `local_fs`와 `s3`가 모두 켜졌을 때만 컴파일된다. CLI seed는 자료마다 factory를 호출한다(기존 위치 유지).
+  - 테스트 자격 증명 env는 `IDEAPOT_S3_TEST_ACCESS_KEY_ID`·`IDEAPOT_S3_TEST_SECRET_ACCESS_KEY`다. RustFS에서 object lock bucket은 versioning `Enabled`를 함께 보고하므로 그 테스트는 두 이유 중 하나를 받아들인다.
+  - compose는 프로필마다 RustFS를 따로 둔다: `rustfs`·`rustfs-init`(e2e, volume `rustfs-e2e-data`)와 `rustfs-turso`·`rustfs-turso-init`(turso-e2e, volume `rustfs-turso-e2e-data`). `turso-e2e down -v`가 PG e2e 원본을 지우지 않게 하려는 것이다. 쓰지 않게 된 `blobs-e2e` volume은 지웠다. RustFS 자격 증명은 `.env`의 `IDEAPOT_E2E_S3_ACCESS_KEY_ID`(기본 `ideapot-e2e-key`, redaction이 bucket 이름을 가리지 않게 bucket 이름과 다르게 둔다)·`IDEAPOT_E2E_S3_SECRET_ACCESS_KEY`(필수)다.
+  - `s3`만 켠 adapters 빌드에서 `auth.rs`의 PG·Turso 전용 helper 4개가 dead code 경고를 내 `clippy --features s3 -D warnings`가 실패했다. 그 helper들에 `#[cfg(any(feature = "pg", feature = "turso"))]`를 붙였다.
+  - 새 라이선스는 없다(deny `licenses ok`). NOTICE에 object_store·reqwest 0.13·aws-lc-rs/sys·crc-fast 등 20개 crate가 추가됐다.
+
+- 리뷰 patch(2026-10-28):
+  - `put`의 AlreadyExists 뒤 객체가 없으면 재시도 가능한 `Storage`로 보고한다.
+  - payload 복사를 없애고 기존 객체를 `reference.matches`로 비교한다.
+  - `S3BlobStore`의 수동 `Debug`는 endpoint·bucket·region만 출력한다.
+  - 테스트의 `prepare`를 같은 panic 보호 구간에서 돌린다.
+  - e2e 기본 access key id를 `ideapot-e2e-key`로 바꿨다.
+- 구현 subagent가 로컬 `.env`(커밋 대상 아님)에 `IDEAPOT_E2E_S3_SECRET_ACCESS_KEY`를 넣고 access key id를 갱신했다. compose의 `:?` 필수 변수 관례(POSTGRES_PASSWORD·CURSOR_KEY와 같음)를 따른다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-28 — Review pass
+- verdicts: 5 findings — high 0, medium 1, low 4, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` `s3_blob.rs` `put`: 409/AlreadyExists 뒤 읽기가 `None`이면 `Integrity`("different bytes")로 잘못 보고해 같은 바이트 재-put 계약을 깸 — `None`은 재시도 가능한 `Storage`로 바꿈. `Integrity`는 저장 바이트가 있고 다를 때만.
+  - `[low]` `[patch]` `S3BlobStore` derive `Debug`가 내부 `AmazonS3`를 통해 access key id를 출력할 수 있음 — 수동 `Debug`(endpoint·bucket·region).
+  - `[low]` `[patch]` put마다 파일 전체 복사 — `bytes`를 payload로 이동하고 `reference.matches`로 비교.
+  - `[low]` `[patch]` 테스트 `with_bucket`이 `prepare` panic 시 bucket을 남김 — `prepare`·`body`를 같은 보호 구간에서 실행하고 항상 `remove_bucket`.
+  - `[low]` `[patch]` e2e 기본 access key id가 bucket 이름과 같아 redaction이 오류 URL의 bucket을 가림 — 기본값을 `ideapot-e2e-key`로 바꿈(compose·`.env.example`·README).
+  - 검증: patch 뒤 gate 전체 통과(아래 Auto Run Result).
 
 ## Design Notes
 
@@ -197,3 +226,41 @@ deferred: []
 - `docker compose --profile e2e run --rm --build playwright`; `docker compose --profile turso-e2e down -v && docker compose --profile turso-e2e run --rm --build playwright-turso` -- expected: 전체 spec 통과
 - 수동 smoke: versioning을 켠 bucket으로 server를 띄워 거부 메시지를 확인하고, e2e 뒤 RustFS bucket에서 등록 PDF 객체를 확인한다.
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
+
+## Auto Run Result
+
+- **요약:** adapters `s3` feature에 `object_store` 0.14.2 기반 `S3BlobStore`를 구현했다.
+  - 조건부 생성 쓰기, digest·크기 검증 읽기, idempotent 삭제를 한다.
+  - 시작 시 서명 요청으로 bucket versioning·object lock·기본 retention을 읽는다. 하나라도 켜져 있거나, 읽을 수 없거나, bucket이 없으면 시작을 거부한다.
+  - 공유 `blob_store_from_env`(`IDEAPOT_BLOB_BACKEND=local|s3`)로 server·CLI·daemon이 저장소를 고른다. CLI에 `blob-bucket create`를 추가했다.
+  - 고정 RustFS 1.0.4(tag + digest)를 PG·Turso e2e 프로필별로 두었다. CI conformance job에 RustFS 단계를 추가했다.
+- **변경 파일:**
+  - `crates/adapters/src/{s3_blob.rs,blob_backend.rs,lib.rs,auth.rs}`, `crates/adapters/tests/s3_blob_store.rs`
+  - adapters·server·CLI·daemon `Cargo.toml`과 composition
+  - xtask AC4
+  - `docker-compose.yml`·`.env.example`·README·`ci.yml`
+  - architecture Stack·이연 행
+  - `Cargo.lock`·NOTICE
+- **리뷰:** quick lens 5건. patch 5건(medium 1, low 4)이며 deferred·기각은 없다. 이번 패스에서 patch한 항목은 high 0, medium 1, low 4다.
+- **follow-up 리뷰 권장:** false. high patch가 없고 medium patch는 1건뿐이다.
+- **검증(orchestrator, `/tmp/ideapot-34-gates-run2`):**
+  - fmt 0, clippy workspace 0, clippy `--features s3` 0
+  - workspace test 0(7806s, 다른 프로젝트 빌드로 host load average 약 600)
+  - `local_blob_store` 0
+  - `s3_blob_store` 8 passed: 고정 RustFS 1.0.4 run-owned 컨테이너
+  - PG ignored 0, `xtask conformance` 0(세 transcript 동일), `xtask verify` 0(AC4 포함)
+  - wasm build 0. wasm clippy는 baseline부터의 deferred 실패(`live_updates.rs:160`)다.
+  - 라이선스 deny와 NOTICE diff 0
+  - RustFS PG compose e2e 21 passed, RustFS Turso compose e2e 21 passed
+- **수동 smoke(orchestrator, 실제 CLI·daemon, run-owned RustFS):**
+  - `ideapot-cli blob-bucket create`가 두 bucket을 만들었다.
+  - 정상 bucket에서 `ideapot-daemon --once`는 exit 0이었다.
+  - versioning `Enabled` bucket에서는 exit 1로 "bucket versioning is Enabled…"를 보고했다.
+  - 없는 bucket에서는 exit 1로 "create it with `ideapot-cli blob-bucket create`"를 보고했다.
+  - 세 로그 모두 secret이 나오지 않았다.
+  - server 시작 거부와 e2e bucket 안의 등록 PDF 객체 확인은 구현 subagent가 리뷰 patch 전에 실행했다. patch는 거부 경로와 put 성공 경로를 바꾸지 않았다.
+- **잔여 위험:**
+  - aws-lc-sys가 C 빌드 의존성으로 들어왔다.
+  - compose 명령은 이제 `.env`에 `IDEAPOT_E2E_S3_SECRET_ACCESS_KEY`가 필요하다.
+  - hosted CI는 remote 확보 시까지 미실행이다.
+  - 사용자 네트워크 RustFS endpoint(DF-8)는 파일럿 배포 단계다.

@@ -17,7 +17,7 @@ ideapot-kernel = { workspace = true }
 # Server-only
 ideapot-application = { workspace = true, optional = true }
 ideapot-wire = { workspace = true, optional = true }
-ideapot-adapters = { workspace = true, features = ["pg", "render", "llm", "turso", "local_fs"], optional = true }
+ideapot-adapters = { workspace = true, features = ["pg", "render", "llm", "turso", "local_fs", "s3"], optional = true }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }

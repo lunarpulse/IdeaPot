@@ -11,9 +11,9 @@ path = "src/main.rs"
 [dependencies]
 ideapot-application = { workspace = true }
 # llm·acquisition·sandbox: the daemon's AI and acquisition work (AC4).
-# pg·turso·local_fs: AD-12 attachment cleanup against either backend and the
-# local blob directory.
-ideapot-adapters = { workspace = true, features = ["llm", "acquisition", "sandbox", "pg", "turso", "local_fs"] }
+# pg·turso·local_fs·s3: AD-12 attachment cleanup against either backend and
+# the local blob directory or S3 bucket.
+ideapot-adapters = { workspace = true, features = ["llm", "acquisition", "sandbox", "pg", "turso", "local_fs", "s3"] }
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }
 sqlx = { workspace = true }

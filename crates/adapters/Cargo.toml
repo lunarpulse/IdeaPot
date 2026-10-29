@@ -16,6 +16,8 @@ signing_key = ["dep:ed25519-dalek"]
 render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep:latex2mathml"]
 # Local filesystem acquisition adapter (Story 1.8): feature-gated, server-only (Pattern 5).
 local_fs = ["dep:yaml-rust2", "dep:tokio"]
+# S3 (RustFS) blob store (AD-12): object_store over signed HTTP, no AWS SDK.
+s3 = ["dep:object_store", "dep:tokio", "tokio/time"]
 
 [dependencies]
 ideapot-application = { workspace = true }
@@ -41,6 +43,8 @@ reqwest = { version = "0.12", optional = true, default-features = false, feature
 # render-gated
 pulldown-cmark = { workspace = true, optional = true, features = ["html"] }
 ammonia = { version = "4.1", optional = true }
+# s3-gated
+object_store = { workspace = true, optional = true }
 # local_fs-gated frontmatter parsing
 yaml-rust2 = { version = "0.10", optional = true }
 syntect = { version = "5.3", optional = true, default-features = false, features = ["default-fancy"] }
@@ -55,6 +59,11 @@ sqlx = { workspace = true }
 # testcontainers: version pinned to match testcontainers-modules 0.11
 testcontainers = { version = "0.23" }
 testcontainers-modules = { version = "0.11", features = ["postgres"] }
+
+[[test]]
+name = "s3_blob_store"
+path = "tests/s3_blob_store.rs"
+required-features = ["s3"]
 
 [[test]]
 name = "local_blob_store"

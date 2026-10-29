@@ -49,6 +49,7 @@ pub trait SessionStore: Send + Sync {
 }
 
 /// Parse a uuid-valued TEXT column (AD-2/AD-12 canonical lowercase-hyphen form).
+#[cfg(any(feature = "pg", feature = "turso"))]
 pub(crate) fn parse_account_id(raw: &str) -> Result<Uuid, AccountError> {
     let parsed: Uuid = raw
         .parse()
@@ -59,6 +60,7 @@ pub(crate) fn parse_account_id(raw: &str) -> Result<Uuid, AccountError> {
     Ok(parsed)
 }
 
+#[cfg(any(feature = "pg", feature = "turso"))]
 pub(crate) fn verify_password_blocking(
     account: Option<(Uuid, Vec<u8>)>,
     password: String,
@@ -79,6 +81,7 @@ pub(crate) fn verify_password_blocking(
     Ok(account_id.filter(|_| valid))
 }
 
+#[cfg(any(feature = "pg", feature = "turso"))]
 pub(crate) fn dummy_password_hash() -> Result<&'static [u8], AccountError> {
     use argon2::password_hash::PasswordHasher;
     use std::sync::LazyLock;
@@ -97,6 +100,7 @@ pub(crate) fn dummy_password_hash() -> Result<&'static [u8], AccountError> {
         .map_err(|error| std::io::Error::other(error.clone()).into())
 }
 
+#[cfg(any(feature = "pg", feature = "turso"))]
 pub(crate) fn password_hash(password: &str) -> Result<(Vec<u8>, Vec<u8>), AccountError> {
     use argon2::password_hash::PasswordHasher;
     let random_salt = Uuid::new_v4();

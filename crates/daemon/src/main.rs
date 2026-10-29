@@ -5,13 +5,14 @@
 //! attachment lifecycle, reclaim upload reservations that expired unused —
 //! claim them, delete their blobs, mark them reclaimed. `IDEAPOT_BACKEND`
 //! selects PostgreSQL (default, `DATABASE_URL`) or the shared Turso dev
-//! database (`IDEAPOT_TURSO_DB_PATH`, never migrated here); blobs live under
-//! `IDEAPOT_BLOB_DIR`. `--once` runs a single pass, prints its summary and
+//! database (`IDEAPOT_TURSO_DB_PATH`, never migrated here);
+//! `IDEAPOT_BLOB_BACKEND` selects the blob directory (`local`, default) or a
+//! checked S3 bucket (`s3`). `--once` runs a single pass, prints its summary and
 //! exits non-zero when a reservation could not be reclaimed.
 
 use std::{error::Error, sync::Arc, time::Duration};
 
-use ideapot_adapters::{determinism::SystemClock, local_blob::LocalBlobStore};
+use ideapot_adapters::{blob_backend::blob_store_from_env, determinism::SystemClock};
 use ideapot_application::{
     attachment_lifecycle::{attachment_lifecycle, AttachmentLifecycle},
     services::attachments::{reclaim_expired, ReclaimReport},
@@ -36,11 +37,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
         _ => return Err(USAGE.into()),
     };
     let lifecycle = attachment_lifecycle()?;
-    let blobs = LocalBlobStore::from_env()?;
+    let blobs = blob_store_from_env().await?;
     let content = open_content().await?;
     let clock = SystemClock::default();
     if once {
-        let report = reclaim_expired(content.as_ref(), &blobs, &clock, lifecycle).await?;
+        let report = reclaim_expired(content.as_ref(), blobs.as_ref(), &clock, lifecycle).await?;
         print_report(&report);
         if !report.failed.is_empty() {
             return Err(format!(
@@ -51,7 +52,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
-    serve(content.as_ref(), &blobs, &clock, lifecycle).await
+    serve(content.as_ref(), blobs.as_ref(), &clock, lifecycle).await
 }
 
 /// The reservation store of the configured backend.

@@ -307,7 +307,8 @@ The transcript also carries the AD-12 attachment lifecycle suite (with the memor
 blob store): upload reservations, the commit transition, expired/claimed/foreign
 reservations, the commit-versus-cleanup race, keyless retries, cleanup crash
 recovery and every commit-stage fault. The same suite runs over local files with
-`cargo test -p ideapot-adapters --features local_fs --test local_blob_store`.
+`cargo test -p ideapot-adapters --features local_fs --test local_blob_store` and
+over S3 on a version-pinned RustFS (see [S3 blob backend](#s3-blob-backend-rustfs)).
 PostgreSQL-only permission faults verify `Denied` classification and rollback
 without adding backend-specific lines to the shared transcript.
 Incremental projection publication must strictly advance its checkpoint; use a
@@ -380,7 +381,8 @@ The values live in the versioned `config/attachment-lifecycle.json` (version 1:
 `IDEAPOT_ATTACHMENT_LIFECYCLE_PATH` names a replacement file of the same format for
 the server and daemon (compose mounts `./config` at `/config`). The daemon
 uses `IDEAPOT_BACKEND` like the server (PostgreSQL by default, or the Turso dev
-database, which it never migrates) and `IDEAPOT_BLOB_DIR`; `--once` runs one pass,
+database, which it never migrates) and the blob backend (`IDEAPOT_BLOB_BACKEND`,
+see [S3 blob backend](#s3-blob-backend-rustfs)); `--once` runs one pass,
 prints `attachment cleanup: reclaimed=N failed=M`, and exits non-zero if a
 reservation stayed `reclaiming`.
 
@@ -402,6 +404,64 @@ rm config/attachment-lifecycle.smoke.json
 
 The unregistered upload's file disappears from the `blobs` volume and its
 reservation becomes `reclaimed`; the registered PDF's 'Open original' still works.
+
+## S3 blob backend (RustFS)
+
+`IDEAPOT_BLOB_BACKEND` selects where the server, daemon and CLI keep PDF originals:
+`local` (default; files under `IDEAPOT_BLOB_DIR`) or `s3` (AD-12, `object_store`
+0.14 against RustFS). The default `app` and `daemon` compose services stay on
+local files; the `e2e` and `turso-e2e` profiles use RustFS.
+
+| Variable | Meaning |
+|----------|---------|
+| `IDEAPOT_S3_ENDPOINT` | Endpoint URL, path-style (e.g. `http://rustfs:9000`) |
+| `IDEAPOT_S3_BUCKET` | Bucket name |
+| `IDEAPOT_S3_REGION` | Signing region, default `us-east-1` |
+| `IDEAPOT_S3_ACCESS_KEY_ID`, `IDEAPOT_S3_SECRET_ACCESS_KEY` | Credentials; never logged or echoed in errors |
+| `IDEAPOT_S3_ALLOW_HTTP` | `true` permits a plain-HTTP endpoint (default `false`) |
+
+Writes are conditional creates (`If-None-Match: *`): the same bytes under an
+existing key succeed, different bytes are an integrity error. Reads verify the
+SHA-256 digest and size of the `BlobRef` (the ETag is not used). Requests use a
+3 s connect timeout, a 30 s request timeout and at most two retries.
+
+At startup the server, daemon and CLI read the bucket's versioning and object
+lock configuration with signed requests and **refuse to start** when the bucket
+is missing, versioning is `Enabled` or `Suspended`, object lock or a default
+retention is configured, or the configuration cannot be read (wrong credentials,
+unreachable endpoint). A versioned or locked bucket would keep the bytes of a
+deleted attachment. The server and daemon never create buckets; for development
+and e2e, create one without versioning or object lock with:
+
+```bash
+ideapot-cli blob-bucket create   # uses IDEAPOT_S3_*; an existing bucket succeeds
+```
+
+The compose `e2e` profile starts `rustfs` (`rustfs/rustfs:1.0.4`, pinned by
+digest, volume `rustfs-e2e-data`, internal network only) and the one-shot
+`rustfs-init`, which runs `blob-bucket create` for the `ideapot-e2e` bucket before
+any e2e service stores a blob; `turso-e2e` has its own `rustfs-turso` and
+`rustfs-turso-init` (volume `rustfs-turso-e2e-data`), so resetting one profile
+never removes the other's originals. Set
+`IDEAPOT_E2E_S3_SECRET_ACCESS_KEY` (at least 8 characters; access key id
+`IDEAPOT_E2E_S3_ACCESS_KEY_ID`, default `ideapot-e2e-key`) in `.env`.
+
+The S3 `BlobStorePort` suite, the attachment lifecycle suite (transcript equal to
+the memory blob store), a tamper check and the startup refusals (versioning
+`Enabled`/`Suspended`, object lock, wrong credentials, missing bucket) run against
+a live RustFS; each test creates and removes its own bucket:
+
+```bash
+docker run -d --name ideapot-rustfs -p 127.0.0.1:9000:9000 \
+  -e RUSTFS_ACCESS_KEY=ideapot -e RUSTFS_SECRET_KEY=ideapot-secret \
+  -e RUSTFS_VOLUMES=/data -e RUSTFS_CONSOLE_ENABLE=false \
+  rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+IDEAPOT_S3_TEST_ENDPOINT=http://127.0.0.1:9000 IDEAPOT_S3_TEST_ACCESS_KEY_ID=ideapot \
+  IDEAPOT_S3_TEST_SECRET_ACCESS_KEY=ideapot-secret \
+  cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored
+```
+
+The conformance CI job runs the same command against a RustFS service container.
 
 ## Tracer Account Setup
 
@@ -492,8 +552,9 @@ small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
 `IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 13 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey and
-`attachments.spec.ts` (PDF originals). app-e2e, seed and Playwright share the
-`blobs-e2e` volume as `IDEAPOT_BLOB_DIR=/blobs`, so CLI workbench commands and the
+`attachments.spec.ts` (PDF originals). app-e2e, seed and Playwright store PDF
+originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
+[S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
 Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
@@ -508,9 +569,10 @@ The same registered suite also runs against the Turso dev backend (AD-12,
 story 2.10). The `turso-e2e` profile starts one app container that migrates
 and seeds a shared Turso file database before serving, and the Playwright
 container mounts the same volume so the suite's CLI invocations commit to that
-database while the server is running. Blob originals live beside it in
-`IDEAPOT_BLOB_DIR=/data/blobs` on the same volume. `down -v` gives every run a fresh
-database and blob directory (the volume is the test-DB isolation boundary):
+database while the server is running. Blob originals live in the profile's own
+RustFS (`rustfs-turso`, volume `rustfs-turso-e2e-data`, bucket created by
+`rustfs-turso-init`). `down -v` gives every run a fresh database and bucket (the
+volumes are the test-DB isolation boundary):
 
 ```bash
 docker compose --profile turso-e2e down -v
@@ -687,7 +749,8 @@ Validation errors appear inline and are linked to the offending controls' access
 **PDF originals (S-05).** **Register material** also accepts a `.pdf` file that
 starts with the `%PDF-` signature. On submit the browser posts the bytes to
 `POST /api/topics/{topic}/attachments?filename=…` (same session, inside the auth
-layer); the server stores them through `BlobStorePort` in `IDEAPOT_BLOB_DIR` and
+layer); the server stores them through `BlobStorePort` (`IDEAPOT_BLOB_BACKEND`:
+local files in `IDEAPOT_BLOB_DIR` or an S3 bucket) and
 returns a `BlobRef` (UUIDv7 key, lowercase SHA-256 digest, size in bytes). The
 registration command carries only that reference; before commit the server checks
 that the bytes exist, match the digest, fit the budget and carry the signature.
