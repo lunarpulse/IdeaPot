@@ -545,6 +545,7 @@ pub(crate) fn StaleNotice(reasons: Vec<ideapot_wire::AiStaleReasonWire>) -> Elem
                         AiStaleReasonWire::OriginalLocationUnavailable => "Original location unavailable",
                         AiStaleReasonWire::DependsOnStaleAnswer => "Depends on a stale answer",
                         AiStaleReasonWire::ClaimCorrected => "Claim corrected after an objection",
+                        AiStaleReasonWire::InvariantRevised => "Invariant revised",
                     }
                 }
             }

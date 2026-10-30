@@ -62,7 +62,13 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await propose.getByLabel("Applicability").fill("Every claim");
     await commit(owner, propose, "Propose invariant");
     const invariants = owner.getByRole("region", { name: "Invariants", exact: true });
-    await expect(invariants.getByText(/^Changed by /)).toHaveCount(0);
+    const invariantHistory = invariants.getByRole("region", { name: "Change history", exact: true });
+    const proposedVersion = invariantHistory.getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "Version 1", exact: true }) });
+    await expect(proposedVersion.getByText("Statement: Keep source provenance", { exact: true })).toBeVisible();
+    await expect(proposedVersion.getByText("Source: Team charter", { exact: true })).toBeVisible();
+    await expect(proposedVersion.getByText("Applicability: Every claim", { exact: true })).toBeVisible();
+    await expect(proposedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
+    await expect(proposedVersion.getByText(/^Reason:/)).toHaveCount(0);
     const reviseInvariant = invariants.getByRole("form", { name: "Revise invariant", exact: true });
     await invariants.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
     await reviseInvariant.getByLabel("Statement").fill("Keep exact version provenance");
@@ -71,7 +77,11 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await reviseInvariant.getByLabel("Change reason").fill("Versions matter");
     await commit(owner, reviseInvariant, "Revise invariant");
     await expect(invariants.getByText("Proposed", { exact: true })).toBeVisible();
-    await expect(invariants.getByText(/^Changed by tracer_owner at .* UTC: Versions matter$/)).toBeVisible();
+    await expect(invariantHistory.getByRole("listitem")).toHaveCount(2);
+    const revisedVersion = invariantHistory.getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "Version 2", exact: true }) });
+    await expect(revisedVersion.getByText("Statement: Keep exact version provenance", { exact: true })).toBeVisible();
+    await expect(revisedVersion.getByText("Reason: Versions matter", { exact: true })).toBeVisible();
+    await expect(revisedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
 
     const registration = await form(owner, "Register material");
     await registration.getByLabel("Material title").fill("Shared source");
@@ -180,7 +190,11 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(summary.getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(member.locator(`#claim-${conditional}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(member.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
-    await expect(member.getByRole("region", { name: "Invariants", exact: true }).getByText(/^Changed by tracer_owner at .* UTC: Versions matter$/)).toBeVisible();
+    const memberInvariantHistory = member.getByRole("region", { name: "Invariants", exact: true }).getByRole("region", { name: "Change history", exact: true });
+    await expect(memberInvariantHistory.getByRole("listitem")).toHaveCount(2);
+    const memberRevision = memberInvariantHistory.getByRole("listitem").filter({ has: member.getByRole("heading", { name: "Version 2", exact: true }) });
+    await expect(memberRevision.getByText("Reason: Versions matter", { exact: true })).toBeVisible();
+    await expect(memberRevision.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
     await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText("Not adopted as true");
     for (const text of ["Verified fact", "Conditional assumption", "If premise", "Uncertainty"]) {
       await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText(text);

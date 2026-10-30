@@ -149,6 +149,7 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
             },
             events: page.iter().map(|event| event.recorded.clone()).collect(),
             handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
         },
     );
     for (session_id, owner_id) in [(session, principal), (other_session, owner)] {

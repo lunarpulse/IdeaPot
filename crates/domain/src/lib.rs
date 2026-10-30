@@ -28,7 +28,8 @@ pub mod substrate;
 pub mod topic;
 pub mod value;
 pub use crate::artifact::{
-    ArtifactImported, ArtifactState, ArtifactVersionCreated, BlockType, ImportArtifact,
+    ArtifactImpactRecorded, ArtifactImported, ArtifactLinkedToTopic, ArtifactState,
+    ArtifactVersionCreated, BlockType, ImportArtifact, LinkArtifactToTopic, RecordArtifactImpact,
     ReimportArtifact, SourceKind, SourceRef, SpanAnchor,
 };
 pub use crate::comment::{AnchorComment, CommentAnchored, CommentState};
@@ -158,6 +159,8 @@ pub enum DomainEvent {
     AnchorReceiptRecorded(AnchorReceiptRecorded),
     ArtifactImported(ArtifactImported),
     ArtifactVersionCreated(ArtifactVersionCreated),
+    ArtifactLinkedToTopic(ArtifactLinkedToTopic),
+    ArtifactImpactRecorded(ArtifactImpactRecorded),
     CommentAdded(CommentAdded),
     CommentAnchored(CommentAnchored),
     ConstitutionAmended(ConstitutionAmended),
@@ -240,6 +243,8 @@ impl CanonicalEncode for DomainEvent {
             Self::AnchorReceiptRecorded(event) => enc.field("AnchorReceiptRecorded", event),
             Self::ArtifactImported(event) => enc.field("ArtifactImported", event),
             Self::ArtifactVersionCreated(event) => enc.field("ArtifactVersionCreated", event),
+            Self::ArtifactLinkedToTopic(event) => enc.field("ArtifactLinkedToTopic", event),
+            Self::ArtifactImpactRecorded(event) => enc.field("ArtifactImpactRecorded", event),
             Self::CommentAdded(event) => enc.field("CommentAdded", event),
             Self::CommentAnchored(event) => enc.field("CommentAnchored", event),
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),

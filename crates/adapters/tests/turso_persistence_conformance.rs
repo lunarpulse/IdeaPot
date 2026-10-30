@@ -121,6 +121,8 @@ impl PersistenceHarness for TursoHarness {
             // sharing the commit adapter's single-writer barrier so
             // publications and commits serialize on one engine ordering.
             projections: Arc::new(commit.projections()),
+            workbench: Arc::new(legacy_store(commit.clone())),
+            access: Arc::new(legacy_store(commit.clone())),
             sessions: Arc::new(legacy_store(commit)),
         }
     }

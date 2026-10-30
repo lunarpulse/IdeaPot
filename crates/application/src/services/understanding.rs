@@ -181,6 +181,10 @@ impl TopicUnderstandingService {
                                             principal, &snapshot, cause,
                                         )
                                         .is_some()
+                                            || super::ai_impact::authorized_invariant_revision(
+                                                principal, &snapshot, cause,
+                                            )
+                                            .is_some()
                                     })
                             });
                     view.my_checks.push(AlignmentCheckWire {

@@ -1,8 +1,14 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Artifact aggregate — the first real domain aggregate beyond the reference `CommentThread`.
 //!
-//! Records the import of a BMAD markdown document, retains its source reference,
-//! and produces stable span anchors for the Shared Renderer (Story 1.6).
+//! Records BMAD markdown imports, source references and stable span anchors.
+//! Explicit topic/invariant links and revision impacts are artifact-owned facts:
+//! they advance the stream count without changing the imported business version.
+//! Topic authorization and revision-source validation belong to the application;
+//! the owner decisions enforce version, link and typed-cause consistency.
+//! A stream can link to multiple topics. Link attribution does not authorize
+//! disclosure of its imported body or other topics' link/impact facts; topic
+//! snapshots must expose only their own facts and content-free version metadata.
 //!
 //! Pattern-0 guarantee: this module performs NO I/O, no wall-clock access, no
 //! random number generation. All IDs, timestamps, and content hashes arrive via
@@ -21,7 +27,10 @@ use ideapot_kernel::Uuid;
 use pulldown_cmark::{Event, OffsetIter, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
-use crate::{DomainError, DomainEvent};
+use crate::{
+    cause::{ChangeCause, ChangeCauseKind, ChangeTarget},
+    DomainError, DomainEvent,
+};
 
 // ── Value objects ────────────────────────────────────────────────────────────
 
@@ -80,6 +89,8 @@ pub struct ArtifactState {
     pub title: Option<String>,
     pub source_ref: Option<SourceRef>,
     pub span_anchors: Vec<SpanAnchor>,
+    pub links: Vec<ArtifactLinkedToTopic>,
+    pub impacts: Vec<ArtifactImpactRecorded>,
 }
 
 /// Factory for a fresh aggregate state (no events yet).
@@ -92,6 +103,8 @@ pub fn initial_state() -> ArtifactState {
         title: None,
         source_ref: None,
         span_anchors: Vec::new(),
+        links: Vec::new(),
+        impacts: Vec::new(),
     }
 }
 
@@ -117,6 +130,26 @@ pub struct ReimportArtifact {
     pub markdown_body: String,
     pub metadata: BTreeMap<String, String>,
     pub source_ref: SourceRef,
+}
+
+/// Link an existing business version; application authorizes the topic and IDs.
+#[derive(Debug, Clone)]
+pub struct LinkArtifactToTopic {
+    pub artifact_id: Uuid,
+    pub artifact_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_ids: Vec<Uuid>,
+    pub linked_by: Uuid,
+}
+
+/// Record a linked invariant revision without changing artifact contents.
+#[derive(Debug, Clone)]
+pub struct RecordArtifactImpact {
+    pub artifact_id: Uuid,
+    pub artifact_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub cause: ChangeCause,
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────
@@ -145,6 +178,50 @@ pub struct ArtifactVersionCreated {
     pub span_anchors: Vec<SpanAnchor>,
     pub title: Option<String>,
     pub version_number: u32,
+}
+
+/// Explicit, additive association; never inferred from imported content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactLinkedToTopic {
+    pub artifact_id: Uuid,
+    pub artifact_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_ids: Vec<Uuid>,
+    pub linked_by: Uuid,
+}
+
+/// A revision affected a linked business version; no content is copied here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactImpactRecorded {
+    pub artifact_id: Uuid,
+    pub artifact_version: u32,
+    pub topic_id: Uuid,
+    pub invariant_id: Uuid,
+    pub cause: ChangeCause,
+}
+
+impl CanonicalEncode for ArtifactLinkedToTopic {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("artifact_id", &self.artifact_id);
+        enc.field("artifact_version", &self.artifact_version);
+        enc.field("invariant_ids", &self.invariant_ids);
+        enc.field("linked_by", &self.linked_by);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+impl CanonicalEncode for ArtifactImpactRecorded {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("artifact_id", &self.artifact_id);
+        enc.field("artifact_version", &self.artifact_version);
+        enc.field("cause", &self.cause);
+        enc.field("invariant_id", &self.invariant_id);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
 }
 
 // ── Canonical encoding ───────────────────────────────────────────────────────
@@ -480,6 +557,100 @@ pub fn decide_reimport(
     )])
 }
 
+/// Link only an existing version, retaining only newly associated invariants.
+/// Repeating an existing link succeeds without producing another event.
+pub fn decide_link_to_topic(
+    state: &ArtifactState,
+    cmd: LinkArtifactToTopic,
+) -> Result<Vec<DomainEvent>, DomainError> {
+    if state.artifact_id != cmd.artifact_id
+        || cmd.artifact_version == 0
+        || cmd.artifact_version > state.current_version_number
+    {
+        return Err(DomainError::InvalidCommand(
+            "artifact version does not exist".into(),
+        ));
+    }
+    if cmd.invariant_ids.is_empty()
+        || cmd
+            .invariant_ids
+            .iter()
+            .enumerate()
+            .any(|(index, id)| cmd.invariant_ids[..index].contains(id))
+    {
+        return Err(DomainError::InvalidCommand(
+            "invariant_ids must be nonempty and unique".into(),
+        ));
+    }
+    let invariant_ids: Vec<_> = cmd
+        .invariant_ids
+        .into_iter()
+        .filter(|id| {
+            !state.links.iter().any(|link| {
+                link.artifact_version == cmd.artifact_version
+                    && link.topic_id == cmd.topic_id
+                    && link.invariant_ids.contains(id)
+            })
+        })
+        .collect();
+    if invariant_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![DomainEvent::ArtifactLinkedToTopic(
+        ArtifactLinkedToTopic {
+            artifact_id: cmd.artifact_id,
+            artifact_version: cmd.artifact_version,
+            topic_id: cmd.topic_id,
+            invariant_ids,
+            linked_by: cmd.linked_by,
+        },
+    )])
+}
+
+/// The artifact owner accepts only a matching invariant cause and current,
+/// explicitly linked business version. Historical impacts remain immutable.
+pub fn decide_record_impact(
+    state: &ArtifactState,
+    cmd: RecordArtifactImpact,
+) -> Result<Vec<DomainEvent>, DomainError> {
+    if state.artifact_id != cmd.artifact_id
+        || cmd.artifact_version == 0
+        || cmd.artifact_version != state.current_version_number
+        || cmd.cause.kind != ChangeCauseKind::InvariantRevised
+        || cmd.cause.target
+            != (ChangeTarget::Invariant {
+                id: cmd.invariant_id,
+            })
+        || !state.links.iter().any(|link| {
+            link.artifact_version == cmd.artifact_version
+                && link.topic_id == cmd.topic_id
+                && link.invariant_ids.contains(&cmd.invariant_id)
+        })
+    {
+        return Err(DomainError::InvalidCommand(
+            "impact requires a linked current artifact version and matching invariant revision"
+                .into(),
+        ));
+    }
+    if state.impacts.iter().any(|impact| {
+        impact.artifact_version == cmd.artifact_version
+            && impact.topic_id == cmd.topic_id
+            && impact.invariant_id == cmd.invariant_id
+            && impact.cause.event_id == cmd.cause.event_id
+    }) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![DomainEvent::ArtifactImpactRecorded(
+        ArtifactImpactRecorded {
+            artifact_id: cmd.artifact_id,
+            artifact_version: cmd.artifact_version,
+            topic_id: cmd.topic_id,
+            invariant_id: cmd.invariant_id,
+            cause: cmd.cause,
+        },
+    )])
+}
+
 // ── Pure evolution function ─────────────────────────────────────────────────
 
 /// Apply a recorded domain event to the aggregate state.
@@ -504,6 +675,14 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
             state.title = evt.title.clone();
             state.source_ref = Some(evt.source_ref.clone());
             state.span_anchors = evt.span_anchors.clone();
+        }
+        DomainEvent::ArtifactLinkedToTopic(evt) => {
+            state.version += 1;
+            state.links.push(evt.clone());
+        }
+        DomainEvent::ArtifactImpactRecorded(evt) => {
+            state.version += 1;
+            state.impacts.push(evt.clone());
         }
         DomainEvent::AiSession(_)
         | DomainEvent::AlignmentRecorded(_)

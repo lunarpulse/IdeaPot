@@ -253,6 +253,8 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::AnchorReceiptRecorded(_)
         | crate::DomainEvent::ArtifactImported(_)
         | crate::DomainEvent::ArtifactVersionCreated(_)
+        | crate::DomainEvent::ArtifactLinkedToTopic(_)
+        | crate::DomainEvent::ArtifactImpactRecorded(_)
         | crate::DomainEvent::CommentAdded(_)
         | crate::DomainEvent::CommentAnchored(_)
         | crate::DomainEvent::RoundOpened(_)

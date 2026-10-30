@@ -55,12 +55,23 @@ pub(crate) struct ChangeRefs {
     at: i64,
 }
 #[derive(Clone)]
+struct InvariantHistoryRefs {
+    version: u64,
+    statement: ContentRef,
+    source: ContentRef,
+    applicability: ContentRef,
+    reason: Option<ContentRef>,
+    by: Uuid,
+    at: i64,
+}
+#[derive(Clone)]
 pub(crate) struct InvariantRefs {
     pub(crate) version: u64,
     pub(crate) statement: ContentRef,
     pub(crate) source: ContentRef,
     pub(crate) applicability: ContentRef,
     latest_change: Option<ChangeRefs>,
+    history: Vec<InvariantHistoryRefs>,
 }
 #[derive(Clone)]
 struct ReviewRefs {
@@ -245,27 +256,39 @@ impl Fold {
                             source: e.source.clone(),
                             applicability: e.applicability.clone(),
                             latest_change: None,
+                            history: vec![InvariantHistoryRefs {
+                                version: 1,
+                                statement: e.statement.clone(),
+                                source: e.source.clone(),
+                                applicability: e.applicability.clone(),
+                                reason: None,
+                                by: e.proposed_by,
+                                at: recorded.header.recorded_at,
+                            }],
                         },
                     );
                 }
                 DomainEvent::TopicInvariantRevised(e) => {
-                    fold.invariants.insert(
-                        e.invariant_id,
-                        InvariantRefs {
-                            version: fold
-                                .invariants
-                                .get(&e.invariant_id)
-                                .map_or(1, |v| v.version + 1),
+                    if let Some(invariant) = fold.invariants.get_mut(&e.invariant_id) {
+                        invariant.version += 1;
+                        invariant.statement = e.statement.clone();
+                        invariant.source = e.source.clone();
+                        invariant.applicability = e.applicability.clone();
+                        invariant.latest_change = Some(ChangeRefs {
+                            reason: e.reason.clone(),
+                            by: e.revised_by,
+                            at: recorded.header.recorded_at,
+                        });
+                        invariant.history.push(InvariantHistoryRefs {
+                            version: invariant.version,
                             statement: e.statement.clone(),
                             source: e.source.clone(),
                             applicability: e.applicability.clone(),
-                            latest_change: Some(ChangeRefs {
-                                reason: e.reason.clone(),
-                                by: e.revised_by,
-                                at: recorded.header.recorded_at,
-                            }),
-                        },
-                    );
+                            reason: Some(e.reason.clone()),
+                            by: e.revised_by,
+                            at: recorded.header.recorded_at,
+                        });
+                    }
                 }
                 DomainEvent::TopicMemberRelated(e) => {
                     fold.related.insert(e.member_id, e.reason.clone());
@@ -837,6 +860,21 @@ impl TopicWorkbenchService {
             });
         }
         for (id, refs) in &fold.invariants {
+            let mut history = Vec::with_capacity(refs.history.len());
+            for entry in &refs.history {
+                history.push(InvariantHistoryWire {
+                    version: entry.version,
+                    statement: self.body(&entry.statement).await?,
+                    source: self.body(&entry.source).await?,
+                    applicability: self.body(&entry.applicability).await?,
+                    reason: match &entry.reason {
+                        Some(reason) => Some(self.body(reason).await?),
+                        None => None,
+                    },
+                    changed_by: handle(&snapshot, entry.by),
+                    changed_at_micros: entry.at,
+                });
+            }
             view.invariants.push(InvariantWire {
                 invariant_id: *id,
                 version: refs.version,
@@ -844,6 +882,7 @@ impl TopicWorkbenchService {
                 source: self.body(&refs.source).await?,
                 applicability: self.body(&refs.applicability).await?,
                 status: "Proposed".into(),
+                history,
                 latest_change: match &refs.latest_change {
                     Some(change) => Some(ChangeReasonWire {
                         reason: self.body(&change.reason).await?,
@@ -2615,7 +2654,21 @@ async fn handle_workbench_inner(
         )),
         _ => None,
     };
-    let reaction = if let Some(claim_id) = corrected_claim {
+    let revised_invariant = match &event {
+        DomainEvent::TopicInvariantRevised(event) => Some(event.invariant_id),
+        _ => None,
+    };
+    let reaction = if let Some(invariant_id) = revised_invariant {
+        Some((
+            None,
+            None,
+            ideapot_domain::cause::ChangeCause {
+                kind: ideapot_domain::cause::ChangeCauseKind::InvariantRevised,
+                target: ideapot_domain::cause::ChangeTarget::Invariant { id: invariant_id },
+                event_id: source_event_id,
+            },
+        ))
+    } else if let Some(claim_id) = corrected_claim {
         Some((
             None,
             None,
@@ -2643,21 +2696,24 @@ async fn handle_workbench_inner(
             })
     };
     if let Some((material_id, material_version, cause)) = reaction {
-        let advanced = topic::decide_advance_context(
-            &topic_state,
-            topic::AdvanceTopicContext {
-                topic_id: request.topic_id,
-                material_id,
-                material_version,
-                cause: Some(cause.clone()),
-                advanced_by: principal_id,
-            },
-        )
-        .map_err(domain_error)?;
-        additional_events.push((
-            request.topic_id,
-            DomainEvent::TopicContextAdvanced(advanced),
-        ));
+        // The invariant revision itself advances the topic stream exactly once.
+        if revised_invariant.is_none() {
+            let advanced = topic::decide_advance_context(
+                &topic_state,
+                topic::AdvanceTopicContext {
+                    topic_id: request.topic_id,
+                    material_id,
+                    material_version,
+                    cause: Some(cause.clone()),
+                    advanced_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            additional_events.push((
+                request.topic_id,
+                DomainEvent::TopicContextAdvanced(advanced),
+            ));
+        }
         let mut alignments = BTreeMap::new();
         for recorded in &snapshot.events {
             let alignment_id = match &recorded.event {
@@ -2710,6 +2766,21 @@ async fn handle_workbench_inner(
             );
             additional_events.push((alignment_id, DomainEvent::AlignmentInvalidated(invalidated)));
         }
+        if let Some(invariant_id) = revised_invariant {
+            // Guard complete heads, not the privacy-filtered count of topic facts.
+            // A newer import or link must never be omitted from this revision's impact decision.
+            expected.extend(
+                snapshot
+                    .artifact_streams
+                    .iter()
+                    .map(|(stream_id, head)| (*stream_id, head.stream_version)),
+            );
+            additional_events.extend(super::artifact_handler::artifact_invariant_impacts(
+                &snapshot,
+                invariant_id,
+                &cause,
+            )?);
+        }
     }
     let result = WorkbenchResultWire {
         target_id: match &event {
@@ -2740,7 +2811,9 @@ async fn handle_workbench_inner(
                     ids.next_event_id()
                 },
                 causation_id: if index == 0
-                    || (changed_material.is_none() && corrected_claim.is_none())
+                    || (changed_material.is_none()
+                        && corrected_claim.is_none()
+                        && revised_invariant.is_none())
                 {
                     key.key
                 } else {
@@ -2759,6 +2832,7 @@ async fn handle_workbench_inner(
     let receipt = commit
         .commit(CommitBatch {
             topic_guard: if objection_command
+                || revised_invariant.is_some()
                 || changed_material.is_some_and(|(_, _, kind)| {
                     kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
                         || fold.materials[&target_id].registration.audience
@@ -2836,6 +2910,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::MaterialWithdrawn => "MaterialWithdrawn",
             K::MaterialAccessLost => "MaterialAccessLost",
             K::ClaimCorrected => "ClaimCorrected",
+            K::InvariantRevised => "InvariantRevised",
         }
         .into(),
         target: match cause.target {

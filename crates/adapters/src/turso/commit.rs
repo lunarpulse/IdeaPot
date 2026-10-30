@@ -384,9 +384,13 @@ async fn commit_batch(
                     "SELECT sequence_number FROM events WHERE sequence_number > ? \
                      AND (stream_id = ? OR stream_id IN \
                           (SELECT stream_id FROM topic_workbench_stream_projection \
-                           WHERE topic_id = ?)) ORDER BY sequence_number LIMIT 1",
+                           WHERE topic_id = ?) OR stream_id IN \
+                          (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
+                           AND json_extract(metadata, '$.event.topic_id') = ?)) \
+                     ORDER BY sequence_number LIMIT 1",
                     vec![
                         I(snapshot_position),
+                        T(guard.topic_id.to_string()),
                         T(guard.topic_id.to_string()),
                         T(guard.topic_id.to_string()),
                     ],

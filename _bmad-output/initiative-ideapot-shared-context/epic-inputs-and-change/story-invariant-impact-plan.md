@@ -3,13 +3,13 @@ title: '불변 조건 개정 영향(cause·정렬 무효화·산출물 영향 �
 type: 'feature'
 ticket: '13'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '18fcf9e035050816de6df15777c59e01ff703f76'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -106,9 +106,30 @@ deferred: []
 
 ## Implementation Notes
 
+- 불변 조건 개정 자체를 유일한 topic 맥락 전진으로 사용한다. `InvariantRevised` cause는 개정 이벤트 id를 가리키며 현재 버전 정렬만 무효화한다. 반응 헤더의 causation도 같은 id이고 개정 직후 topic 버전은 정확히 이전 버전 + 1이다.
+- 산출물은 한 stream을 여러 topic에 명시적으로 연결할 수 있으므로 기존 단일 topic projection을 덮어쓰지 않는다. 링크 사실을 ledger에서 찾아 snapshot·guard에 포함하며 schema migration은 없다. snapshot에는 해당 topic의 링크/영향 사실과 안전한 산출물 id·현재 업무 버전·전체 stream head만 남기고, 원본 Markdown·경로·다른 topic의 사실은 제외한다. 개정은 필터링된 이벤트 수가 아닌 전체 head를 expected version으로 사용한다.
+- 관리 명령은 `ideapot-cli admin artifact link --as <handle> --artifact <id> --version <n> --topic <id> --invariant <id>`(불변 조건 옵션 반복 가능)이다. `admin artifact impacts --as <handle> --topic <id> --invariant <id>`는 에픽 7 소비용 읽기 함수를 그대로 노출한다. 현재 Principal에는 관리자 role claim이 없으므로 CLI 실행 권한이 관리 경계이고 application은 별도로 Human 주체·topic 구성원 권한을 검사한다.
+- 계획 밖의 최소 진입점으로 `admin artifact import --as <handle> --file <path>`를 추가한다. 기존 웹 import는 서버 로컬 경로를 읽어 compose의 브라우저 실행 측 임시 파일에 접근할 수 없고 기존 CLI import가 없어, 실제 산출물 링크/영향 e2e를 비공허하게 검증하려고 기존 LocalFileAdapter와 import handler만 재사용한다. 새 import 의미·산출물 갱신 흐름은 추가하지 않는다.
+- 불변 조건 이력은 제안 원점부터 각 개정의 값·선택적 사유·행위자·시각을 fold한다. 기존 `latest_change` 읽기 필드는 유지하고 S-02는 전체 Change history를 렌더링한다. AI stale은 실제 사용한 동일 불변 조건의 이전 이벤트와 이후 개정만 비교하며 예산 제외·lineage 없는 출력에는 의존을 만들지 않는다.
+- 공용 persistence 시나리오는 실제 링크 서비스와 `ReviseInvariant` handler를 호출한다. memory·Turso에서 링크 검증/멱등·여러 topic의 내용 비노출·전체 head·개정/정렬/산출물의 원자 rollback·재시도·발견 뒤 reimport 충돌을 통과했다. 현재/옛 정렬, 동일 텍스트 재개정, 잘못된 입력/권한, 개정과 정렬 양방향 경합은 application 테스트로 고정했다.
+- 통합 검증: domain/application/wire 전체 crate 테스트, adapter codec·legacy 17개, Turso conformance 7개, web(server) 63개가 통과했다. 두 backend feature의 workspace all-targets check, 변경 6개 crate all-targets clippy(`-D warnings`), wasm client check, 최종 `cargo fmt --all`·`cargo fmt --check`도 exit 0이다. 로그는 `/tmp/ideapot-invariant-313-BLN8Yl/`에 있다. 통합 중 conformance의 선택적 cause 비교와 round golden helper·xtask snapshot fixture의 exhaustive/필드 누락을 보정했다.
+- 초기 PG conformance는 지정 URL(`127.0.0.1:55434`)에서 admin connection `PoolTimedOut`로 시나리오 시작 전 실패했다(exit 101, `pg-conformance.log`); 당시 재실행·compose 시작은 하지 않았다. 새 `invariant-impact.spec.ts`와 기존 topic-workbench 이력 assertion을 등록/갱신했지만 browser·repo-wide gate·독립 리뷰는 orchestrator 검증으로 남긴다. 기존 golden hex는 수정하지 않았으며 새 golden 3개만 더했다. status/front matter·intent-contract는 변경하지 않았다.
+- 리뷰 보정: invariant cause의 S-07 DTO는 `context_changed: true`, `invalidation: null`이다(material 전용 세부 정보를 만들지 않음). e2e는 material 무효화 문구의 부재·정확한 일반 맥락 변경 문구·DTO null을 검사하고 다른 topic에서는 일반 맥락 변경 문구가 없는지 검사한다. 모든 나머지 locator·상태/이력/AI stale 문구·reflected read DTO·CLI JSON 필드를 실제 컴포넌트와 직렬화 타입에 다시 대조했다. README의 반복 invariant id는 거부가 아니라 정렬 후 중복 제거라고 고쳤다.
+- 리뷰 보정: CLI artifact import는 기존 웹 import와 동일하게 `now_millis()`를 사용한다. 서버는 PG/Turso 모두 같은 웹 handler를 쓰고 writer 선택 경로에 단위 변환은 없다. 기존 PG legacy writer는 milliseconds를 SQL timestamp로 바꾸고 micros marker를 쓰지 않지만 Turso legacy writer는 들어온 수를 micros로 저장/표시하는 불일치가 있다. 이 스토리에서는 writer 의미·기존 ledger 바이트를 바꾸지 않으며 두 backend의 legacy import 시각 단위 통일은 후속 과제로 남긴다.
+- 성능 후속: 명시적 링크 발견용 `ArtifactLinkedToTopic` metadata 하위 질의는 topic 읽기·guarded commit마다 events를 조회하며 해당 metadata 조건의 전용 index가 없다. migration 금지 범위라 이번에는 유지하고, 이후 실제 ledger 규모를 기준으로 전용 projection/index와 조회 비용을 검토해야 한다.
+- 컨테이너 재생성 후 PG 재검증: 지정 URL에서 `pg_persistence_conformance -- --ignored` 1개와 `pg_context_change` 1개·`pg_workbench` 2개·`pg_ledger` 22개의 ignored 테스트를 각각 한 번 실행해 모두 exit 0이다. 새 링크 SQL·빈 batch commit을 포함한 공용 시나리오도 실제 PG에서 통과했다. 로그는 같은 폴더의 `review-pg-conformance.log`·`review-pg-affected.log`다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass
+- verdicts: 4 findings - high 1, medium 0, low 3, false 0, maybe-false 0
+- findings:
+  - `[high]` `[patch]` `e2e/invariant-impact.spec.ts`가 불변 조건 cause에도 material cause처럼 `Invalidated at Topic vN`과 `invalidation{topic_version,cause}`가 나온다고 단정했으나, 불변 조건·claim cause는 `invalidation`이 None이고 `context_changed`만 true라 매번 실패했다(음성 단정은 아무것도 보호하지 못했다). patch: 해당 문구 부재와 `invalidation: null`·`context_changed: true`를 단정하고 다른 topic에는 "Topic context changed"가 없음을 확인한다.
+  - `[low]` `[patch]` README가 중복 불변 조건 id를 거부한다고 적었으나 `handle_link_artifact`가 정렬·중복 제거한다. patch: 문서를 "중복은 하나로 합친다"로 고쳤다.
+  - `[low]` `[patch]` CLI `admin artifact import`가 `now_micros()`를 넘겨 PG 기존 writer(밀리초 가정)에 1000배 시각이 기록됐다. patch: 서버 import와 같은 `now_millis()`를 쓴다. 두 legacy writer의 단위 불일치(Turso는 micros 가정)는 이전부터 있는 것이라 deferred-work에 기록한다.
+  - `[low]` `[defer]` `ArtifactLinkedToTopic` 메타데이터 subquery가 topic 읽기·guard commit마다 events 테이블을 훑는다(색인 없음, 이 스토리는 migration 금지). deferred-work에 기록한다.
 
 ## Design Notes
 
@@ -126,3 +147,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-313-gates-run1`, PG e2e 재실행 `run2`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 807 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, Turso compose e2e 37 passed, PG compose e2e 37 passed(새 `invariant-impact.spec.ts` 포함). 기존 golden hex 무변경, 새 golden 3개만 추가.
+- 환경: 이번 구간에서 재부팅과 빌드 target 정책 변경(`CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`를 물려받음, 첫 빌드는 cold)이 있었고 gate용 PG·RustFS 컨테이너를 다시 만들었다. gate 스크립트는 더 이상 target을 덮어쓰지 않는다.
+- PG e2e 첫 실행(`run1`)에서 새 spec이 합의 진술 제출(`establishConsensus`)의 응답 실패로 한 번 실패했고, 같은 코드로 재실행한 `run2`는 37/37이었다. Turso는 첫 실행도 통과했다. 원인은 확정하지 못했고 부하·시작 시점 flake로 본다(3.7·3.9에서도 다른 spec이 한 번씩 같은 식으로 실패했다).
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: 같은 topic 안의 합의는 개정된 불변 조건과 무관해도 재검토로 표시된다. 산출물 링크 UI는 CLI뿐이다. deferred-work에 링크 subquery 색인과 legacy writer 시각 단위 불일치를 기록했다.

@@ -73,6 +73,8 @@ impl ProjectionFold for ArtifactSummary {
                 DomainEvent::AiSession(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::AnchorReceiptRecorded(_)
+                | DomainEvent::ArtifactLinkedToTopic(_)
+                | DomainEvent::ArtifactImpactRecorded(_)
                 | DomainEvent::CommentAdded(_)
                 | DomainEvent::CommentAnchored(_)
                 | DomainEvent::ConstitutionAmended(_)

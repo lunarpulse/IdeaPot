@@ -517,6 +517,7 @@ pub enum AiStaleReasonWire {
     OriginalLocationUnavailable,
     DependsOnStaleAnswer,
     ClaimCorrected,
+    InvariantRevised,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

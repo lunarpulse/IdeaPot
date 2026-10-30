@@ -36,6 +36,7 @@ fn stale_wire_contains_only_explicit_reason_categories() {
             "depends_on_stale_answer",
         ),
         (AiStaleReasonWire::ClaimCorrected, "claim_corrected"),
+        (AiStaleReasonWire::InvariantRevised, "invariant_revised"),
     ];
     for (reason, encoded) in reasons {
         let json = format!("\"{encoded}\"");

@@ -37,6 +37,8 @@ where
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
+            | DomainEvent::ArtifactLinkedToTopic(_)
+            | DomainEvent::ArtifactImpactRecorded(_)
             | DomainEvent::CommentAdded(_)
             | DomainEvent::CommentAnchored(_)
             | DomainEvent::ConstitutionAmended(_)

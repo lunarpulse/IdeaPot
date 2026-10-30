@@ -26,12 +26,12 @@ async fn main() {
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -92,6 +92,8 @@ struct Backend {
     access: Arc<dyn AccessReadPort>,
     workbench: Arc<dyn WorkbenchReadPort>,
     ai_session: Arc<dyn AiSessionReadPort>,
+    ledger_reader: Arc<dyn ideapot_application::ports::LedgerReaderPort>,
+    ledger_writer: Arc<dyn ideapot_application::ports::LedgerWriterPort>,
     pg_pool: Option<sqlx::PgPool>,
 }
 
@@ -111,6 +113,8 @@ impl Backend {
                     database.clone(),
                 )),
                 content: Arc::new(commit.clone()),
+                ledger_reader: Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)),
+                ledger_writer: Arc::new(ideapot_adapters::turso::TursoLedgerWriter::new(&commit)),
                 commit: Arc::new(commit),
                 access: store.clone(),
                 workbench: store.clone(),
@@ -128,6 +132,12 @@ impl Backend {
                 content: store.clone(),
                 access: store.clone(),
                 workbench: store.clone(),
+                ledger_reader: Arc::new(ideapot_adapters::pg::ledger::PgLedgerReader::new(
+                    pool.clone(),
+                )),
+                ledger_writer: Arc::new(ideapot_adapters::pg::ledger::PgLedgerWriter::new(
+                    pool.clone(),
+                )),
                 ai_session: store,
                 pg_pool: Some(pool),
             })
@@ -183,10 +193,11 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("session-limit") => admin_session_limit(args).await,
         Some("topic-member") => admin_topic_member(args).await,
         Some("workbench") => admin_workbench(args).await,
+        Some("artifact") => admin_artifact(args).await,
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, or admin data-processing approve".into()),
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, or admin data-processing approve".into()),
     }
 }
 
@@ -221,6 +232,74 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     .await
     .map_err(|_| "workbench request failed")?;
     println!("{}", serde_json::to_string(&result)?);
+    backend.finish().await?;
+    Ok(())
+}
+
+/// Trusted CLI-only artifact administration; topic operations still authorize membership.
+async fn admin_artifact(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use ideapot_application::services::artifact_handler::{
+        artifact_impacts, handle_import_artifact, handle_link_artifact, ArtifactCommandInput,
+        ArtifactLinkRequest,
+    };
+    let handle = argument(args, "--as")?;
+    let backend = Backend::open().await?;
+    let principal_id = backend
+        .accounts
+        .account_id(handle)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("artifact request failed")?;
+    let principal = admin_principal(principal_id);
+    match args.get(1).map(String::as_str) {
+        Some("import") => {
+            let artifact_id = ideapot_application::IdPort::next_uuid(&UuidV7Id);
+            handle_import_artifact(
+                backend.ledger_writer.as_ref(),
+                backend.ledger_reader.as_ref(),
+                &ideapot_adapters::local_file::LocalFileAdapter::new(),
+                ArtifactCommandInput {
+                    stream_id: artifact_id,
+                    command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id),
+                    artifact_id,
+                    actor: principal.actor.clone(),
+                    event_id: ideapot_application::IdPort::next_event_id(&UuidV7Id),
+                    recorded_at: ideapot_application::ClockPort::now_millis(&SystemClock::default()),
+                    source: ideapot_application::AcquisitionRequest {
+                        source_kind: ideapot_application::SourceKind::LocalFile,
+                        uri: argument(args, "--file")?.to_owned(),
+                    },
+                },
+            ).await?;
+            #[derive(Serialize)]
+            struct Imported { artifact_id: Uuid, artifact_version: u32 }
+            println!("{}", serde_json::to_string(&Imported { artifact_id, artifact_version: 1 })?);
+        }
+        Some("link") => {
+            let artifact_id = argument(args, "--artifact")?.parse()?;
+            let artifact_version = argument(args, "--version")?.parse()?;
+            let topic_id = argument(args, "--topic")?.parse()?;
+            let invariant_ids = arguments(args, "--invariant").map(str::parse)
+                .collect::<Result<Vec<Uuid>, _>>()?;
+            let result = handle_link_artifact(
+                backend.commit.as_ref(), backend.ledger_reader.as_ref(),
+                backend.workbench.as_ref(), &UuidV7Id, &SystemClock::default(), &principal,
+                ArtifactLinkRequest {
+                    command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id),
+                    artifact_id, artifact_version, topic_id, invariant_ids,
+                },
+            ).await?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Some("impacts") => {
+            let result = artifact_impacts(
+                backend.workbench.as_ref(), &principal,
+                argument(args, "--topic")?.parse()?, argument(args, "--invariant")?.parse()?,
+            ).await?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        _ => return Err("expected: admin artifact import --as <handle> --file <path>; link --as <handle> --artifact <id> --version <n> --topic <id> --invariant <id> (repeatable); impacts --as <handle> --topic <id> --invariant <id>".into()),
+    }
     backend.finish().await?;
     Ok(())
 }

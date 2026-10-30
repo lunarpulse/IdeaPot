@@ -82,6 +82,7 @@ fn fixture(
             },
             events: events.iter().map(|event| event.recorded.clone()).collect(),
             handles: Default::default(),
+            artifact_streams: Default::default(),
         },
     );
     let reader = Arc::new(ScriptedRealtimeEventReader::new(events, head));
@@ -583,6 +584,7 @@ fn gated_fixture(
             },
             events: events.iter().map(|event| event.recorded.clone()).collect(),
             handles: Default::default(),
+            artifact_streams: Default::default(),
         },
     );
     let reader = Arc::new(ScriptedRealtimeEventReader::new(events, head));

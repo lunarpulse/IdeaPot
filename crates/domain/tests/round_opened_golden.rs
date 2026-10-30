@@ -93,6 +93,8 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::ArtifactLinkedToTopic(_)
+        | DomainEvent::ArtifactImpactRecorded(_)
         | DomainEvent::CommentAdded(_)
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)

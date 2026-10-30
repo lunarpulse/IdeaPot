@@ -193,10 +193,22 @@ pub struct InvariantWire {
     pub applicability: String,
     pub status: String,
     pub latest_change: Option<ChangeReasonWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<InvariantHistoryWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeReasonWire {
     pub reason: String,
+    pub changed_by: String,
+    pub changed_at_micros: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvariantHistoryWire {
+    pub version: u64,
+    pub statement: String,
+    pub source: String,
+    pub applicability: String,
+    pub reason: Option<String>,
     pub changed_by: String,
     pub changed_at_micros: i64,
 }

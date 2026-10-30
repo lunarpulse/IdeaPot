@@ -1,5 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Claim-correction lineage, authorized impact, and safe context-change markers.
+//! Claim/invariant lineage, authorized impact, and safe context-change markers.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use async_trait::async_trait;
@@ -109,6 +109,9 @@ impl Fixture {
         f
     }
     async fn membership(&self, member_id: Uuid, action: MembershipAction) {
+        self.membership_at(self.topic, member_id, action).await;
+    }
+    async fn membership_at(&self, topic_id: Uuid, member_id: Uuid, action: MembershipAction) {
         handle_membership(
             self.store.as_ref(),
             self.store.clone(),
@@ -117,7 +120,7 @@ impl Fixture {
             &principal(self.owner),
             MembershipRequest {
                 command_id: self.ids.next_uuid(),
-                topic_id: self.topic,
+                topic_id,
                 member_id,
                 action,
             },
@@ -310,6 +313,14 @@ impl Fixture {
         who: Uuid,
         action: UnderstandingActionWire,
     ) -> WorkbenchResultWire {
+        self.understanding_at(self.topic, who, action).await
+    }
+    async fn understanding_at(
+        &self,
+        topic_id: Uuid,
+        who: Uuid,
+        action: UnderstandingActionWire,
+    ) -> WorkbenchResultWire {
         handle_understanding(
             self.store.as_ref(),
             self.store.clone(),
@@ -319,7 +330,7 @@ impl Fixture {
             &principal(who),
             UnderstandingCommandWire {
                 command_id: self.ids.next_uuid(),
-                topic_id: self.topic,
+                topic_id,
                 action,
             },
         )
@@ -327,6 +338,9 @@ impl Fixture {
         .unwrap()
     }
     async fn agreement(&self, who: Uuid, action: AgreementActionWire) {
+        self.agreement_at(self.topic, who, action).await;
+    }
+    async fn agreement_at(&self, topic_id: Uuid, who: Uuid, action: AgreementActionWire) {
         handle_agreement(
             self.store.as_ref(),
             self.store.clone(),
@@ -336,7 +350,7 @@ impl Fixture {
             &principal(who),
             AgreementCommandWire {
                 command_id: self.ids.next_uuid(),
-                topic_id: self.topic,
+                topic_id,
                 action,
             },
         )
@@ -1612,5 +1626,522 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             assert_eq!(view.state.questions_used, 1);
             assert_eq!(view.turns.len(), 1);
         }
+    }
+}
+
+impl Fixture {
+    async fn invariant(&self) -> Uuid {
+        self.execute(WorkbenchActionWire::ProposeInvariant {
+            statement: "Keep a human review".into(),
+            source: "Review policy".into(),
+            applicability: "Every release".into(),
+        })
+        .await
+        .target_id
+    }
+
+    async fn revise_invariant(&self, invariant_id: Uuid, version: u64) -> Uuid {
+        self.execute(WorkbenchActionWire::ReviseInvariant {
+            invariant_id,
+            version,
+            statement: format!("Keep a human review, revision {version}"),
+            source: format!("Review policy {version}"),
+            applicability: format!("Release scope {version}"),
+            reason: format!("Clarify review {version}"),
+        })
+        .await;
+        self.snapshot()
+            .await
+            .events
+            .iter()
+            .rev()
+            .find_map(|record| {
+                matches!(&record.event,
+                    DomainEvent::TopicInvariantRevised(event)
+                        if event.invariant_id == invariant_id)
+                .then_some(record.header.event_id)
+            })
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn invariant_revision_stales_actual_lineage_and_regeneration_tracks_multiple_revisions() {
+    let f = Fixture::new().await;
+    let invariant = f.invariant().await;
+    let session = f.session().await;
+    let model = Model::default();
+    f.ask(&model, session, "OLD_INVARIANT_QUESTION").await;
+    let before = f.view(session).await;
+    let first = before.turns[0].answer_ref.content_id;
+    let proposal = f
+        .snapshot()
+        .await
+        .events
+        .iter()
+        .find_map(|record| {
+            matches!(&record.event,
+                DomainEvent::TopicInvariantProposed(event) if event.invariant_id == invariant)
+            .then_some(record.header.event_id)
+        })
+        .unwrap();
+    assert!(before.turns[0]
+        .provenance
+        .as_ref()
+        .unwrap()
+        .used_event_ids
+        .contains(&proposal));
+    f.summary(&model, session, first).await.unwrap();
+    let before = f.view(session).await;
+    let summary = before.summaries[0].output.content_id;
+    assert!(AiImpact::evaluate(f.owner, &f.snapshot().await, &before)
+        .impacted_derivatives(&ChangeTarget::Invariant { id: invariant })
+        .is_empty());
+
+    let revision = f.revise_invariant(invariant, 1).await;
+    let snapshot = f.snapshot().await;
+    assert!(!snapshot
+        .events
+        .iter()
+        .any(|record| { matches!(&record.event, DomainEvent::AlignmentInvalidated(_)) }));
+    let impact = AiImpact::evaluate(f.owner, &snapshot, &before);
+    assert_eq!(
+        impact.stale(first),
+        vec![AiStaleReasonWire::InvariantRevised]
+    );
+    assert!(impact
+        .stale(summary)
+        .contains(&AiStaleReasonWire::DependsOnStaleAnswer));
+    assert_eq!(
+        impact.impacted_derivatives(&ChangeTarget::Invariant { id: invariant }),
+        [first, summary].into_iter().collect()
+    );
+    let calls = model.0.lock().len();
+    assert!(matches!(f.summary(&model, session, first).await,
+        Err(AiSessionCommandError::Invalid(message)) if message.contains("regenerate")));
+    assert_eq!(model.0.lock().len(), calls);
+
+    let regenerated = f
+        .ask(&model, session, "Regenerate with revised invariant")
+        .await;
+    assert!(regenerated.answer.unwrap().stale.is_empty());
+    assert!(!model
+        .0
+        .lock()
+        .last()
+        .unwrap()
+        .prompt
+        .contains("OLD_INVARIANT_QUESTION"));
+    let current = f.view(session).await;
+    let fresh = current.turns.last().unwrap();
+    let fresh_id = fresh.answer_ref.content_id;
+    let lineage = &fresh.provenance.as_ref().unwrap().used_event_ids;
+    assert!(lineage.contains(&revision));
+    assert!(!lineage.contains(&proposal));
+    assert!(!AiImpact::evaluate(f.owner, &snapshot, &current).is_stale(fresh_id));
+
+    let newest_revision = f.revise_invariant(invariant, 2).await;
+    let snapshot = f.snapshot().await;
+    assert_eq!(
+        AiImpact::evaluate(f.owner, &snapshot, &current).stale(fresh_id),
+        vec![AiStaleReasonWire::InvariantRevised]
+    );
+    f.ask(&model, session, "Regenerate after two revisions")
+        .await;
+    let newest = f.view(session).await;
+    let fresh = newest.turns.last().unwrap();
+    let lineage = &fresh.provenance.as_ref().unwrap().used_event_ids;
+    assert!(lineage.contains(&newest_revision));
+    assert!(!lineage.contains(&revision));
+    assert!(!lineage.contains(&proposal));
+    assert!(!AiImpact::evaluate(f.owner, &snapshot, &newest).is_stale(fresh.answer_ref.content_id));
+    f.summary(&model, session, fresh.answer_ref.content_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn invariant_impact_propagates_but_omitted_legacy_and_unrelated_lineage_stay_fresh() {
+    let f = Fixture::new().await;
+    let invariant = f.invariant().await;
+    let session = f.session().await;
+    let model = Model::default();
+    f.ask(&model, session, "Initial invariant answer").await;
+    f.ask_objection(&model, session, f.ids.next_uuid(), None, 1)
+        .await
+        .unwrap();
+    let mut view = f.view(session).await;
+    let omitted = view.turns[1].answer_ref.content_id;
+    let answer: ModelAnswer = serde_json::from_str(&view.turns[1].answer).unwrap();
+    assert!(answer
+        .partial_perspective
+        .missing
+        .iter()
+        .any(|missing| { missing.target == PerspectiveTarget::Invariant { id: invariant } }));
+    let first = view.turns[0].answer_ref.clone();
+    let mut dependent = view.turns[0].clone();
+    dependent.answer_ref.content_id = f.ids.next_uuid();
+    dependent.question_ref.content_id = f.ids.next_uuid();
+    dependent.event_id = f.ids.next_event_id();
+    dependent.provenance = Some(SessionProvenance {
+        output_id: dependent.answer_ref.clone(),
+        command_id: f.ids.next_uuid(),
+        used_content: vec![first.clone()],
+        used_event_ids: Vec::new(),
+    });
+    let dependent_ref = dependent.answer_ref.clone();
+    view.turns.push(dependent);
+    let summary_ref = ContentRef {
+        content_id: f.ids.next_uuid(),
+        version: 1,
+    };
+    view.summaries.push(SessionSummary {
+        summary_id: f.ids.next_uuid(),
+        turns: vec![dependent_ref.clone()],
+        materials: Vec::new(),
+        output: summary_ref.clone(),
+        provenance: Some(SessionProvenance {
+            output_id: summary_ref.clone(),
+            command_id: f.ids.next_uuid(),
+            used_content: vec![dependent_ref.clone()],
+            used_event_ids: Vec::new(),
+        }),
+    });
+
+    // An invariant added after inference was never a dependency of this answer.
+    let unrelated = f.invariant().await;
+    f.revise_invariant(unrelated, 1).await;
+    let impact = AiImpact::evaluate(f.owner, &f.snapshot().await, &view);
+    assert!(!impact.is_stale(first.content_id));
+    assert!(impact
+        .impacted_derivatives(&ChangeTarget::Invariant { id: unrelated })
+        .is_empty());
+
+    f.revise_invariant(invariant, 1).await;
+    let snapshot = f.snapshot().await;
+    let impact = AiImpact::evaluate(f.owner, &snapshot, &view);
+    assert_eq!(
+        impact.stale(first.content_id),
+        vec![AiStaleReasonWire::InvariantRevised]
+    );
+    for output in [dependent_ref.content_id, summary_ref.content_id] {
+        assert_eq!(
+            impact.stale(output),
+            vec![AiStaleReasonWire::DependsOnStaleAnswer]
+        );
+    }
+    assert!(!impact.is_stale(omitted));
+    assert_eq!(
+        impact.impacted_derivatives(&ChangeTarget::Invariant { id: invariant }),
+        [
+            first.content_id,
+            dependent_ref.content_id,
+            summary_ref.content_id
+        ]
+        .into_iter()
+        .collect()
+    );
+    for turn in &mut view.turns {
+        turn.provenance = None;
+    }
+    view.summaries[0].provenance = None;
+    let legacy = AiImpact::evaluate(f.owner, &snapshot, &view);
+    assert!(!legacy.is_stale(first.content_id));
+    assert!(legacy
+        .impacted_derivatives(&ChangeTarget::Invariant { id: invariant })
+        .is_empty());
+}
+
+#[tokio::test]
+async fn invariant_revision_sources_require_membership_and_matching_topic_stream_and_invariant() {
+    let f = Fixture::new().await;
+    let invariant = f.invariant().await;
+    let session = f.session().await;
+    f.ask(&Model::default(), session, "Use invariant").await;
+    let view = f.view(session).await;
+    let output = view.turns[0].answer_ref.content_id;
+    let revision = f.revise_invariant(invariant, 1).await;
+    let snapshot = f.snapshot().await;
+    assert_eq!(
+        AiImpact::evaluate(f.member, &snapshot, &view).stale(output),
+        vec![AiStaleReasonWire::InvariantRevised]
+    );
+    let outsider = Uuid::from_u128(999);
+    assert!(!AiImpact::evaluate(outsider, &snapshot, &view).is_stale(output));
+    for mismatch in 0..3 {
+        let mut invalid = snapshot.clone();
+        let source = invalid
+            .events
+            .iter_mut()
+            .find(|record| record.header.event_id == revision)
+            .unwrap();
+        match mismatch {
+            0 => source.header.stream_id = outsider,
+            1 => {
+                let DomainEvent::TopicInvariantRevised(event) = &mut source.event else {
+                    unreachable!()
+                };
+                event.topic_id = outsider;
+            }
+            2 => {
+                let DomainEvent::TopicInvariantRevised(event) = &mut source.event else {
+                    unreachable!()
+                };
+                event.invariant_id = outsider;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !AiImpact::evaluate(f.member, &invalid, &view).is_stale(output),
+            "source mismatch {mismatch}"
+        );
+    }
+    let mut other_topic = snapshot;
+    other_topic.access.facts.topic_id = outsider;
+    assert!(!AiImpact::evaluate(f.member, &other_topic, &view).is_stale(output));
+}
+
+impl Fixture {
+    async fn establish_consensus(&self, topic_id: Uuid) -> u64 {
+        let question = self
+            .understanding_at(
+                topic_id,
+                self.owner,
+                UnderstandingActionWire::PoseKeyQuestion {
+                    question: "What does the review require?".into(),
+                },
+            )
+            .await
+            .target_id;
+        let topic_version = self
+            .store
+            .workbench_snapshot(topic_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .access
+            .facts
+            .version;
+        for member in [self.owner, self.member] {
+            self.understanding_at(
+                topic_id,
+                member,
+                UnderstandingActionWire::RecordAlignment {
+                    topic_version,
+                    answers: vec![KeyQuestionAnswerInputWire {
+                        question_id: question,
+                        answer: "A person reviews each release".into(),
+                        meaning_unclear: false,
+                    }],
+                    reason: "I understand this version".into(),
+                },
+            )
+            .await;
+        }
+        self.agreement_at(
+            topic_id,
+            self.owner,
+            AgreementActionWire::ProposeDecision {
+                topic_version,
+                wording: "Proceed with human review".into(),
+                conditions: String::new(),
+                uncertainty: String::new(),
+            },
+        )
+        .await;
+        for member in [self.owner, self.member] {
+            self.agreement_at(
+                topic_id,
+                member,
+                AgreementActionWire::RecordDecisionStatement {
+                    topic_version,
+                    wording_version: 1,
+                    position: "Agree".into(),
+                    reason: "This review is acceptable".into(),
+                    audience: "RelatedMembers".into(),
+                },
+            )
+            .await;
+        }
+        topic_version
+    }
+}
+
+#[tokio::test]
+async fn invariant_cause_marks_private_understanding_and_consensus_history_only_in_its_topic() {
+    let f = Fixture::new().await;
+    let invariant = f.invariant().await;
+    let topic_version = f.establish_consensus(f.topic).await;
+    let other = handle_open_topic(
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.owner),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Independent review".into(),
+            purpose: "Keep another consensus current".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    f.membership_at(other, f.member, MembershipAction::Admit)
+        .await;
+    for member in [f.owner, f.member] {
+        f.membership_at(
+            other,
+            member,
+            MembershipAction::Relate {
+                reason: "Independent perspective".into(),
+            },
+        )
+        .await;
+    }
+    f.establish_consensus(other).await;
+    let understanding = TopicUnderstandingService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(FakeClock::new(1)),
+    );
+    let agreement = TopicAgreementService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(FakeClock::new(1)),
+    );
+    let before = agreement.read(f.owner, f.topic).await.unwrap();
+    assert_eq!(before.consensus.outcome, "Consensus");
+    assert_eq!(before.consensus.agree, 2);
+    let other_before = agreement.read(f.owner, other).await.unwrap();
+    assert_eq!(other_before.consensus.outcome, "Consensus");
+    let other_understanding = understanding.read(f.owner, other).await.unwrap();
+    let session = f.session().await;
+    f.ask(&Model::default(), session, "Use the review requirement")
+        .await;
+    let view = f.view(session).await;
+
+    f.revise_invariant(invariant, 1).await;
+    let snapshot = f.snapshot().await;
+    assert!(!AiImpact::evaluate(
+        f.owner,
+        &f.store.workbench_snapshot(other).await.unwrap().unwrap(),
+        &view,
+    )
+    .is_stale(view.turns[0].answer_ref.content_id));
+    for member in [f.owner, f.member] {
+        let checks = understanding.read(member, f.topic).await.unwrap();
+        assert_eq!(
+            checks.my_checks.len(),
+            1,
+            "other members' checks stay private"
+        );
+        assert!(checks.my_checks[0].context_changed);
+        assert!(
+            checks.my_checks[0].invalidation.is_none(),
+            "no invented material details"
+        );
+        let current = agreement.read(member, f.topic).await.unwrap();
+        assert_eq!(current.topic_version, topic_version + 1);
+        assert_eq!(current.consensus.outcome, "NotConsensus");
+        assert_eq!(
+            current.consensus.block_reason.as_deref(),
+            Some("StatementsNotCurrent")
+        );
+        assert_eq!(current.consensus.agree, 0);
+        assert_eq!(
+            current.history, before.history,
+            "prior agreement statements remain intact"
+        );
+        assert!(current.related_members.iter().all(|member| {
+            member.statement.as_ref().is_some_and(|statement| {
+                statement.topic_version == topic_version && statement.position == "Agree"
+            })
+        }));
+        let context = current.context_change.unwrap();
+        assert_eq!(context.since_topic_version, topic_version);
+        assert!(context.other_topic_changes);
+        assert!(
+            context.changes.is_empty(),
+            "invariant causes have no material details"
+        );
+    }
+    assert_eq!(agreement.read(f.owner, other).await.unwrap(), other_before);
+    assert_eq!(
+        understanding.read(f.owner, other).await.unwrap(),
+        other_understanding
+    );
+    assert!(!snapshot.events.iter().any(|record| {
+        matches!(&record.event,
+            DomainEvent::TopicContextAdvanced(event)
+                if event.cause.as_ref().is_some_and(|cause| cause.kind == ChangeCauseKind::InvariantRevised))
+    }));
+}
+
+struct InvariantSnapshotReader(WorkbenchSnapshot);
+
+#[async_trait]
+impl WorkbenchReadPort for InvariantSnapshotReader {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        Ok((self.0.access.facts.topic_id == topic_id).then(|| self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn invariant_understanding_context_marker_validates_the_exact_revision_cause() {
+    let f = Fixture::new().await;
+    let invariant = f.invariant().await;
+    f.establish_consensus(f.topic).await;
+    let revision = f.revise_invariant(invariant, 1).await;
+    let snapshot = f.snapshot().await;
+    let unrelated = Uuid::from_u128(999);
+    for mismatch in 0..7 {
+        let mut invalid = snapshot.clone();
+        for record in &mut invalid.events {
+            if record.header.event_id == revision {
+                match mismatch {
+                    4 => record.header.stream_id = unrelated,
+                    5 => {
+                        let DomainEvent::TopicInvariantRevised(event) = &mut record.event else {
+                            unreachable!()
+                        };
+                        event.topic_id = unrelated;
+                    }
+                    6 => {
+                        let DomainEvent::TopicInvariantRevised(event) = &mut record.event else {
+                            unreachable!()
+                        };
+                        event.invariant_id = unrelated;
+                    }
+                    _ => {}
+                }
+            }
+            if let DomainEvent::AlignmentInvalidated(event) = &mut record.event {
+                let cause = event.cause.as_mut().unwrap();
+                match mismatch {
+                    0 => cause.event_id = unrelated,
+                    1 => cause.target = ChangeTarget::Invariant { id: unrelated },
+                    2 => cause.target = ChangeTarget::Claim { id: invariant },
+                    3 => cause.kind = ChangeCauseKind::ClaimCorrected,
+                    _ => {}
+                }
+            }
+        }
+        let understanding = TopicUnderstandingService::new(
+            Arc::new(InvariantSnapshotReader(invalid)),
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        );
+        let view = understanding.read(f.owner, f.topic).await.unwrap();
+        assert!(
+            !view.my_checks[0].context_changed,
+            "cause mismatch {mismatch}"
+        );
+        assert!(view.my_checks[0].invalidation.is_none());
     }
 }

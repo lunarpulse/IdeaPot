@@ -544,6 +544,28 @@ cargo run -p ideapot-cli -- admin session-limit \
   --session "$SESSION_ID" --limit 12 --actor-id "$OWNER_ID"
 ```
 
+Artifact links are explicit, version-specific facts, not inferred from imported
+Markdown or metadata. Trusted CLI operators can import an artifact, link an
+existing version to one or more invariants, and read subsequent revision impacts:
+
+```bash
+cargo run -p ideapot-cli -- admin artifact import --as tracer_owner --file ./handoff.md
+cargo run -p ideapot-cli -- admin artifact link --as tracer_owner \
+  --artifact "<artifact-uuid>" --version 1 --topic "$TOPIC_ID" \
+  --invariant "<invariant-uuid>"
+cargo run -p ideapot-cli -- admin artifact impacts --as tracer_owner \
+  --topic "$TOPIC_ID" --invariant "<invariant-uuid>"
+```
+
+Repeat `--invariant` to link additional invariants from the same topic. The
+operator's selected account must be a topic member; invalid versions, missing
+invariants and empty lists are rejected; duplicate invariant IDs are collapsed.
+Repeating an existing link is harmless. Links do not rewrite artifact content, and only later
+revisions affect the linked current artifact version. Impact reads contain the
+artifact version, invariant, revision cause and recording time, not imported
+content. The admin CLI itself is the trusted administrative boundary; no web
+linking or artifact update UI is introduced.
+
 The e2e profile builds a separate server with the `test-kit` feature enabled;
 it supplies a deterministic fake model and does not use the production OpenAI
 key. `AI_TEST_SCENARIO` selects the fixture response scenario. The Playwright
@@ -551,15 +573,16 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 19 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 20 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
-`objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal), and
-`objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy). app-e2e, seed and
+`objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal),
+`objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy), and
+`invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.

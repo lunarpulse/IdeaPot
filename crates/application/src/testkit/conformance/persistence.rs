@@ -35,6 +35,8 @@ pub struct PersistencePorts {
     pub reader: Arc<dyn LedgerReaderPort>,
     pub projections: Arc<dyn ProjectionStorePort>,
     pub sessions: Arc<dyn AiSessionReadPort>,
+    pub workbench: Arc<dyn WorkbenchReadPort>,
+    pub access: Arc<dyn AccessReadPort>,
 }
 
 #[async_trait]
@@ -1092,6 +1094,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
+    artifact_links(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -3533,4 +3536,602 @@ async fn projections(h: &impl PersistenceHarness, transcript: &mut String) {
     );
     transcript.push_str("projection_keyed: subset absent empty same_version\nprojection_names: overlapping_keys isolated\nprojection_post_rebuild: incremental retained stale_rejected\n");
     transcript.push_str("projection_unpublished: version=0,0 empty\nprojection_concurrent: first_and_existing ok=1 conflict=7\nprojection_incremental: put_remove strictly_advancing equal_checkpoint_rejected stale_rejected\nprojection_rebuild: generation_cas replacement stale_rejected\n");
+}
+
+/// Every backend exercises the real association service, privacy boundary and
+/// guarded artifact reactions, not merely event-codec round trips.
+async fn artifact_links(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    outsider: Uuid,
+    transcript: &mut String,
+) {
+    use crate::services::artifact_handler::{
+        artifact_impacts, artifact_invariant_impacts, handle_link_artifact, ArtifactLinkRequest,
+    };
+    use crate::services::workbench::WorkbenchError;
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use ideapot_wire::{WorkbenchActionWire, WorkbenchCommandWire};
+    async fn revise(
+        p: &PersistencePorts,
+        ids: &FakeId,
+        clock: &FakeClock,
+        principal: &crate::Principal,
+        request: WorkbenchCommandWire,
+    ) -> Result<ideapot_wire::WorkbenchResultWire, WorkbenchError> {
+        crate::handle_workbench(
+            p.commit.as_ref(),
+            p.workbench.clone(),
+            p.access.clone(),
+            &crate::testkit::blob_memory::MemoryBlobStore::new(),
+            p.content.as_ref(),
+            &crate::testkit::extraction_stub::StubExtractionPort::new(),
+            ids,
+            clock,
+            principal,
+            request,
+        )
+        .await
+    }
+    let p = h.fresh().await;
+    let topic = Uuid::from_u128(0x31301);
+    let other = Uuid::from_u128(0x31302);
+    let artifact = Uuid::from_u128(0x31303);
+    let invariant = Uuid::from_u128(0x31304);
+    let additional = Uuid::from_u128(0x31305);
+    let foreign = Uuid::from_u128(0x31306);
+    let principal = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let denied = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: outsider.to_string(),
+        },
+    };
+    let ids = FakeId::new(0x313000, 0x313000);
+    let clock = FakeClock::new(313);
+    let fact_batch = |identity, stream, version, event: DomainEvent| {
+        let mut candidate = batch(owner, identity, &[(stream, version, 1)]);
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        candidate
+    };
+    for (offset, topic_id) in [topic, other].into_iter().enumerate() {
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(0x31320 + offset as u128),
+            version: 1,
+        };
+        p.commit
+            .commit(fact_batch(
+                0x31320 + offset as u128,
+                topic_id,
+                0,
+                DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                    topic_id,
+                    owner_id: owner,
+                    title: reference.clone(),
+                    purpose: reference,
+                })),
+            ))
+            .await
+            .unwrap();
+    }
+    for (offset, (topic_id, id, version)) in [
+        (topic, invariant, 1),
+        (topic, additional, 2),
+        (other, foreign, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(0x31330 + offset as u128),
+            version: 1,
+        };
+        p.commit
+            .commit(fact_batch(
+                0x31330 + offset as u128,
+                topic_id,
+                version,
+                DomainEvent::TopicInvariantProposed(crate::TopicInvariantProposed {
+                    schema_version: 1,
+                    topic_id,
+                    invariant_id: id,
+                    statement: reference.clone(),
+                    source: reference.clone(),
+                    applicability: reference,
+                    proposed_by: owner,
+                }),
+            ))
+            .await
+            .unwrap();
+    }
+    let hash = ideapot_kernel::canonical::Hash::from_bytes([3; 32]);
+    p.commit
+        .commit(fact_batch(
+            0x31340,
+            artifact,
+            0,
+            DomainEvent::ArtifactImported(crate::ArtifactImported {
+                artifact_id: artifact,
+                content_hash: hash,
+                markdown_body: "PRIVATE_IMPORTED_BODY".into(),
+                metadata: [("secret".into(), "PRIVATE_METADATA".into())].into(),
+                source_ref: crate::SourceRef {
+                    kind: crate::SourceKind::LocalFile,
+                    uri: "/PRIVATE_PATH".into(),
+                    content_hash: hash,
+                },
+                span_anchors: Vec::new(),
+                title: Some("PRIVATE_TITLE".into()),
+                version_number: 1,
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        workbench_topic_of(&p.reader.load_events(artifact).await.unwrap()[0].event),
+        None
+    );
+    assert!(p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap()
+        .artifact_streams
+        .is_empty());
+    let request = ArtifactLinkRequest {
+        command_id: fixture_uuid(0x31350),
+        artifact_id: artifact,
+        artifact_version: 1,
+        topic_id: topic,
+        invariant_ids: vec![invariant, invariant],
+    };
+    for (index, invalid) in [
+        ArtifactLinkRequest {
+            invariant_ids: Vec::new(),
+            ..request.clone()
+        },
+        ArtifactLinkRequest {
+            invariant_ids: vec![foreign],
+            ..request.clone()
+        },
+        ArtifactLinkRequest {
+            artifact_version: 2,
+            ..request.clone()
+        },
+        ArtifactLinkRequest {
+            artifact_id: Uuid::from_u128(0xdead313),
+            ..request.clone()
+        },
+        ArtifactLinkRequest {
+            topic_id: Uuid::from_u128(0xdead314),
+            ..request.clone()
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = invalid;
+        invalid.command_id = fixture_uuid(0x31400 + index as u128);
+        assert!(handle_link_artifact(
+            p.commit.as_ref(),
+            p.reader.as_ref(),
+            p.workbench.as_ref(),
+            &ids,
+            &clock,
+            &principal,
+            invalid
+        )
+        .await
+        .is_err());
+    }
+    assert_eq!(
+        handle_link_artifact(
+            p.commit.as_ref(),
+            p.reader.as_ref(),
+            p.workbench.as_ref(),
+            &ids,
+            &clock,
+            &denied,
+            request.clone()
+        )
+        .await,
+        Err(WorkbenchError::NotFound)
+    );
+    let first = handle_link_artifact(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        p.workbench.as_ref(),
+        &ids,
+        &clock,
+        &principal,
+        request.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.event_ids.len(), 1);
+    assert_eq!(
+        handle_link_artifact(
+            p.commit.as_ref(),
+            p.reader.as_ref(),
+            p.workbench.as_ref(),
+            &ids,
+            &clock,
+            &principal,
+            request.clone()
+        )
+        .await
+        .unwrap(),
+        first
+    );
+    let duplicate = ArtifactLinkRequest {
+        command_id: fixture_uuid(0x31351),
+        ..request.clone()
+    };
+    assert!(handle_link_artifact(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        p.workbench.as_ref(),
+        &ids,
+        &clock,
+        &principal,
+        duplicate
+    )
+    .await
+    .unwrap()
+    .event_ids
+    .is_empty());
+    let addition = ArtifactLinkRequest {
+        command_id: fixture_uuid(0x31352),
+        invariant_ids: vec![invariant, additional],
+        ..request.clone()
+    };
+    handle_link_artifact(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        p.workbench.as_ref(),
+        &ids,
+        &clock,
+        &principal,
+        addition,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&p.reader.load_events(artifact).await.unwrap()[2].event,
+        DomainEvent::ArtifactLinkedToTopic(link) if link.invariant_ids == vec![additional])
+    );
+    let before_foreign = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    let second_topic = ArtifactLinkRequest {
+        command_id: fixture_uuid(0x31353),
+        topic_id: other,
+        invariant_ids: vec![foreign],
+        ..request.clone()
+    };
+    handle_link_artifact(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        p.workbench.as_ref(),
+        &ids,
+        &clock,
+        &principal,
+        second_topic,
+    )
+    .await
+    .unwrap();
+    for (topic_id, expected_links) in [(topic, 2), (other, 1)] {
+        let snapshot = p
+            .workbench
+            .workbench_snapshot(topic_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.artifact_streams[&artifact].stream_version, 4);
+        assert_eq!(snapshot.artifact_streams[&artifact].current_version, 1);
+        let facts: Vec<_> = snapshot
+            .events
+            .iter()
+            .filter(|event| event.header.stream_id == artifact)
+            .collect();
+        assert_eq!(facts.len(), expected_links);
+        assert!(facts.iter().all(|recorded| matches!(&recorded.event,
+            DomainEvent::ArtifactLinkedToTopic(link) if link.topic_id == topic_id)));
+    }
+    // A newly discovered second-topic link invalidates the first topic snapshot,
+    // even without declaring the existing artifact head in this candidate.
+    let mut stale = batch(owner, 0x31360, &[(Uuid::from_u128(0x31361), 0, 1)]);
+    stale.topic_guard = Some(TopicSnapshotGuard::for_topic(
+        topic,
+        before_foreign.access.authorization_position,
+    ));
+    assert_eq!(
+        p.commit.commit(stale.clone()).await,
+        Err(PortError::Conflict)
+    );
+    assert!(p
+        .reader
+        .load_events(Uuid::from_u128(0x31361))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(p
+        .commit
+        .lookup_idempotent(&stale.idempotency.key, stale.idempotency.request_digest)
+        .await
+        .unwrap()
+        .is_none());
+    let alignment = Uuid::from_u128(0x31362);
+    p.commit
+        .commit(fact_batch(
+            0x31363,
+            alignment,
+            0,
+            DomainEvent::AlignmentRecorded(crate::AlignmentRecorded {
+                schema_version: 1,
+                alignment_id: alignment,
+                topic_id: topic,
+                member: owner,
+                topic_version: 3,
+                answers: Vec::new(),
+                reason: ContentRef {
+                    content_id: Uuid::from_u128(0x31364),
+                    version: 1,
+                },
+                outcome: crate::AlignmentOutcome::Held,
+            }),
+        ))
+        .await
+        .unwrap();
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    let revision = WorkbenchCommandWire {
+        command_id: fixture_uuid(0x31370),
+        topic_id: topic,
+        action: WorkbenchActionWire::ReviseInvariant {
+            invariant_id: invariant,
+            version: 1,
+            statement: "Revised constraint".into(),
+            source: "Reviewed source".into(),
+            applicability: "All runs".into(),
+            reason: "Review changed constraint".into(),
+        },
+    };
+    let before_revision = replay(&p, "artifact_revision_before").await.events.len();
+    h.fail_next_commit_at(CommitStage::AfterFirstEvent).await;
+    assert_eq!(
+        revise(&p, &ids, &clock, &principal, revision.clone()).await,
+        Err(WorkbenchError::Unavailable)
+    );
+    assert_eq!(
+        replay(&p, "artifact_revision_rollback").await.events.len(),
+        before_revision
+    );
+    assert_eq!(p.reader.load_events(topic).await.unwrap().len(), 3);
+    assert_eq!(p.reader.load_events(alignment).await.unwrap().len(), 1);
+    assert_eq!(p.reader.load_events(artifact).await.unwrap().len(), 4);
+    assert!(
+        artifact_impacts(p.workbench.as_ref(), &principal, topic, invariant)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let outcome = revise(&p, &ids, &clock, &principal, revision.clone())
+        .await
+        .unwrap();
+    let after_revision = replay(&p, "artifact_revision").await;
+    assert_eq!(after_revision.events.len(), before_revision + 3);
+    let revision_event = p.reader.load_events(topic).await.unwrap().pop().unwrap();
+    assert!(
+        matches!(&revision_event.event, DomainEvent::TopicInvariantRevised(event)
+        if event.invariant_id == invariant)
+    );
+    let cause = crate::ChangeCause {
+        kind: crate::ChangeCauseKind::InvariantRevised,
+        target: crate::ChangeTarget::Invariant { id: invariant },
+        event_id: revision_event.header.event_id,
+    };
+    assert!(after_revision
+        .events
+        .iter()
+        .filter(|recorded| matches!(
+            &recorded.recorded.event,
+            DomainEvent::AlignmentInvalidated(_) | DomainEvent::ArtifactImpactRecorded(_)
+        ))
+        .all(|event| event.recorded.header.causation_id == cause.event_id));
+    assert_eq!(
+        revise(&p, &ids, &clock, &principal, revision)
+            .await
+            .unwrap(),
+        outcome
+    );
+    assert_eq!(
+        replay(&p, "artifact_revision_replay").await.events.len(),
+        before_revision + 3
+    );
+    let reactions = artifact_invariant_impacts(&snapshot, invariant, &cause).unwrap();
+    assert_eq!(reactions.len(), 1);
+    assert!(artifact_invariant_impacts(
+        &snapshot,
+        foreign,
+        &crate::ChangeCause {
+            target: crate::ChangeTarget::Invariant { id: foreign },
+            ..cause.clone()
+        }
+    )
+    .unwrap()
+    .is_empty());
+    let committed_impact = p.reader.load_events(artifact).await.unwrap().pop().unwrap();
+    let invalidation = p
+        .reader
+        .load_events(alignment)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(
+        matches!(&invalidation.event, DomainEvent::AlignmentInvalidated(event)
+        if event.cause.as_ref() == Some(&cause))
+    );
+    let impacts = artifact_impacts(p.workbench.as_ref(), &principal, topic, invariant)
+        .await
+        .unwrap();
+    assert_eq!(impacts.len(), 1);
+    assert_eq!(impacts[0].cause, cause);
+    assert_eq!(impacts[0].artifact_version, 1);
+    assert_eq!(impacts[0].recorded_at, committed_impact.header.recorded_at);
+    assert_eq!(
+        artifact_impacts(p.workbench.as_ref(), &denied, topic, invariant).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert!(
+        artifact_impacts(p.workbench.as_ref(), &principal, other, foreign)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(artifact_invariant_impacts(&snapshot, invariant, &cause)
+        .unwrap()
+        .is_empty());
+    // Reimport advances business version without inheriting the old links.
+    let new_version = DomainEvent::ArtifactVersionCreated(crate::ArtifactVersionCreated {
+        artifact_id: artifact,
+        content_hash: hash,
+        markdown_body: "PRIVATE_V2".into(),
+        metadata: BTreeMap::new(),
+        source_ref: crate::SourceRef {
+            kind: crate::SourceKind::LocalFile,
+            uri: "/PRIVATE_V2".into(),
+            content_hash: hash,
+        },
+        span_anchors: Vec::new(),
+        title: None,
+        version_number: 2,
+    });
+    // Commit the competing reimport after the real handler has discovered its
+    // reactions, before delegating its batch to the unchanged backend.
+    struct ReimportBeforeCommit {
+        inner: Arc<dyn CommitPort>,
+        content_store: Arc<dyn ContentStorePort>,
+        competing: CommitBatch,
+        artifact: Uuid,
+    }
+    #[async_trait]
+    impl CommitPort for ReimportBeforeCommit {
+        async fn acquire_command_guard(
+            &self,
+            key: &IdempotencyKey,
+        ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+            self.inner.acquire_command_guard(key).await
+        }
+        async fn lookup_idempotent(
+            &self,
+            key: &IdempotencyKey,
+            digest: [u8; 32],
+        ) -> Result<Option<CommitReceipt>, PortError> {
+            self.inner.lookup_idempotent(key, digest).await
+        }
+        async fn commit(&self, candidate: CommitBatch) -> Result<CommitReceipt, PortError> {
+            assert!(candidate
+                .expected_versions
+                .iter()
+                .any(|head| head.stream_id == self.artifact && head.version == 5));
+            self.inner.commit(self.competing.clone()).await?;
+            let content = candidate.content_writes.clone();
+            let key = candidate.idempotency.key.clone();
+            let digest = candidate.idempotency.request_digest;
+            let outcome = self.inner.commit(candidate).await;
+            assert!(self.inner.lookup_idempotent(&key, digest).await?.is_none());
+            assert!(!content.is_empty());
+            for write in content {
+                assert!(self.content_store.get(&write.reference).await?.is_none());
+            }
+            outcome
+        }
+    }
+    let racer = ReimportBeforeCommit {
+        inner: p.commit.clone(),
+        content_store: p.content.clone(),
+        competing: fact_batch(0x31372, artifact, 5, new_version),
+        artifact,
+    };
+    let race_result = crate::handle_workbench(
+        &racer,
+        p.workbench.clone(),
+        p.access.clone(),
+        &crate::testkit::blob_memory::MemoryBlobStore::new(),
+        p.content.as_ref(),
+        &crate::testkit::extraction_stub::StubExtractionPort::new(),
+        &FakeId::new(0x413000, 0x413000),
+        &FakeClock::new(414),
+        &principal,
+        WorkbenchCommandWire {
+            command_id: fixture_uuid(0x41370),
+            topic_id: topic,
+            action: WorkbenchActionWire::ReviseInvariant {
+                invariant_id: invariant,
+                version: 2,
+                statement: "Racing constraint".into(),
+                source: "Source".into(),
+                applicability: "All".into(),
+                reason: "Race".into(),
+            },
+        },
+    )
+    .await;
+    assert_eq!(race_result, Err(WorkbenchError::Conflict));
+    assert_eq!(p.reader.load_events(topic).await.unwrap().len(), 4);
+    assert_eq!(p.reader.load_events(alignment).await.unwrap().len(), 2);
+    assert_eq!(
+        artifact_impacts(p.workbench.as_ref(), &principal, topic, invariant)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut raced = batch(owner, 0x31373, &[(Uuid::from_u128(0x31374), 0, 1)]);
+    raced.topic_guard = Some(TopicSnapshotGuard::for_topic(
+        other,
+        snapshot.access.authorization_position,
+    ));
+    assert_eq!(p.commit.commit(raced).await, Err(PortError::Conflict));
+    let refreshed = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.artifact_streams[&artifact].current_version, 2);
+    assert_eq!(refreshed.artifact_streams[&artifact].stream_version, 6);
+    assert!(artifact_invariant_impacts(
+        &refreshed,
+        invariant,
+        &crate::ChangeCause {
+            event_id: fixture_uuid(0x31375),
+            ..cause
+        }
+    )
+    .unwrap()
+    .is_empty());
+    transcript.push_str("artifact_links: validated deduplicated additive replay member_only\nartifact_snapshot: multi_topic body_free full_head legacy_unattributed\nartifact_guard: concurrent_link reimport_conflict atomic_rollback\nartifact_impacts: version_scoped timestamp cause member_only\n");
 }

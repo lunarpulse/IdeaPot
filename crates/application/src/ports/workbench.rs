@@ -4,13 +4,64 @@ use crate::{PortError, RecordedDomainEvent, TopicAccessSnapshot, Uuid};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 
+/// Safe artifact metadata: no imported bodies, source paths or other-topic facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedArtifactStream {
+    pub artifact_id: Uuid,
+    pub current_version: u32,
+    pub stream_version: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkbenchSnapshot {
     pub access: TopicAccessSnapshot,
-    /// Topic stream plus material, claim, objection, sharing, alignment and stance streams, in ledger order.
-    /// Events contain content references only, never content bodies.
+    /// Topic-associated facts in ledger order. Linked artifact streams expose
+    /// only this topic's link/impact events, never imported content.
     pub events: Vec<RecordedDomainEvent>,
     pub handles: BTreeMap<Uuid, String>,
+    pub artifact_streams: BTreeMap<Uuid, LinkedArtifactStream>,
+}
+
+/// Split a backend's full candidate streams at the topic read boundary.
+/// Stream heads count all facts, including hidden facts on a multi-topic artifact.
+pub fn topic_artifact_snapshot(
+    topic_id: Uuid,
+    events: &mut Vec<RecordedDomainEvent>,
+) -> BTreeMap<Uuid, LinkedArtifactStream> {
+    use crate::DomainEvent;
+    let mut artifacts = BTreeMap::new();
+    for recorded in events.iter() {
+        if let DomainEvent::ArtifactLinkedToTopic(link) = &recorded.event {
+            if link.topic_id == topic_id {
+                artifacts
+                    .entry(recorded.header.stream_id)
+                    .or_insert(LinkedArtifactStream {
+                        artifact_id: link.artifact_id,
+                        current_version: 0,
+                        stream_version: 0,
+                    });
+            }
+        }
+    }
+    for recorded in events.iter() {
+        if let Some(head) = artifacts.get_mut(&recorded.header.stream_id) {
+            head.stream_version += 1;
+            match &recorded.event {
+                DomainEvent::ArtifactImported(event) => head.current_version = event.version_number,
+                DomainEvent::ArtifactVersionCreated(event) => {
+                    head.current_version = event.version_number
+                }
+                _ => {}
+            }
+        }
+    }
+    events.retain(|recorded| match &recorded.event {
+        DomainEvent::ArtifactImported(_) | DomainEvent::ArtifactVersionCreated(_) => false,
+        DomainEvent::ArtifactLinkedToTopic(event) => event.topic_id == topic_id,
+        DomainEvent::ArtifactImpactRecorded(event) => event.topic_id == topic_id,
+        _ => !artifacts.contains_key(&recorded.header.stream_id),
+    });
+    artifacts
 }
 
 #[async_trait]

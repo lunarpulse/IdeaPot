@@ -13,6 +13,7 @@ use ideapot_wire::AiStaleReasonWire;
 struct Dependencies {
     materials: Vec<MaterialCitation>,
     corrected_claims: BTreeSet<Uuid>,
+    revised_invariants: BTreeSet<Uuid>,
     outputs: BTreeSet<Uuid>,
 }
 
@@ -52,6 +53,33 @@ pub(crate) fn authorized_claim_correction<'a>(
     })
 }
 
+/// Invariant revisions are member-visible topic-stream facts, including when no
+/// alignment existed to produce an invalidation reaction.
+pub(crate) fn authorized_invariant_revision<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(usize, &'a RecordedDomainEvent)> {
+    if !snapshot.access.facts.members.contains(&viewer)
+        || cause.kind != ChangeCauseKind::InvariantRevised
+    {
+        return None;
+    }
+    let ChangeTarget::Invariant { id } = cause.target else {
+        return None;
+    };
+    snapshot.events.iter().enumerate().find(|(_, record)| {
+        record.header.event_id == cause.event_id
+            && record.header.stream_id == snapshot.access.facts.topic_id
+            && matches!(
+                &record.event,
+                DomainEvent::TopicInvariantRevised(revision)
+                    if revision.invariant_id == id
+                        && revision.topic_id == snapshot.access.facts.topic_id
+            )
+    })
+}
+
 impl AiImpact {
     pub fn evaluate(viewer: Uuid, snapshot: &WorkbenchSnapshot, session: &AiSessionView) -> Self {
         if snapshot.access.facts.topic_id != session.state.topic_id {
@@ -78,7 +106,19 @@ impl AiImpact {
             ..Self::default()
         };
         let mut corrections: BTreeMap<Uuid, BTreeMap<Uuid, usize>> = BTreeMap::new();
-        for record in &snapshot.events {
+        let mut revisions: BTreeMap<Uuid, BTreeMap<Uuid, usize>> = BTreeMap::new();
+        for (index, record) in snapshot.events.iter().enumerate() {
+            if let DomainEvent::TopicInvariantRevised(revision) = &record.event {
+                if snapshot.access.facts.members.contains(&viewer)
+                    && record.header.stream_id == snapshot.access.facts.topic_id
+                    && revision.topic_id == snapshot.access.facts.topic_id
+                {
+                    revisions
+                        .entry(revision.invariant_id)
+                        .or_default()
+                        .insert(record.header.event_id, index);
+                }
+            }
             let cause = match &record.event {
                 DomainEvent::TopicContextAdvanced(event)
                     if event.topic_id == snapshot.access.facts.topic_id
@@ -157,6 +197,30 @@ impl AiImpact {
                         dependencies.corrected_claims.insert(claim_id);
                     }
                 }
+                let invariant_id = match &record.event {
+                    DomainEvent::TopicInvariantProposed(invariant)
+                        if invariant.topic_id == snapshot.access.facts.topic_id
+                            && record.header.stream_id == invariant.topic_id =>
+                    {
+                        Some(invariant.invariant_id)
+                    }
+                    DomainEvent::TopicInvariantRevised(invariant)
+                        if invariant.topic_id == snapshot.access.facts.topic_id
+                            && record.header.stream_id == invariant.topic_id =>
+                    {
+                        Some(invariant.invariant_id)
+                    }
+                    _ => None,
+                };
+                if let Some(invariant_id) = invariant_id {
+                    if revisions.get(&invariant_id).is_some_and(|revisions| {
+                        revisions.iter().any(|(event_id, revision_index)| {
+                            index < *revision_index && !provenance.used_event_ids.contains(event_id)
+                        })
+                    }) {
+                        dependencies.revised_invariants.insert(invariant_id);
+                    }
+                }
             }
             for turn in &session.turns {
                 if turn.answer_ref != *output
@@ -171,6 +235,9 @@ impl AiImpact {
             let mut reasons = Vec::new();
             if !dependencies.corrected_claims.is_empty() {
                 reasons.push(AiStaleReasonWire::ClaimCorrected);
+            }
+            if !dependencies.revised_invariants.is_empty() {
+                reasons.push(AiStaleReasonWire::InvariantRevised);
             }
             for citation in &dependencies.materials {
                 if !result.visible_materials.contains(&citation.material_id) {
@@ -247,8 +314,8 @@ impl AiImpact {
             .is_some_and(|reasons| !reasons.is_empty())
     }
 
-    /// Historical claim events establish dependency, but only a later authorized
-    /// correction missing from lineage impacts a claim's derivatives.
+    /// Historical source events establish dependency, but only later authorized
+    /// changes missing from lineage impact claim or invariant derivatives.
     pub fn impacted_derivatives(&self, target: &ChangeTarget) -> BTreeSet<Uuid> {
         let mut affected: BTreeSet<_> = self
             .dependencies
@@ -263,8 +330,7 @@ impl AiImpact {
                                 .any(|citation| citation.material_id == *id)
                     }
                     ChangeTarget::Claim { id } => deps.corrected_claims.contains(id),
-                    // Invariant impact belongs to story 3.13.
-                    ChangeTarget::Invariant { .. } => false,
+                    ChangeTarget::Invariant { id } => deps.revised_invariants.contains(id),
                 };
                 direct.then_some(*id)
             })

@@ -298,10 +298,9 @@ pub trait ProjectionStorePort: Send + Sync {
     ) -> Result<(), PortError>;
 }
 
-/// The workbench topic an event's own payload names, if any. Every backend
-/// maps the whole stream of an attributed event to that topic; the same rule
-/// feeds workbench reads, PG `topic_workbench_stream_projection`, and the
-/// topic-scoped commit guard.
+/// The topic named by this fact. Ordinary streams retain their first topic
+/// attribution. Artifact links/impacts are per-fact, multi-topic associations;
+/// reads must strip imported bodies and other-topic facts before returning them.
 pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
     use crate::DomainEvent;
     match event {
@@ -312,6 +311,8 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::TopicPurposeRevised(event) => Some(event.topic_id),
         DomainEvent::TopicInvariantProposed(event) => Some(event.topic_id),
         DomainEvent::TopicInvariantRevised(event) => Some(event.topic_id),
+        DomainEvent::ArtifactLinkedToTopic(event) => Some(event.topic_id),
+        DomainEvent::ArtifactImpactRecorded(event) => Some(event.topic_id),
         DomainEvent::TopicKeyQuestionPosed(event) => Some(event.topic_id),
         DomainEvent::AlignmentRecorded(event) => Some(event.topic_id),
         DomainEvent::AlignmentInvalidated(event) => Some(event.topic_id),

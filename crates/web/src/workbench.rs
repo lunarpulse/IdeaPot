@@ -46,6 +46,29 @@ pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+#[component]
+fn InvariantHistory(history: Vec<InvariantHistoryWire>) -> Element {
+    rsx! {
+        section { "aria-label": "Change history", class: "mt-3",
+            h3 { class: "font-semibold", "Change history" }
+            ol {
+                for change in &history {
+                    li { key: "{change.version}", class: "mt-3",
+                        h4 { class: "font-semibold", "Version {change.version}" }
+                        p { class: "whitespace-pre-wrap", "Statement: {change.statement}" }
+                        p { class: "whitespace-pre-wrap", "Source: {change.source}" }
+                        p { class: "whitespace-pre-wrap", "Applicability: {change.applicability}" }
+                        if let Some(reason) = &change.reason {
+                            p { class: "whitespace-pre-wrap", "Reason: {reason}" }
+                        }
+                        p { "Changed by {change.changed_by} at {utc(change.changed_at_micros)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "server")]
 pub async fn read_workbench_material(
     topic_id: String,
@@ -306,9 +329,7 @@ pub fn TopicWorkbench(
                             article { key: "{invariant.invariant_id}", id: "invariant-{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
                                 p { "{invariant.statement}" } p { "{invariant.status}" }
                                 p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
-                                if let Some(change) = &invariant.latest_change {
-                                    p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
-                                }
+                                InvariantHistory { history: invariant.history.clone() }
                                 WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, reload_generation: *reload, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
@@ -3360,5 +3381,74 @@ mod objection_tests {
         );
         vdom.rebuild_in_place();
         assert!(dioxus_ssr::render(&vdom).contains("Claim corrected after an objection"));
+    }
+}
+
+#[cfg(test)]
+mod invariant_history_tests {
+    use super::*;
+
+    #[test]
+    fn history_renders_each_versions_values_actor_time_and_only_recorded_reasons() {
+        let mut vdom = VirtualDom::new(|| {
+            rsx! {
+                InvariantHistory {
+                    history: vec![
+                        InvariantHistoryWire {
+                            version: 1,
+                            statement: "Original requirement".into(),
+                            source: "Original policy".into(),
+                            applicability: "Initial releases".into(),
+                            reason: None,
+                            changed_by: "proposer".into(),
+                            changed_at_micros: 1_700_000_000_000_000,
+                        },
+                        InvariantHistoryWire {
+                            version: 2,
+                            statement: "Revised requirement".into(),
+                            source: "Revised policy".into(),
+                            applicability: "Every release".into(),
+                            reason: Some("Clarify the review".into()),
+                            changed_by: "reviser".into(),
+                            changed_at_micros: 1_700_000_001_000_000,
+                        },
+                    ],
+                }
+            }
+        });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        for text in [
+            "Change history",
+            "Version 1",
+            "Version 2",
+            "Statement: Original requirement",
+            "Source: Original policy",
+            "Applicability: Initial releases",
+            "Statement: Revised requirement",
+            "Source: Revised policy",
+            "Applicability: Every release",
+            "Reason: Clarify the review",
+            "Changed by proposer at",
+            "Changed by reviser at",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        assert!(html.contains(&utc(1_700_000_000_000_000)));
+        assert!(html.contains(&utc(1_700_000_001_000_000)));
+        assert_eq!(html.matches("Reason:").count(), 1);
+    }
+
+    #[test]
+    fn invariant_stale_notice_uses_safe_generic_label() {
+        let mut vdom = VirtualDom::new(|| {
+            rsx! {
+                crate::sharing::StaleNotice {
+                    reasons: vec![ideapot_wire::AiStaleReasonWire::InvariantRevised],
+                }
+            }
+        });
+        vdom.rebuild_in_place();
+        assert!(dioxus_ssr::render(&vdom).contains("Invariant revised"));
     }
 }

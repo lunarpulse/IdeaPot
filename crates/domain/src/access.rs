@@ -240,6 +240,8 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ObjectionResolved(e) => Some(e.topic_id),
         ItemShared(e) => Some(e.topic_id),
         ShareStopped(e) => Some(e.topic_id),
+        ArtifactLinkedToTopic(e) => Some(e.topic_id),
+        ArtifactImpactRecorded(e) => Some(e.topic_id),
         AiSession(_)
         | AnchorReceiptRecorded(_)
         | ArtifactImported(_)
@@ -305,6 +307,13 @@ pub fn notification_decision(
         | TopicMemberAdmitted(_)
         | TopicMemberRelated(_) => {
             if member {
+                N::Topic
+            } else {
+                N::None
+            }
+        }
+        ArtifactLinkedToTopic(_) | ArtifactImpactRecorded(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Topic
             } else {
                 N::None

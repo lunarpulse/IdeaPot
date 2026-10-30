@@ -112,3 +112,11 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-pdf-tracer-blobstoreport-s-05-plan.md`
   summary: The CI `build-web-wasm` clippy step (`cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings`) fails on `clippy::clone_on_copy` at `crates/web/src/live_updates.rs:160` (`live.clone()` on the `Copy` type `LiveState`).
   evidence: Found by the 3.2 gate run on 2026-10-28; the file is unchanged since `c6fe6d0` (story 9.1), so the failure predates epic 3, and the wasm build itself succeeds. The fix is to drop the `.clone()` call.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-invariant-impact-plan.md`
+  summary: The artifact-link metadata subquery (`event_type='ArtifactLinkedToTopic' AND metadata topic_id = $1`) runs on every PG/Turso topic read and every topic-guarded commit without an index or sequence bound, so its cost grows with the whole ledger (`pg/topic_store.rs`, `turso/commit.rs`, `turso/topic_store.rs`).
+  evidence: Found by the 3.13 review on 2026-10-31. Story 3.13 forbids migrations; add an expression index or a rebuildable link projection in a later story.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-invariant-impact-plan.md`
+  summary: The legacy ledger writers disagree on the unit of `recorded_at`: `PgLedgerWriter` treats it as milliseconds (`to_timestamp($15::numeric / 1000.0)`, no micros flag) while `TursoLedgerWriter` assumes microseconds; both server and CLI artifact import pass `now_millis()`, so Turso-imported artifacts get a millisecond value read as microseconds.
+  evidence: Found by the 3.13 review on 2026-10-31 (`pg/ledger.rs` ~828-850, `turso/ledger_writer.rs` ~91, `web/src/routes.rs` ~819). Pre-existing; only artifact import timestamps (`ArtifactSummary.last_imported_at`) are affected.

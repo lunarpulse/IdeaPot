@@ -207,9 +207,10 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// Rewrite numeric `used_event_ids` items (pre-patch `EventId = u64`) anywhere
 /// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
 /// `ComposeSummary.generation`).
-/// Objection review links and claim-correction causes were introduced after
-/// durable UUID identities; they have no historical numeric representation.
-/// Leave those references untouched, including when scanning mixed ledgers.
+/// Objection review links, claim-correction causes, invariant-revision causes,
+/// and artifact link/impact facts were introduced after durable UUID identities;
+/// they have no historical numeric representation. Only used_event_ids require
+/// legacy rewriting; embedded cause.event_id references remain unchanged.
 fn rewrite_references(
     value: &mut Value,
     resolve: &mut dyn FnMut(u64) -> Result<Uuid, String>,
@@ -529,6 +530,38 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(&bytes)
             );
+        }
+    }
+
+    #[test]
+    fn invariant_and_artifact_references_do_not_acquire_legacy_rewrites() {
+        let source = Uuid::from_u128(80);
+        let cause = json!({
+            "kind": "InvariantRevised",
+            "target": { "Invariant": { "id": Uuid::from_u128(81) } },
+            "event_id": source
+        });
+        let link = json!({
+            "artifact_id": Uuid::from_u128(82),
+            "artifact_version": 1,
+            "topic_id": Uuid::from_u128(83),
+            "invariant_ids": [Uuid::from_u128(81)],
+            "linked_by": Uuid::from_u128(84)
+        });
+        let impact = json!({
+            "artifact_id": Uuid::from_u128(82),
+            "artifact_version": 1,
+            "topic_id": Uuid::from_u128(83),
+            "invariant_id": Uuid::from_u128(81),
+            "cause": cause
+        });
+        for original in [link, impact, json!({ "cause": cause })] {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
         }
     }
 }

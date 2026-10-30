@@ -175,6 +175,13 @@ async fn backfill_topic_attribution(database: &::turso::Database) -> Result<(), 
             serde_json::from_str(&row.text(3)?).map_err(commit::storage_error)?;
         let event = crate::ledger_codec::reconstruct_event(&row.text(2)?, &metadata)
             .map_err(commit::storage_error)?;
+        if matches!(
+            &event,
+            ideapot_application::DomainEvent::ArtifactLinkedToTopic(_)
+                | ideapot_application::DomainEvent::ArtifactImpactRecorded(_)
+        ) {
+            continue;
+        }
         let Some(topic_id) = workbench_topic_of(&event) else {
             continue;
         };

@@ -12,6 +12,7 @@ pub enum ChangeCauseKind {
     MaterialWithdrawn,
     MaterialAccessLost,
     ClaimCorrected,
+    InvariantRevised,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
@@ -32,6 +33,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::MaterialWithdrawn => "MaterialWithdrawn",
             Self::MaterialAccessLost => "MaterialAccessLost",
             Self::ClaimCorrected => "ClaimCorrected",
+            Self::InvariantRevised => "InvariantRevised",
         });
     }
 }
@@ -57,7 +59,7 @@ impl CanonicalEncode for ChangeCause {
         enc.finish_map();
     }
 }
-/// Validate legacy material changes and explicitly typed claim corrections.
+/// Validate legacy material changes and strictly typed non-material changes.
 pub fn valid_context_change(
     id: Option<Uuid>,
     version: Option<u64>,
@@ -67,7 +69,12 @@ pub fn valid_context_change(
         None => id.is_some() && version.is_some_and(|v| v >= 2),
         Some(cause) => match cause.target {
             ChangeTarget::Material { id: target }
-                if cause.kind != ChangeCauseKind::ClaimCorrected =>
+                if matches!(
+                    cause.kind,
+                    ChangeCauseKind::MaterialRevised
+                        | ChangeCauseKind::MaterialWithdrawn
+                        | ChangeCauseKind::MaterialAccessLost
+                ) =>
             {
                 id == Some(target)
                     && version.is_some_and(|v| {
@@ -79,6 +86,9 @@ pub fn valid_context_change(
                     })
             }
             ChangeTarget::Claim { .. } if cause.kind == ChangeCauseKind::ClaimCorrected => {
+                id.is_none() && version.is_none()
+            }
+            ChangeTarget::Invariant { .. } if cause.kind == ChangeCauseKind::InvariantRevised => {
                 id.is_none() && version.is_none()
             }
             _ => false,

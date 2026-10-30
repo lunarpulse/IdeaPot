@@ -1550,3 +1550,278 @@ async fn private_revision_failures_rollback_content_and_source_then_retry_replay
         assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
     }
 }
+
+async fn propose_invariant(f: &Fixture) -> Uuid {
+    f.execute(WorkbenchActionWire::ProposeInvariant {
+        statement: "Keep the original constraint".into(),
+        source: "Original source".into(),
+        applicability: "All pilot runs".into(),
+    })
+    .await
+    .target_id
+}
+
+fn invariant_revision(invariant_id: Uuid, version: u64) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseInvariant {
+        invariant_id,
+        version,
+        statement: "Use the revised constraint".into(),
+        source: "Reviewed source".into(),
+        applicability: "Pilot runs after review".into(),
+        reason: format!("Constraint review {version}"),
+    }
+}
+
+#[tokio::test]
+async fn invariant_revision_advances_once_invalidates_only_current_checks_and_retains_history() {
+    use ideapot_domain::cause::{ChangeCauseKind, ChangeTarget};
+    let f = Fixture::new().await;
+    let invariant = propose_invariant(&f).await;
+    let question = f.question(f.topic).await;
+    let obsolete = f
+        .understand(f.topic, f.alignment_action(f.topic, question).await)
+        .await
+        .unwrap()
+        .target_id;
+    f.question(f.topic).await;
+    let current = f
+        .understand(f.topic, f.alignment_action(f.topic, question).await)
+        .await
+        .unwrap()
+        .target_id;
+    let topic_b = handle_open_topic(
+        f.store.as_ref(),
+        &f.ids,
+        &Clock,
+        &principal(f.owner),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Unrelated invariant topic".into(),
+            purpose: "Independent context".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    f.admit(topic_b).await;
+    let question_b = f.question(topic_b).await;
+    f.understand(topic_b, f.alignment_action(topic_b, question_b).await)
+        .await
+        .unwrap();
+    let before_b = f.understanding().read(f.member, topic_b).await.unwrap();
+    let before = f.workbench().read(f.member, f.topic).await.unwrap();
+    let count = f.store.event_count();
+    let request = f.request(invariant_revision(invariant, 1));
+    let receipt = f.retry(f.owner, request.clone()).await.unwrap();
+    assert_eq!(f.retry(f.owner, request).await.unwrap(), receipt);
+    assert_eq!(receipt.target_id, invariant);
+    assert_eq!(f.store.event_count(), count + 2);
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let revision = snapshot
+        .events
+        .iter()
+        .rev()
+        .find(|record| {
+            matches!(&record.event, DomainEvent::TopicInvariantRevised(event)
+            if event.invariant_id == invariant)
+        })
+        .unwrap();
+    let invalidation = snapshot
+        .events
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::AlignmentInvalidated(event) if event.alignment_id == current => {
+                Some((record, event))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let cause = invalidation.1.cause.as_ref().unwrap();
+    assert_eq!(cause.kind, ChangeCauseKind::InvariantRevised);
+    assert_eq!(cause.target, ChangeTarget::Invariant { id: invariant });
+    assert_eq!(cause.event_id, revision.header.event_id);
+    assert_eq!(invalidation.0.header.causation_id, revision.header.event_id);
+    assert_eq!(invalidation.1.topic_version, before.topic_version + 1);
+    assert!(invalidation.1.material_id.is_none());
+    assert!(invalidation.1.material_version.is_none());
+    assert!(!snapshot
+        .events
+        .iter()
+        .any(|record| { matches!(&record.event, DomainEvent::TopicContextAdvanced(_)) }));
+    assert!(!snapshot.events.iter().any(|record| {
+        matches!(&record.event, DomainEvent::AlignmentInvalidated(event)
+            if event.alignment_id == obsolete)
+    }));
+    let after = f.workbench().read(f.member, f.topic).await.unwrap();
+    assert_eq!(after.topic_version, before.topic_version + 1);
+    let history = &after.invariants[0].history;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].version, 1);
+    assert_eq!(history[0].statement, "Keep the original constraint");
+    assert_eq!(history[0].source, "Original source");
+    assert_eq!(history[0].applicability, "All pilot runs");
+    assert_eq!(history[0].reason, None);
+    assert_eq!(history[0].changed_by, "junho");
+    assert_eq!(history[1].version, 2);
+    assert_eq!(history[1].statement, "Use the revised constraint");
+    assert_eq!(history[1].source, "Reviewed source");
+    assert_eq!(history[1].applicability, "Pilot runs after review");
+    assert_eq!(history[1].reason.as_deref(), Some("Constraint review 1"));
+    assert_eq!(history[1].changed_by, "junho");
+    assert_eq!(history[1].changed_at_micros, revision.header.recorded_at);
+    assert_eq!(
+        f.understanding().read(f.member, topic_b).await.unwrap(),
+        before_b
+    );
+    assert!(f
+        .understanding()
+        .read(f.owner, f.topic)
+        .await
+        .unwrap()
+        .my_checks
+        .is_empty());
+    // Textually identical submissions remain real revisions, but old checks are not invalidated twice.
+    let count = f.store.event_count();
+    f.execute(invariant_revision(invariant, 2)).await;
+    assert_eq!(f.store.event_count(), count + 1);
+    let history = f
+        .workbench()
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .invariants
+        .remove(0)
+        .history;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].version, 3);
+    assert_eq!(history[2].statement, history[1].statement);
+    assert_eq!(history[2].reason.as_deref(), Some("Constraint review 2"));
+}
+
+#[tokio::test]
+async fn invariant_revision_rolls_back_every_stage_and_replays_only_the_committed_batch() {
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let f = Fixture::new().await;
+        let invariant = propose_invariant(&f).await;
+        let q = f.question(f.topic).await;
+        f.understand(f.topic, f.alignment_action(f.topic, q).await)
+            .await
+            .unwrap();
+        let before = f.workbench().read(f.member, f.topic).await.unwrap();
+        let checks = f.understanding().read(f.member, f.topic).await.unwrap();
+        let count = f.store.event_count();
+        let request = f.request(invariant_revision(invariant, 1));
+        f.store.fail_next_commit_at(stage);
+        assert_eq!(
+            f.retry(f.owner, request.clone()).await,
+            Err(WorkbenchError::Unavailable)
+        );
+        assert_eq!(f.store.event_count(), count);
+        assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), before);
+        assert_eq!(
+            f.understanding().read(f.member, f.topic).await.unwrap(),
+            checks
+        );
+        let receipt = f.retry(f.owner, request.clone()).await.unwrap();
+        assert_eq!(f.retry(f.owner, request).await.unwrap(), receipt);
+        assert_eq!(f.store.event_count(), count + 2);
+    }
+}
+
+#[tokio::test]
+async fn invariant_revision_and_alignment_races_conflict_in_both_orders() {
+    for revision_first in [false, true] {
+        let f = Arc::new(Fixture::new().await);
+        let invariant = propose_invariant(&f).await;
+        let q = f.question(f.topic).await;
+        let alignment = f.alignment_action(f.topic, q).await;
+        let request = f.request(invariant_revision(invariant, 1));
+        let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+        let writer = f.clone();
+        let pending = tokio::spawn(async move {
+            if revision_first {
+                writer.retry(writer.owner, request).await
+            } else {
+                writer.understand(writer.topic, alignment).await
+            }
+        });
+        hold.wait_held().await;
+        if revision_first {
+            f.understand(f.topic, f.alignment_action(f.topic, q).await)
+                .await
+                .unwrap();
+        } else {
+            f.execute(invariant_revision(invariant, 1)).await;
+        }
+        let count = f.store.event_count();
+        hold.release();
+        assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+        assert_eq!(f.store.event_count(), count);
+    }
+}
+
+#[tokio::test]
+async fn invariant_revision_rejects_missing_stale_empty_and_nonmember_commands_atomically() {
+    let f = Fixture::new().await;
+    let invariant = propose_invariant(&f).await;
+    let count = f.store.event_count();
+    assert_eq!(
+        f.retry(
+            f.owner,
+            f.request(invariant_revision(Uuid::from_u128(999999), 1))
+        )
+        .await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        f.retry(f.owner, f.request(invariant_revision(invariant, 2)))
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(
+        f.retry(
+            Uuid::from_u128(404),
+            f.request(invariant_revision(invariant, 1))
+        )
+        .await,
+        Err(WorkbenchError::NotFound)
+    );
+    for field in 0..4 {
+        let mut action = invariant_revision(invariant, 1);
+        if let WorkbenchActionWire::ReviseInvariant {
+            statement,
+            source,
+            applicability,
+            reason,
+            ..
+        } = &mut action
+        {
+            *match field {
+                0 => statement,
+                1 => source,
+                2 => applicability,
+                _ => reason,
+            } = " \n ".into();
+        }
+        assert!(matches!(
+            f.retry(f.owner, f.request(action)).await,
+            Err(WorkbenchError::Invalid(_))
+        ));
+    }
+    assert_eq!(f.store.event_count(), count);
+    assert_eq!(
+        f.workbench()
+            .read(f.member, f.topic)
+            .await
+            .unwrap()
+            .invariants[0]
+            .history
+            .len(),
+        1
+    );
+}

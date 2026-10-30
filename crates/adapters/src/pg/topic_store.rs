@@ -264,7 +264,9 @@ impl CommitPort for PgTopicStore {
                          WHERE e.sequence_number > $2 \
                            AND (e.stream_id = $1 OR e.stream_id IN \
                                 (SELECT stream_id FROM topic_workbench_stream_projection \
-                                 WHERE topic_id = $1)) \
+                                 WHERE topic_id = $1) OR e.stream_id IN \
+                                (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
+                                 AND metadata->'event'->>'topic_id' = $1)) \
                          ORDER BY e.sequence_number LIMIT 1",
                     )
                     .bind(guard.topic_id.to_string())
@@ -1103,6 +1105,8 @@ async fn apply_topic_projection(
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::ArtifactLinkedToTopic(_)
+        | DomainEvent::ArtifactImpactRecorded(_)
         | DomainEvent::CommentAdded(_)
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
@@ -1404,16 +1408,20 @@ impl ideapot_application::ports::WorkbenchReadPort for PgTopicStore {
              (EXTRACT(EPOCH FROM e.recorded_at) * 1000000)::bigint AS recorded_at_micros \
              FROM events e WHERE e.stream_id = $1 OR e.stream_id IN \
              (SELECT stream_id FROM topic_workbench_stream_projection WHERE topic_id = $1) \
+             OR e.stream_id IN (SELECT stream_id FROM events \
+                 WHERE event_type = 'ArtifactLinkedToTopic' AND metadata->'event'->>'topic_id' = $1) \
              ORDER BY e.sequence_number",
         )
         .bind(topic_id.to_string())
         .fetch_all(&mut *tx)
         .await
         .map_err(database_error)?;
-        let events = rows
+        let mut events = rows
             .iter()
             .map(super::ledger::decode_recorded_row)
             .collect::<Result<Vec<_>, _>>()?;
+        let artifact_streams =
+            ideapot_application::ports::workbench::topic_artifact_snapshot(topic_id, &mut events);
         let mut account_ids = access.facts.members.clone();
         account_ids.extend(
             events
@@ -1442,6 +1450,7 @@ impl ideapot_application::ports::WorkbenchReadPort for PgTopicStore {
             access,
             events,
             handles,
+            artifact_streams,
         }))
     }
 }
@@ -1453,6 +1462,14 @@ async fn project_workbench_event(
     position: i64,
 ) -> Result<(), PortError> {
     use ideapot_application::DomainEvent;
+    // Artifact attribution is per-link and multi-topic, not first-stream-wins.
+    // Discover it from ledger facts without changing the ordinary projection schema.
+    if matches!(
+        event,
+        DomainEvent::ArtifactLinkedToTopic(_) | DomainEvent::ArtifactImpactRecorded(_)
+    ) {
+        return Ok(());
+    }
     let topic_id = match ideapot_application::ports::workbench_topic_of(event) {
         Some(topic_id) => {
             if let DomainEvent::TopicPurposeRevised(event) = event {

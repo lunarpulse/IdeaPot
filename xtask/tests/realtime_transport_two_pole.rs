@@ -64,6 +64,7 @@ fn access() -> AccessService<dyn NotificationReadPort> {
             },
             events: Vec::new(),
             handles: Default::default(),
+            artifact_streams: Default::default(),
         },
     );
     AccessService::new(Arc::new(reads) as Arc<dyn NotificationReadPort>)

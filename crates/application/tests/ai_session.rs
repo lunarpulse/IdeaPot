@@ -123,6 +123,7 @@ impl ideapot_application::WorkbenchReadPort for ReadFixture {
                 access,
                 events: Vec::new(),
                 handles: Default::default(),
+                artifact_streams: Default::default(),
             }
         }))
     }

@@ -399,6 +399,8 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)
+        | DomainEvent::ArtifactLinkedToTopic(_)
+        | DomainEvent::ArtifactImpactRecorded(_)
         | DomainEvent::CommentAdded(_)
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
@@ -445,6 +447,13 @@ async fn project_workbench_event(
     position: i64,
 ) -> Result<(), PortError> {
     use ideapot_application::DomainEvent;
+    // Artifact links are multi-topic facts, discovered directly from the ledger.
+    if matches!(
+        event,
+        DomainEvent::ArtifactLinkedToTopic(_) | DomainEvent::ArtifactImpactRecorded(_)
+    ) {
+        return Ok(());
+    }
 
     let Some(topic_id) = workbench_topic_of(event) else {
         return Ok(());
@@ -891,17 +900,23 @@ impl WorkbenchReadPort for TursoTopicStore {
                  actor_kind,actor_id,payload,metadata,recorded_at \
                  FROM events WHERE stream_id = ? OR stream_id IN \
                  (SELECT stream_id FROM topic_workbench_stream_projection WHERE topic_id = ?) \
+                 OR stream_id IN (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
+                     AND json_extract(metadata, '$.event.topic_id') = ?) \
                  ORDER BY sequence_number",
                 vec![
+                    T(topic_id.to_string()),
                     T(topic_id.to_string()),
                     T(topic_id.to_string()),
                 ],
             )
             .await?;
-            let events = rows
+            let mut events = rows
                 .iter()
                 .map(super::ledger::decode)
                 .collect::<Result<Vec<_>, _>>()?;
+            let artifact_streams = ideapot_application::ports::workbench::topic_artifact_snapshot(
+                topic_id, &mut events,
+            );
             let mut account_ids = access.facts.members.clone();
             account_ids.extend(
                 events
@@ -936,6 +951,7 @@ impl WorkbenchReadPort for TursoTopicStore {
                 access,
                 events,
                 handles,
+                artifact_streams,
             }))
         }
         .await;

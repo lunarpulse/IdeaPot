@@ -208,6 +208,10 @@ impl TopicAgreementService {
                                 principal, &snapshot, cause,
                             )
                             .is_some()
+                                || super::ai_impact::authorized_invariant_revision(
+                                    principal, &snapshot, cause,
+                                )
+                                .is_some()
                         }) {
                             other_topic_changes = true;
                         }
@@ -239,6 +243,19 @@ impl TopicAgreementService {
                         reason: self.body(reason).await?,
                         cause: event.cause.as_ref().map(super::workbench::cause_wire),
                     });
+                } else if let DomainEvent::TopicInvariantRevised(event) = &recorded.event {
+                    let cause = crate::ChangeCause {
+                        kind: crate::ChangeCauseKind::InvariantRevised,
+                        target: crate::ChangeTarget::Invariant {
+                            id: event.invariant_id,
+                        },
+                        event_id: recorded.header.event_id,
+                    };
+                    if super::ai_impact::authorized_invariant_revision(principal, &snapshot, &cause)
+                        .is_some()
+                    {
+                        other_topic_changes = true;
+                    }
                 } else {
                     other_topic_changes = true;
                 }

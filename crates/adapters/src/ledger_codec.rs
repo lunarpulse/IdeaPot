@@ -269,6 +269,12 @@ pub fn reconstruct_event(
                 .map_err(|e| format!("ArtifactVersionCreated deserialize: {e}"))?;
             Ok(DomainEvent::ArtifactVersionCreated(av))
         }
+        "ArtifactLinkedToTopic" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::ArtifactLinkedToTopic)
+            .map_err(|error| format!("ArtifactLinkedToTopic deserialize: {error}")),
+        "ArtifactImpactRecorded" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::ArtifactImpactRecorded)
+            .map_err(|error| format!("ArtifactImpactRecorded deserialize: {error}")),
         "CommentAnchored" => {
             let ca: CommentAnchored = serde_json::from_value(event_json.clone())
                 .map_err(|e| format!("CommentAnchored deserialize: {e}"))?;
@@ -477,5 +483,96 @@ mod tests {
             error.contains("metadata diverges from stored canonical payload"),
             "unexpected payload mismatch error: {error}"
         );
+    }
+
+    #[test]
+    fn artifact_reaction_payloads_round_trip_through_wire_and_hash_bound_ledger() {
+        use ideapot_application::{
+            ArtifactImpactRecorded, ArtifactLinkedToTopic, ChangeCause, ChangeCauseKind,
+            ChangeTarget,
+        };
+        let id = Uuid::from_u128;
+        let events = [
+            (
+                DomainEvent::ArtifactLinkedToTopic(ArtifactLinkedToTopic {
+                    artifact_id: id(3),
+                    artifact_version: 1,
+                    topic_id: id(1),
+                    invariant_ids: vec![id(2), id(4)],
+                    linked_by: id(8),
+                }),
+                include_str!("../../domain/tests/golden/artifact_linked_to_topic.canonical.hex"),
+            ),
+            (
+                DomainEvent::ArtifactImpactRecorded(ArtifactImpactRecorded {
+                    artifact_id: id(3),
+                    artifact_version: 1,
+                    topic_id: id(1),
+                    invariant_id: id(2),
+                    cause: ChangeCause {
+                        kind: ChangeCauseKind::InvariantRevised,
+                        target: ChangeTarget::Invariant { id: id(2) },
+                        event_id: id(9),
+                    },
+                }),
+                include_str!("../../domain/tests/golden/artifact_impact_recorded.canonical.hex"),
+            ),
+        ];
+        for (event, golden) in events {
+            let kind = crate::event_wire::event_type_name(&event);
+            let payload = crate::event_wire::domain_event_payload(&event).unwrap();
+            let metadata = serde_json::json!({ "event": payload });
+            let decoded = reconstruct_event(kind, &metadata).unwrap();
+            assert_eq!(decoded, event);
+            let canonical = ideapot_application::canonicalize(&decoded);
+            let stored =
+                CanonicalBytes::from_storage(bytes_from_hex(golden.trim(), 16 * 1024).unwrap());
+            verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();
+            assert_eq!(canonical, stored);
+        }
+    }
+
+    #[test]
+    fn legacy_material_and_claim_causes_still_decode_to_frozen_bytes() {
+        let id = Uuid::from_u128;
+        let cases = [
+            (
+                serde_json::json!({
+                    "event": {
+                        "schema_version": 1,
+                        "alignment_id": id(6),
+                        "topic_id": id(1),
+                        "member": id(5),
+                        "topic_version": 8,
+                        "material_id": id(2),
+                        "material_version": 4
+                    }
+                }),
+                include_str!("../../domain/tests/golden/alignment_invalidated.canonical.hex"),
+            ),
+            (
+                serde_json::json!({
+                    "event": {
+                        "schema_version": 1,
+                        "alignment_id": id(11),
+                        "topic_id": id(1),
+                        "member": id(8),
+                        "topic_version": 4,
+                        "cause": {
+                            "kind": "ClaimCorrected",
+                            "target": { "Claim": { "id": id(2) } },
+                            "event_id": id(9)
+                        }
+                    }
+                }),
+                include_str!("../../domain/tests/golden/claim_corrected_alignment.canonical.hex"),
+            ),
+        ];
+        for (metadata, golden) in cases {
+            let event = reconstruct_event("AlignmentInvalidated", &metadata).unwrap();
+            let stored =
+                CanonicalBytes::from_storage(bytes_from_hex(golden.trim(), 16 * 1024).unwrap());
+            verify_reconstructed_event_payload("AlignmentInvalidated", &event, &stored).unwrap();
+        }
     }
 }

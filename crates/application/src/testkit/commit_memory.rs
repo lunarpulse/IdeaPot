@@ -32,9 +32,9 @@ struct State {
     reservations: HashMap<BlobKey, AttachmentReservation>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
-    /// Stream → workbench topic attribution, mirroring PG
-    /// `topic_workbench_stream_projection` for the topic guard.
-    topic_streams: HashMap<Uuid, Uuid>,
+    /// First-topic attribution for ordinary streams; additive topics for
+    /// explicitly linked artifacts, matching backend ledger link discovery.
+    topic_streams: HashMap<Uuid, HashSet<Uuid>>,
     projections: HashMap<String, ProjectionSnapshot>,
     handles: BTreeMap<Uuid, String>,
 }
@@ -225,8 +225,10 @@ impl CommitPort for MemoryCommitPort {
                     && match &guard.scope {
                         crate::TopicSnapshotGuardScope::All => {
                             event.header.stream_id == guard.topic_id
-                                || state.topic_streams.get(&event.header.stream_id)
-                                    == Some(&guard.topic_id)
+                                || state
+                                    .topic_streams
+                                    .get(&event.header.stream_id)
+                                    .is_some_and(|topics| topics.contains(&guard.topic_id))
                         }
                         crate::TopicSnapshotGuardScope::MaterialGrants { .. } => {
                             guard.matches_material_grant(&event.event)
@@ -306,12 +308,26 @@ impl CommitPort for MemoryCommitPort {
             cursor_tokens,
         };
         for event in &events {
+            if let crate::DomainEvent::ArtifactLinkedToTopic(link) = &event.1.event {
+                state
+                    .topic_streams
+                    .entry(event.1.header.stream_id)
+                    .or_default()
+                    .insert(link.topic_id);
+            }
+            if matches!(
+                &event.1.event,
+                crate::DomainEvent::ArtifactLinkedToTopic(_)
+                    | crate::DomainEvent::ArtifactImpactRecorded(_)
+            ) {
+                continue;
+            }
             if let Some(topic_id) = crate::ports::workbench_topic_of(&event.1.event) {
                 // PostgreSQL keeps the first stream attribution; mirror it.
                 state
                     .topic_streams
                     .entry(event.1.header.stream_id)
-                    .or_insert(topic_id);
+                    .or_insert_with(|| HashSet::from([topic_id]));
             }
         }
         state.events.extend(events);
@@ -691,11 +707,23 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
         else {
             return Ok(None);
         };
-        let events = state
+        let linked_streams: HashSet<_> = state
+            .events
+            .iter()
+            .filter_map(|(_, recorded)| {
+                matches!(&recorded.event, crate::DomainEvent::ArtifactLinkedToTopic(link)
+                if link.topic_id == topic_id)
+                .then_some(recorded.header.stream_id)
+            })
+            .collect();
+        let mut events = state
             .events
             .iter()
             .filter_map(|(_, recorded)| {
                 use crate::DomainEvent;
+                if linked_streams.contains(&recorded.header.stream_id) {
+                    return Some(recorded.clone());
+                }
                 let belongs = match &recorded.event {
                     DomainEvent::MaterialRegistered(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialRevised(event) => event.topic_id == topic_id,
@@ -721,10 +749,13 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                 belongs.then(|| recorded.clone())
             })
             .collect();
+        let artifact_streams =
+            crate::ports::workbench::topic_artifact_snapshot(topic_id, &mut events);
         Ok(Some(crate::WorkbenchSnapshot {
             access,
             events,
             handles: state.handles.clone(),
+            artifact_streams,
         }))
     }
 }
@@ -944,6 +975,8 @@ impl PersistenceHarness for MemoryPersistenceHarness {
             content: store.clone(),
             reader: store.clone(),
             sessions: store.clone(),
+            workbench: store.clone(),
+            access: store.clone(),
             projections: store,
         }
     }
