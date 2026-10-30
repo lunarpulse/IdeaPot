@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
+import { disclosedForm as form } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -138,11 +139,6 @@ async function ready(page: Page) {
   await expect(workbench(page)).toHaveAttribute("data-reflected-cursor", /.+/);
   await expect(understanding(page)).toHaveAttribute("data-hydrated", "true");
   await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
-}
-async function form(root: Locator, name: string): Promise<Locator> {
-  const disclosure = root.locator("details").filter({ has: root.page().locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
 }
 async function submit(target: Locator, name: string, module: "workbench" | "understanding") {
   const response = target.page().waitForResponse(response => response.request().method() === "POST" && response.url().includes(`submit_${module}`));

@@ -157,7 +157,7 @@ pub(crate) fn LiveConnection() -> Element {
                 },
             );
             let error_handler = {
-                let mut live = live.clone();
+                let mut live = live;
                 let source = source.clone();
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |_error| {
                     // A closed EventSource no longer reconnects: the session

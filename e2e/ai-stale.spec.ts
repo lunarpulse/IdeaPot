@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
+import { disclosedForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -216,11 +217,6 @@ async function compose(page: Page, index: number) {
   await expect(summary(page, index)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Summary generated\.$/ })).toBeVisible();
   return result.request();
-}
-async function disclosedForm(root: Locator, name: string) {
-  const disclosure = root.locator("details").filter({ has: root.page().locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
 }
 async function revise(record: Locator) {
   const form = await disclosedForm(record, "Register new version");

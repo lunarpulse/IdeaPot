@@ -110,6 +110,7 @@
 - AI vision 이미지 해석: AD-11 처리 승인과 DF-3 gate가 필요하다. 에픽 3은 사람이 입력한 해석만 다룬다.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-pdf-tracer-blobstoreport-s-05-plan.md`
+  resolved: 2026-10-31, story 3.16 replaced `live.clone()` with `live` (the type is `Copy`); wasm32 clippy now passes.
   summary: The CI `build-web-wasm` clippy step (`cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings`) fails on `clippy::clone_on_copy` at `crates/web/src/live_updates.rs:160` (`live.clone()` on the `Copy` type `LiveState`).
   evidence: Found by the 3.2 gate run on 2026-10-28; the file is unchanged since `c6fe6d0` (story 9.1), so the failure predates epic 3, and the wasm build itself succeeds. The fix is to drop the `.clone()` call.
 
