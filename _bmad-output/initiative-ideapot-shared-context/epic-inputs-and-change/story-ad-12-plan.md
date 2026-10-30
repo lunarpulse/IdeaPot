@@ -3,7 +3,7 @@ title: '첨부 업로드 예약과 수명주기(AD-12)'
 type: 'feature'
 ticket: '3'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '86483fcda30a0a822ccb6c1134b39da2f0939756'
 route: 'full'
 route_source: 'auto'

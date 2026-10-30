@@ -3,7 +3,7 @@ title: 'S-07 무효화 사유 표시(원인 유형별, read-side)'
 type: 'feature'
 ticket: '14'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: 'b52d16d8eccb80d42bb4a7431f7cb4ed4c68afff'
 route: 'full'
 route_source: 'auto'

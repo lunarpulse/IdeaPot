@@ -3,7 +3,7 @@ title: 'AI 파생물 stale 표시와 재생성 전 사용 차단(AD-5/AD-10)'
 type: 'feature'
 ticket: '10'
 created: '2026-10-29'
-status: 'built'
+status: done
 baseline_revision: '73502957809267565f14e79603b45dee2771e606'
 route: 'full'
 route_source: 'auto'

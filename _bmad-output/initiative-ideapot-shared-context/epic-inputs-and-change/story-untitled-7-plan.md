@@ -3,7 +3,7 @@ title: '오프라인 기록 입력: 기록자·시각·참여 맥락, 인용과 
 type: 'feature'
 ticket: '7'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '233ccdb78b1765b49e48625d8d5290a5639cb11e'
 route: 'full'
 route_source: 'auto'

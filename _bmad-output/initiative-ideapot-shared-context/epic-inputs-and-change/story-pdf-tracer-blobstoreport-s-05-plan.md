@@ -3,7 +3,7 @@ title: 'PDF 첨부 tracer: BlobStorePort와 S-05 미확인 레코드'
 type: 'feature'
 ticket: '2'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '6b86bc998b01f538d236e40981a1f80e95bbda6b'
 route: 'full'
 route_source: 'auto'

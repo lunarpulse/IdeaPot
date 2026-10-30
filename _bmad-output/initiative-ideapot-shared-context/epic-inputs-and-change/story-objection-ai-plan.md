@@ -3,7 +3,7 @@ title: '이의에 대한 AI 퍼실리테이터 응답(요청 시, 비난·판정
 type: 'feature'
 ticket: '12'
 created: '2026-10-30'
-status: 'built'
+status: done
 baseline_revision: '57f6477932b7f9233f73d850949c0da06ffd1b84'
 route: 'full'
 route_source: 'auto'

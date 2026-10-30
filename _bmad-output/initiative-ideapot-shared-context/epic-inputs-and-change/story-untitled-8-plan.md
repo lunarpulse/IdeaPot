@@ -3,7 +3,7 @@ title: '자료 철회·원본 접근 상실과 변경 원인(cause) 기록'
 type: 'feature'
 ticket: '8'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '41ce28155f5296993354016e4b54543ddc40ef7d'
 route: 'full'
 route_source: 'auto'

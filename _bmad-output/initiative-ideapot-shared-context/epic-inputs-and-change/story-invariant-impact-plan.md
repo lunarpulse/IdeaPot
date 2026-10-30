@@ -3,7 +3,7 @@ title: '불변 조건 개정 영향(cause·정렬 무효화·산출물 영향 �
 type: 'feature'
 ticket: '13'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: '18fcf9e035050816de6df15777c59e01ff703f76'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '라이선스 gate 복구'
 type: 'chore'
 ticket: '1'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '17547c25e5447798b008939f39d3726000212392'
 route: 'oneshot'
 route_source: 'auto'

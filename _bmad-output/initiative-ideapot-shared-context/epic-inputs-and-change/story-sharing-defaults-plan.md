@@ -3,7 +3,7 @@ title: 'CAP-15 기본 공유값 점검·관리(S-12)와 CLI 지정 관리자'
 type: 'feature'
 ticket: '15'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: 'be133a1b53bee4d68883219812c50445f29810e2'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '이미지 입력과 사람이 입력한 해석'
 type: 'feature'
 ticket: '6'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '7719aca2961aad6005bc293565de260a20acd23d'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'RustFS S3 BlobStorePort adapter와 RustFS e2e 프로필'
 type: 'feature'
 ticket: '4'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: 'c66c10316d3b8dd8fc1cddf97abc73fac3a41ab1'
 route: 'full'
 route_source: 'auto'

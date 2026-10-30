@@ -3,7 +3,7 @@ title: 'PDF·DOCX 추출, 미확인 처리와 비MD 개정'
 type: 'feature'
 ticket: '5'
 created: '2026-10-28'
-status: 'built'
+status: done
 baseline_revision: '4456dbea5746fc9ee22baf6c477fa508da9da1a0'
 route: 'full'
 route_source: 'auto'

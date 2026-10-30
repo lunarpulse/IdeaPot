@@ -3,7 +3,7 @@ title: 'Only-me 자료 개정과 등록자 전용 영향 표시'
 type: 'feature'
 ticket: '9'
 created: '2026-10-29'
-status: 'built'
+status: done
 baseline_revision: '02400899dcf3119d0534c884845c70f307963425'
 route: 'full'
 route_source: 'auto'

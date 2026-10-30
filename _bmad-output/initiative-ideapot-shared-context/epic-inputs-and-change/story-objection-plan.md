@@ -3,7 +3,7 @@ title: '근거 이의 기록과 반론 해소(정정 cause와 stale trigger)'
 type: 'feature'
 ticket: '11'
 created: '2026-10-30'
-status: 'built'
+status: done
 baseline_revision: '1ad982a6695789d851db6c2479b937487e2b7d78'
 route: 'full'
 route_source: 'auto'
