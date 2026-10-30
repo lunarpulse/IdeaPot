@@ -1089,6 +1089,7 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
         session.session_id,
         f.ids.next_uuid(),
         "What is our purpose?".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1453,6 +1454,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
         session,
         command,
         "CURRENT_QUESTION".into(),
+        None,
         "gpt-6-luna",
         Some(300),
     )
@@ -1471,6 +1473,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
         session,
         command,
         "CURRENT_QUESTION".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1480,7 +1483,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     assert_eq!(f.store.event_count(), before_retry);
     assert_eq!(model.0.lock().len(), 1);
     let (answer, used, events, version) = last_perspective_answer(&f);
-    assert_eq!(version, "private-question-v4");
+    assert_eq!(version, "private-question-v5");
     assert_eq!(answer.partial_perspective.input_budget, Some(300));
     assert_eq!(
         answer.partial_perspective.missing,
@@ -1575,6 +1578,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
         session,
         f.ids.next_uuid(),
         "Question".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1583,7 +1587,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     let (answer, _, _, version) = last_perspective_answer(&f);
     assert_eq!(answer.partial_perspective.input_budget, Some(12000));
     assert!(answer.partial_perspective.missing.is_empty());
-    assert_eq!(version, "private-question-v4");
+    assert_eq!(version, "private-question-v5");
     let prompt = &model.0.lock()[0].prompt;
     for text in [
         "VISIBLE_UNCERTAINTY",
@@ -1619,6 +1623,7 @@ async fn ask_perspectives(f: &Fixture, session: Uuid, model: &CaptureModel, budg
         session,
         f.ids.next_uuid(),
         "Question".into(),
+        None,
         "gpt-6-luna",
         Some(budget),
     )
@@ -1799,6 +1804,7 @@ async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_
                 session,
                 f.ids.next_uuid(),
                 "Preserve this question".into(),
+                None,
                 "gpt-6-luna",
                 budget,
             )
@@ -1823,9 +1829,9 @@ async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_
 #[test]
 fn legacy_model_answer_defaults_to_no_partial_perspective() {
     let answer: ModelAnswer =
-        serde_json::from_str(r#"{"evidence":[],"hypotheses":[],"unknowns":[],"follow_up":null}"#)
-            .unwrap();
+        serde_json::from_str(r#"{"evidence":[],"hypotheses":[],"unknowns":[]}"#).unwrap();
     assert_eq!(answer.partial_perspective, PartialPerspective::default());
+    assert!(answer.follow_up.is_none());
 }
 
 #[tokio::test]
@@ -1853,6 +1859,7 @@ async fn history_uses_remaining_budget_and_never_counts_omitted_turns_as_perspec
             session,
             f.ids.next_uuid(),
             question,
+            None,
             "gpt-6-luna",
             Some(budget),
         )
@@ -1926,6 +1933,7 @@ async fn mismatched_workbench_snapshot_version_conflicts_before_provider_or_comm
             session,
             f.ids.next_uuid(),
             "Preserved question".into(),
+            None,
             "gpt-6-luna",
             Some(300),
         )
@@ -2002,6 +2010,7 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
         member_session.session_id,
         f.ids.next_uuid(),
         "OTHER_OWNER_PRIVATE_QUESTION".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2019,6 +2028,7 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
         session,
         f.ids.next_uuid(),
         "Owner question".into(),
+        None,
         "gpt-6-luna",
         Some(1),
     )
@@ -2112,6 +2122,7 @@ async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inacc
         session,
         f.ids.next_uuid(),
         "Owner question".into(),
+        None,
         "gpt-6-luna",
         Some(1),
     )
@@ -4155,6 +4166,7 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 session,
                 Uuid::from_u128(30000),
                 "Question".into(),
+                None,
                 "gpt-6-luna",
                 Some(12000),
             )
@@ -4355,6 +4367,7 @@ impl AiContextPath {
                     session,
                     ids.next_uuid(),
                     "Question".into(),
+                    None,
                     "gpt-6-luna",
                     Some(12000),
                 )
@@ -4761,6 +4774,7 @@ async fn stale_test_question(
         session,
         command,
         question.into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )

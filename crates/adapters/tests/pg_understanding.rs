@@ -452,6 +452,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
         session.session_id,
         Uuid::new_v4(),
         "What is the scope?".into(),
+        None,
         "gpt-6-luna",
         Some(12_000),
     )

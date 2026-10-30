@@ -71,7 +71,7 @@ test("topic membership grants topic access but never another person's private se
       ]);
       const ownerSessionId = (await openSessionResponse.json()).session_id as string;
       expect(ownerSessionId).toBeTruthy();
-      await expect(owner.getByRole("textbox", { name: "Question" })).toBeEnabled();
+      await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
       const ownerAnswerMarker = await askPrivately(owner, privateQuestion);
       // This secret exists only in the answer, not in either submitted question.
       expect(ownerAnswerMarker).not.toContain(unique);
@@ -85,7 +85,7 @@ test("topic membership grants topic access but never another person's private se
       await member.goto(`/topic/${memberTopicId}`);
       await expect(member.getByRole("heading", { name: memberTopicTitle, exact: true })).toBeVisible();
       await member.getByRole("button", { name: "Open private session" }).click();
-      await expect(member.getByRole("textbox", { name: "Question" })).toBeEnabled();
+      await expect(member.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
       const memberAnswerMarker = await askPrivately(member, memberQuestion);
       expect(memberAnswerMarker).not.toBe(ownerAnswerMarker);
       await expect(member.getByText(privateQuestion, { exact: true })).toHaveCount(0);

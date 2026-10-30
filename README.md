@@ -551,14 +551,15 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 18 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 19 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
-`ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation), and
-`objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal). app-e2e, seed and
+`ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
+`objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal), and
+`objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.

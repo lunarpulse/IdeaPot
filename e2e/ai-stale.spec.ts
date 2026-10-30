@@ -186,7 +186,7 @@ async function open(page: Page, topic: string) {
   await page.goto(`/topic/${topic}`); await ready(page);
   const start = page.getByRole("button", { name: "Open private session", exact: true });
   if (await start.count()) await start.click();
-  await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
 }
 async function ask(page: Page, question: string): Promise<Request> {
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
@@ -199,11 +199,14 @@ async function ask(page: Page, question: string): Promise<Request> {
   return result.request();
 }
 function commandId(request: Request): string {
-  const body = request.postData()!;
-  let id: string | null;
-  try { id = JSON.parse(body).command_id; } catch { id = new URLSearchParams(body).get("command_id"); }
+  // ask_topic_ai takes a request DTO; summary still takes positional arguments.
+  expect(request.url()).toMatch(/ask_topic_ai|generate_sharing_summary/);
+  const payload = request.postDataJSON();
+  const id = request.url().includes("ask_topic_ai")
+    ? payload.request.command_id
+    : payload.command_id;
   expect(id).toMatch(/^[0-9a-f-]{36}$/);
-  return id!;
+  return id;
 }
 async function compose(page: Page, index: number) {
   const response = page.waitForResponse(response => response.url().includes("generate_sharing_summary") && response.request().method() === "POST");

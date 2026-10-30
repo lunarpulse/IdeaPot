@@ -59,13 +59,13 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       await owner.getByRole("link", { name: topicTitle, exact: true }).click();
       await expect(owner.getByRole("heading", { name: topicTitle, exact: true })).toBeVisible();
       await owner.getByRole("button", { name: "Open private session" }).click();
-      await expect(owner.getByRole("textbox", { name: "Question" })).toBeEnabled();
+      await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
 
       let preanswered = 0;
       if (questionLimit >= 2) {
         const writer = await ownerContext.newPage();
         await writer.goto(`/topic/${topicId}`);
-        await expect(writer.getByRole("textbox", { name: "Question" })).toBeEnabled();
+        await expect(writer.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
         let releaseResponse!: () => void;
         let responseCaptured!: () => void;
         const held = new Promise<void>(resolve => { releaseResponse = resolve; });

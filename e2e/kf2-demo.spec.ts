@@ -100,7 +100,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const uncertainty = (await commit(minseo, uncertaintyForm, "Record claim", "workbench")).target_id;
     const privateQuestion = `What uncertainty must we resolve before treating the guided pilot as feasible? ${unique}`;
     await minseo.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(minseo.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(minseo.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await minseo.getByRole("textbox", { name: "Question", exact: true }).fill(privateQuestion);
     const [answerResponse] = await Promise.all([
       minseo.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai")),

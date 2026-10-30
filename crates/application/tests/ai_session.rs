@@ -1600,6 +1600,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         Uuid::from_u128(10),
         Uuid::from_u128(77),
         "same question".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1617,6 +1618,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         Uuid::from_u128(10),
         Uuid::from_u128(77),
         "same question".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1664,6 +1666,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
             Uuid::from_u128(10),
             Uuid::from_u128(77),
             "different question".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         )
@@ -1711,6 +1714,7 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
             Uuid::from_u128(10),
             Uuid::from_u128(78),
             "secret".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         )
@@ -1754,6 +1758,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             Uuid::from_u128(10),
             Uuid::from_u128(79),
             "question".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         )
@@ -1782,6 +1787,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             Uuid::from_u128(10),
             Uuid::from_u128(80),
             "question".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         )
@@ -1855,6 +1861,7 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
             Uuid::from_u128(10),
             Uuid::from_u128(100 + index as u128),
             "question".into(),
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -1904,6 +1911,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
             Uuid::from_u128(10),
             Uuid::from_u128(88),
             "retryable question".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         )
@@ -1929,6 +1937,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
         Uuid::from_u128(10),
         Uuid::from_u128(88),
         "retryable question".into(),
+        None,
         "gpt-6-luna",
         Some(12000)
     )
@@ -2020,6 +2029,7 @@ async fn spent_budget_prevents_provider_call() {
         Uuid::from_u128(10),
         Uuid::from_u128(81),
         "question".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2067,6 +2077,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
                 Uuid::from_u128(10),
                 Uuid::from_u128(89),
                 "same question".into(),
+                None,
                 "gpt-6-luna",
                 Some(12000)
             ),
@@ -2082,6 +2093,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
                 Uuid::from_u128(10),
                 Uuid::from_u128(89),
                 "same question".into(),
+                None,
                 "gpt-6-luna",
                 Some(12000)
             )
@@ -2132,6 +2144,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
         Uuid::from_u128(10),
         Uuid::from_u128(90),
         "question after removal".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2185,6 +2198,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
             Uuid::from_u128(10),
             Uuid::from_u128(90),
             "question while removal occurs".into(),
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -2346,6 +2360,7 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
             Uuid::from_u128(10),
             Uuid::from_u128(82),
             "first".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         ),
@@ -2361,6 +2376,7 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
             Uuid::from_u128(10),
             Uuid::from_u128(83),
             "second".into(),
+            None,
             "gpt-6-luna",
             Some(12000)
         ),
@@ -2539,6 +2555,7 @@ async fn approval_withdrawn_during_content_reads_denies_before_provider_call() {
         Uuid::from_u128(10),
         Uuid::from_u128(90),
         "question after withdrawal".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2579,6 +2596,7 @@ async fn approval_withdrawn_during_final_snapshot_denies_before_provider_call() 
         Uuid::from_u128(10),
         Uuid::from_u128(91),
         "question during final snapshot".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2668,6 +2686,7 @@ async fn claim_reviewed_after_context_assembly_conflicts_before_inference() {
         Uuid::from_u128(10),
         Uuid::from_u128(90),
         "question about a freshly reviewed claim".into(),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -2902,6 +2921,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             session,
             ids.next_uuid(),
             "Selected question before the source changes".into(),
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -2959,6 +2979,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             session,
             ids.next_uuid(),
             "Selected question regenerated after the source changes".into(),
+            None,
             "gpt-6-luna",
             Some(12000),
         )

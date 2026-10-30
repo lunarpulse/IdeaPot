@@ -187,18 +187,20 @@ pub(crate) fn PartialPerspectiveNotice(
     if perspective.missing.is_empty() {
         return rsx! {};
     }
-    let mut counts = [0usize; 3];
+    let mut counts = [0usize; 4];
     let mut links = Vec::with_capacity(perspective.missing.len());
     for missing in &perspective.missing {
         let (index, singular) = match missing.kind {
             PerspectiveKindWire::UnresolvedDissent => (0, "unresolved dissent"),
             PerspectiveKindWire::Condition => (1, "condition"),
             PerspectiveKindWire::Uncertainty => (2, "uncertainty"),
+            PerspectiveKindWire::Objection => (3, "objection"),
         };
         counts[index] += 1;
         let href = match &missing.target {
             PerspectiveTargetWire::Claim { id } => format!("#claim-{id}"),
             PerspectiveTargetWire::Invariant { id } => format!("#invariant-{id}"),
+            PerspectiveTargetWire::Objection { id } => format!("#objection-{id}"),
             PerspectiveTargetWire::Disputes { from, to } => {
                 format!("#relation-disputes-{from}-{to}")
             }
@@ -211,6 +213,7 @@ pub(crate) fn PartialPerspectiveNotice(
             ("unresolved dissent", "unresolved dissents"),
             ("condition", "conditions"),
             ("uncertainty", "uncertainties"),
+            ("objection", "objections"),
         ])
         .filter(|(count, _)| *count > 0)
         .map(|(count, (singular, plural))| {
@@ -325,6 +328,9 @@ pub(crate) async fn session_payload(
                                         PerspectiveKind::Uncertainty => {
                                             ideapot_wire::PerspectiveKindWire::Uncertainty
                                         }
+                                        PerspectiveKind::Objection => {
+                                            ideapot_wire::PerspectiveKindWire::Objection
+                                        }
                                     },
                                     target: match missing.target {
                                         PerspectiveTarget::Claim { id } => {
@@ -334,6 +340,11 @@ pub(crate) async fn session_payload(
                                         }
                                         PerspectiveTarget::Invariant { id } => {
                                             ideapot_wire::PerspectiveTargetWire::Invariant {
+                                                id: id.to_string(),
+                                            }
+                                        }
+                                        PerspectiveTarget::Objection { id } => {
+                                            ideapot_wire::PerspectiveTargetWire::Objection {
                                                 id: id.to_string(),
                                             }
                                         }
@@ -520,10 +531,14 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
 
 #[server]
 pub async fn ask_topic_ai(
-    session_id: String,
-    command_id: String,
-    question: String,
+    request: ideapot_wire::AskTopicAiRequestWire,
 ) -> Result<AiSessionWire, ServerFnError> {
+    let ideapot_wire::AskTopicAiRequestWire {
+        session_id,
+        command_id,
+        question,
+        objection_id,
+    } = request;
     let (state, _) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
@@ -543,6 +558,9 @@ pub async fn ask_topic_ai(
     let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
     let command_id =
         Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let objection_id = objection_id
+        .map(|id| Uuid::parse_str(&id).map_err(|_| ServerFnError::new("not found")))
+        .transpose()?;
     ideapot_application::ask_question(
         state
             .topic_commit
@@ -570,6 +588,7 @@ pub async fn ask_topic_ai(
         session_id,
         command_id,
         question,
+        objection_id,
         model_id,
         state.ai_context_input_budget,
     )
@@ -1414,6 +1433,13 @@ fn topic_read_denied(error: &ServerFnError) -> bool {
     ) || matches!(error, ServerFnError::ServerError { code: 401, .. })
 }
 
+fn private_question_input_disabled(current: Option<&AiSessionWire>, pending: bool) -> bool {
+    pending
+        || current.is_some_and(|current| {
+            current.remaining == 0 || (current.exhausted && !current.resumed)
+        })
+}
+
 #[component]
 fn Topic(id: String) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
@@ -1446,7 +1472,8 @@ fn Topic(id: String) -> Element {
     let mut question = use_signal(String::new);
     let mut pending = use_signal(|| false);
     let mut message = use_signal(|| None::<String>);
-    let mut ask_retry = use_signal(|| None::<(String, String)>);
+    let mut ask_retry = use_signal(|| None::<(String, Option<Uuid>, String)>);
+    let mut selected_objection = use_signal(|| None::<Uuid>);
     let mut resume_retry = use_signal(|| None::<String>);
     let mut perspective_target = use_signal(|| None::<String>);
     let mut sharing_selection = use_signal(Vec::<ideapot_wire::ShareSelectionWire>::new);
@@ -1467,6 +1494,7 @@ fn Topic(id: String) -> Element {
             loaded_cursor.set(None);
             session.set(None);
             question.set(String::new());
+            selected_objection.set(None);
             ask_retry.set(None);
             resume_retry.set(None);
             perspective_target.set(None);
@@ -1484,6 +1512,7 @@ fn Topic(id: String) -> Element {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
                 question.set(String::new());
+                selected_objection.set(None);
                 ask_retry.set(None);
                 resume_retry.set(None);
                 perspective_target.set(None);
@@ -1527,6 +1556,7 @@ fn Topic(id: String) -> Element {
                         crate::workbench::TopicWorkbench {
                             key: "{id}", topic_id: id.clone(), detail_request: perspective_target,
                             workbench_revision,
+                            selected_objection,
                             onshare: move |material_id| {
                                 sharing_selection.set(vec![ideapot_wire::ShareSelectionWire::Material { material_id }]);
                                 sharing_focus_return.set(format!("share-material-{material_id}"));
@@ -1603,54 +1633,6 @@ fn Topic(id: String) -> Element {
                                         }
                                     }
                                 }
-                                form {
-                                    class: "mt-5 flex flex-col gap-3",
-                                    onsubmit: move |event| {
-                                        event.prevent_default();
-                                        let Some(session_id) = session().map(|current| current.session_id) else { return; };
-                                        let topic_id = loaded_topic_id().unwrap_or_default();
-                                        let value = question();
-                                        if value.trim().is_empty() || pending() { return; }
-                                        let command_id = ask_retry()
-                                            .filter(|(previous_question, _)| previous_question == &value)
-                                            .map(|(_, command_id)| command_id)
-                                            .unwrap_or_else(|| {
-                                                let command_id = Uuid::now_v7().to_string();
-                                                ask_retry.set(Some((value.clone(), command_id.clone())));
-                                                command_id
-                                            });
-                                        pending.set(true);
-                                        message.set(None);
-                                        spawn(async move {
-                                            let result = ask_topic_ai(session_id, command_id, value).await;
-                                            if loaded_topic_id() != Some(topic_id) { return; }
-                                            match result {
-                                                Ok(_) => {
-                                                    ask_retry.set(None);
-                                                    resource.restart();
-                                                    question.set(String::new());
-                                                }
-                                                Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
-                                            }
-                                            pending.set(false);
-                                        });
-                                    },
-                                    label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
-                                    textarea {
-                                        id: "private-ai-question",
-                                        value: "{question}",
-                                        disabled: pending() || current.remaining == 0 || (current.exhausted && !current.resumed),
-                                        oninput: move |event| question.set(event.value()),
-                                        class: "min-h-24 rounded border border-border-default bg-surface-base p-3 text-ink",
-                                    }
-                                    button {
-                                        r#type: "submit",
-                                        disabled: pending() || current.remaining == 0 || (current.exhausted && !current.resumed),
-                                        class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
-                                        if pending() { "Working…" } else { "Ask privately" }
-                                    }
-                                    p { class: "text-ui-meta text-ink-faint", "Remaining questions: {current.remaining}" }
-                                }
                             } else {
                                 p { class: "mt-4 text-ui text-ink-soft", "A private AI session has not been opened for this topic." }
                                 button {
@@ -1677,6 +1659,71 @@ fn Topic(id: String) -> Element {
                                     "Open private session"
                                 }
                             }
+                                form {
+                                    class: "mt-5 flex flex-col gap-3",
+                                    onsubmit: move |event| {
+                                        event.prevent_default();
+                                        let Some(current) = session() else { return; };
+                                        if private_question_input_disabled(Some(&current), pending()) { return; }
+                                        let session_id = current.session_id;
+                                        let topic_id = loaded_topic_id().unwrap_or_default();
+                                        let value = question();
+                                        let objection_id = selected_objection();
+                                        if value.trim().is_empty() || pending() { return; }
+                                        let command_id = ask_retry()
+                                            .filter(|(previous_question, previous_objection, _)| previous_question == &value && previous_objection == &objection_id)
+                                            .map(|(_, _, command_id)| command_id)
+                                            .unwrap_or_else(|| {
+                                                let command_id = Uuid::now_v7().to_string();
+                                                ask_retry.set(Some((value.clone(), objection_id, command_id.clone())));
+                                                command_id
+                                            });
+                                        pending.set(true);
+                                        message.set(None);
+                                        spawn(async move {
+                                            let result = ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                                                session_id, command_id, question: value,
+                                                objection_id: objection_id.map(|id| id.to_string()),
+                                            }).await;
+                                            if loaded_topic_id() != Some(topic_id) { return; }
+                                            match result {
+                                                Ok(_) => {
+                                                    ask_retry.set(None);
+                                                    resource.restart();
+                                                    question.set(String::new());
+                                                }
+                                                Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
+                                            }
+                                            pending.set(false);
+                                        });
+                                    },
+                                    if let Some(id) = selected_objection() {
+                                        p { role: "status", "Selected objection: {id}" }
+                                        button {
+                                            r#type: "button",
+                                            class: "w-fit underline",
+                                            onclick: move |_| selected_objection.set(None),
+                                            "Clear selected objection"
+                                        }
+                                    }
+                                    label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
+                                    textarea {
+                                        id: "private-ai-question",
+                                        value: "{question}",
+                                        disabled: private_question_input_disabled(session.read().as_ref(), pending()),
+                                        oninput: move |event| question.set(event.value()),
+                                        class: "min-h-24 rounded border border-border-default bg-surface-base p-3 text-ink",
+                                    }
+                                    button {
+                                        r#type: "submit",
+                                        disabled: session.read().is_none() || private_question_input_disabled(session.read().as_ref(), pending()),
+                                        class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
+                                        if pending() { "Working…" } else { "Ask privately" }
+                                    }
+                                    if let Some(current) = session() {
+                                        p { class: "text-ui-meta text-ink-faint", "Remaining questions: {current.remaining}" }
+                                    }
+                                }
                         }
                         crate::sharing::SharingWorkspace {
                             key: "sharing-{id}", topic_id: id.clone(), session,
@@ -1864,6 +1911,18 @@ mod partial_perspective_tests {
     }
 
     #[test]
+    fn omitted_objection_links_to_record_without_calling_it_unresolved() {
+        let id = Uuid::from_u128(12);
+        let html = render_notice(vec![MissingPerspectiveWire {
+            kind: PerspectiveKindWire::Objection,
+            target: PerspectiveTargetWire::Objection { id: id.to_string() },
+        }]);
+        assert!(html.contains("Records not reflected in this answer: 1 objection."));
+        assert!(html.contains(&format!("href=\"#objection-{id}\">View objection 1</a>")));
+        assert!(!html.contains("unresolved"));
+    }
+
+    #[test]
     fn partial_perspective_notice_pluralizes_omits_zero_kinds_and_numbers_links_per_kind() {
         let c1 = Uuid::from_u128(1);
         let u1 = Uuid::from_u128(2);
@@ -2021,5 +2080,42 @@ mod topic_read_tests {
         ] {
             assert!(!topic_read_denied(&error));
         }
+    }
+}
+
+#[cfg(test)]
+mod private_question_state_tests {
+    use super::{private_question_input_disabled, AiSessionWire};
+
+    #[test]
+    fn drafts_allow_pre_session_selection_but_lock_on_exhaustion_and_pause_until_eligible() {
+        assert!(!private_question_input_disabled(None, false));
+        assert!(private_question_input_disabled(None, true));
+        let mut session = AiSessionWire {
+            session_id: "session".into(),
+            topic_id: "topic".into(),
+            question_limit: 10,
+            questions_used: 9,
+            remaining: 1,
+            exhausted: false,
+            resumed: false,
+            turns: vec![],
+            insights: vec![],
+            summaries: vec![],
+        };
+        assert!(!private_question_input_disabled(Some(&session), false));
+        assert!(private_question_input_disabled(Some(&session), true));
+        session.questions_used = 10;
+        session.remaining = 0;
+        session.exhausted = true;
+        assert!(private_question_input_disabled(Some(&session), false));
+        session.resumed = true;
+        assert!(private_question_input_disabled(Some(&session), false));
+        session.question_limit = 11;
+        session.remaining = 1;
+        session.resumed = false;
+        assert!(private_question_input_disabled(Some(&session), false));
+        session.resumed = true;
+        assert!(!private_question_input_disabled(Some(&session), false));
     }
 }

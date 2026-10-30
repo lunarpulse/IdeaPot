@@ -126,6 +126,9 @@ impl Fixture {
         .unwrap();
     }
     async fn execute(&self, action: WorkbenchActionWire) -> WorkbenchResultWire {
+        self.execute_at(self.topic, action).await
+    }
+    async fn execute_at(&self, topic: Uuid, action: WorkbenchActionWire) -> WorkbenchResultWire {
         handle_workbench(
             self.store.as_ref(),
             self.store.clone(),
@@ -138,7 +141,7 @@ impl Fixture {
             &principal(self.owner),
             WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),
-                topic_id: self.topic,
+                topic_id: topic,
                 action,
             },
         )
@@ -268,6 +271,7 @@ impl Fixture {
             session,
             self.ids.next_uuid(),
             question.into(),
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -770,5 +774,843 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
             AiImpact::evaluate(f.owner, &one_cause, &view).stale(output),
             vec![AiStaleReasonWire::ClaimCorrected]
         );
+    }
+}
+
+// Story 3.12 exercises the private question command with real persisted
+// objection facts, not a model that merely returns a fixed wiring marker.
+impl Fixture {
+    async fn ask_objection(
+        &self,
+        model: &dyn ModelPort,
+        session: Uuid,
+        command: Uuid,
+        objection: Option<Uuid>,
+        budget: u32,
+    ) -> Result<AiSessionResult, AiSessionCommandError> {
+        ask_question(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            model,
+            &self.ids,
+            &self.clock,
+            &principal(self.owner),
+            session,
+            command,
+            "What should we examine next?".into(),
+            objection,
+            "gpt-6-luna",
+            Some(budget),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn selected_objection_records_neutral_facts_and_exact_lineage_for_each_status() {
+    for status in ["Reviewing", "Unresolved", "Rejected", "Accepted"] {
+        let f = Fixture::new().await;
+        let material = f.material("Topic members").await;
+        let claim = f.claim(material).await;
+        let objection = f.raise(claim, 1).await;
+        f.execute(WorkbenchActionWire::MaintainObjection {
+            objection_id: objection,
+            version: 1,
+            known_reason: None,
+        })
+        .await;
+        if status != "Reviewing" {
+            f.execute(WorkbenchActionWire::ResolveObjection {
+                objection_id: objection,
+                version: 2,
+                claim_version: 1,
+                status: status.into(),
+                known_reason: Some("RECORDED_RESOLUTION_REASON".into()),
+                state: "Verified fact".into(),
+                evidence: vec![cite(material)],
+                condition: None,
+                result: "RECORDED_REVIEW_RESULT".into(),
+            })
+            .await;
+        }
+        let session = f.session().await;
+        let model = Model::default();
+        let command = f.ids.next_uuid();
+        let first = f
+            .ask_objection(&model, session, command, Some(objection), 12000)
+            .await
+            .unwrap();
+        assert_eq!(first.remaining, 9);
+        let prompt = model.0.lock()[0].prompt.clone();
+        for fact in [
+            "[Objection]",
+            &format!("Status: {status}"),
+            "The person who raised the objection",
+            "The judgment needs correction",
+            "explicitly maintained their position",
+            "No reason recorded",
+            "An uncertain judgment",
+        ] {
+            assert!(prompt.contains(fact), "{status}: missing {fact}");
+        }
+        assert!(!prompt.contains("owner"));
+        if status != "Reviewing" {
+            assert!(prompt.contains("RECORDED_RESOLUTION_REASON"));
+        }
+        if status == "Accepted" {
+            assert!(prompt.contains("Recorded correction: Uncertainty → Verified fact"));
+            assert!(prompt.contains("RECORDED_REVIEW_RESULT"));
+        } else {
+            assert!(!prompt.contains("Recorded correction:"));
+        }
+        let view = f.view(session).await;
+        let provenance = view.turns[0].provenance.as_ref().unwrap();
+        let snapshot = f.snapshot().await;
+        for record in &snapshot.events {
+            match &record.event {
+                DomainEvent::ObjectionRaised(event) if event.objection_id == objection => {
+                    assert!(provenance.used_content.contains(&event.reason));
+                    assert!(provenance.used_event_ids.contains(&record.header.event_id));
+                }
+                DomainEvent::ObjectionPositionMaintained(event)
+                    if event.objection_id == objection =>
+                {
+                    assert!(provenance.used_event_ids.contains(&record.header.event_id));
+                }
+                DomainEvent::ObjectionResolved(event) if event.objection_id == objection => {
+                    assert!(provenance.used_event_ids.contains(&record.header.event_id));
+                    assert!(provenance
+                        .used_content
+                        .contains(event.known_reason.as_ref().unwrap()));
+                    if let Some(id) = event.review_event_id {
+                        assert!(provenance.used_event_ids.contains(&id));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let count = f.store.event_count();
+        let replay = f
+            .ask_objection(&model, session, command, Some(objection), 12000)
+            .await
+            .unwrap();
+        assert_eq!(first, replay);
+        assert_eq!(model.0.lock().len(), 1);
+        assert_eq!(f.store.event_count(), count);
+        assert_eq!(
+            f.ask_objection(&model, session, command, None, 12000).await,
+            Err(AiSessionCommandError::Conflict)
+        );
+        assert_eq!(model.0.lock().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn selected_objection_is_prioritized_and_omission_does_not_claim_its_lineage() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    let model = Model::default();
+    f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 1)
+        .await
+        .unwrap();
+    let view = f.view(session).await;
+    let provenance = view.turns[0].provenance.as_ref().unwrap();
+    let answer: ModelAnswer = serde_json::from_str(&view.turns[0].answer).unwrap();
+    assert!(answer
+        .partial_perspective
+        .missing
+        .contains(&MissingPerspective {
+            kind: PerspectiveKind::Objection,
+            target: PerspectiveTarget::Objection { id: objection },
+        }));
+    assert!(!model.0.lock()[0].prompt.contains("[Objection]"));
+    let snapshot = f.snapshot().await;
+    let raised = snapshot.events.iter().find(|record| matches!(&record.event, DomainEvent::ObjectionRaised(event) if event.objection_id == objection)).unwrap();
+    let DomainEvent::ObjectionRaised(raised_event) = &raised.event else {
+        unreachable!()
+    };
+    assert!(!provenance.used_content.contains(&raised_event.reason));
+    assert!(!provenance.used_event_ids.contains(&raised.header.event_id));
+
+    // Selected record fits exactly, leaving no room for the ordinary claim
+    // perspective. This fails if creation order puts the claim first.
+    f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
+        .await
+        .unwrap();
+    let prompt = model.0.lock()[1].prompt.clone();
+    let block = prompt
+        .split_once("[Objection]")
+        .unwrap()
+        .1
+        .split_once("[End objection]\n")
+        .unwrap()
+        .0;
+    let cost = ("[Objection]".chars().count()
+        + block.chars().count()
+        + "[End objection]\n".chars().count()) as u32;
+    f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), cost)
+        .await
+        .unwrap();
+    let view = f.view(session).await;
+    let answer: ModelAnswer = serde_json::from_str(&view.turns[2].answer).unwrap();
+    assert!(!answer
+        .partial_perspective
+        .missing
+        .iter()
+        .any(|missing| matches!(missing.target, PerspectiveTarget::Objection { .. })));
+    assert!(answer
+        .partial_perspective
+        .missing
+        .iter()
+        .any(|missing| missing.target == PerspectiveTarget::Claim { id: claim }));
+    assert!(view.turns[2]
+        .provenance
+        .as_ref()
+        .unwrap()
+        .used_content
+        .contains(&raised_event.reason));
+}
+
+#[tokio::test]
+async fn hidden_citation_keeps_objection_reason_without_material_identity_or_source_lineage() {
+    let f = Fixture::new().await;
+    let material = f.material("Only me").await;
+    let claim = f.claim(material).await;
+    let objection = f
+        .execute(WorkbenchActionWire::RaiseObjection {
+            claim_id: claim,
+            version: 1,
+            cited_evidence: Some(cite(material)),
+            reason: "TOPIC_VISIBLE_OBJECTION_REASON".into(),
+        })
+        .await
+        .target_id;
+    f.session().await;
+    let session = open_ai_session(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.member),
+        f.topic,
+        Some(10),
+    )
+    .await
+    .unwrap()
+    .session_id;
+    let model = Model::default();
+    let run = async {
+        ask_question(
+            f.store.as_ref(),
+            f.store.as_ref(),
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            &f.ids,
+            &f.clock,
+            &principal(f.member),
+            session,
+            f.ids.next_uuid(),
+            "Examine this objection".into(),
+            Some(objection),
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap()
+    };
+    let answer = run.await.answer.unwrap();
+    assert_eq!(answer.inaccessible_evidence_count, 1);
+    assert!(f.store.events().iter().any(|record| matches!(
+        &record.event,
+        DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+            excluded_count: 1, excluded_reason, ..
+        }) if record.header.stream_id == session && excluded_reason == "private_owner"
+    )));
+    let prompt = model.0.lock()[0].prompt.clone();
+    assert!(prompt.contains("TOPIC_VISIBLE_OBJECTION_REASON"));
+    assert!(prompt.contains("1 cited evidence item(s) you cannot access"));
+    for hidden in [
+        material.to_string(),
+        "Only me evidence".into(),
+        "Confirmed evidence content".into(),
+    ] {
+        assert!(!prompt.contains(&hidden));
+    }
+    let view = f.view(session).await;
+    let events = &view.turns[0].provenance.as_ref().unwrap().used_event_ids;
+    for record in f.snapshot().await.events {
+        if record.header.stream_id == material {
+            assert!(!events.contains(&record.header.event_id));
+        }
+    }
+}
+
+struct FollowUpOnlyModel(Mutex<Vec<ModelRequest>>);
+#[async_trait]
+impl ModelPort for FollowUpOnlyModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.0.lock().push(request);
+        Ok(ModelAnswer {
+            evidence: Vec::new(),
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective::default(),
+            stale: Vec::new(),
+            follow_up: Some(FollowUpQuestion {
+                question: "Which recorded evidence would clarify this objection?".into(),
+                reason: "The recorded reasons do not settle the uncertainty.".into(),
+            }),
+        })
+    }
+}
+
+#[tokio::test]
+async fn follow_up_only_is_valid_for_objection_and_replays_without_another_debit() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    let model = FollowUpOnlyModel(Mutex::new(Vec::new()));
+    let command = f.ids.next_uuid();
+    let answer = f
+        .ask_objection(&model, session, command, Some(objection), 12000)
+        .await
+        .unwrap();
+    assert!(answer.answer.as_ref().unwrap().evidence.is_empty());
+    assert!(answer.answer.as_ref().unwrap().follow_up.is_some());
+    assert_eq!(answer.remaining, 9);
+    assert_eq!(
+        f.ask_objection(&model, session, command, Some(objection), 12000)
+            .await
+            .unwrap(),
+        answer
+    );
+    assert_eq!(model.0.lock().len(), 1);
+    assert_eq!(f.view(session).await.state.questions_used, 1);
+    assert_eq!(
+        f.ask_objection(&model, session, f.ids.next_uuid(), None, 12000)
+            .await,
+        Err(AiSessionCommandError::InvalidModelResponse)
+    );
+    assert_eq!(f.view(session).await.state.questions_used, 1);
+}
+
+#[tokio::test]
+async fn selected_objection_denial_and_limit_never_call_model_or_commit_output() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = open_ai_session(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.owner),
+        f.topic,
+        Some(1),
+    )
+    .await
+    .unwrap()
+    .session_id;
+    let model = Model::default();
+    let before = f.store.event_count();
+    assert_eq!(
+        f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
+            .await,
+        Err(AiSessionCommandError::Denied)
+    );
+    assert!(model.0.lock().is_empty());
+    assert_eq!(f.store.event_count(), before);
+    f.session().await; // Existing session keeps its creation limit of one.
+    f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
+        .await
+        .unwrap();
+    let before = f.store.event_count();
+    assert_eq!(
+        f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
+            .await,
+        Err(AiSessionCommandError::BudgetExhausted)
+    );
+    assert_eq!(model.0.lock().len(), 1);
+    assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn foreign_objection_is_not_found_before_inference_and_ordinary_question_is_unchanged() {
+    let f = Fixture::new().await;
+    let session = f.session().await;
+    let other = handle_open_topic(
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.owner),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Other".into(),
+            purpose: "Isolated".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    let claim = f
+        .execute_at(
+            other,
+            WorkbenchActionWire::RecordClaim {
+                body: "Foreign claim".into(),
+                form: "Claim".into(),
+                state: "Uncertainty".into(),
+                evidence: vec![],
+                condition: None,
+                scope: None,
+                review_result: None,
+            },
+        )
+        .await
+        .target_id;
+    let foreign = f
+        .execute_at(
+            other,
+            WorkbenchActionWire::RaiseObjection {
+                claim_id: claim,
+                version: 1,
+                cited_evidence: None,
+                reason: "Foreign reason".into(),
+            },
+        )
+        .await
+        .target_id;
+    let before = f.store.workbench_snapshot(other).await.unwrap().unwrap();
+    let model = Model::default();
+    let event_count = f.store.event_count();
+    for id in [foreign, Uuid::from_u128(99999)] {
+        assert_eq!(
+            f.ask_objection(&model, session, f.ids.next_uuid(), Some(id), 12000)
+                .await,
+            Err(AiSessionCommandError::NotFound)
+        );
+    }
+    assert!(model.0.lock().is_empty());
+    assert_eq!(f.store.event_count(), event_count);
+    f.ask_objection(&model, session, f.ids.next_uuid(), None, 12000)
+        .await
+        .unwrap();
+    assert!(!model.0.lock()[0].prompt.contains("[Objection]"));
+    assert_eq!(
+        f.store
+            .workbench_snapshot(other)
+            .await
+            .unwrap()
+            .unwrap()
+            .events,
+        before.events
+    );
+}
+
+struct ObjectionChangingModel<'a> {
+    fixture: &'a Fixture,
+    objection: Uuid,
+}
+#[async_trait]
+impl ModelPort for ObjectionChangingModel<'_> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.fixture
+            .execute(WorkbenchActionWire::MaintainObjection {
+                objection_id: self.objection,
+                version: 1,
+                known_reason: Some("Changed during inference".into()),
+            })
+            .await;
+        Model::default().answer(request).await
+    }
+}
+
+#[tokio::test]
+async fn objection_change_during_inference_conflicts_without_answer_or_debit() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    let model = ObjectionChangingModel {
+        fixture: &f,
+        objection,
+    };
+    assert_eq!(
+        f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
+            .await,
+        Err(AiSessionCommandError::Conflict)
+    );
+    let view = f.view(session).await;
+    assert!(view.turns.is_empty());
+    assert_eq!(view.state.questions_used, 0);
+}
+
+#[tokio::test]
+async fn objection_non_acceptance_activity_is_audit_lineage_not_a_stale_trigger() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    f.ask_objection(
+        &Model::default(),
+        session,
+        f.ids.next_uuid(),
+        Some(objection),
+        12000,
+    )
+    .await
+    .unwrap();
+    f.execute(WorkbenchActionWire::MaintainObjection {
+        objection_id: objection,
+        version: 1,
+        known_reason: None,
+    })
+    .await;
+    for (version, status) in [(2, "Unresolved"), (3, "Rejected")] {
+        f.execute(WorkbenchActionWire::ResolveObjection {
+            objection_id: objection,
+            version,
+            claim_version: 1,
+            status: status.into(),
+            known_reason: None,
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            result: String::new(),
+        })
+        .await;
+        let view = f.view(session).await;
+        assert!(!AiImpact::evaluate(f.owner, &f.snapshot().await, &view)
+            .is_stale(view.turns[0].answer_ref.content_id));
+    }
+}
+
+#[tokio::test]
+async fn old_receipt_without_follow_up_replays_without_model_or_new_output() {
+    use ideapot_kernel::sha2::{Digest, Sha256};
+    let f = Fixture::new().await;
+    let session = f.session().await;
+    let command = f.ids.next_uuid();
+    let old = format!(
+        r#"{{"session_id":"{session}","topic_id":"{}","remaining":10,"answer":{{"evidence":["Legacy evidence"],"hypotheses":[],"unknowns":[]}},"cursor":""}}"#,
+        f.topic,
+    );
+    let decoded: AiSessionResult = serde_json::from_str(&old).unwrap();
+    assert!(decoded.answer.as_ref().unwrap().follow_up.is_none());
+    let mut digest = Sha256::new();
+    digest.update(session.as_bytes());
+    digest.update(b"What should we examine next?");
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: Vec::new(),
+            events: Vec::new(),
+            content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: f.owner,
+                    command_type: "AskQuestion".into(),
+                    scope_marker: session.to_string(),
+                    key: command,
+                },
+                request_digest: digest.finalize().into(),
+                result_bytes: old.into_bytes(),
+            },
+        })
+        .await
+        .unwrap();
+    let before = f.store.event_count();
+    let model = Model::default();
+    let replay = f
+        .ask_objection(&model, session, command, None, 12000)
+        .await
+        .unwrap();
+    assert_eq!(replay.answer, decoded.answer);
+    assert!(model.0.lock().is_empty());
+    assert_eq!(f.store.event_count(), before);
+    assert_eq!(f.view(session).await.state.questions_used, 0);
+}
+
+#[tokio::test]
+async fn objection_change_at_atomic_commit_conflicts_without_question_debit() {
+    use ideapot_application::testkit::conformance::persistence::CommitStage;
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    let model = Model::default();
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let ask = f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000);
+    let change = async {
+        hold.wait_held().await;
+        f.execute(WorkbenchActionWire::MaintainObjection {
+            objection_id: objection,
+            version: 1,
+            known_reason: Some("COMMIT_RACE_REASON".into()),
+        })
+        .await;
+        hold.release();
+    };
+    let (result, ()) = tokio::join!(ask, change);
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(model.0.lock().len(), 1);
+    assert_eq!(f.view(session).await.state.questions_used, 0);
+    assert!(f.view(session).await.turns.is_empty());
+}
+
+struct HiddenSourceChangingModel<'a> {
+    fixture: &'a Fixture,
+    material: Uuid,
+}
+#[async_trait]
+impl ModelPort for HiddenSourceChangingModel<'_> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.fixture
+            .execute(WorkbenchActionWire::ReviseMaterial {
+                material_id: self.material,
+                version: 1,
+                filename: "evidence.md".into(),
+                body: "HIDDEN_REVISION_BODY".into(),
+                reason: "HIDDEN_REVISION_REASON".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            })
+            .await;
+        Model::default().answer(request).await
+    }
+}
+
+#[tokio::test]
+async fn hidden_citation_revision_during_objection_inference_does_not_cause_conflict_or_stale() {
+    let f = Fixture::new().await;
+    let material = f.material("Only me").await;
+    let claim = f.claim(material).await;
+    let objection = f
+        .execute(WorkbenchActionWire::RaiseObjection {
+            claim_id: claim,
+            version: 1,
+            cited_evidence: Some(cite(material)),
+            reason: "Visible concern".into(),
+        })
+        .await
+        .target_id;
+    f.session().await;
+    let session = open_ai_session(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.member),
+        f.topic,
+        Some(10),
+    )
+    .await
+    .unwrap()
+    .session_id;
+    let model = HiddenSourceChangingModel {
+        fixture: &f,
+        material,
+    };
+    let result = ask_question(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        &f.ids,
+        &f.clock,
+        &principal(f.member),
+        session,
+        f.ids.next_uuid(),
+        "Investigate the concern".into(),
+        Some(objection),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.remaining, 9);
+    assert!(result.answer.unwrap().stale.is_empty());
+    let view = f.view(session).await;
+    let snapshot = f.snapshot().await;
+    let lineage = &view.turns[0].provenance.as_ref().unwrap().used_event_ids;
+    for record in &snapshot.events {
+        if record.header.stream_id == material {
+            assert!(!lineage.contains(&record.header.event_id));
+        }
+    }
+    assert!(!AiImpact::evaluate(f.member, &snapshot, &view)
+        .is_stale(view.turns[0].answer_ref.content_id));
+}
+
+#[tokio::test]
+async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity_does_not() {
+    use ideapot_application::testkit::conformance::persistence::CommitStage;
+    use ideapot_wire::sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire};
+    for change in [
+        "grant_objection",
+        "grant_claim",
+        "grant_unrelated",
+        "hidden_revision",
+    ] {
+        let f = Fixture::new().await;
+        let target = f.material("Only me").await;
+        let claim_source = f.material("Only me").await;
+        let unrelated = f.material("Only me").await;
+        let claim = f.claim(target).await;
+        let objection = f
+            .execute(WorkbenchActionWire::RaiseObjection {
+                claim_id: claim,
+                version: 1,
+                cited_evidence: Some(cite(target)),
+                reason: "Visible concern about a previous citation".into(),
+            })
+            .await
+            .target_id;
+        f.execute(WorkbenchActionWire::ReviewClaim {
+            claim_id: claim,
+            version: 1,
+            state: "Verified fact".into(),
+            evidence: vec![cite(claim_source)],
+            condition: None,
+            result: "Recorded private review".into(),
+        })
+        .await;
+        for material in [target, claim_source] {
+            f.execute(WorkbenchActionWire::ReviseMaterial {
+                material_id: material,
+                version: 1,
+                filename: "evidence.md".into(),
+                body: "Hidden evidence v2".into(),
+                reason: "Hidden revision".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            })
+            .await;
+        }
+        f.session().await;
+        let session = open_ai_session(
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &f.ids,
+            &f.clock,
+            &principal(f.member),
+            f.topic,
+            Some(10),
+        )
+        .await
+        .unwrap()
+        .session_id;
+        let model = Model::default();
+        let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+        let member = principal(f.member);
+        let ask = ask_question(
+            f.store.as_ref(),
+            f.store.as_ref(),
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            &f.ids,
+            &f.clock,
+            &member,
+            session,
+            f.ids.next_uuid(),
+            "Examine the recorded objection".into(),
+            Some(objection),
+            "gpt-6-luna",
+            Some(12000),
+        );
+        let mutate = async {
+            // The memory hook is after the final workbench snapshot and before
+            // atomic expected-version/topic-grant checks, not during inference.
+            hold.wait_held().await;
+            assert!(!model.0.lock()[0]
+                .prompt
+                .contains("cited evidence revised; review needed"));
+            if change == "hidden_revision" {
+                f.execute(WorkbenchActionWire::ReviseMaterial {
+                    material_id: target,
+                    version: 2,
+                    filename: "evidence.md".into(),
+                    body: "Still hidden v3".into(),
+                    reason: "Still private".into(),
+                    attachment: None,
+                    interpretation: None,
+                    position: None,
+                })
+                .await;
+            } else {
+                let material_id = match change {
+                    "grant_objection" => target,
+                    "grant_claim" => claim_source,
+                    _ => unrelated,
+                };
+                let items = vec![ShareSelectionWire::Material { material_id }];
+                let preview = ideapot_application::SharingService::new(
+                    f.store.clone(),
+                    f.store.clone(),
+                    f.store.clone(),
+                )
+                .preview(
+                    f.owner,
+                    SharingPreviewRequestWire {
+                        topic_id: f.topic,
+                        items: items.clone(),
+                        recipients: vec![f.member],
+                    },
+                )
+                .await
+                .unwrap();
+                handle_share_items(
+                    f.store.as_ref(),
+                    f.store.clone(),
+                    f.store.clone(),
+                    f.store.clone(),
+                    &f.ids,
+                    &f.clock,
+                    &principal(f.owner),
+                    ShareItemsWire {
+                        command_id: f.ids.next_uuid(),
+                        topic_id: f.topic,
+                        items,
+                        recipients: vec![f.member],
+                        expected_versions: preview.expected_versions,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let count = f.store.event_count();
+            hold.release();
+            count
+        };
+        let (result, before_commit) = tokio::join!(ask, mutate);
+        let view = f.view(session).await;
+        if matches!(change, "grant_objection" | "grant_claim") {
+            assert_eq!(result, Err(AiSessionCommandError::Conflict), "{change}");
+            assert_eq!(f.store.event_count(), before_commit);
+            assert_eq!(view.state.questions_used, 0);
+            assert!(view.turns.is_empty());
+        } else {
+            assert!(result.unwrap().answer.unwrap().stale.is_empty(), "{change}");
+            assert_eq!(view.state.questions_used, 1);
+            assert_eq!(view.turns.len(), 1);
+        }
     }
 }

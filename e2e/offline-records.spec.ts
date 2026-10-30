@@ -184,7 +184,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
       await expect(owner.locator(`#material-${id}`)).toBeVisible();
     }
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${recordTitle}`, exact: true })).toBeVisible();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${explanationTitle}`, exact: true })).toHaveCount(0);
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${missingTitle}`, exact: true })).toHaveCount(0);

@@ -573,6 +573,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         session.session_id,
         Uuid::new_v4(),
         "What is the purpose?".into(),
+        None,
         "gpt-6-luna",
         Some(12_000),
     )
@@ -620,6 +621,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         session.session_id,
         question_id,
         "Which perspectives are missing?".into(),
+        None,
         "gpt-6-luna",
         Some(1),
     )
@@ -680,6 +682,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         session.session_id,
         question_id,
         "Which perspectives are missing?".into(),
+        None,
         "gpt-6-luna",
         Some(1),
     )

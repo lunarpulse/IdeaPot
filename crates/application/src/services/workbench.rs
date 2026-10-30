@@ -374,7 +374,7 @@ impl Fold {
         fold
     }
 }
-fn state_label(state: EpistemicState) -> &'static str {
+pub(crate) fn state_label(state: EpistemicState) -> &'static str {
     match state {
         EpistemicState::VerifiedFact => "Verified fact",
         EpistemicState::ConditionalAssumption => "Conditional assumption",
@@ -402,7 +402,11 @@ pub(crate) fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
         .cloned()
         .unwrap_or_else(|| id.to_string())
 }
-fn allowed_materials(principal: Uuid, snapshot: &WorkbenchSnapshot, fold: &Fold) -> BTreeSet<Uuid> {
+pub(crate) fn allowed_materials(
+    principal: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    fold: &Fold,
+) -> BTreeSet<Uuid> {
     fold.materials
         .iter()
         .filter_map(|(id, material)| {
@@ -1330,7 +1334,9 @@ fn objection_state(
     state
 }
 
-fn objection_status_label(status: ideapot_domain::claim::ObjectionStatus) -> &'static str {
+pub(crate) fn objection_status_label(
+    status: ideapot_domain::claim::ObjectionStatus,
+) -> &'static str {
     use ideapot_domain::claim::ObjectionStatus;
     match status {
         ObjectionStatus::Reviewing => "Reviewing",
@@ -1340,7 +1346,7 @@ fn objection_status_label(status: ideapot_domain::claim::ObjectionStatus) -> &'s
     }
 }
 
-fn objection_models(
+pub(crate) fn objection_models(
     snapshot: &WorkbenchSnapshot,
     allowed: &BTreeSet<Uuid>,
 ) -> Vec<ObjectionReadModel> {

@@ -26,6 +26,7 @@ pub struct ModelAnswer {
     pub partial_perspective: PartialPerspective,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<ideapot_wire::AiStaleReasonWire>,
+    #[serde(default)]
     pub follow_up: Option<FollowUpQuestion>,
 }
 
@@ -41,6 +42,7 @@ pub enum PerspectiveKind {
     UnresolvedDissent,
     Condition,
     Uncertainty,
+    Objection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,7 @@ pub enum PerspectiveTarget {
     Claim { id: Uuid },
     Invariant { id: Uuid },
     Disputes { from: Uuid, to: Uuid },
+    Objection { id: Uuid },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowUpQuestion {

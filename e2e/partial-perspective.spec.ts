@@ -296,12 +296,16 @@ async function commit(page: Page, target: Locator, name: string): Promise<{ targ
 
 async function openSession(page: Page) {
   await page.getByRole("button", { name: "Open private session", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
 }
 
 async function ask(page: Page, question: string): Promise<Locator> {
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
-  await page.getByRole("button", { name: "Ask privately", exact: true }).click();
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.url().includes("ask_topic_ai") && response.request().method() === "POST"),
+    page.getByRole("button", { name: "Ask privately", exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
   const answer = page.getByRole("region", { name: "Private AI facilitation", exact: true }).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
   await expect(answer.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");

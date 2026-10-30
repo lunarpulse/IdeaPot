@@ -248,6 +248,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 session_id,
                 Uuid::from_u128(52),
                 "private question".into(),
+                None,
                 "gpt-6-luna",
                 Some(12_000)
             ),
@@ -263,6 +264,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 session_id,
                 Uuid::from_u128(52),
                 "private question".into(),
+                None,
                 "gpt-6-luna",
                 Some(12_000)
             )
@@ -374,6 +376,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         opened.session_id,
         Uuid::from_u128(55),
         "second private question".into(),
+        None,
         "gpt-6-luna",
         Some(12_000),
     )

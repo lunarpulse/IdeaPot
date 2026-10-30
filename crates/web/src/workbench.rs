@@ -181,6 +181,7 @@ pub fn TopicWorkbench(
     topic_id: String,
     mut detail_request: Signal<Option<String>>,
     mut workbench_revision: Signal<u64>,
+    mut selected_objection: Signal<Option<Uuid>>,
     #[props(default)] onshare: EventHandler<Uuid>,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
@@ -213,6 +214,21 @@ pub fn TopicWorkbench(
             })
         }
     }));
+    use_effect(move || {
+        let response = resource.read();
+        if let Some(Ok((_, data, _, _))) = &*response {
+            if selected_objection().is_some_and(|id| {
+                !data.claims.iter().any(|claim| {
+                    claim
+                        .objections
+                        .iter()
+                        .any(|objection| objection.objection_id == id)
+                })
+            }) {
+                selected_objection.set(None);
+            }
+        }
+    });
     let mut official = use_signal(|| false);
     let mut detail_scroll_pending = use_signal(|| false);
     // A rendered detail link is consumed once; live refreshes must not scroll again.
@@ -351,7 +367,7 @@ pub fn TopicWorkbench(
                                     }
                                 }
                                 WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
-                                Objections { topic_id: data.topic_id, claim: claim.clone(), materials: data.materials.clone(), claims: data.claims.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1 }
+                                Objections { topic_id: data.topic_id, claim: claim.clone(), materials: data.materials.clone(), claims: data.claims.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1, selected_objection }
                             }
                         }
                     }
@@ -391,6 +407,7 @@ fn Objections(
     claims: Vec<ClaimWire>,
     reload_generation: u64,
     oncommitted: EventHandler<()>,
+    mut selected_objection: Signal<Option<Uuid>>,
 ) -> Element {
     rsx! {
         section { "aria-label": "Objections", class: "mt-5 border-t border-rule pt-4",
@@ -400,6 +417,18 @@ fn Objections(
                 article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "mt-3 rounded border border-rule p-3",
                     p { "{objection.status} · Raised by {objection.raised_by} · {utc(objection.raised_at_micros)}" }
                     p { class: "whitespace-pre-wrap", "{objection.reason}" }
+                    button {
+                        r#type: "button",
+                        class: "mt-2 rounded border border-rule px-3 py-2",
+                        onclick: {
+                            let id = objection.objection_id;
+                            move |_| {
+                                selected_objection.set(Some(id));
+                                restore_focus("private-ai-question");
+                            }
+                        },
+                        "Ask AI about this objection"
+                    }
                     if let Some(citation) = &objection.cited_evidence {
                         if let Some(material) = materials.iter().find(|m| m.material_id == citation.material_id) {
                             a { href: "#material-{material.material_id}", class: "underline", "Target evidence: {material.title} v{citation.version}" }
@@ -3246,7 +3275,8 @@ mod objection_tests {
     #[component]
     fn Harness() -> Element {
         let claim = claim();
-        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {} } }
+        let selected_objection = use_signal(|| None);
+        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {}, selected_objection } }
     }
 
     #[test]

@@ -74,7 +74,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(owner.getByRole("region", { name: "Shared with you", exact: true }).locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
     await expect(owner.getByRole("region", { name: "Materials", exact: true })).toContainText("Shared with you by tracer_consultant");
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
 
     // Successful workbench commits refresh the mounted summary-material picker.
     const freshPrivateTitle = `New private attachment ${unique}`;

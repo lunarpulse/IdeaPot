@@ -470,21 +470,23 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
     let turn = with_request_principal(
         Some(actor(owner)),
-        ask_topic_ai(
-            session.session_id.clone(),
-            Uuid::now_v7().to_string(),
-            "Private question sentinel".into(),
-        ),
+        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+            session_id: session.session_id.clone(),
+            command_id: Uuid::now_v7().to_string(),
+            question: "Private question sentinel".into(),
+            objection_id: None,
+        }),
     )
     .await
     .expect("question");
     let mut session = with_request_principal(
         Some(actor(owner)),
-        ask_topic_ai(
-            turn.session_id.clone(),
-            Uuid::now_v7().to_string(),
-            "Selected second question sentinel".into(),
-        ),
+        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+            session_id: turn.session_id.clone(),
+            command_id: Uuid::now_v7().to_string(),
+            question: "Selected second question sentinel".into(),
+            objection_id: None,
+        }),
     )
     .await
     .expect("second question");

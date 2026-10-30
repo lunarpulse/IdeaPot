@@ -586,12 +586,25 @@ impl SharingService {
                 _ => None,
             })
             .collect();
+        let objections: BTreeSet<_> = snapshot
+            .events
+            .iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::ObjectionRaised(item)
+                    if claims.contains(&item.claim_id.to_string()) =>
+                {
+                    Some(item.objection_id.to_string())
+                }
+                _ => None,
+            })
+            .collect();
         answer
             .partial_perspective
             .missing
             .retain(|missing| match &missing.target {
                 ideapot_wire::PerspectiveTargetWire::Claim { id } => claims.contains(id),
                 ideapot_wire::PerspectiveTargetWire::Invariant { id } => invariants.contains(id),
+                ideapot_wire::PerspectiveTargetWire::Objection { id } => objections.contains(id),
                 ideapot_wire::PerspectiveTargetWire::Disputes { from, to } => {
                     claims.contains(from) && claims.contains(to)
                 }

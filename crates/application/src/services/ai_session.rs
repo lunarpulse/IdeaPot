@@ -252,6 +252,7 @@ pub async fn ask_question(
     session_id: Uuid,
     command_id: Uuid,
     question: String,
+    objection_id: Option<Uuid>,
     model_id: &str,
     input_budget: Option<u32>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
@@ -262,7 +263,14 @@ pub async fn ask_question(
         scope_marker: session_id.to_string(),
         key: command_id,
     };
-    let digest = hash(&[session_id.as_bytes(), question.as_bytes()].concat());
+    let mut request_hash = Sha256::new();
+    request_hash.update(session_id.as_bytes());
+    request_hash.update(question.as_bytes());
+    if let Some(id) = objection_id {
+        request_hash.update([0xff]);
+        request_hash.update(id.as_bytes());
+    }
+    let digest = request_hash.finalize().into();
     // Hold the scoped identity across lookup, provider I/O, and the atomic
     // commit so only one concurrent request can invoke the model.
     let _command_guard = commit
@@ -355,13 +363,24 @@ pub async fn ask_question(
             .map(|turn| turn.answer_ref.content_id)
             .collect::<Vec<_>>(),
     );
-    let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
-        &workbench_snapshot,
-        owner,
-        &history_materials,
-    );
-    let perspective_records =
+    let context_versions =
+        super::context_assembler::ContextAssembler::private_context_stream_versions(
+            &workbench_snapshot,
+            owner,
+            &history_materials,
+            objection_id,
+        );
+    let mut perspective_records =
         super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
+    if let Some(id) = objection_id {
+        let objection = super::context_assembler::ContextAssembler::selected_objection(
+            &workbench_snapshot,
+            owner,
+            id,
+        )
+        .ok_or(AiSessionCommandError::NotFound)?;
+        perspective_records.insert(0, objection);
+    }
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
     evidence_candidates.push(crate::EvidenceCandidate {
         reference: topic.title.clone(),
@@ -495,10 +514,11 @@ pub async fn ask_question(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::context_stream_versions(
+    if super::context_assembler::ContextAssembler::private_context_stream_versions(
         &refreshed_workbench,
         owner,
         &history_materials,
+        objection_id,
     ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
@@ -533,15 +553,24 @@ pub async fn ask_question(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::context_stream_versions(
+    if super::context_assembler::ContextAssembler::private_context_stream_versions(
         &refreshed_workbench,
         owner,
         &history_materials,
+        objection_id,
     ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
     }
-    if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
+    let reasoned_follow_up = objection_id.is_some()
+        && answer.follow_up.as_ref().is_some_and(|follow_up| {
+            !follow_up.question.trim().is_empty() && !follow_up.reason.trim().is_empty()
+        });
+    if answer.evidence.is_empty()
+        && answer.hypotheses.is_empty()
+        && answer.unknowns.is_empty()
+        && !reasoned_follow_up
+    {
         return Err(AiSessionCommandError::InvalidModelResponse);
     }
     answer.inaccessible_evidence_count = context.excluded_count;
@@ -612,7 +641,17 @@ pub async fn ask_question(
     });
     let receipt = commit
         .commit(CommitBatch {
-            topic_guard: None,
+            topic_guard: objection_id.map(|id| {
+                crate::TopicSnapshotGuard::material_grants(
+                    view.state.topic_id,
+                    workbench_snapshot.access.authorization_position,
+                    owner,
+                    super::context_assembler::ContextAssembler::objection_grant_materials(
+                        &workbench_snapshot,
+                        id,
+                    ),
+                )
+            }),
             expected_versions,
             events: recorded,
             content_writes: vec![

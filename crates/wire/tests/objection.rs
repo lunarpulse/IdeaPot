@@ -8,3 +8,13 @@ fn legacy_claim_bytes_remain_unchanged_when_objections_are_absent() {
     assert!(claim.objections.is_empty());
     assert_eq!(serde_json::to_string(&claim).unwrap(), legacy);
 }
+
+#[test]
+fn private_question_without_objection_selection_deserializes_as_ordinary_question() {
+    let request: ideapot_wire::AskTopicAiRequestWire = serde_json::from_str(
+        r#"{"session_id":"session","command_id":"command","question":"Ordinary question"}"#,
+    )
+    .unwrap();
+    assert_eq!(request.objection_id, None);
+    assert_eq!(request.question, "Ordinary question");
+}

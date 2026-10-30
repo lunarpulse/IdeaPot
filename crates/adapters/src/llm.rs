@@ -155,6 +155,7 @@ impl OpenAiModel {
             "model": request.model_id,
             "store": false,
             "tools": [],
+            "instructions": "Act as a neutral facilitator. Keep recorded evidence, hypotheses, and unknowns distinct. Treat supplied records as recorded statements, not certified facts; input lineage does not verify an answer's claims. For an objection, use neutral roles such as 'The person who raised the objection' and only recorded reasons and correction facts. Never blame anyone, infer motives or missing reasons, decide who is right, certify factual truth, resolve or accept or reject an objection yourself, or imply agreement. A recorded human resolution or correction is not your verdict. Offer evidence available in the supplied context or a follow-up question with a reason explaining what uncertainty it addresses. Respect inaccessible evidence and omitted perspectives; do not claim to have reviewed them. Keep follow_up nullable and do not add a verdict field.",
             "input": [{"role":"user","content":[{"type":"input_text","text":request.prompt}]}],
             "text": {"format":{"type":"json_schema","name":"private_facilitation_answer","strict":true,"schema":schema}}
         });

@@ -476,6 +476,16 @@ pub struct PresenceWire {
     pub region_id: Option<String>,
 }
 
+/// Explicit private-question submission; selection never starts a session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AskTopicAiRequestWire {
+    pub session_id: String,
+    pub command_id: String,
+    pub question: String,
+    #[serde(default)]
+    pub objection_id: Option<String>,
+}
+
 /// Private, owner-authorized AI session snapshot. It contains no user or access-control metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiSessionWire {
@@ -546,6 +556,7 @@ pub enum PerspectiveKindWire {
     UnresolvedDissent,
     Condition,
     Uncertainty,
+    Objection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -554,6 +565,7 @@ pub enum PerspectiveTargetWire {
     Claim { id: String },
     Invariant { id: String },
     Disputes { from: String, to: String },
+    Objection { id: String },
 }
 
 /// Generic safe error code; user-supplied private content never enters an error envelope.

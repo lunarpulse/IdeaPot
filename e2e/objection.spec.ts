@@ -269,7 +269,7 @@ async function agree(page: Page) {
 async function ask(page: Page, question: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });
   if (await start.count()) await start.click();
-  await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
   await page.getByRole("button", { name: "Ask privately", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");

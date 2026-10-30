@@ -198,7 +198,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
 
     // The shared-summary composer lists the Markdown material but not the unconfirmed PDF.
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${pdfTitle}`, exact: true })).toHaveCount(0);
   } finally {
@@ -274,7 +274,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await ready(owner);
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     for (const title of [pdfTitle, docxTitle]) {
       await expect(owner.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toBeVisible();
     }
@@ -488,7 +488,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await ready(owner);
     await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
-    await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
     await expect(owner.getByRole("checkbox", { name: `Attach material: ${imageTitle}`, exact: true })).toHaveCount(0);
 
