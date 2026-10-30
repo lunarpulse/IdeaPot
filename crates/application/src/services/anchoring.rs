@@ -35,6 +35,9 @@ where
             DomainEvent::AnchorReceiptRecorded(recorded) => Some(recorded.clone()),
             DomainEvent::AiSession(_)
             | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::SharingAdminDesignated(_)
+            | DomainEvent::SharingAdminRevoked(_)
+            | DomainEvent::SharingDefaultSet(_)
             | DomainEvent::ArtifactImported(_)
             | DomainEvent::ArtifactVersionCreated(_)
             | DomainEvent::ArtifactLinkedToTopic(_)

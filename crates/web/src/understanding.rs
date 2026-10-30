@@ -257,6 +257,7 @@ fn UnderstandingForm(
     oncommitted: EventHandler<()>,
 ) -> Element {
     let mut fields = use_signal(BTreeMap::<String, String>::new);
+    let mut registration_generation = use_signal(|| 0_u64);
     let mut field_errors = use_signal(Fields::new);
     let mut answers = use_signal(BTreeMap::<Uuid, String>::new);
     let mut unclear = use_signal(BTreeMap::<Uuid, bool>::new);
@@ -304,7 +305,20 @@ fn UnderstandingForm(
                 retry.set(Some(request.clone())); pending.set(true); message.set(None);
                 spawn(async move {
                     match submit_understanding(request).await {
-                        Ok(_) => { retry.set(None); draft_version.set(None); conflicted.set(false); field_errors.write().clear(); fields.write().clear(); answers.write().clear(); unclear.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); },
+                        Ok(_) => {
+                            retry.set(None);
+                            draft_version.set(None);
+                            conflicted.set(false);
+                            field_errors.write().clear();
+                            fields.write().clear();
+                            if mode == "Record stance" {
+                                crate::sharing_policy::reset_registration_default(&mut fields.write(), crate::sharing_policy::RegistrationKind::Stance, &mut registration_generation.write());
+                            }
+                            answers.write().clear();
+                            unclear.write().clear();
+                            message.set(Some("Committed.".into()));
+                            oncommitted.call(());
+                        },
                         Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);
@@ -327,6 +341,7 @@ fn UnderstandingForm(
                     Choice { name: "Position", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Support".into(), "Support".into()), ("Oppose".into(), "Oppose".into()), ("Undecided".into(), "Undecided".into())] }
                     TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                     Choice { name: "Visibility", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Holder".into(), "Only me".into()), ("TopicMembers".into(), "Topic members".into())] }
+                    {rsx! { crate::sharing_policy::RegistrationDefault { key: "stance-default-{registration_generation}", topic_id, kind: crate::sharing_policy::RegistrationKind::Stance, fields } }}
                 }
                 button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else { "{mode}" } }
             }

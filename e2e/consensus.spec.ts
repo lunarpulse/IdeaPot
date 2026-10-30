@@ -46,6 +46,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     for (const page of pages) await expect(panel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     const ownerStatement = await form(owner, "consensus-panel", "Your statement");
     await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveValue("");
+    // S-12 defaults apply to material registration and stances, not decision reasons.
     await expect(ownerStatement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("");
     await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
     await expect(ownerStatement.getByRole("status")).toHaveText("Choose Statement on this decision and Reason visibility explicitly and enter a Reason. Your inputs are retained.");

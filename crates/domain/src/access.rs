@@ -242,7 +242,13 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ShareStopped(e) => Some(e.topic_id),
         ArtifactLinkedToTopic(e) => Some(e.topic_id),
         ArtifactImpactRecorded(e) => Some(e.topic_id),
+        SharingDefaultSet(e) => match e.scope {
+            crate::sharing_policy::SharingScope::Workspace => None,
+            crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
+        },
         AiSession(_)
+        | SharingAdminDesignated(_)
+        | SharingAdminRevoked(_)
         | AnchorReceiptRecorded(_)
         | ArtifactImported(_)
         | ArtifactVersionCreated(_)
@@ -313,6 +319,13 @@ pub fn notification_decision(
             }
         }
         ArtifactLinkedToTopic(_) | ArtifactImpactRecorded(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Topic
+            } else {
+                N::None
+            }
+        }
+        SharingDefaultSet(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Topic
             } else {
@@ -448,6 +461,8 @@ pub fn notification_decision(
             }
         }
         AnchorReceiptRecorded(_)
+        | SharingAdminDesignated(_)
+        | SharingAdminRevoked(_)
         | ArtifactImported(_)
         | ArtifactVersionCreated(_)
         | CommentAdded(_)

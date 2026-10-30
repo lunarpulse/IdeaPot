@@ -405,6 +405,9 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::CommentAnchored(_)
         | DomainEvent::ConstitutionAmended(_)
         | DomainEvent::ConstitutionGenesis(_)
+        | DomainEvent::SharingAdminDesignated(_)
+        | DomainEvent::SharingAdminRevoked(_)
+        | DomainEvent::SharingDefaultSet(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Response } from "@playwright/test";
+import { expectSharingSelection, getPolicy } from "./sharing-policy";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -26,6 +27,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     writeFileSync(path, JSON.stringify(fixture));
     const seeded = JSON.parse(execFileSync(cli, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
     const topic = seeded.topics.find((value: { key: string }) => value.key === key).topic_id;
+    const initialPolicy = getPolicy(cli, "tracer_owner", topic);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword);
@@ -80,6 +82,9 @@ test("S-07 records versioned private understanding and independent explicitly di
     await expect(ownerSurface.getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
     const stance = await form(owner, "Record stance");
     await expect(stance.getByLabel("Position")).toHaveValue("");
+    await expectSharingSelection(stance, "Visibility", initialPolicy);
+    // A default is editable; explicitly unset this draft to retain required-field coverage.
+    await stance.getByLabel("Visibility").selectOption({ label: "Choose explicitly" });
     await expect(stance.getByLabel("Visibility")).toHaveValue("");
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
     await expect(stance.getByRole("status")).toContainText("Choose Position and Visibility explicitly");

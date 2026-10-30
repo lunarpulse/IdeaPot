@@ -544,6 +544,62 @@ cargo run -p ideapot-cli -- admin session-limit \
   --session "$SESSION_ID" --limit 12 --actor-id "$OWNER_ID"
 ```
 
+### S-12 sharing defaults and CLI-designated administrators
+
+Sharing defaults have one **deployment-wide workspace scope**, not multiple
+workspace entities or tenant isolation. A topic override takes precedence over
+the workspace default. Topic members can inspect the effective value, its source
+(`Topic default` / `Workspace default`) and their own edit capability at
+`/topics/<topic-uuid>/sharing-settings`, linked as **Sharing settings** from the
+topic. Nonmembers cannot read that policy, and no administrator roster is exposed.
+
+The trusted native CLI is the **only administrator-designation boundary**.
+Both `--as` and `--account` resolve existing Human login-account handles; UUIDs,
+missing accounts and AI actors cannot be used to manufacture a designation.
+Topic ownership does not confer sharing-administrator permission. A CLI
+operator can bootstrap or revoke an administrator without already being one;
+ordinary default-setting commands still check persisted administrator status.
+There is no web designation endpoint.
+
+```bash
+cargo run -p ideapot-cli -- admin sharing admin add \
+  --as tracer_owner --account tracer_observer
+cargo run -p ideapot-cli -- admin sharing default get --as tracer_observer
+cargo run -p ideapot-cli -- admin sharing default set --as tracer_observer \
+  --audience 'Only me'
+cargo run -p ideapot-cli -- admin sharing default set --as tracer_observer \
+  --topic "$TOPIC_ID" --audience 'Topic members'
+cargo run -p ideapot-cli -- admin sharing default get --as tracer_observer \
+  --topic "$TOPIC_ID"
+cargo run -p ideapot-cli -- admin sharing admin remove \
+  --as tracer_owner --account tracer_observer
+```
+
+Omit `--topic` for the workspace scope; include it for a topic override. Values
+are exactly `Only me` or `Topic members`. `default get` prints the policy JSON
+(`workspace_default`, `topic_default`, `effective_default`, `source`, `can_edit`).
+Topic reads require membership; workspace-only reads require a designated
+administrator. Topic writes additionally require access to that topic.
+Designation and setting commands accept an optional `--command-id <uuid>` for
+retrying the same command; absent it, each invocation gets a new identity.
+Revocation prevents subsequent policy writes, even by a topic owner. CLI
+failures return a nonzero exit status without disclosing protected state.
+The CLI and server must share the backend database and `CURSOR_KEY`.
+
+These are **editable initial selections, not permissions or a maximum sharing
+ceiling**. With no policy, new material and stance forms retain `Choose
+explicitly`. A policy preselects the audience and displays its source, but users
+may choose either supported value, including a broader one. Submissions always
+carry a concrete value that the server validates; a later policy change never
+replaces an already selected submission. Existing sharing preview/commit input
+and recipient access checks still apply.
+
+There is **no retroactivity**: changing a default does not change existing
+materials, stances, shares, AI conversations, summaries or session insights.
+Private AI content starts private even when the default is `Topic members`,
+and requires explicit S-04 sharing. No affected-item counts are displayed.
+
+
 Artifact links are explicit, version-specific facts, not inferred from imported
 Markdown or metadata. Trusted CLI operators can import an artifact, link an
 existing version to one or more invariants, and read subsequent revision impacts:
@@ -573,7 +629,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 21 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 22 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -582,19 +638,55 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
 `objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal),
 `objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy),
-`invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation), and
-`s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision). app-e2e, seed and
+`invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
+`s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
+`sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
 Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
-Run all e2e specifications with:
+
+The `existing` Playwright project runs the original 21 specifications first;
+the `sharing-defaults` project depends on it and changes deployment-global
+policy only afterwards. Both projects are rerunnable against the same dedicated
+test database, including with `--repeat-each`. Before asserting initial material
+and stance selections, the suites read `admin sharing default get`: a genuinely
+unset effective default must show **Choose explicitly**, while a persisted default
+must match the exact CLI value and source. Required-field validation explicitly
+returns the editable selection to **Choose explicitly**, rather than assuming
+that no deployment policy exists.
+
+The policy-writing specification reads the current workspace policy, temporarily
+bootstrapping a trusted CLI designation if the admin-only read requires it.
+It preserves and restores the three fixture accounts' original administrator
+statuses, and each policy transition changes the current value rather than
+passing through a no-op. Precedence, explicit concrete submissions and unchanged
+private material/stance/AI content remain asserted. Defaults intentionally persist:
+there is no policy-clear/reset API, and revoking an administrator does not erase
+them. For a focused run, use `--project=sharing-defaults --no-deps`; full-suite
+runs retain the project dependency and ordering.
+
+A **fresh, dedicated test database is still recommended** for a clean baseline
+and to exercise the genuinely unset-policy case. `docker compose run --rm`
+removes only the one-off container, not its database or volumes.
+
+For a fresh PostgreSQL baseline, run the suite in a **dedicated test deployment**,
+using a new Compose project name so its database and RustFS volumes start empty. The
+PostgreSQL service publishes `127.0.0.1:5432`; use a test host where that port is
+available. A separate project isolates volumes but does not remap published
+ports—do not stop a production/shared deployment merely to free this port.
 
 ```bash
-docker compose --profile e2e run --rm --build playwright
+E2E_PROJECT="ideapot-e2e-pg-$(openssl rand -hex 6)"
+docker compose --project-name "$E2E_PROJECT" --profile e2e run --rm --build playwright
+# After collecting results, remove only this run's disposable test deployment.
+docker compose --project-name "$E2E_PROJECT" --profile e2e down --volumes
 ```
+
+Keep the generated project name for cleanup. Never substitute a production or
+shared project name, and never run an unscoped `down --volumes` to reset tests.
 
 The same registered suite also runs against the Turso dev backend (AD-12,
 story 2.10). The `turso-e2e` profile starts one app container that migrates
@@ -602,12 +694,14 @@ and seeds a shared Turso file database before serving, and the Playwright
 container mounts the same volume so the suite's CLI invocations commit to that
 database while the server is running. Blob originals live in the profile's own
 RustFS (`rustfs-turso`, volume `rustfs-turso-e2e-data`, bucket created by
-`rustfs-turso-init`). `down -v` gives every run a fresh database and bucket (the
-volumes are the test-DB isolation boundary):
+`rustfs-turso-init`). Use a new dedicated project here too; its test volumes
+are the database/bucket isolation boundary. Cleanup targets only that project:
 
 ```bash
-docker compose --profile turso-e2e down -v
-docker compose --profile turso-e2e run --rm --build playwright-turso
+E2E_PROJECT="ideapot-e2e-turso-$(openssl rand -hex 6)"
+docker compose --project-name "$E2E_PROJECT" --profile turso-e2e run --rm --build playwright-turso
+# After collecting results, remove only this run's disposable test deployment.
+docker compose --project-name "$E2E_PROJECT" --profile turso-e2e down --volumes
 ```
 
 For native browser checks, run a hydrated `test-kit` server with
@@ -616,9 +710,11 @@ For native browser checks, run a hydrated `test-kit` server with
 Export that same input budget for Playwright. The server and CLI must share the
 database, `IDEAPOT_BLOB_DIR`, `CURSOR_KEY`, and account passwords. Before the full native suite,
 export all three `DEMO_*_PASSWORD` and `TRACER_*_PASSWORD` values and seed the
-committed demo fixture first, then tracer. The AI specifications create uniquely
-named topics and processing approvals through the CLI on each run; they do not
-reuse an exhausted session or require a database reset.
+committed demo fixture first, then tracer. Individual AI specifications create
+uniquely named topics and processing approvals rather than reusing exhausted
+sessions. Use a **fresh, dedicated test database** for an unset-policy baseline;
+subsequent full-suite runs can reuse that dedicated database and assert its
+persisted sharing defaults without clearing them.
 
 ```bash
 cargo build -p ideapot-cli
@@ -658,7 +754,7 @@ CLI="$TARGET_DIR/release/ideapot-cli"
 mkdir -p "$(dirname "$SERVER")/public"
 cp -a /tmp/ideapot-dist/public/. "$(dirname "$SERVER")/public/"
 
-RUN=$(mktemp -d /tmp/ideapot-turso-e2e.XXXXXX)   # fresh test database per run
+RUN=$(mktemp -d /tmp/ideapot-turso-e2e.XXXXXX)   # recommended fresh, dedicated test database
 DB="$RUN/ideapot.db"
 export IDEAPOT_BACKEND=turso IDEAPOT_TURSO_DB_PATH="$DB" IDEAPOT_BLOB_DIR="$RUN/blobs" CURSOR_KEY="$CURSOR_KEY" \
   AI_TEST_SCENARIO=fixed-answer OPENAI_MODEL=gpt-6-luna \

@@ -119,6 +119,9 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::ObjectionResolved(_)
         | DomainEvent::ItemShared(_)
         | DomainEvent::ShareStopped(_)
+        | DomainEvent::SharingAdminDesignated(_)
+        | DomainEvent::SharingAdminRevoked(_)
+        | DomainEvent::SharingDefaultSet(_)
         | DomainEvent::TopicOpened(_) => canonical_root(canonicalize(event)),
     }
 }

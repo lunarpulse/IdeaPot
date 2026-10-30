@@ -27,6 +27,7 @@ use dioxus::prelude::*;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::shell::{SheetPanel, Shell};
+use crate::sharing_policy::SharingSettings;
 
 #[cfg(feature = "server")]
 use crate::app_state::app_state;
@@ -1100,6 +1101,8 @@ pub enum Route {
     Login {},
     #[route("/topic/:id")]
     Topic { id: String },
+    #[route("/topics/:topic_id/sharing-settings")]
+    SharingSettings { topic_id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -1542,6 +1545,11 @@ fn Topic(id: String) -> Element {
                 main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink", "data-reflected-cursor": "{cursor}",
                     div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                         Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
+                        Link {
+                            to: Route::SharingSettings { topic_id: id.clone() },
+                            class: "ml-4 text-ui text-ink-soft underline",
+                            "Sharing settings"
+                        }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",
                                 "Topic updates could not be loaded. Your current view has been kept."

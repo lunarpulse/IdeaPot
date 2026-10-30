@@ -93,7 +93,8 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed only with reviewable evidence");
     await submit(propose, "Propose decision wording");
-    for (const page of pages) { await align(page, "What remains independently reviewable?"); await agree(page); }
+    // The proposed wording appears in each page's decision panel only after that page reads it; load every page fresh before stating.
+    for (const page of pages) { await page.goto(`/topic/${topic}`); await ready(page); await align(page, "What remains independently reviewable?"); await agree(page); }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     const before = await topicVersion(member);
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();

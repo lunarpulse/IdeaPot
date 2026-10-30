@@ -28,6 +28,8 @@ pub mod workbench;
 pub use workbench::*;
 pub mod sharing;
 pub use sharing::*;
+pub mod sharing_policy;
+pub use sharing_policy::*;
 pub mod understanding;
 pub use understanding::*;
 

@@ -245,6 +245,15 @@ pub fn reconstruct_event(
         .get("event")
         .ok_or("metadata missing 'event' field")?;
     match event_type {
+        "SharingAdminDesignated" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::SharingAdminDesignated)
+            .map_err(|error| format!("SharingAdminDesignated deserialize: {error}")),
+        "SharingAdminRevoked" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::SharingAdminRevoked)
+            .map_err(|error| format!("SharingAdminRevoked deserialize: {error}")),
+        "SharingDefaultSet" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::SharingDefaultSet)
+            .map_err(|error| format!("SharingDefaultSet deserialize: {error}")),
         "AiSession" => {
             let event: ideapot_application::AiSessionEvent =
                 serde_json::from_value(event_json.clone())
@@ -444,6 +453,78 @@ pub fn verify_reconstructed_event_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_policy_payloads_round_trip_without_changing_canonical_bytes() {
+        use ideapot_application::sharing_policy::{
+            SharingAdminDesignated, SharingAdminRevoked, SharingAudience, SharingDefaultSet,
+            SharingScope,
+        };
+
+        let id = Uuid::from_u128;
+        let events = [
+            (
+                DomainEvent::SharingAdminDesignated(SharingAdminDesignated {
+                    account: id(2),
+                    designated_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_admin_designated.canonical.hex"),
+            ),
+            (
+                DomainEvent::SharingAdminRevoked(SharingAdminRevoked {
+                    account: id(2),
+                    revoked_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_admin_revoked.canonical.hex"),
+            ),
+            (
+                DomainEvent::SharingDefaultSet(SharingDefaultSet {
+                    scope: SharingScope::Workspace,
+                    audience: SharingAudience::OnlyMe,
+                    set_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_default_workspace_only_me.canonical.hex"),
+            ),
+            (
+                DomainEvent::SharingDefaultSet(SharingDefaultSet {
+                    scope: SharingScope::Workspace,
+                    audience: SharingAudience::TopicMembers,
+                    set_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_default_workspace_topic_members.canonical.hex"),
+            ),
+            (
+                DomainEvent::SharingDefaultSet(SharingDefaultSet {
+                    scope: SharingScope::Topic { topic_id: id(1) },
+                    audience: SharingAudience::OnlyMe,
+                    set_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_default_topic_only_me.canonical.hex"),
+            ),
+            (
+                DomainEvent::SharingDefaultSet(SharingDefaultSet {
+                    scope: SharingScope::Topic { topic_id: id(1) },
+                    audience: SharingAudience::TopicMembers,
+                    set_by: id(3),
+                }),
+                include_str!("../../domain/tests/golden/sharing_default_topic_topic_members.canonical.hex"),
+            ),
+        ];
+        for (event, golden) in events {
+            let kind = crate::event_wire::event_type_name(&event);
+            let payload = crate::event_wire::domain_event_payload(&event).unwrap();
+            let metadata = serde_json::json!({ "event": payload });
+            let stored =
+                CanonicalBytes::from_storage(bytes_from_hex(golden.trim(), 16 * 1024).unwrap());
+            let decoded = reconstruct_event(kind, &metadata).unwrap();
+            assert_eq!(decoded, event);
+            verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();
+            assert_eq!(
+                crate::event_wire::domain_event_payload(&decoded).unwrap(),
+                metadata["event"]
+            );
+        }
+    }
 
     #[test]
     fn anchor_receipt_hex_decode_is_bounded() {

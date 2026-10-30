@@ -301,6 +301,8 @@ pub trait ProjectionStorePort: Send + Sync {
 /// The topic named by this fact. Ordinary streams retain their first topic
 /// attribution. Artifact links/impacts are per-fact, multi-topic associations;
 /// reads must strip imported bodies and other-topic facts before returning them.
+/// Sharing policy streams are separate ledger dependencies, never workbench
+/// streams, including defaults whose scope names a topic.
 pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
     use crate::DomainEvent;
     match event {
@@ -342,6 +344,9 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         | DomainEvent::ConstitutionAmended(_)
         | DomainEvent::ConstitutionGenesis(_)
         | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::SharingAdminDesignated(_)
+        | DomainEvent::SharingAdminRevoked(_)
+        | DomainEvent::SharingDefaultSet(_)
         | DomainEvent::RoundOpened(_) => None,
     }
 }

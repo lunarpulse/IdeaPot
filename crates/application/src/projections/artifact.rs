@@ -72,6 +72,9 @@ impl ProjectionFold for ArtifactSummary {
                 // track-or-ignore decision rather than being silently swallowed.
                 DomainEvent::AiSession(_)
                 | DomainEvent::DataProcessingApproved(_)
+                | DomainEvent::SharingAdminDesignated(_)
+                | DomainEvent::SharingAdminRevoked(_)
+                | DomainEvent::SharingDefaultSet(_)
                 | DomainEvent::AnchorReceiptRecorded(_)
                 | DomainEvent::ArtifactLinkedToTopic(_)
                 | DomainEvent::ArtifactImpactRecorded(_)

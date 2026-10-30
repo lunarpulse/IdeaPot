@@ -3,13 +3,13 @@ title: 'CAP-15 기본 공유값 점검·관리(S-12)와 CLI 지정 관리자'
 type: 'feature'
 ticket: '15'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'be133a1b53bee4d68883219812c50445f29810e2'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -105,9 +105,31 @@ deferred: []
 
 ## Implementation Notes
 
+- 공유 정책은 기존 `LedgerReaderPort::load_events`로 읽고 `CommitPort`의 명시적 expected version(미존재는 0)으로 막는다. workspace는 고정 UUID 정책 stream, topic 재정의는 별도 namespace의 UUID v5 stream이며 topic 자체 id와 다르다. topic 정책도 topic snapshot 귀속에서 제외하고 구성원 접근은 별도 topic guard로 검증한다.
+- 고정 workspace stream은 `962a4c89-4aa4-5dea-bcb4-16ea8cd23150`, topic 정책 namespace는 `1667dcc6-aa64-5fc9-8c26-a7bdfdd23150`이며 topic UUID의 16바이트로 UUID v5를 계산한다.
+- CLI 전용 지정·해제는 신뢰된 운영 진입점이며 기존 Human 계정을 조회한 뒤 `SharingAdminDesignated`/`SharingAdminRevoked`를 기록한다. 웹 쓰기는 인증된 Human 주체와 저장된 지정만 확인한다. 의존성 4개는 `SharingPolicyCommandPorts`로 묶어 새 lint 예외 없이 기존 원자 commit·명령 receipt를 재사용한다.
+- S-12 경로는 `/topics/:topic_id/sharing-settings`다. 구성원은 적용 값·출처와 자기 편집 가능 여부만 보며 관리자 명단은 노출하지 않는다. workspace는 배포 전체 단일 범위라는 설명을 화면·README에 명시한다.
+- 자료·입장 폼은 공용 `read_sharing_policy` 결과를 새 초안 로드 시 읽고 값이 있을 때만 미리 선택한다. 명시적 사용자 선택과 진행 중 초안은 유지하고 성공한 등록 뒤 새 초안에서 정책을 다시 읽는다. 서버 등록 요청의 구체 audience 검증과 기존 S-04·AI 비공개 동작은 그대로다.
+- 정책 이벤트는 기존 항목·본문·공유를 변경하거나 영향 항목 수를 계산하지 않는다. topic 재정의만 기존 `ChangeKind::Topic`의 내용 없는 무효화를 사용하며 workspace 변경·관리자 지정/해제는 토픽 알림을 만들지 않는다.
+- CLI는 `admin sharing admin add|remove --as <handle> --account <handle> [--command-id <uuid>]`, `admin sharing default get --as <handle> [--topic <uuid>]`, `admin sharing default set --as <handle> [--topic <uuid>] --audience 'Only me'|'Topic members' [--command-id <uuid>]`다. topic 없는 get은 지정 관리자만 배포 기본값을 조회하며, topic get은 구성원이 S-12와 같은 DTO를 조회한다. get에는 audience·command-id를 받지 않는다.
+- 배포 기본값은 원장에 계속 남고 unset API는 범위 밖이다. Playwright는 기존 프로젝트 뒤에 의존하는 `sharing-defaults` 순서를 유지하되 CLI의 현재 적용 값·출처와 폼을 대조하므로 같은 DB에서도 재실행할 수 있다. fresh 전용 DB 권장은 테스트 격리 지침이지 필수 전제는 아니다.
+- 통합 검증은 domain/wire 253개, application 주요 suite 159개와 최종 정책 suite 7개, PG 공용 conformance 1개, Turso conformance 7개·codec/legacy 16개, web(server) 76개가 모두 통과했다. 두 backend feature의 workspace all-targets check, 변경 6개 crate all-targets clippy(`-D warnings`, web/server 포함), wasm client check와 최종 `cargo fmt --all`·`cargo fmt --check`도 exit 0이다. CLI crate test는 컴파일 성공이나 실행 테스트 0개·기존 DB 의존 2개 ignored이므로 CLI 런타임 검증으로 세지 않는다. 전체 로그는 `/tmp/ideapot-sharing-315-pyzir06i/`에 있다.
+- 지시된 범위에 따라 브라우저/compose·repo-wide gate·라이선스 gate는 실행하지 않았다. 새 e2e와 기존 전체 spec의 PG·Turso 브라우저 통과는 orchestrator 검증으로 남긴다. 기존 golden diff는 비어 있고 새 hex 6개만 추가했으며 front matter·동결 intent-contract는 그대로 유지했다.
+- 부모 리뷰 보정: 모든 sharing CLI 인자를 backend 열기 전에 순수 parser로 검사하고 알 수 없는·중복·작업 부적합 옵션을 거부한다. 웹 topic context를 application 명령에 포함해 receipt replay/digest 충돌을 먼저 판단하고 새 쓰기만 현재 구성원 권한·topic guard를 확인한다. S-12는 topic 정책 읽기 뒤 workspace head를 재검증하며 바뀌면 최대 3회 다시 읽고 계속 경합하면 Conflict다.
+- 부모 리뷰 보정 후 정책/application 테스트 10개와 memory 공용 conformance 1개, CLI 순수 parser 12개, 실제 PG 공용 conformance 1개, Turso 7개, web(server) 76개가 모두 exit 0이다. 수정 4개 crate의 all-targets clippy(양 backend·web/server, `-D warnings`), wasm check, 최종 `cargo fmt --all`·`cargo fmt --check`도 exit 0이다. 로그는 `/tmp/ideapot-sharing-315-fixes-b3h6tC/`에 있다. 수정한 브라우저 TypeScript 4개는 Bun parser로 구문을 확인했으며 실제 브라우저 반복 실행은 부모 gate로 남긴다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+- `[medium]` `[patch]` 성공한 자료·입장 등록이 필드를 비운 뒤 정책 로더가 유지되어 다음 초안의 기본값을 잃었다. 새 초안 generation과 독립된 keyed RSX root로 정책 로더를 다시 만들고 명시적 선택·진행 중 초안은 그대로 둔다.
+- `[medium]` `[patch]` quick UI 리뷰: 충돌한 자료 초안을 명시적으로 reload할 때도 필드만 지워 Audience가 빈 값과 이전 출처 안내로 남았다. 해당 폐기 경로만 generation을 전진시키고 현재 topic 기본값·무정책 재시작 회귀 테스트를 더했다. 권한·원장 리뷰의 추가 결함은 없었다.
+- `[medium]` `[patch]` 새 e2e의 공유 Choice select를 exact `getByLabel`로 찾으면 옵션 문구까지 label 이름에 들어가 실패한다. 모두 exact-name combobox role로 고쳤으며 기본 90초 테스트 제한과 15초 page 제한을 유지했다.
+- `[low]` `[patch]` 통합 exhaustive 검사에서 round golden helper와 `constitution_facts`의 새 이벤트 no-op 목록 누락을 찾아 보정했다. 기존 golden 파일·바이트는 바꾸지 않는다.
+- `[high]` `[patch]` 부모 리뷰: `--topics` 오타가 무시되어 topic 의도 명령이 workspace 쓰기로 바뀌었다. 모든 새 sharing 작업을 순수 typed parser로 먼저 검증하고 알 수 없는·중복·부적합 옵션 회귀 테스트를 추가했다.
+- `[medium]` `[patch]` 부모 리뷰: 웹의 receipt 이전 topic 접근 확인 때문에 성공 응답 유실 후 구성원 해제 시 replay/digest Conflict가 막혔다. context를 receipt-aware 명령으로 이동하고 workspace/topic 양쪽의 해제 후 replay·변경 digest·새 쓰기 거부를 고정했다.
+- `[medium]` `[patch]` 부모 리뷰: workspace와 topic을 별도로 읽으면 존재한 적 없는 조합을 반환할 수 있었다. workspace version 재검증·최대 3회 재시도 및 중간 두 정책 쓰기/지속 경합 테스트로 수정했다.
+- `[medium]` `[patch]` 부모 리뷰: 영속 기본값 때문에 새 spec·기존 무정책 전제 spec이 재실행에 실패했다. 실제 CLI 적용 값·출처를 먼저 확인하고 unset일 때만 빈 선택을 기대하며, 설정 변경은 현재 값과 다르게 수행한다. 기존 required-field 검증은 명시적으로 빈 선택을 고른다.
 
 ## Design Notes
 
@@ -126,3 +148,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-315-gates-run1`, e2e 재실행 `run2`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 872 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 41 passed, Turso compose e2e 41 passed(새 `sharing-defaults.spec.ts` 포함). 같은 Turso DB에서 한 번 더 실행해 41 passed(정책이 남은 상태에서도 재실행 가능). 기존 golden hex 무변경, 새 golden 6개만 추가.
+- 리뷰는 gpt-6.1-terra high(`reviewer`)로 수행했다. 지적 4건(high 1, medium 3)을 모두 patch로 닫았다: CLI가 알 수 없는 flag를 무시해 topic 대신 workspace 기본값을 바꾸던 문제, 웹 쓰기가 receipt 확인보다 먼저 membership을 검사하던 문제, workspace·topic 정책을 서로 다른 시점에 읽던 문제, 정책이 남는 DB에서 재실행되지 않던 e2e.
+- gate 중 고친 것: PG 첫 e2e에서 기존 `withdrawal.spec.ts`가 합의 진술 단계에서 `Your statement` 폼을 찾지 못했다(3.10 Turso 실행에서도 한 번 있었던 것과 같은 단계). 제안된 결정 문구는 각 페이지가 다시 읽어야 보이므로 단계 전에 모든 페이지를 새로 불러오도록 spec을 고쳤다. 게이트 스크립트의 PG e2e도 `down -v`로 볼륨을 지운다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: workspace는 배포 전체 단일 범위이고 관리자 지정은 CLI뿐이며 지정 이력 화면과 관리자 설정 최대 공개 범위는 없다(후속 결정).

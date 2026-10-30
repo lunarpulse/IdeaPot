@@ -1095,6 +1095,8 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
     artifact_links(h, owner, second_principal, &mut transcript).await;
+    sharing_policy(h, owner, &mut transcript).await;
+    sharing_policy_conflicts(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -4134,4 +4136,484 @@ async fn artifact_links(
     .unwrap()
     .is_empty());
     transcript.push_str("artifact_links: validated deduplicated additive replay member_only\nartifact_snapshot: multi_topic body_free full_head legacy_unattributed\nartifact_guard: concurrent_link reimport_conflict atomic_rollback\nartifact_impacts: version_scoped timestamp cause member_only\n");
+}
+
+/// Policy streams round-trip through each backend without entering a topic's
+/// workbench snapshot or granting its owner implicit administrator authority.
+async fn sharing_policy(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    use crate::services::sharing_policy::{
+        designate_sharing_admin, read_sharing_policy, read_workspace_sharing_default,
+        set_sharing_default, SharingPolicyCommandPorts, SharingPolicyError,
+    };
+    use crate::sharing_policy::{
+        topic_policy_stream_id, workspace_policy_stream_id, SharingAdminDesignated,
+        SharingAdminRevoked, SharingAudience, SharingDefaultSet, SharingScope,
+    };
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+
+    let p = h.fresh().await;
+    let topic = Uuid::from_u128(0x31501);
+    sharing_topic_fixture(&p, owner, topic).await;
+    let principal = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let ids = FakeId::new(0x315000, 0x315000);
+    let clock = FakeClock::new(315);
+    let commands = || SharingPolicyCommandPorts {
+        commit: p.commit.as_ref(),
+        ledger: p.reader.as_ref(),
+        ids: &ids,
+        clock: &clock,
+    };
+    let baseline = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    let empty = read_sharing_policy(p.reader.as_ref(), p.access.as_ref(), &principal, topic)
+        .await
+        .unwrap();
+    assert!(empty.effective_default.is_none());
+    assert!(!empty.can_edit);
+    for scope in [
+        SharingScope::Workspace,
+        SharingScope::Topic { topic_id: topic },
+    ] {
+        assert!(matches!(
+            set_sharing_default(
+                commands(),
+                p.access.as_ref(),
+                &principal,
+                scope,
+                SharingAudience::TopicMembers,
+                fixture_uuid(0x31510),
+                None,
+            )
+            .await,
+            Err(SharingPolicyError::Denied)
+        ));
+    }
+    assert_eq!(replay(&p, "sharing: owner denied").await.events.len(), 1);
+    assert!(p
+        .reader
+        .load_events(workspace_policy_stream_id())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(p
+        .reader
+        .load_events(topic_policy_stream_id(topic))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let designation = fixture_uuid(0x31511);
+    designate_sharing_admin(commands(), &principal, owner, true, designation)
+        .await
+        .unwrap();
+    designate_sharing_admin(commands(), &principal, owner, true, designation)
+        .await
+        .unwrap();
+    designate_sharing_admin(commands(), &principal, owner, true, fixture_uuid(0x31512))
+        .await
+        .unwrap();
+    assert_eq!(
+        p.reader
+            .load_events(workspace_policy_stream_id())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let workspace_command = fixture_uuid(0x31513);
+    set_sharing_default(
+        commands(),
+        p.access.as_ref(),
+        &principal,
+        SharingScope::Workspace,
+        SharingAudience::OnlyMe,
+        workspace_command,
+        None,
+    )
+    .await
+    .unwrap();
+    let inherited = read_sharing_policy(p.reader.as_ref(), p.access.as_ref(), &principal, topic)
+        .await
+        .unwrap();
+    assert_eq!(inherited.workspace_default.as_deref(), Some("Only me"));
+    assert!(inherited.topic_default.is_none());
+    assert_eq!(inherited.effective_default.as_deref(), Some("Only me"));
+    assert_eq!(inherited.source.as_deref(), Some("Workspace default"));
+    assert!(inherited.can_edit);
+    let topic_command = fixture_uuid(0x31514);
+    set_sharing_default(
+        commands(),
+        p.access.as_ref(),
+        &principal,
+        SharingScope::Topic { topic_id: topic },
+        SharingAudience::TopicMembers,
+        topic_command,
+        None,
+    )
+    .await
+    .unwrap();
+    set_sharing_default(
+        commands(),
+        p.access.as_ref(),
+        &principal,
+        SharingScope::Topic { topic_id: topic },
+        SharingAudience::TopicMembers,
+        topic_command,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        set_sharing_default(
+            commands(),
+            p.access.as_ref(),
+            &principal,
+            SharingScope::Topic { topic_id: topic },
+            SharingAudience::OnlyMe,
+            topic_command,
+            None,
+        )
+        .await,
+        Err(SharingPolicyError::Conflict)
+    ));
+    let effective = read_sharing_policy(p.reader.as_ref(), p.access.as_ref(), &principal, topic)
+        .await
+        .unwrap();
+    assert_eq!(effective.workspace_default.as_deref(), Some("Only me"));
+    assert_eq!(effective.topic_default.as_deref(), Some("Topic members"));
+    assert_eq!(
+        effective.effective_default.as_deref(),
+        Some("Topic members")
+    );
+    assert_eq!(effective.source.as_deref(), Some("Topic default"));
+    assert_eq!(
+        read_workspace_sharing_default(p.reader.as_ref(), &principal)
+            .await
+            .unwrap()
+            .effective_default
+            .as_deref(),
+        Some("Only me")
+    );
+    let revoke = fixture_uuid(0x31515);
+    designate_sharing_admin(commands(), &principal, owner, false, revoke)
+        .await
+        .unwrap();
+    designate_sharing_admin(commands(), &principal, owner, false, revoke)
+        .await
+        .unwrap();
+    designate_sharing_admin(commands(), &principal, owner, false, fixture_uuid(0x31516))
+        .await
+        .unwrap();
+    // A committed command keeps its first result even after authorization changes.
+    set_sharing_default(
+        commands(),
+        p.access.as_ref(),
+        &principal,
+        SharingScope::Workspace,
+        SharingAudience::OnlyMe,
+        workspace_command,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        set_sharing_default(
+            commands(),
+            p.access.as_ref(),
+            &principal,
+            SharingScope::Workspace,
+            SharingAudience::TopicMembers,
+            fixture_uuid(0x31517),
+            None,
+        )
+        .await,
+        Err(SharingPolicyError::Denied)
+    ));
+    let after_revoke = read_sharing_policy(p.reader.as_ref(), p.access.as_ref(), &principal, topic)
+        .await
+        .unwrap();
+    assert_eq!(after_revoke.effective_default, effective.effective_default);
+    assert!(!after_revoke.can_edit);
+    let workspace = p
+        .reader
+        .load_events(workspace_policy_stream_id())
+        .await
+        .unwrap();
+    let topic_policy = p
+        .reader
+        .load_events(topic_policy_stream_id(topic))
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace
+            .iter()
+            .map(|recorded| &recorded.event)
+            .collect::<Vec<_>>(),
+        vec![
+            &DomainEvent::SharingAdminDesignated(SharingAdminDesignated {
+                account: owner,
+                designated_by: owner,
+            }),
+            &DomainEvent::SharingDefaultSet(SharingDefaultSet {
+                scope: SharingScope::Workspace,
+                audience: SharingAudience::OnlyMe,
+                set_by: owner,
+            }),
+            &DomainEvent::SharingAdminRevoked(SharingAdminRevoked {
+                account: owner,
+                revoked_by: owner,
+            }),
+        ]
+    );
+    assert_eq!(topic_policy.len(), 1);
+    assert_eq!(
+        topic_policy[0].event,
+        DomainEvent::SharingDefaultSet(SharingDefaultSet {
+            scope: SharingScope::Topic { topic_id: topic },
+            audience: SharingAudience::TopicMembers,
+            set_by: owner,
+        })
+    );
+    for recorded in workspace.iter().chain(&topic_policy) {
+        assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
+        assert_eq!(workbench_topic_of(&recorded.event), None);
+    }
+    let after = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.events, baseline.events);
+    assert_eq!(after.access.facts, baseline.access.facts);
+    // Policy changes do not invalidate a workbench guard read before them.
+    let mut guarded = batch(owner, 0x31518, &[]);
+    guarded.content_writes.clear();
+    guarded.topic_guard = Some(TopicSnapshotGuard::for_topic(
+        topic,
+        baseline.access.authorization_position,
+    ));
+    p.commit.commit(guarded).await.unwrap();
+    replay(&p, "sharing: durable policy")
+        .await
+        .validate_gap_free()
+        .unwrap();
+    transcript.push_str("sharing_policy: durable_admin_defaults owner_denied retry_stable digest_conflict revoked_denied topic_snapshot_unchanged\n");
+}
+
+async fn sharing_topic_fixture(p: &PersistencePorts, owner: Uuid, topic: Uuid) {
+    let mut open = batch(owner, 0x31502, &[(topic, 0, 1)]);
+    let reference = open.content_writes[0].reference.clone();
+    let event = DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+        topic_id: topic,
+        owner_id: owner,
+        title: reference.clone(),
+        purpose: reference,
+    }));
+    open.events[0].header.payload = canonicalize(&event);
+    open.events[0].event = event;
+    p.commit.commit(open).await.unwrap();
+}
+
+/// Pause at the service/commit boundary, before backend transaction locks.
+/// Competing commands can then invalidate exactly the state already judged by
+/// the real handler, rather than relying on scheduler timing or DB deadlocks.
+struct PausedSharingCommit {
+    inner: Arc<dyn CommitPort>,
+    pending: parking_lot::Mutex<Option<CommitBatch>>,
+    reached: tokio::sync::Notify,
+    released: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl CommitPort for PausedSharingCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.inner.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        *self.pending.lock() = Some(batch);
+        self.reached.notify_one();
+        self.released.notified().await;
+        let batch = self.pending.lock().take().expect("held sharing batch");
+        self.inner.commit(batch).await
+    }
+}
+
+async fn sharing_policy_conflicts(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::services::sharing_policy::{
+        designate_sharing_admin, set_sharing_default, SharingPolicyCommandPorts, SharingPolicyError,
+    };
+    use crate::sharing_policy::{
+        topic_policy_stream_id, workspace_policy_stream_id, SharingAudience, SharingScope,
+    };
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+
+    for scenario in ["absent_workspace", "absent_topic", "revoked_admin"] {
+        let p = h.fresh().await;
+        let topic = Uuid::from_u128(0x31501);
+        sharing_topic_fixture(&p, owner, topic).await;
+        let principal = crate::Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: owner.to_string(),
+            },
+        };
+        let ids = FakeId::new(0x315000, 0x315000);
+        let clock = FakeClock::new(315);
+        let commands = || SharingPolicyCommandPorts {
+            commit: p.commit.as_ref(),
+            ledger: p.reader.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        };
+        if scenario != "absent_workspace" {
+            designate_sharing_admin(commands(), &principal, owner, true, fixture_uuid(0x31520))
+                .await
+                .unwrap();
+        }
+        let paused = Arc::new(PausedSharingCommit {
+            inner: p.commit.clone(),
+            pending: parking_lot::Mutex::new(None),
+            reached: tokio::sync::Notify::new(),
+            released: tokio::sync::Notify::new(),
+        });
+        let writer = paused.clone();
+        let ledger = p.reader.clone();
+        let access = p.access.clone();
+        let in_flight = tokio::spawn(async move {
+            let ids = FakeId::new(0x315100, 0x315100);
+            let clock = FakeClock::new(315);
+            let principal = crate::Principal {
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: owner.to_string(),
+                },
+            };
+            let ports = SharingPolicyCommandPorts {
+                commit: writer.as_ref(),
+                ledger: ledger.as_ref(),
+                ids: &ids,
+                clock: &clock,
+            };
+            if scenario == "absent_workspace" {
+                designate_sharing_admin(ports, &principal, owner, true, fixture_uuid(0x31521)).await
+            } else {
+                set_sharing_default(
+                    ports,
+                    access.as_ref(),
+                    &principal,
+                    SharingScope::Topic { topic_id: topic },
+                    SharingAudience::OnlyMe,
+                    fixture_uuid(0x31521),
+                    None,
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused.reached.notified())
+            .await
+            .expect("sharing command reaches commit");
+        let idempotency = {
+            let pending = paused.pending.lock();
+            let batch = pending.as_ref().unwrap();
+            assert!(batch.content_writes.is_empty());
+            assert!(batch.attachment_writes.is_empty());
+            assert!(batch.expected_versions.contains(&ExpectedStreamVersion {
+                stream_id: workspace_policy_stream_id(),
+                version: u64::from(scenario != "absent_workspace"),
+            }));
+            if scenario != "absent_workspace" {
+                assert!(batch.expected_versions.contains(&ExpectedStreamVersion {
+                    stream_id: topic_policy_stream_id(topic),
+                    version: 0,
+                }));
+            }
+            batch.idempotency.clone()
+        };
+        match scenario {
+            "absent_workspace" => {
+                designate_sharing_admin(commands(), &principal, owner, true, fixture_uuid(0x31522))
+                    .await
+                    .unwrap();
+            }
+            "absent_topic" => {
+                set_sharing_default(
+                    commands(),
+                    p.access.as_ref(),
+                    &principal,
+                    SharingScope::Topic { topic_id: topic },
+                    SharingAudience::TopicMembers,
+                    fixture_uuid(0x31522),
+                    None,
+                )
+                .await
+                .unwrap();
+            }
+            "revoked_admin" => {
+                designate_sharing_admin(
+                    commands(),
+                    &principal,
+                    owner,
+                    false,
+                    fixture_uuid(0x31522),
+                )
+                .await
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let committed = replay(&p, scenario).await;
+        paused.released.notify_one();
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), in_flight)
+                .await
+                .expect("sharing guarded command completes")
+                .unwrap(),
+            Err(SharingPolicyError::Conflict)
+        ));
+        assert_eq!(replay(&p, scenario).await.events, committed.events);
+        assert!(p
+            .commit
+            .lookup_idempotent(&idempotency.key, idempotency.request_digest)
+            .await
+            .unwrap()
+            .is_none());
+        if scenario == "revoked_admin" {
+            assert!(p
+                .reader
+                .load_events(topic_policy_stream_id(topic))
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        replay(&p, scenario).await.validate_gap_free().unwrap();
+        transcript.push_str(&format!(
+            "sharing_policy_{scenario}: explicit_guard conflict_atomic no_receipt\n"
+        ));
+    }
 }

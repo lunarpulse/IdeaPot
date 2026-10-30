@@ -718,6 +718,9 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::ObjectionResolved(_)
         | DomainEvent::ItemShared(_)
         | DomainEvent::ShareStopped(_)
+        | DomainEvent::SharingAdminDesignated(_)
+        | DomainEvent::SharingAdminRevoked(_)
+        | DomainEvent::SharingDefaultSet(_)
         | DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: this aggregate ignores comment events.
         }

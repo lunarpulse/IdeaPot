@@ -17,6 +17,7 @@ mod observe;
 pub mod presence;
 pub mod round_opening;
 pub mod sharing;
+pub mod sharing_policy;
 pub mod topic_membership;
 pub mod topic_opening;
 pub mod understanding;

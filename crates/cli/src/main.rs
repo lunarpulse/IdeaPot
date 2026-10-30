@@ -26,12 +26,12 @@ async fn main() {
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -194,11 +194,516 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("topic-member") => admin_topic_member(args).await,
         Some("workbench") => admin_workbench(args).await,
         Some("artifact") => admin_artifact(args).await,
+        Some("sharing") => admin_sharing(args).await,
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, or admin data-processing approve".into()),
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, admin sharing admin add|remove or default get|set, or admin data-processing approve".into()),
     }
+}
+
+#[derive(Debug)]
+struct SharingCommand<'a> {
+    handle: &'a str,
+    operation: SharingOperation<'a>,
+}
+
+#[derive(Debug)]
+enum SharingOperation<'a> {
+    DesignateAdmin {
+        account: &'a str,
+        add: bool,
+        command_id: Option<Uuid>,
+    },
+    GetDefault {
+        topic_id: Option<Uuid>,
+    },
+    SetDefault {
+        scope: ideapot_application::sharing_policy::SharingScope,
+        audience: ideapot_application::sharing_policy::SharingAudience,
+        command_id: Option<Uuid>,
+    },
+}
+
+/// Validate the complete sharing command before opening any backend. In particular,
+/// an unrecognized topic flag must never fall back to a workspace-wide mutation.
+fn parse_sharing_command(args: &[String]) -> Result<SharingCommand<'_>, String> {
+    use ideapot_application::sharing_policy::{SharingAudience, SharingScope};
+
+    let (group, action, flags) = match args {
+        [sharing, group, action, flags @ ..]
+            if sharing == "sharing"
+                && matches!(
+                    (group.as_str(), action.as_str()),
+                    ("admin", "add" | "remove") | ("default", "get" | "set")
+                ) =>
+        {
+            (group.as_str(), action.as_str(), flags)
+        }
+        _ => return Err("expected: admin sharing admin add|remove --as <handle> --account <handle> [--command-id <uuid>]; admin sharing default get --as <handle> [--topic <uuid>]; admin sharing default set --as <handle> [--topic <uuid>] --audience 'Only me'|'Topic members' [--command-id <uuid>]".into()),
+    };
+    let mut handle = None;
+    let mut account = None;
+    let mut topic = None;
+    let mut audience = None;
+    let mut command_id = None;
+    let mut remaining = flags;
+    while let Some((flag, rest)) = remaining.split_first() {
+        let slot = match flag.as_str() {
+            "--as" => &mut handle,
+            "--account" if group == "admin" => &mut account,
+            "--topic" if group == "default" => &mut topic,
+            "--audience" if group == "default" && action == "set" => &mut audience,
+            "--command-id" if action != "get" => &mut command_id,
+            "--account" | "--topic" | "--audience" | "--command-id" => {
+                return Err(format!(
+                    "{flag} is not supported for sharing {group} {action}"
+                ));
+            }
+            _ => return Err(format!("unknown sharing argument {flag}")),
+        };
+        if slot.is_some() {
+            return Err(format!("duplicate {flag}"));
+        }
+        let (value, rest) = rest
+            .split_first()
+            .filter(|(value, _)| !value.starts_with("--") && !value.trim().is_empty())
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        *slot = Some(value.as_str());
+        remaining = rest;
+    }
+    let handle = handle.ok_or("missing --as")?;
+    let command_id = command_id
+        .map(|value| {
+            value
+                .parse::<Uuid>()
+                .map_err(|_| "invalid --command-id UUID")
+        })
+        .transpose()?;
+    let topic_id = topic
+        .map(|value| value.parse::<Uuid>().map_err(|_| "invalid --topic UUID"))
+        .transpose()?;
+    let operation = match (group, action) {
+        ("admin", action) => SharingOperation::DesignateAdmin {
+            account: account.ok_or("missing --account")?,
+            add: action == "add",
+            command_id,
+        },
+        ("default", "get") => SharingOperation::GetDefault { topic_id },
+        ("default", "set") => SharingOperation::SetDefault {
+            scope: topic_id.map_or(SharingScope::Workspace, |topic_id| SharingScope::Topic {
+                topic_id,
+            }),
+            audience: match audience.ok_or("missing --audience")? {
+                "Only me" => SharingAudience::OnlyMe,
+                "Topic members" => SharingAudience::TopicMembers,
+                _ => return Err("invalid --audience: expected 'Only me' or 'Topic members'".into()),
+            },
+            command_id,
+        },
+        _ => unreachable!(),
+    };
+    Ok(SharingCommand { handle, operation })
+}
+
+#[cfg(test)]
+mod sharing_command_tests {
+    use super::{parse_sharing_command, SharingOperation};
+    use ideapot_application::sharing_policy::{SharingAudience, SharingScope};
+    use ideapot_kernel::Uuid;
+
+    const TOPIC: &str = "00000000-0000-4000-8000-000000000001";
+    const COMMAND_ID: &str = "00000000-0000-4000-8000-000000000002";
+    const COMMANDS: &[(&[&str], &[&str])] = &[
+        (
+            &[
+                "sharing",
+                "admin",
+                "add",
+                "--as",
+                "admin",
+                "--account",
+                "member",
+            ],
+            &["--as", "--account", "--command-id"],
+        ),
+        (
+            &[
+                "sharing",
+                "admin",
+                "remove",
+                "--as",
+                "admin",
+                "--account",
+                "member",
+            ],
+            &["--as", "--account", "--command-id"],
+        ),
+        (
+            &["sharing", "default", "get", "--as", "admin"],
+            &["--as", "--topic"],
+        ),
+        (
+            &[
+                "sharing",
+                "default",
+                "set",
+                "--as",
+                "admin",
+                "--audience",
+                "Topic members",
+            ],
+            &["--as", "--topic", "--audience", "--command-id"],
+        ),
+    ];
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn designation_parses_both_actions_with_optional_command_id() {
+        for action in ["add", "remove"] {
+            for with_command_id in [false, true] {
+                let mut input = args(&[
+                    "sharing",
+                    "admin",
+                    action,
+                    "--account",
+                    "member",
+                    "--as",
+                    "admin",
+                ]);
+                if with_command_id {
+                    input.extend(args(&["--command-id", COMMAND_ID]));
+                }
+                let parsed = parse_sharing_command(&input).unwrap();
+                assert_eq!(parsed.handle, "admin");
+                match parsed.operation {
+                    SharingOperation::DesignateAdmin {
+                        account,
+                        add,
+                        command_id,
+                    } => {
+                        assert_eq!(account, "member");
+                        assert_eq!(add, action == "add");
+                        assert_eq!(
+                            command_id,
+                            with_command_id.then(|| COMMAND_ID.parse::<Uuid>().unwrap())
+                        );
+                    }
+                    other => panic!("expected designation, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_get_parses_workspace_and_topic_forms() {
+        for with_topic in [false, true] {
+            let mut input = args(&["sharing", "default", "get"]);
+            if with_topic {
+                input.extend(args(&["--topic", TOPIC]));
+            }
+            input.extend(args(&["--as", "admin"]));
+            let parsed = parse_sharing_command(&input).unwrap();
+            assert_eq!(parsed.handle, "admin");
+            match parsed.operation {
+                SharingOperation::GetDefault { topic_id } => {
+                    assert_eq!(topic_id, with_topic.then(|| TOPIC.parse::<Uuid>().unwrap()))
+                }
+                other => panic!("expected default get, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn default_set_parses_both_audiences_scopes_and_optional_command_id() {
+        for audience in ["Only me", "Topic members"] {
+            for with_topic in [false, true] {
+                for with_command_id in [false, true] {
+                    let mut input = args(&[
+                        "sharing",
+                        "default",
+                        "set",
+                        "--audience",
+                        audience,
+                        "--as",
+                        "admin",
+                    ]);
+                    if with_topic {
+                        input.extend(args(&["--topic", TOPIC]));
+                    }
+                    if with_command_id {
+                        input.extend(args(&["--command-id", COMMAND_ID]));
+                    }
+                    let parsed = parse_sharing_command(&input).unwrap();
+                    assert_eq!(parsed.handle, "admin");
+                    match parsed.operation {
+                        SharingOperation::SetDefault {
+                            scope,
+                            audience: parsed_audience,
+                            command_id,
+                        } => {
+                            match scope {
+                                SharingScope::Workspace => assert!(!with_topic),
+                                SharingScope::Topic { topic_id } => {
+                                    assert!(with_topic);
+                                    assert_eq!(topic_id, TOPIC.parse::<Uuid>().unwrap());
+                                }
+                            }
+                            assert!(matches!(
+                                (audience, parsed_audience),
+                                ("Only me", SharingAudience::OnlyMe)
+                                    | ("Topic members", SharingAudience::TopicMembers)
+                            ));
+                            assert_eq!(
+                                command_id,
+                                with_command_id.then(|| COMMAND_ID.parse::<Uuid>().unwrap())
+                            );
+                        }
+                        other => panic!("expected default set, got {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn topic_flag_typo_is_rejected_for_every_operation() {
+        for (command, _) in COMMANDS {
+            let mut input = args(command);
+            input.extend(args(&["--topics", TOPIC]));
+            assert_eq!(
+                parse_sharing_command(&input).unwrap_err(),
+                "unknown sharing argument --topics"
+            );
+        }
+    }
+
+    #[test]
+    fn every_operation_rejects_unknown_and_positional_arguments() {
+        for (command, _) in COMMANDS {
+            for unknown in ["--unknown", "--topic=bad", "-x", "extra"] {
+                let mut input = args(command);
+                input.push(unknown.to_owned());
+                assert_eq!(
+                    parse_sharing_command(&input).unwrap_err(),
+                    format!("unknown sharing argument {unknown}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_rejects_duplicate_supported_flags() {
+        for (command, supported) in COMMANDS {
+            for &flag in *supported {
+                let mut input = args(command);
+                // Optional flags need their first occurrence before the duplicate.
+                if !input.iter().any(|value| value == flag) {
+                    input.extend(args(&[flag, TOPIC]));
+                }
+                input.extend(args(&[flag, TOPIC]));
+                assert_eq!(
+                    parse_sharing_command(&input).unwrap_err(),
+                    format!("duplicate {flag}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_rejects_inapplicable_flags() {
+        for (command, supported) in COMMANDS {
+            for flag in ["--account", "--topic", "--audience", "--command-id"] {
+                if supported.contains(&flag) {
+                    continue;
+                }
+                let mut input = args(command);
+                input.extend(args(&[flag, TOPIC]));
+                assert_eq!(
+                    parse_sharing_command(&input).unwrap_err(),
+                    format!(
+                        "{flag} is not supported for sharing {} {}",
+                        command[1], command[2]
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_requires_its_required_arguments() {
+        for (command, _) in COMMANDS {
+            for omitted in command[3..].as_chunks::<2>().0 {
+                let mut input = args(&command[..3]);
+                for pair in command[3..].as_chunks::<2>().0 {
+                    if pair[0] != omitted[0] {
+                        input.extend(args(pair));
+                    }
+                }
+                assert_eq!(
+                    parse_sharing_command(&input).unwrap_err(),
+                    format!("missing {}", omitted[0])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_supported_flag_requires_a_nonempty_value_not_another_flag() {
+        for (command, supported) in COMMANDS {
+            for &flag in *supported {
+                for suffix in [&[][..], &[""][..], &["   "][..], &["--as", "admin"][..]] {
+                    let mut input = args(&command[..3]);
+                    input.push(flag.to_owned());
+                    input.extend(args(suffix));
+                    assert_eq!(
+                        parse_sharing_command(&input).unwrap_err(),
+                        format!("missing value for {flag}")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_ids_are_rejected_where_supported() {
+        for (command, supported) in COMMANDS {
+            for flag in ["--topic", "--command-id"] {
+                if !supported.contains(&flag) {
+                    continue;
+                }
+                let mut input = args(command);
+                input.extend(args(&[flag, "not-a-uuid"]));
+                assert_eq!(
+                    parse_sharing_command(&input).unwrap_err(),
+                    format!("invalid {flag} UUID")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_set_rejects_malformed_audiences() {
+        for audience in ["only me", "topic members", "Public", "Only me ", "Topic"] {
+            let input = args(&[
+                "sharing",
+                "default",
+                "set",
+                "--as",
+                "admin",
+                "--audience",
+                audience,
+            ]);
+            assert_eq!(
+                parse_sharing_command(&input).unwrap_err(),
+                "invalid --audience: expected 'Only me' or 'Topic members'"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_or_unknown_operations_are_rejected() {
+        for input in [
+            &[][..],
+            &["sharing"][..],
+            &["sharing", "admin"][..],
+            &["sharing", "default"][..],
+            &["sharing", "admin", "get"][..],
+            &["sharing", "default", "remove"][..],
+            &["sharing", "unknown", "set"][..],
+            &["other", "default", "get"][..],
+        ] {
+            assert!(parse_sharing_command(&args(input)).is_err(), "{input:?}");
+        }
+    }
+}
+
+/// The local-account store contains Human login accounts only. Resolve both
+/// handles here, inside the trusted CLI boundary, never arbitrary actor UUIDs.
+async fn admin_sharing(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use ideapot_application::services::sharing_policy::{
+        designate_sharing_admin, read_sharing_policy, read_workspace_sharing_default,
+        set_sharing_default, SharingPolicyCommandPorts,
+    };
+    let command = parse_sharing_command(args)?;
+    let backend = Backend::open().await?;
+    let principal_id = backend
+        .accounts
+        .account_id(command.handle)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("sharing request failed")?;
+    let principal = admin_principal(principal_id);
+    let clock = SystemClock::default();
+    let ports = SharingPolicyCommandPorts {
+        commit: backend.commit.as_ref(),
+        ledger: backend.ledger_reader.as_ref(),
+        ids: &UuidV7Id,
+        clock: &clock,
+    };
+    match command.operation {
+        SharingOperation::DesignateAdmin {
+            account: account_handle,
+            add,
+            command_id,
+        } => {
+            let account = backend
+                .accounts
+                .account_id(account_handle)
+                .await
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .ok_or("sharing request failed")?;
+            designate_sharing_admin(
+                ports,
+                &principal,
+                account,
+                add,
+                command_id.unwrap_or_else(|| ideapot_application::IdPort::next_uuid(&UuidV7Id)),
+            )
+            .await
+            .map_err(|_| "sharing request failed")?;
+            let action = if add { "add" } else { "remove" };
+            println!("sharing admin {action} recorded for {account}");
+        }
+        SharingOperation::GetDefault { topic_id } => {
+            let policy = if let Some(topic_id) = topic_id {
+                read_sharing_policy(
+                    backend.ledger_reader.as_ref(),
+                    backend.access.as_ref(),
+                    &principal,
+                    topic_id,
+                )
+                .await
+            } else {
+                read_workspace_sharing_default(backend.ledger_reader.as_ref(), &principal).await
+            }
+            .map_err(|_| "sharing request failed")?;
+            println!("{}", serde_json::to_string(&policy)?);
+        }
+        SharingOperation::SetDefault {
+            scope,
+            audience,
+            command_id,
+        } => {
+            set_sharing_default(
+                ports,
+                backend.access.as_ref(),
+                &principal,
+                scope,
+                audience,
+                command_id.unwrap_or_else(|| ideapot_application::IdPort::next_uuid(&UuidV7Id)),
+                None,
+            )
+            .await
+            .map_err(|_| "sharing request failed")?;
+            println!("sharing default recorded");
+        }
+    }
+    backend.finish().await?;
+    Ok(())
 }
 
 async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

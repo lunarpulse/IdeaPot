@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Locator, Request } from "@playwright/test";
+import { expectSharingSelection, getPolicy } from "./sharing-policy";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -31,6 +32,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const seeded = JSON.parse(execFileSync(cli, ["seed", "--fixture", fixturePath, "--json"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
     const topic = seeded.topics.find((t: { key: string }) => t.key === key).topic_id;
     const deniedTopic = seeded.topics.find((t: { key: string }) => t.key === `${key}-private`).topic_id;
+    const initialPolicy = getPolicy(cli, "tracer_owner", topic);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword);
@@ -84,6 +86,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(revisedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
 
     const registration = await form(owner, "Register material");
+    await expectSharingSelection(registration, "Audience", initialPolicy);
     await registration.getByLabel("Material title").fill("Shared source");
     for (const [name, bytes, reason] of [
       ["bad.txt", Buffer.from("Text"), "Only .md, .pdf, .docx, .png, .jpg or .webp files are supported."],
@@ -100,6 +103,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await registration.getByLabel("Material file").setInputFiles({ name: "shared.md", mimeType: "text/markdown", buffer: Buffer.from("# Shared original") });
     await expect(registration.getByText("# Shared original", { exact: true })).toBeVisible();
     await expect(registration.getByLabel("Material file")).not.toHaveAttribute("aria-invalid");
+    // Exercise required-audience validation even when a persisted default exists.
+    await registration.getByLabel("Audience").selectOption({ label: "Choose explicitly" });
     await expect(registration.getByLabel("Audience")).toHaveValue("");
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
     await expect(registration.getByRole("alert")).toBeVisible();

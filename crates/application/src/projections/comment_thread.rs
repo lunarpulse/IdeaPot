@@ -54,6 +54,9 @@ impl ProjectionFold for CommentThreadSummary {
                 // Intentionally ignored by this projection.
                 DomainEvent::AiSession(_)
                 | DomainEvent::DataProcessingApproved(_)
+                | DomainEvent::SharingAdminDesignated(_)
+                | DomainEvent::SharingAdminRevoked(_)
+                | DomainEvent::SharingDefaultSet(_)
                 | DomainEvent::AnchorReceiptRecorded(_)
                 | DomainEvent::ArtifactImported(_)
                 | DomainEvent::ArtifactVersionCreated(_)

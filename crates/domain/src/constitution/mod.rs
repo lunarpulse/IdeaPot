@@ -278,6 +278,9 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::ObjectionResolved(_)
         | crate::DomainEvent::ItemShared(_)
         | crate::DomainEvent::ShareStopped(_)
+        | crate::DomainEvent::SharingAdminDesignated(_)
+        | crate::DomainEvent::SharingAdminRevoked(_)
+        | crate::DomainEvent::SharingDefaultSet(_)
         | crate::DomainEvent::TopicOpened(_) => {
             // Cross-aggregate event: the constitution stream ignores it.
             Ok(())

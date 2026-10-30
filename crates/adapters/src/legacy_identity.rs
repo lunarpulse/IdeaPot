@@ -208,9 +208,10 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
 /// `ComposeSummary.generation`).
 /// Objection review links, claim-correction causes, invariant-revision causes,
-/// and artifact link/impact facts were introduced after durable UUID identities;
-/// they have no historical numeric representation. Only used_event_ids require
-/// legacy rewriting; embedded cause.event_id references remain unchanged.
+/// artifact link/impact facts, and sharing policy facts were introduced after
+/// durable UUID identities; they have no historical numeric representation.
+/// Only used_event_ids require legacy rewriting; embedded cause.event_id
+/// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
     value: &mut Value,
     resolve: &mut dyn FnMut(u64) -> Result<Uuid, String>,

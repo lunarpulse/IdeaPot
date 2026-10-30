@@ -22,6 +22,7 @@ pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
 pub mod sharing;
+pub mod sharing_policy;
 pub mod source;
 pub mod stance;
 pub mod substrate;
@@ -45,6 +46,10 @@ pub use crate::constitution::{
     REDUCER_VERSION,
 };
 pub use crate::deliberation::round::{open_round, FrozenPolicyInputs, RoundOpened};
+pub use crate::sharing_policy::{
+    SharingAdminDesignated, SharingAdminRevoked, SharingAudience, SharingDefaultSet,
+    SharingPolicyState, SharingScope,
+};
 pub use crate::value::{Span, TextPositionSelector, TextQuoteSelector};
 pub use ideapot_kernel;
 
@@ -185,6 +190,9 @@ pub enum DomainEvent {
     MaterialAccessLost(source::MaterialAccessLost),
     ItemShared(sharing::ItemShared),
     ShareStopped(sharing::ShareStopped),
+    SharingAdminDesignated(SharingAdminDesignated),
+    SharingAdminRevoked(SharingAdminRevoked),
+    SharingDefaultSet(SharingDefaultSet),
     ClaimRecorded(claim::ClaimRecorded),
     ClaimReviewed(claim::ClaimReviewed),
     ClaimRelated(claim::ClaimRelated),
@@ -269,6 +277,9 @@ impl CanonicalEncode for DomainEvent {
             Self::MaterialAccessLost(event) => enc.field("MaterialAccessLost", event),
             Self::ItemShared(event) => enc.field("ItemShared", event),
             Self::ShareStopped(event) => enc.field("ShareStopped", event),
+            Self::SharingAdminDesignated(event) => enc.field("SharingAdminDesignated", event),
+            Self::SharingAdminRevoked(event) => enc.field("SharingAdminRevoked", event),
+            Self::SharingDefaultSet(event) => enc.field("SharingDefaultSet", event),
             Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),
             Self::ClaimReviewed(event) => enc.field("ClaimReviewed", event),
             Self::ClaimRelated(event) => enc.field("ClaimRelated", event),

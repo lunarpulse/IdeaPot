@@ -44,6 +44,10 @@ pub use ideapot_domain::{
         DerivativeInput, ItemShared, ShareItems, ShareState, ShareStopped, SharedItem,
         SharingError as SharingDomainError, StopSharing,
     },
+    sharing_policy::{
+        self, SharingAdminDesignated, SharingAdminRevoked, SharingAudience, SharingDefaultSet,
+        SharingScope,
+    },
     stance::{
         RecordStance, StanceAudience, StanceError, StancePosition, StanceRecorded, StanceState,
     },

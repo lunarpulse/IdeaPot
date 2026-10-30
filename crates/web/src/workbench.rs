@@ -1690,6 +1690,7 @@ fn WorkbenchForm(
     original: Option<OriginalKind>,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
+    let mut registration_generation = use_signal(|| 0_u64);
     let mut field_errors = use_signal(Fields::new);
     let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
@@ -1712,6 +1713,13 @@ fn WorkbenchForm(
                 // Only explicit reload discards a rejected draft, never a live refresh.
                 if mode != "Register new version" {
                     fields.write().clear();
+                    if mode == "Register material" {
+                        crate::sharing_policy::reset_registration_default(
+                            &mut fields.write(),
+                            crate::sharing_policy::RegistrationKind::Material,
+                            &mut registration_generation.write(),
+                        );
+                    }
                 }
                 retry.set(None);
                 draft_version.set(None);
@@ -1868,7 +1876,11 @@ fn WorkbenchForm(
                             conflicted.set(false);
                             field_errors.write().clear();
                             if mode == "Register material" || mode == "Register new version" {
-                                fields.write().insert("Audience".into(), String::new());
+                                if mode == "Register material" {
+                                    crate::sharing_policy::reset_registration_default(&mut fields.write(), crate::sharing_policy::RegistrationKind::Material, &mut registration_generation.write());
+                                } else {
+                                    fields.write().insert("Audience".into(), String::new());
+                                }
                                 fields.write().remove("Markdown");
                                 fields.write().remove("Filename");
                                 fields.write().remove(INTERPRETATION);
@@ -2035,6 +2047,7 @@ fn WorkbenchForm(
                         }
                         if mode == "Register material" {
                         Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
+                        {rsx! { crate::sharing_policy::RegistrationDefault { key: "material-default-{registration_generation}", topic_id, kind: crate::sharing_policy::RegistrationKind::Material, fields } }}
                         TextField { name: "Original location", fields, errors: field_errors, scope: feedback_id.clone() }
                         TextField { name: "Original version", fields, errors: field_errors, scope: feedback_id.clone() }
                         label { class: "mt-3 flex flex-col gap-1", "{AUTHORED_ON}"
