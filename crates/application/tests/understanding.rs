@@ -1420,6 +1420,10 @@ async fn invisible_material_causes_are_filtered_before_title_and_reason_reads() 
     .unwrap();
     assert_eq!(view.my_checks.len(), 1);
     assert!(view.my_checks[0].invalidation.is_none());
+    assert_eq!(
+        view.my_checks[0].invalidation_reasons,
+        vec!["Topic context changed — review your understanding again."]
+    );
     let serialized = serde_json::to_string(&view).unwrap();
     for value in [
         material.to_string(),
@@ -1479,6 +1483,7 @@ async fn material_revision_leaves_the_same_members_other_topic_alignment_untouch
     f.revise(material, 1, "Only the first topic changed").await;
     assert_eq!(f.service().read(f.owner, other).await.unwrap(), before);
     assert!(before.my_checks[0].invalidation.is_none());
+    assert!(before.my_checks[0].invalidation_reasons.is_empty());
     assert!(
         f.service().read(f.owner, f.topic).await.unwrap().my_checks[0]
             .invalidation
@@ -1515,4 +1520,116 @@ async fn invalidation_reads_reauthorize_membership_and_topic_version_before_retu
         service.read(f.member, f.topic).await,
         Err(WorkbenchError::NotFound)
     );
+}
+
+#[tokio::test]
+async fn reasons_follow_all_changes_in_order_and_deduplicate_reaction_causes() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.question(f.owner, "What changed?").await;
+    f.execute(f.member, check(f.version().await, vec![], "Understood"))
+        .await
+        .unwrap();
+    f.revise(material, 1, "First revision").await;
+    f.revise(material, 2, "Second revision").await;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(view.my_checks[0].invalidation_reasons, vec![
+        format!("No longer current: “Pilot prep meeting memo” changed from v1 to v2 at Topic v{}. Reason: First revision.", view.topic_version - 1),
+        format!("No longer current: “Pilot prep meeting memo” changed from v2 to v3 at Topic v{}. Reason: Second revision.", view.topic_version),
+    ]);
+    assert_eq!(view.my_checks[0].invalidation.as_ref().unwrap().version, 2);
+}
+
+#[tokio::test]
+async fn causeless_legacy_reactions_keep_the_original_material_details_without_new_reasons() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.question(f.owner, "Legacy question").await;
+    f.execute(f.member, check(f.version().await, vec![], "Legacy check"))
+        .await
+        .unwrap();
+    f.revise(material, 1, "Legacy source reason").await;
+    let mut snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    for record in &mut snapshot.events {
+        match &mut record.event {
+            DomainEvent::TopicContextAdvanced(event) => event.cause = None,
+            DomainEvent::AlignmentInvalidated(event) => event.cause = None,
+            _ => {}
+        }
+    }
+    let view = TopicUnderstandingService::new(
+        Arc::new(SnapshotReads(snapshot)),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(Clock),
+    )
+    .read(f.member, f.topic)
+    .await
+    .unwrap();
+    let check = &view.my_checks[0];
+    assert!(check.invalidation_reasons.is_empty());
+    assert!(!check.context_changed);
+    let invalidation = check.invalidation.as_ref().unwrap();
+    assert_eq!(invalidation.material_title, "Pilot prep meeting memo");
+    assert_eq!(invalidation.previous_version, 1);
+    assert_eq!(invalidation.version, 2);
+    assert_eq!(invalidation.reason, "Legacy source reason");
+    assert!(invalidation.cause.is_none());
+}
+
+#[tokio::test]
+async fn unverifiable_material_sources_fall_back_without_exposing_material_metadata() {
+    let f = Fixture::new().await;
+    let material = f.material().await;
+    f.question(f.owner, "Question").await;
+    f.execute(f.member, check(f.version().await, vec![], "Check"))
+        .await
+        .unwrap();
+    f.revise(material, 1, "Source reason").await;
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    for mismatch in 0..5 {
+        let mut invalid = snapshot.clone();
+        for record in &mut invalid.events {
+            if let DomainEvent::MaterialRevised(event) = &mut record.event {
+                match mismatch {
+                    0 => record.header.event_id = Uuid::from_u128(900),
+                    1 => record.header.stream_id = Uuid::from_u128(901),
+                    2 => event.topic_id = Uuid::from_u128(902),
+                    3 => event.material_id = Uuid::from_u128(903),
+                    _ => {}
+                }
+            }
+            if mismatch == 4 {
+                let cause = match &mut record.event {
+                    DomainEvent::TopicContextAdvanced(event) => event.cause.as_mut(),
+                    DomainEvent::AlignmentInvalidated(event) => event.cause.as_mut(),
+                    _ => None,
+                };
+                if let Some(cause) = cause {
+                    cause.kind = ChangeCauseKind::MaterialWithdrawn;
+                }
+            }
+        }
+        let view = TopicUnderstandingService::new(
+            Arc::new(SnapshotReads(invalid)),
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(Clock),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap();
+        assert!(
+            view.my_checks[0].invalidation.is_none(),
+            "mismatch {mismatch}"
+        );
+        assert_eq!(
+            view.my_checks[0].invalidation_reasons,
+            vec!["Topic context changed — review your understanding again."],
+            "mismatch {mismatch}"
+        );
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(!json.contains("Pilot prep meeting memo"));
+        assert!(!json.contains(&material.to_string()));
+    }
 }

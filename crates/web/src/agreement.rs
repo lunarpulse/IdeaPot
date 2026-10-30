@@ -254,8 +254,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     if let Some(change) = &data.context_change {
                         section { "data-component": "feedback-message",
                             h3 { "Not current — the topic context changed to Topic v{data.topic_version}" }
-                            ul { for item in &change.changes { li { "{context_change_text(item)}" } } }
-                            if change.other_topic_changes { p { "Topic context changed (purpose, invariants, key questions, members or a corrected claim)." } }
+                            {context_change_reasons(change)}
                             p { "Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{data.topic_version}." }
                             p { "Re-check only what changed: confirm your understanding at Topic v{data.topic_version} and state again on this decision." }
                         }
@@ -532,6 +531,19 @@ fn context_change_text(change: &ideapot_wire::agreement::ContextChangeWire) -> S
     )
 }
 
+fn context_change_reasons(change: &DecisionContextChangeWire) -> Element {
+    // A populated vector is the application's complete topic-ordered merge of
+    // resolved causes and cause-less legacy material explanations.
+    rsx! {
+        if !change.reasons.is_empty() {
+            ul { for reason in &change.reasons { li { "{reason}" } } }
+        } else {
+            ul { for item in &change.changes { li { "{context_change_text(item)}" } } }
+            if change.other_topic_changes { p { "Topic context changed (purpose, invariants, key questions, members or a corrected claim)." } }
+        }
+    }
+}
+
 #[cfg(test)]
 mod withdrawal_tests {
     use super::*;
@@ -566,5 +578,81 @@ mod withdrawal_tests {
             assert!(rendered.contains("Reason: Gone"));
             assert!(!rendered.contains('→'));
         }
+    }
+
+    #[component]
+    fn ContextChangeHarness(change: DecisionContextChangeWire) -> Element {
+        context_change_reasons(&change)
+    }
+
+    fn render_context_change(reasons: Vec<String>, other_topic_changes: bool) -> String {
+        let change = DecisionContextChangeWire {
+            since_topic_version: 3,
+            changes: vec![ContextChangeWire {
+                material_id: Uuid::from_u128(1),
+                material_title: "Legacy memo".into(),
+                previous_version: 1,
+                version: 2,
+                topic_version: 4,
+                reason: "Corrected evidence".into(),
+                cause: None,
+            }],
+            other_topic_changes,
+            reasons,
+        };
+        let mut vdom =
+            VirtualDom::new_with_props(ContextChangeHarness, ContextChangeHarnessProps { change });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn claim_and_invariant_reasons_replace_legacy_context_descriptions() {
+        for reason in [
+            "A claim was corrected after an objection: “Pilot is safe” Fact → Uncertainty",
+            "Invariant “Keep the audit trail” was revised to v2",
+        ] {
+            let html = render_context_change(vec![reason.into()], true);
+            assert!(html.contains(reason));
+            assert!(!html.contains("Legacy memo"));
+            assert!(!html.contains("Topic context changed (purpose"));
+        }
+    }
+
+    #[test]
+    fn multiple_context_change_reasons_render_once_in_order() {
+        let claim = "A claim was corrected after an objection: “Pilot is safe” Fact → Uncertainty";
+        let invariant = "Invariant “Keep the audit trail” was revised to v2";
+        let html = render_context_change(vec![claim.into(), invariant.into()], true);
+        assert!(html.find(claim).unwrap() < html.find(invariant).unwrap());
+        assert_eq!(html.matches(claim).count(), 1);
+        assert_eq!(html.matches(invariant).count(), 1);
+        assert!(!html.contains("Legacy memo"));
+        assert!(!html.contains("Topic context changed (purpose"));
+    }
+
+    #[test]
+    fn empty_reasons_preserve_material_and_other_topic_change_descriptions() {
+        for other_topic_changes in [false, true] {
+            let html = render_context_change(vec![], other_topic_changes);
+            assert!(html.contains("Legacy memo v1 → v2 · Topic v4. Reason: Corrected evidence"));
+            assert_eq!(
+                html.contains("Topic context changed (purpose, invariants, key questions, members or a corrected claim)."),
+                other_topic_changes
+            );
+        }
+    }
+
+    #[test]
+    fn merged_legacy_and_specific_reasons_render_once_in_topic_order() {
+        let earlier = "Invariant “Keep provenance” was revised to v2";
+        let legacy = "Legacy memo v1 → v2 · Topic v4. Reason: Corrected evidence";
+        let later =
+            "A claim was corrected after an objection: “Pilot is safe” Uncertainty → Verified fact";
+        let html = render_context_change(vec![earlier.into(), legacy.into(), later.into()], true);
+        assert!(html.find(earlier).unwrap() < html.find(legacy).unwrap());
+        assert!(html.find(legacy).unwrap() < html.find(later).unwrap());
+        assert_eq!(html.matches(legacy).count(), 1);
+        assert!(html.contains("Corrected evidence"));
     }
 }

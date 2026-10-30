@@ -84,7 +84,7 @@ test("invariant revision preserves history, invalidates current understanding an
     for (const page of [owner, member]) {
       await expect(consensus(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
       await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
-      await expect(understanding(page).getByText("Topic context changed — review your understanding again.", { exact: true })).toBeVisible();
+      await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
       await expect(consensus(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
       await expect(consensus(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
       await expect(consensus(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");

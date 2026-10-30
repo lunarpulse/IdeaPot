@@ -134,7 +134,17 @@ impl TopicUnderstandingService {
                     let invalidation = if let Some(invalidated) =
                         invalidations.get(&event.alignment_id)
                     {
-                        if let (Some(material_id), Some(version)) =
+                        if invalidated.cause.as_ref().is_some_and(|cause| {
+                            !super::context_reason::valid_cause(
+                                principal,
+                                &snapshot,
+                                cause,
+                                invalidated.material_id,
+                                invalidated.material_version,
+                            )
+                        }) {
+                            None
+                        } else if let (Some(material_id), Some(version)) =
                             (invalidated.material_id, invalidated.material_version)
                         {
                             if let Some(material) = materials.get(&material_id).filter(|material| {
@@ -170,23 +180,20 @@ impl TopicUnderstandingService {
                     } else {
                         None
                     };
-                    let context_changed =
-                        invalidations
-                            .get(&event.alignment_id)
-                            .is_some_and(|invalidated| {
-                                invalidated.material_id.is_none()
-                                    && invalidated.material_version.is_none()
-                                    && invalidated.cause.as_ref().is_some_and(|cause| {
-                                        super::ai_impact::authorized_claim_correction(
-                                            principal, &snapshot, cause,
-                                        )
-                                        .is_some()
-                                            || super::ai_impact::authorized_invariant_revision(
-                                                principal, &snapshot, cause,
-                                            )
-                                            .is_some()
-                                    })
-                            });
+                    let causes = super::context_reason::causes_since(
+                        principal,
+                        &snapshot,
+                        event.topic_version,
+                        Some(event.alignment_id),
+                    );
+                    let invalidation_reasons = super::context_reason::reasons(
+                        principal,
+                        &snapshot,
+                        self.content.as_ref(),
+                        &causes,
+                    )
+                    .await?;
+                    let context_changed = !invalidation_reasons.is_empty();
                     view.my_checks.push(AlignmentCheckWire {
                         alignment_id: event.alignment_id,
                         topic_version: event.topic_version,
@@ -200,6 +207,7 @@ impl TopicUnderstandingService {
                         recorded_at_micros: recorded.header.recorded_at,
                         invalidation,
                         context_changed,
+                        invalidation_reasons,
                     });
                 }
                 DomainEvent::StanceRecorded(event)

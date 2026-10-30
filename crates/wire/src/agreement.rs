@@ -52,6 +52,9 @@ pub struct DecisionContextChangeWire {
     pub since_topic_version: u64,
     pub changes: Vec<ContextChangeWire>,
     pub other_topic_changes: bool,
+    /// Authorized, ordered context-change reasons; empty preserves legacy presentation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextChangeWire {

@@ -759,6 +759,9 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
     for member in [f.owner, f.member] {
         let understanding = understanding.read(member, f.topic).await.unwrap();
         assert!(understanding.my_checks[0].context_changed);
+        assert_eq!(understanding.my_checks[0].invalidation_reasons, vec![
+            "A claim was corrected after an objection: “An uncertain judgment” Uncertainty → Uncertainty"
+        ]);
         assert!(
             understanding.my_checks[0].invalidation.is_none(),
             "a claim cause has no material details"
@@ -768,6 +771,10 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
         let context = agreement.context_change.unwrap();
         assert_eq!(context.since_topic_version, topic_version);
         assert!(context.other_topic_changes);
+        assert_eq!(
+            context.reasons,
+            understanding.my_checks[0].invalidation_reasons
+        );
         assert!(
             context.changes.is_empty(),
             "claim corrections must not invent a material cause"
@@ -2038,6 +2045,10 @@ async fn invariant_cause_marks_private_understanding_and_consensus_history_only_
             "other members' checks stay private"
         );
         assert!(checks.my_checks[0].context_changed);
+        assert_eq!(
+            checks.my_checks[0].invalidation_reasons,
+            vec!["Invariant “Keep a human review, revision 1” was revised to v2"]
+        );
         assert!(
             checks.my_checks[0].invalidation.is_none(),
             "no invented material details"
@@ -2062,6 +2073,7 @@ async fn invariant_cause_marks_private_understanding_and_consensus_history_only_
         let context = current.context_change.unwrap();
         assert_eq!(context.since_topic_version, topic_version);
         assert!(context.other_topic_changes);
+        assert_eq!(context.reasons, checks.my_checks[0].invalidation_reasons);
         assert!(
             context.changes.is_empty(),
             "invariant causes have no material details"
@@ -2139,9 +2151,316 @@ async fn invariant_understanding_context_marker_validates_the_exact_revision_cau
         );
         let view = understanding.read(f.owner, f.topic).await.unwrap();
         assert!(
-            !view.my_checks[0].context_changed,
+            view.my_checks[0].context_changed,
+            "unverifiable cause must retain a generic marker: mismatch {mismatch}"
+        );
+        assert!(
+            view.my_checks[0]
+                .invalidation_reasons
+                .iter()
+                .any(|reason| reason == "Topic context changed — review your understanding again."),
             "cause mismatch {mismatch}"
         );
         assert!(view.my_checks[0].invalidation.is_none());
+    }
+}
+
+#[tokio::test]
+async fn mixed_context_causes_use_the_same_ordered_deduplicated_reasons_on_both_screens() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let invariant = f.invariant().await;
+    let version = f.establish_consensus(f.topic).await;
+    f.execute(WorkbenchActionWire::ReviseMaterial {
+        material_id: material,
+        version: 1,
+        filename: "memo.md".into(),
+        body: "Revised public evidence".into(),
+        reason: "Correct the evidence".into(),
+        attachment: None,
+        interpretation: None,
+        position: None,
+    })
+    .await;
+    let objection = f.raise(claim, 1).await;
+    f.execute(WorkbenchActionWire::ResolveObjection {
+        objection_id: objection,
+        version: 1,
+        claim_version: 1,
+        status: "Accepted".into(),
+        known_reason: None,
+        state: "Verified fact".into(),
+        evidence: vec![MaterialCitationWire {
+            material_id: material,
+            version: 2,
+        }],
+        condition: None,
+        result: "Confirmed against corrected evidence".into(),
+    })
+    .await;
+    f.revise_invariant(invariant, 1).await;
+    let understanding = TopicUnderstandingService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(FakeClock::new(1)),
+    );
+    let agreement = TopicAgreementService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(FakeClock::new(1)),
+    );
+    let checks = understanding.read(f.member, f.topic).await.unwrap();
+    let context = agreement
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .context_change
+        .unwrap();
+    assert_eq!(context.reasons, checks.my_checks[0].invalidation_reasons);
+    assert_eq!(
+        context.reasons.len(),
+        3,
+        "topic and alignment reactions share one source"
+    );
+    assert!(context.reasons[0].contains("changed from v1 to v2"));
+    assert!(context.reasons[0].contains(&format!("at Topic v{}", version + 1)));
+    assert_eq!(context.reasons[1], "A claim was corrected after an objection: “An uncertain judgment” Uncertainty → Verified fact");
+    assert_eq!(
+        context.reasons[2],
+        "Invariant “Keep a human review, revision 1” was revised to v2"
+    );
+}
+
+#[tokio::test]
+async fn agreement_unverifiable_and_hidden_material_causes_use_the_same_safe_fallback() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    f.establish_consensus(f.topic).await;
+    f.execute(WorkbenchActionWire::ReviseMaterial {
+        material_id: material,
+        version: 1,
+        filename: "memo.md".into(),
+        body: "Revision".into(),
+        reason: "SOURCE_REASON".into(),
+        attachment: None,
+        interpretation: None,
+        position: None,
+    })
+    .await;
+    let snapshot = f.snapshot().await;
+    for hidden in [false, true] {
+        let mut altered = snapshot.clone();
+        for record in &mut altered.events {
+            match &mut record.event {
+                DomainEvent::MaterialRegistered(event) if hidden => {
+                    event.audience = ideapot_domain::source::MaterialAudience::Registrant;
+                }
+                DomainEvent::MaterialRevised(event) if !hidden => {
+                    event.topic_id = Uuid::from_u128(999)
+                }
+                _ => {}
+            }
+        }
+        let reads = Arc::new(InvariantSnapshotReader(altered));
+        let understanding = TopicUnderstandingService::new(
+            reads.clone(),
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap();
+        let agreement = TopicAgreementService::new(
+            reads,
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap();
+        let context = agreement.context_change.as_ref().unwrap();
+        assert_eq!(
+            context.reasons,
+            understanding.my_checks[0].invalidation_reasons
+        );
+        assert_eq!(
+            context.reasons,
+            vec!["Topic context changed — review your understanding again."]
+        );
+        assert!(context.changes.is_empty());
+        let json = serde_json::to_string(&agreement).unwrap();
+        assert!(!json.contains(&material.to_string()));
+        assert!(!json.contains("SOURCE_REASON"));
+    }
+}
+
+#[tokio::test]
+async fn malformed_topic_causes_and_inconsistent_material_fields_fall_back_without_failing_reads() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    f.establish_consensus(f.topic).await;
+    f.execute(WorkbenchActionWire::ReviseMaterial {
+        material_id: material,
+        version: 1,
+        filename: "memo.md".into(),
+        body: "Revision".into(),
+        reason: "Source correction".into(),
+        attachment: None,
+        interpretation: None,
+        position: None,
+    })
+    .await;
+    let snapshot = f.snapshot().await;
+    for mismatch in 0..6 {
+        let mut altered = snapshot.clone();
+        for record in &mut altered.events {
+            let fields = match &mut record.event {
+                DomainEvent::TopicContextAdvanced(event) => Some((
+                    &mut event.cause,
+                    &mut event.material_id,
+                    &mut event.material_version,
+                )),
+                DomainEvent::AlignmentInvalidated(event) if mismatch >= 2 => Some((
+                    &mut event.cause,
+                    &mut event.material_id,
+                    &mut event.material_version,
+                )),
+                _ => None,
+            };
+            if let Some((cause, material_id, material_version)) = fields {
+                match mismatch {
+                    0 => cause.as_mut().unwrap().kind = ChangeCauseKind::MaterialWithdrawn,
+                    1 => cause.as_mut().unwrap().target = ChangeTarget::Claim { id: material },
+                    2 => *material_id = Some(Uuid::from_u128(999)),
+                    3 => *material_version = Some(99),
+                    4 => *material_id = None,
+                    _ => *material_version = None,
+                }
+            }
+        }
+        let reads = Arc::new(InvariantSnapshotReader(altered));
+        let checks = TopicUnderstandingService::new(
+            reads.clone(),
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap();
+        let context = TopicAgreementService::new(
+            reads,
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .context_change
+        .unwrap();
+        assert_eq!(
+            checks.my_checks[0].invalidation_reasons,
+            vec!["Topic context changed — review your understanding again."],
+            "mismatch {mismatch}"
+        );
+        assert_eq!(
+            context.reasons, checks.my_checks[0].invalidation_reasons,
+            "mismatch {mismatch}"
+        );
+        assert!(context.changes.is_empty(), "mismatch {mismatch}");
+        if mismatch >= 2 {
+            assert!(checks.my_checks[0].invalidation.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_and_caused_material_changes_are_merged_in_topic_order_without_losing_legacy_details(
+) {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    f.establish_consensus(f.topic).await;
+    for version in 1..=3 {
+        f.execute(WorkbenchActionWire::ReviseMaterial {
+            material_id: material,
+            version,
+            filename: "memo.md".into(),
+            body: format!("Revision {version}"),
+            reason: format!("Correction {version}"),
+            attachment: None,
+            interpretation: None,
+            position: None,
+        })
+        .await;
+    }
+    let snapshot = f.snapshot().await;
+    for legacy_version in 2..=4 {
+        let mut altered = snapshot.clone();
+        for record in &mut altered.events {
+            match &mut record.event {
+                DomainEvent::TopicContextAdvanced(event)
+                    if event.material_version == Some(legacy_version) =>
+                {
+                    event.cause = None
+                }
+                DomainEvent::AlignmentInvalidated(event)
+                    if event.material_version == Some(legacy_version) =>
+                {
+                    event.cause = None
+                }
+                _ => {}
+            }
+        }
+        let reads = Arc::new(InvariantSnapshotReader(altered));
+        let checks = TopicUnderstandingService::new(
+            reads.clone(),
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap();
+        let context = TopicAgreementService::new(
+            reads,
+            f.store.clone(),
+            f.store.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .read(f.member, f.topic)
+        .await
+        .unwrap()
+        .context_change
+        .unwrap();
+        assert_eq!(context.reasons.len(), 3);
+        for (index, reason) in context.reasons.iter().enumerate() {
+            let previous = index + 1;
+            let version = previous + 1;
+            assert!(reason.contains(&format!("Correction {previous}")));
+            if version as u64 == legacy_version {
+                assert!(
+                    reason.contains(&format!("Topic members evidence v{previous} → v{version}"))
+                );
+            } else {
+                assert!(reason.contains(&format!(
+                    "“Topic members evidence” changed from v{previous} to v{version}"
+                )));
+            }
+        }
+        assert_eq!(checks.my_checks[0].invalidation_reasons.len(), 2);
+        if legacy_version == 2 {
+            let legacy = checks.my_checks[0].invalidation.as_ref().unwrap();
+            assert!(legacy.cause.is_none());
+            assert_eq!(legacy.material_title, "Topic members evidence");
+            assert_eq!(legacy.reason, "Correction 1");
+            assert_eq!(legacy.version, 2);
+            assert!(checks.my_checks[0].invalidation_reasons[0].contains("changed from v2 to v3"));
+        }
     }
 }

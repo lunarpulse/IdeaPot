@@ -167,7 +167,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await submit(revision, "Register new version");
     const current = before + 1;
     await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${current}`, exact: true })).toBeVisible();
-    await expect(panel(member)).toContainText(`Pilot prep meeting memo v3 → v4`);
+    await expect(panel(member)).toContainText(`“Pilot prep meeting memo” changed from v3 to v4`);
     await expect(panel(member)).toContainText(reason);
     await expect(panel(member).getByRole("alert")).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
     await expect(panel(member).getByRole("alert")).toBeFocused();

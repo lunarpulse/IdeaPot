@@ -241,7 +241,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(staleHeading).toBeVisible();
     const current = Number((await staleHeading.innerText()).match(/Topic v(\d+)/)![1]);
     expect(current).toBeGreaterThan(version);
-    await expect(panel(jimin)).toContainText(`${notesTitle} v1 → v2`);
+    await expect(panel(jimin)).toContainText(`“${notesTitle}” changed from v1 to v2`);
     await expect(panel(jimin)).toContainText(changeReason);
     await expect(panel(jimin).getByRole("alert")).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
     await expect(previewButton).toHaveAttribute("aria-disabled", "true");

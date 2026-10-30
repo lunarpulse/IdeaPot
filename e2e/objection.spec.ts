@@ -123,8 +123,8 @@ test("accepted public-evidence objection corrects history, refreshes another mem
       await expect(history).toHaveJSProperty("open", true);
       await expect(history.locator("p").filter({ hasText: /^Uncertainty → Verified fact ·/ })).toBeVisible();
       await expect(panel(page).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
-      await expect(understanding(page)).toContainText("Topic context changed");
-      await expect(panel(page)).toContainText("Topic context changed");
+      await expect(understanding(page).getByText("A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact", { exact: true })).toBeVisible();
+      await expect(panel(page).getByText("A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact", { exact: true })).toBeVisible();
     }
     await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
     expect(await member.evaluate(() => document.documentElement.dataset.objectionLiveToken)).toBe(documentToken);

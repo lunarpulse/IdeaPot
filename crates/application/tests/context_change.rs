@@ -1064,6 +1064,23 @@ async fn withdrawal_and_access_loss_react_atomically_with_source_causation() {
             "Uncertainty"
         );
         let understanding = f.understanding().read(f.member, f.topic).await.unwrap();
+        assert_eq!(
+            understanding.my_checks[0].invalidation_reasons,
+            vec![format!(
+                "No longer current: “Pilot prep meeting memo” {} at Topic v{}. Reason: {}.",
+                if lost {
+                    "has an unavailable original location"
+                } else {
+                    "was withdrawn"
+                },
+                understanding.topic_version,
+                if lost {
+                    "Original location is gone"
+                } else {
+                    "The original was withdrawn"
+                },
+            )]
+        );
         let invalidation = understanding.my_checks[0].invalidation.as_ref().unwrap();
         assert_eq!(invalidation.version, 1);
         assert_eq!(

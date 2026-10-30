@@ -186,6 +186,20 @@ impl TopicAgreementService {
             })
             .min();
         let context_change = if let Some(since_topic_version) = since_topic_version {
+            let causes = super::context_reason::causes_since(
+                principal,
+                &snapshot,
+                since_topic_version,
+                None,
+            );
+            let mut reasons = super::context_reason::reasons(
+                principal,
+                &snapshot,
+                self.content.as_ref(),
+                &causes,
+            )
+            .await?;
+            let mut unexplained_changes = false;
             let mut changes = Vec::new();
             let mut other_topic_changes = false;
             let mut topic_version = 0;
@@ -203,20 +217,22 @@ impl TopicAgreementService {
                     let (Some(material_id), Some(version)) =
                         (event.material_id, event.material_version)
                     else {
-                        if event.cause.as_ref().is_some_and(|cause| {
-                            super::ai_impact::authorized_claim_correction(
-                                principal, &snapshot, cause,
-                            )
-                            .is_some()
-                                || super::ai_impact::authorized_invariant_revision(
-                                    principal, &snapshot, cause,
-                                )
-                                .is_some()
-                        }) {
+                        if event.cause.is_some() {
                             other_topic_changes = true;
                         }
                         continue;
                     };
+                    if event.cause.as_ref().is_some_and(|cause| {
+                        !super::context_reason::valid_cause(
+                            principal,
+                            &snapshot,
+                            cause,
+                            event.material_id,
+                            event.material_version,
+                        )
+                    }) {
+                        continue;
+                    }
                     let Some(material) = fold.materials.get(&material_id) else {
                         continue;
                     };
@@ -258,12 +274,41 @@ impl TopicAgreementService {
                     }
                 } else {
                     other_topic_changes = true;
+                    unexplained_changes = true;
                 }
+            }
+            if !reasons.is_empty() {
+                let mut resolved = causes.iter().zip(reasons).peekable();
+                let mut merged = Vec::with_capacity(causes.len() + changes.len());
+                for legacy in changes.iter().filter(|change| change.cause.is_none()) {
+                    while resolved
+                        .peek()
+                        .is_some_and(|(cause, _)| cause.topic_version < legacy.topic_version)
+                    {
+                        if let Some((_, reason)) = resolved.next() {
+                            merged.push(reason);
+                        }
+                    }
+                    merged.push(format!(
+                        "{} v{} → v{} · Topic v{}. Reason: {}",
+                        legacy.material_title,
+                        legacy.previous_version,
+                        legacy.version,
+                        legacy.topic_version,
+                        legacy.reason,
+                    ));
+                }
+                merged.extend(resolved.map(|(_, reason)| reason));
+                reasons = merged;
+            }
+            if unexplained_changes && !reasons.is_empty() {
+                reasons.push(super::context_reason::GENERIC_REASON.into());
             }
             Some(DecisionContextChangeWire {
                 since_topic_version,
                 changes,
                 other_topic_changes,
+                reasons,
             })
         } else {
             None

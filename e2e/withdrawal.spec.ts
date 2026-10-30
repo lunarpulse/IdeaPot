@@ -107,7 +107,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expect(record).toContainText(reason);
     await expect(record.getByRole("form", { name: "Register new version", exact: true })).toHaveCount(0);
     await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
-    await expect(panel(member)).toContainText(`${withdrawnTitle} withdrawn`);
+    await expect(panel(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
     await expect(understanding(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(understanding(member)).not.toContainText(`“${withdrawnTitle}” changed from`);
@@ -122,7 +122,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expect(lossRecord).toContainText(`Original location unavailable (reported by ${handles[1]} on`);
     await expect(lossRecord).toContainText("The publisher removed the original location");
     await expect(member.locator(`#claim-${lostClaim}`)).toContainText("Evidence withdrawn/unavailable");
-    await expect(panel(member)).toContainText(`${lostTitle} original location unavailable`);
+    await expect(panel(member)).toContainText(`“${lostTitle}” has an unavailable original location`);
     await expect(panel(member)).not.toContainText(`${lostTitle} v0 → v1`);
     await expect(panel(member).getByText(new RegExp(`^Topic v${before + 2} ·`))).toBeVisible();
 

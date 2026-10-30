@@ -145,8 +145,7 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
                     UnderstandingForm { mode: "Check understanding", topic_id: data.topic_id, viewed_version: data.topic_version, questions: data.key_questions.clone(), reload_generation: reload(), oncommitted: move |_| resource.restart() }
                     if let Some(check) = data.my_checks.first() {
                         CheckRecord { check: check.clone() }
-                        if let Some(cause) = &check.invalidation {
-                            p { role: "alert", "{invalidation_text(cause)}" }
+                        if check.invalidation.is_some() {
                             p { "Check your understanding again at Topic v{data.topic_version}; only this topic's key questions need re-checking." }
                         }
                         if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
@@ -182,8 +181,15 @@ fn CheckRecord(check: AlignmentCheckWire) -> Element {
     rsx! { article { class: "mt-4 rounded border border-rule p-4",
         if check.outcome == "Aligned" { p { "Aligned at Topic v{check.topic_version}." } }
         else { p { "Alignment held at Topic v{check.topic_version}: {unresolved} key question(s) unanswered or unclear." } }
-        if let Some(cause) = &check.invalidation { p { "Invalidated at Topic v{cause.topic_version}" } }
-        if check.context_changed { p { "Topic context changed — review your understanding again." } }
+        if let Some(cause) = &check.invalidation {
+            p { "Invalidated at Topic v{cause.topic_version}" }
+            if check.invalidation_reasons.is_empty() || cause.cause.is_none() {
+                p { role: "alert", "{invalidation_text(cause)}" }
+            }
+        }
+        if !check.invalidation_reasons.is_empty() {
+            for reason in &check.invalidation_reasons { p { role: "alert", "{reason}" } }
+        } else if check.context_changed { p { "Topic context changed — review your understanding again." } }
         p { "{check.reason}" } p { "{utc(check.recorded_at_micros)}" }
         for answer in &check.answers { div { p { "{answer.question}" } p { "{answer.answer.as_deref().unwrap_or(\"Unanswered\")}" } if answer.meaning_unclear { p { "Meaning still unclear" } } } }
     } }
@@ -463,6 +469,7 @@ mod withdrawal_tests {
             recorded_at_micros: 0,
             invalidation: None,
             context_changed: true,
+            invalidation_reasons: vec![],
         };
         let mut vdom = VirtualDom::new_with_props(CheckRecord, CheckRecordProps { check });
         vdom.rebuild_in_place();
@@ -470,5 +477,90 @@ mod withdrawal_tests {
         assert!(html.contains("Topic context changed"));
         assert!(!html.contains("material"));
         assert!(!html.contains("changed from v"));
+    }
+
+    fn render_check(check: AlignmentCheckWire) -> String {
+        let mut vdom = VirtualDom::new_with_props(CheckRecord, CheckRecordProps { check });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn check_with_reasons(reasons: Vec<String>) -> AlignmentCheckWire {
+        AlignmentCheckWire {
+            alignment_id: Uuid::from_u128(1),
+            topic_version: 3,
+            answers: vec![],
+            reason: "Checked previous context".into(),
+            outcome: "Aligned".into(),
+            recorded_at_micros: 0,
+            invalidation: None,
+            context_changed: true,
+            invalidation_reasons: reasons,
+        }
+    }
+
+    #[test]
+    fn claim_and_invariant_reasons_render_without_material_invalidation() {
+        for reason in [
+            "A claim was corrected after an objection: “Pilot is safe” Fact → Uncertainty",
+            "Invariant “Keep the audit trail” was revised to v2",
+        ] {
+            let html = render_check(check_with_reasons(vec![reason.into()]));
+            assert!(html.contains(reason));
+            assert!(!html.contains("Topic context changed"));
+            assert!(!html.contains("Invalidated at Topic"));
+            assert!(!html.contains("changed from v"));
+        }
+    }
+
+    #[test]
+    fn multiple_invalidation_reasons_render_once_in_order() {
+        let claim = "A claim was corrected after an objection: “Pilot is safe” Fact → Uncertainty";
+        let invariant = "Invariant “Keep the audit trail” was revised to v2";
+        let html = render_check(check_with_reasons(vec![claim.into(), invariant.into()]));
+        assert!(html.find(claim).unwrap() < html.find(invariant).unwrap());
+        assert_eq!(html.matches(claim).count(), 1);
+        assert_eq!(html.matches(invariant).count(), 1);
+        assert!(!html.contains("Topic context changed"));
+    }
+
+    #[test]
+    fn material_invalidation_keeps_its_topic_version_marker_with_or_without_reasons() {
+        for reasons in [vec![], vec!["“Memo” changed from v1 to v2".to_owned()]] {
+            let mut check = check_with_reasons(reasons);
+            check.invalidation = Some(AlignmentInvalidationWire {
+                topic_version: 4,
+                material_id: Uuid::from_u128(2),
+                material_title: "Memo".into(),
+                previous_version: 1,
+                version: 2,
+                reason: "Corrected evidence".into(),
+                cause: None,
+            });
+            let html = render_check(check);
+            assert!(html.contains("Invalidated at Topic v4"));
+            assert!(html.contains("No longer current: “Memo” changed from v1 to v2 at Topic v4. Reason: Corrected evidence."));
+        }
+    }
+
+    #[test]
+    fn legacy_material_message_is_preserved_before_a_later_specific_reason() {
+        let later = "Invariant “Keep evidence” was revised to v2";
+        let mut check = check_with_reasons(vec![later.into()]);
+        check.invalidation = Some(AlignmentInvalidationWire {
+            topic_version: 4,
+            material_id: Uuid::from_u128(2),
+            material_title: "Legacy memo".into(),
+            previous_version: 1,
+            version: 2,
+            reason: "Legacy correction".into(),
+            cause: None,
+        });
+        let html = render_check(check);
+        let legacy = "No longer current: “Legacy memo” changed from v1 to v2 at Topic v4. Reason: Legacy correction.";
+        assert!(html.contains(legacy));
+        assert!(html.contains(later));
+        assert!(html.find(legacy).unwrap() < html.find(later).unwrap());
+        assert_eq!(html.matches(legacy).count(), 1);
     }
 }

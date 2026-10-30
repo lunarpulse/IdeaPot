@@ -61,6 +61,9 @@ pub struct AlignmentCheckWire {
     pub invalidation: Option<AlignmentInvalidationWire>,
     #[serde(default)]
     pub context_changed: bool,
+    /// Authorized, ordered reasons for invalidation; empty preserves legacy presentation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalidation_reasons: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlignmentInvalidationWire {

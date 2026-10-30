@@ -3,13 +3,13 @@ title: 'S-07 무효화 사유 표시(원인 유형별, read-side)'
 type: 'feature'
 ticket: '14'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'b52d16d8eccb80d42bb4a7431f7cb4ed4c68afff'
 route: 'full'
 route_source: 'auto'
 risk: 'low'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -88,9 +88,29 @@ deferred: []
 
 ## Implementation Notes
 
+- `services/context_reason.rs` 하나로 S-07·S-08의 source 검증과 표시 문구를 공유한다. 현재 권한 snapshot에서 source event id·stream·topic·kind·target을 확인하며, 숨은 자료/검증 불가 source는 제목·id 없이 일반 문구로 남긴다. claim은 인용 자료를 읽지 않고 기존 본문과 source 직전/직후 검토 상태만 쓴다.
+- 확인/진술 버전 뒤의 topic 맥락 변경과 해당 alignment 무효화를 순서대로 합쳐 source event id로 중복 제거한다. 불변 조건 개정은 별도 맥락 전진 이벤트 없이 개정 source 자체를 쓴다. 같은 source의 명시적 alignment cause가 어긋나면 추론한 cause로 덮어 숨기지 않고 일반 fallback을 보인다.
+- 자료의 기존 S-07 전체 문구(`No longer current`, Topic 버전, 원본 변경 사유 포함)를 유지하고 S-08도 새 사유가 있으면 같은 문구를 쓴다. cause 없는 옛 material 이벤트와 빈 사유 DTO는 기존 렌더링 경로를 유지한다. claim/불변 조건 발췌는 Unicode 문자 160개 후 `…`로 제한한다.
+- wire에는 비어 있으면 생략하고 누락 시 빈 벡터인 `invalidation_reasons`(S-07), `reasons`(S-08)만 추가했다. persisted 이벤트·migration·ChangeKind·기존 golden은 수정하지 않았다.
+- 유형별·다중/중복 원인·source 불명/다른 topic·숨은 자료·옛 cause 없음·S-08 문구 일치 application 테스트, wire 호환성 4개와 web SSR 표시 테스트를 추가했다. 최초 통합 검사에서 같은 id의 잘못된 명시 cause가 topic source에 가려지는 중복 제거 결함을 고쳐 재검사했다.
+- `s07-reasons.spec.ts`의 실제 자료 개정·공개 근거 이의 수용·불변 조건 개정 세 흐름을 등록하고 README spec 목록을 갱신했다. 기존 objection/invariant-impact 및 S-08 자료 문구를 검사하는 withdrawal/stale/kf2-demo 기대값도 새 공용 문구에 맞췄다. 현재 seed/명령은 cause 없는 과거 이벤트를 만들 수 없어 그 경우는 application/web에서 검증한다(영속 이벤트를 조작하는 e2e는 만들지 않음).
+- 지정 범위 통합 검증: `cargo test -p ideapot-domain -p ideapot-application -p ideapot-wire -p ideapot-web --features ideapot-web/server`, 변경 3개 crate의 all-targets clippy(`-D warnings`), web wasm check가 모두 exit 0이다. 로그는 `/tmp/ideapot-s07-314-moyxd4hi/`에 있다. PG·Turso compose/browser 전체 e2e와 repo-wide gate는 실행 금지 범위이므로 미검증이며, adapter는 변경하지 않았다.
+- 리뷰 4건 보정: S-07의 cause 없는 material 무효화 문구는 뒤의 원인별 사유와 함께 남긴다(이력도 같은 CheckRecord 경로 사용). S-08은 새 사유가 있으면 application에서 legacy material 설명과 source 사유를 topic 버전 순으로 병합해 완전한 `reasons` 목록을 만든다. legacy-only 응답의 빈 목록/기존 렌더링은 그대로다.
+- 중복 제거 전에 모든 topic/alignment 명시 cause를 각각 검증하며, 같은 source id 중 하나라도 불일치하면 한 번의 일반 fallback을 유지한다. material 반응의 id·version도 source 당시 버전과 대조해 불일치 시 상세 DTO를 만들거나 `Unavailable`로 실패하지 않는다.
+- 새 회귀 검사는 legacy 변경이 앞/중간/뒤에 있는 S-08 순서·S-07 legacy 상세 보존, 잘못된 topic kind/target과 유효 alignment cause의 중복, material id/version 누락·불일치 여섯 경우의 성공 조회와 일반 fallback, 양쪽 SSR 표시를 다룬다. 보정 후 application/wire/web(server) 전체 지정 crate 테스트, 세 crate all-targets clippy, wasm check 모두 exit 0이다(`review-tests.log`, `review-clippy.log`, `review-wasm-check.log`).
+
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (gpt-6.1-terra high)
+- verdicts: 4 findings - high 0, medium 4, low 0, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` cause 없는 legacy material 무효화 뒤 cause 있는 변경이 생기면 S-07이 `invalidation_reasons`만 그려 legacy의 제목·버전·사유가 사라졌다. patch: legacy 상세를 먼저 보이고 뒤 사유를 잇는다.
+  - `[medium]` `[patch]` S-08도 `change.reasons`가 생기면 legacy `change.changes` 설명을 버렸다. patch: application이 legacy 변경과 해소된 cause를 topic 버전 순서로 합친다.
+  - `[medium]` `[patch]` 잘못된 `TopicContextAdvanced` cause가 같은 event id의 유효한 alignment cause로 중복 제거돼 S-07이 일반 fallback 대신 구체 사유를 보였다. patch: 중복 제거 전에 모든 명시 cause를 검증하고 불일치가 하나라도 있으면 일반 fallback 하나를 유지한다.
+  - `[medium]` `[patch]` source는 맞지만 반응의 material id·version이 source와 다르면 `source_change_reason` 조회가 None이 되어 읽기 전체가 `Unavailable`로 실패했다(S-08 같은 패턴). patch: 필드를 source 당시 값과 대조하고 불일치 시 일반 사유로 성공한다.
 
 ## Design Notes
 
@@ -107,3 +127,11 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-314-gates-run1`, 단일 실행 전체 통과): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 826 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 40 passed, Turso compose e2e 40 passed(새 `s07-reasons.spec.ts` 세 시나리오 포함). golden hex 무변경.
+- 리뷰는 gpt-6.1-terra high(`reviewer`)로 수행했다. 지적 4건(medium)은 모두 patch로 닫았다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: cause 없는 옛 이벤트는 seed·현재 명령으로 만들 수 없어 e2e가 아니라 application·web 테스트로만 덮는다.

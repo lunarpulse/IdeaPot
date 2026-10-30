@@ -12,6 +12,7 @@ pub mod authorization_filter;
 pub mod command_handler;
 pub mod comment_handler;
 pub mod context_assembler;
+mod context_reason;
 mod observe;
 pub mod presence;
 pub mod round_opening;
