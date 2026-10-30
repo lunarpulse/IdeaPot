@@ -127,61 +127,7 @@ impl AiSessionReadPort for Reader {
         Ok(state.map(|state| (state, version)))
     }
     async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
-        let Some((state, version)) = self.session_facts(session).await? else {
-            return Ok(None);
-        };
-        let mut turns = Vec::new();
-        let mut insights = Vec::new();
-        let mut summaries = Vec::new();
-        for recorded in self
-            .store
-            .events()
-            .iter()
-            .filter(|event| event.header.stream_id == session)
-        {
-            match &recorded.event {
-                DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
-                    question,
-                    answer,
-                    ..
-                }) => turns.push(SessionTurn {
-                    question: self.store.get(question).await?.ok_or(PortError::NotFound)?,
-                    answer: self.store.get(answer).await?.ok_or(PortError::NotFound)?,
-                    question_ref: question.clone(),
-                    answer_ref: answer.clone(),
-                    event_id: recorded.header.event_id,
-                }),
-                DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
-                    insight_id,
-                    body,
-                    ..
-                }) => insights.push(SessionInsight {
-                    insight_id: *insight_id,
-                    body: body.clone(),
-                }),
-                DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
-                    summary_id,
-                    turns,
-                    materials,
-                    output,
-                    ..
-                }) => summaries.push(SessionSummary {
-                    summary_id: *summary_id,
-                    turns: turns.clone(),
-                    materials: materials.clone(),
-                    output: output.clone(),
-                }),
-                _ => {}
-            }
-        }
-        Ok(Some(AiSessionView {
-            state,
-            version,
-            authorization_position: LedgerPosition(self.store.event_count() as u64),
-            turns,
-            insights,
-            summaries,
-        }))
+        self.store.session_content(session).await
     }
     async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         Ok(self
@@ -269,6 +215,7 @@ impl ModelPort for Model {
             inaccessible_evidence_count: 0,
             follow_up: None,
             partial_perspective: Default::default(),
+            stale: Vec::new(),
         })
     }
 }

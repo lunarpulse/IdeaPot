@@ -2303,9 +2303,11 @@ async fn handle_workbench_inner(
                         || fold.materials[&target_id].registration.audience
                             == MaterialAudience::Registrant
                 })
-                .map(|_| crate::TopicSnapshotGuard {
-                    topic_id: request.topic_id,
-                    snapshot_position: snapshot.access.authorization_position,
+                .map(|_| {
+                    crate::TopicSnapshotGuard::for_topic(
+                        request.topic_id,
+                        snapshot.access.authorization_position,
+                    )
                 }),
             expected_versions: expected
                 .into_iter()

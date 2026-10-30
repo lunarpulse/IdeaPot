@@ -34,18 +34,28 @@ impl ModelPort for TestModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         match self.0 {
             Scenario::FixedAnswer => Ok(ModelAnswer {
-                evidence: vec![
-                    "이 사안에서 확인된 내용을 바탕으로 살펴보세요.".to_owned(),
-                    {
-                        let mut hasher = DefaultHasher::new();
-                        request.prompt.hash(&mut hasher);
-                        format!("Synthetic answer marker {:016x}", hasher.finish())
-                    },
-                ],
+                evidence: {
+                    let mut hasher = DefaultHasher::new();
+                    request.prompt.hash(&mut hasher);
+                    let mut evidence = vec![
+                        "이 사안에서 확인된 내용을 바탕으로 살펴보세요.".to_owned(),
+                        format!("Synthetic answer marker {:016x}", hasher.finish()),
+                    ];
+                    for marker in [
+                        "cited evidence revised; review needed",
+                        "cited evidence withdrawn or unavailable; review needed",
+                    ] {
+                        if request.prompt.contains(marker) {
+                            evidence.push(marker.to_owned());
+                        }
+                    }
+                    evidence
+                },
                 hypotheses: vec!["가능한 설명을 검토할 수 있습니다.".to_owned()],
                 unknowns: vec!["추가 확인이 필요한 정보가 있습니다.".to_owned()],
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
+                stale: Vec::new(),
                 follow_up: Some(FollowUpQuestion {
                     question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
                     reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),

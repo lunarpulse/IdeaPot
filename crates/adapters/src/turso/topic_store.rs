@@ -969,6 +969,7 @@ impl AiSessionReadPort for TursoTopicStore {
             let mut turns = Vec::new();
             let mut insights = Vec::new();
             let mut summaries = Vec::new();
+            let mut provenance = BTreeMap::new();
             for row in &rows {
                 let recorded = super::ledger::decode(row)?;
                 let ideapot_application::DomainEvent::AiSession(event) = recorded.event else {
@@ -977,6 +978,7 @@ impl AiSessionReadPort for TursoTopicStore {
                     ));
                 };
                 let event_id = recorded.header.event_id;
+                let command_id = recorded.header.causation_id;
                 match event {
                     AiSessionEvent::QuestionAnswered {
                         question, answer, ..
@@ -989,6 +991,7 @@ impl AiSessionReadPort for TursoTopicStore {
                             question_ref: question,
                             answer_ref: answer,
                             event_id,
+                            provenance: None,
                         });
                     }
                     AiSessionEvent::InsightRecorded {
@@ -1008,15 +1011,39 @@ impl AiSessionReadPort for TursoTopicStore {
                             turns,
                             materials,
                             output,
+                            provenance: None,
                         });
+                    }
+                    AiSessionEvent::EvidenceUsed {
+                        output_id,
+                        used_content,
+                        used_event_ids,
+                        ..
+                    } => {
+                        provenance.insert(
+                            (output_id.content_id, output_id.version),
+                            ideapot_application::SessionProvenance {
+                                command_id,
+                                output_id,
+                                used_content,
+                                used_event_ids,
+                            },
+                        );
                     }
                     AiSessionEvent::SessionOpened { .. }
                     | AiSessionEvent::QuestionBudgetDebited { .. }
                     | AiSessionEvent::QuestionBudgetExhausted { .. }
                     | AiSessionEvent::QuestionLimitRaised { .. }
-                    | AiSessionEvent::AiSessionResumed { .. }
-                    | AiSessionEvent::EvidenceUsed { .. } => {}
+                    | AiSessionEvent::AiSessionResumed { .. } => {}
                 }
+            }
+            for turn in &mut turns {
+                turn.provenance =
+                    provenance.remove(&(turn.answer_ref.content_id, turn.answer_ref.version));
+            }
+            for summary in &mut summaries {
+                summary.provenance =
+                    provenance.remove(&(summary.output.content_id, summary.output.version));
             }
             Ok(Some(AiSessionView {
                 state,

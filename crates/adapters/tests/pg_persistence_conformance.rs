@@ -201,6 +201,7 @@ impl PersistenceHarness for PgHarness {
                 store: Arc::clone(&store),
                 database,
             }),
+            sessions: store.clone(),
             content: store,
             reader: Arc::new(PgLedgerReader::new(pool.clone())),
             projections: Arc::new(PgProjectionStateStore::new(pool)),

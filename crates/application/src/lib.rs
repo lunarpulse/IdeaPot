@@ -100,7 +100,7 @@ pub use ports::acquisition::{
 pub use ports::ai_session::{
     AiSessionReadPort, AiSessionView, FollowUpQuestion, MissingPerspective, ModelAnswer,
     ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
-    SessionInsight, SessionSummary, SessionTurn, TopicAiContext,
+    SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -117,7 +117,8 @@ pub use ports::persistence::{
     AttachmentReservation, AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort,
     CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
     IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion,
-    ProjectionWrite, ReservationState, TopicSnapshotGuard, TOPIC_PROJECTION_NAME,
+    ProjectionWrite, ReservationState, TopicSnapshotGuard, TopicSnapshotGuardScope,
+    TOPIC_PROJECTION_NAME,
 };
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,

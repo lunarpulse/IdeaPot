@@ -222,9 +222,16 @@ impl CommitPort for MemoryCommitPort {
         if let Some(guard) = &batch.topic_guard {
             let tripped = state.events.iter().any(|(position, event)| {
                 position.0 > guard.snapshot_position.0
-                    && (event.header.stream_id == guard.topic_id
-                        || state.topic_streams.get(&event.header.stream_id)
-                            == Some(&guard.topic_id))
+                    && match &guard.scope {
+                        crate::TopicSnapshotGuardScope::All => {
+                            event.header.stream_id == guard.topic_id
+                                || state.topic_streams.get(&event.header.stream_id)
+                                    == Some(&guard.topic_id)
+                        }
+                        crate::TopicSnapshotGuardScope::MaterialGrants { .. } => {
+                            guard.matches_material_grant(&event.event)
+                        }
+                    }
             });
             if tripped {
                 return Err(PortError::Conflict);
@@ -719,6 +726,199 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
     }
 }
 
+fn memory_session_facts(state: &State, session_id: Uuid) -> Option<(crate::AiSessionState, u64)> {
+    let mut session = None;
+    for (_, recorded) in &state.events {
+        if recorded.header.stream_id == session_id {
+            if let crate::DomainEvent::AiSession(event) = &recorded.event {
+                ideapot_domain::ai_session::evolve(&mut session, event);
+            }
+        }
+    }
+    session.map(|session| {
+        let version = state.versions.get(&session_id).copied().unwrap_or_default();
+        (session, version)
+    })
+}
+
+fn memory_content(state: &State, reference: &ContentRef) -> Result<String, PortError> {
+    state
+        .content
+        .get(&(reference.content_id, reference.version))
+        .cloned()
+        .ok_or(PortError::NotFound)
+}
+
+#[async_trait]
+impl crate::AiSessionReadPort for MemoryCommitPort {
+    async fn session_content(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<crate::AiSessionView>, PortError> {
+        let state = self.state.lock();
+        let Some((session, version)) = memory_session_facts(&state, session_id) else {
+            return Ok(None);
+        };
+        let mut turns = Vec::new();
+        let mut insights = Vec::new();
+        let mut summaries = Vec::new();
+        let mut provenance = BTreeMap::new();
+        for (_, recorded) in &state.events {
+            if recorded.header.stream_id != session_id {
+                continue;
+            }
+            match &recorded.event {
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::QuestionAnswered {
+                    question,
+                    answer,
+                    ..
+                }) => turns.push(crate::SessionTurn {
+                    question: memory_content(&state, question)?,
+                    answer: memory_content(&state, answer)?,
+                    question_ref: question.clone(),
+                    answer_ref: answer.clone(),
+                    event_id: recorded.header.event_id,
+                    provenance: None,
+                }),
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::InsightRecorded {
+                    insight_id,
+                    body,
+                    ..
+                }) => insights.push(crate::SessionInsight {
+                    insight_id: *insight_id,
+                    body: body.clone(),
+                }),
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::SummaryComposed {
+                    summary_id,
+                    turns,
+                    materials,
+                    output,
+                    ..
+                }) => summaries.push(crate::SessionSummary {
+                    summary_id: *summary_id,
+                    turns: turns.clone(),
+                    materials: materials.clone(),
+                    output: output.clone(),
+                    provenance: None,
+                }),
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::EvidenceUsed {
+                    output_id,
+                    used_content,
+                    used_event_ids,
+                    ..
+                }) => {
+                    provenance.insert(
+                        (output_id.content_id, output_id.version),
+                        crate::SessionProvenance {
+                            command_id: recorded.header.causation_id,
+                            output_id: output_id.clone(),
+                            used_content: used_content.clone(),
+                            used_event_ids: used_event_ids.clone(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        for turn in &mut turns {
+            turn.provenance =
+                provenance.remove(&(turn.answer_ref.content_id, turn.answer_ref.version));
+        }
+        for summary in &mut summaries {
+            summary.provenance =
+                provenance.remove(&(summary.output.content_id, summary.output.version));
+        }
+        Ok(Some(crate::AiSessionView {
+            state: session,
+            version,
+            authorization_position: state
+                .events
+                .last()
+                .map_or(LedgerPosition::ZERO, |(position, _)| *position),
+            turns,
+            insights,
+            summaries,
+        }))
+    }
+
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(crate::AiSessionState, u64)>, PortError> {
+        Ok(memory_session_facts(&self.state.lock(), session_id))
+    }
+
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        let sessions = self
+            .state
+            .lock()
+            .events
+            .iter()
+            .filter_map(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::SessionOpened {
+                    session_id,
+                    owner_id,
+                    topic_id: session_topic,
+                    ..
+                }) if *session_topic == topic_id => Some((*session_id, *owner_id)),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        Ok(sessions.into_iter().collect())
+    }
+
+    async fn topic_content(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<crate::TopicAiContext>, PortError> {
+        let state = self.state.lock();
+        let opened = state
+            .events
+            .iter()
+            .find_map(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::TopicOpened(event) if event.topic_id == topic_id => Some(event),
+                _ => None,
+            });
+        let Some(opened) = opened else {
+            return Ok(None);
+        };
+        Ok(Some(crate::TopicAiContext {
+            topic_id,
+            reflected_position: state
+                .events
+                .last()
+                .map_or(LedgerPosition::ZERO, |(position, _)| *position),
+            title: opened.title.clone(),
+            purpose: opened.purpose.clone(),
+            title_text: memory_content(&state, &opened.title)?,
+            purpose_text: memory_content(&state, &opened.purpose)?,
+        }))
+    }
+
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(crate::DataProcessingApproved, LedgerPosition)>, PortError> {
+        let state = self.state.lock();
+        let position = state
+            .events
+            .last()
+            .map_or(LedgerPosition::ZERO, |(position, _)| *position);
+        Ok(state
+            .events
+            .iter()
+            .rev()
+            .find_map(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::DataProcessingApproved(event) => {
+                    Some((event.clone(), position))
+                }
+                _ => None,
+            }))
+    }
+}
+
 /// The memory backend as a [`PersistenceHarness`]: the reference
 /// implementation for the persistence and attachment lifecycle suites.
 #[derive(Default)]
@@ -740,6 +940,7 @@ impl PersistenceHarness for MemoryPersistenceHarness {
             commit: store.clone(),
             content: store.clone(),
             reader: store.clone(),
+            sessions: store.clone(),
             projections: store,
         }
     }

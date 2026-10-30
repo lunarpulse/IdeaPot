@@ -1,7 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Backend-neutral atomic persistence contracts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use ideapot_kernel::{blob::BlobKey, LedgerPosition, Uuid};
@@ -92,14 +92,71 @@ pub struct IdempotencyRecord {
     pub request_digest: [u8; 32],
     pub result_bytes: Vec<u8>,
 }
-/// AD-2 topic-scoped commit guard: the command judged topic `topic_id` from
-/// the ledger state as of `snapshot_position`. A commit carrying this guard
-/// must fail with [`PortError::Conflict`] when any event belonging to that
-/// topic was committed after the position.
+/// AD-2 atomic snapshot guard. `All` guards every event attributed to the
+/// topic. `MaterialGrants` guards only grants that can reveal the viewer's
+/// selected historical AI evidence; unrelated hidden revisions stay private.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicSnapshotGuard {
     pub topic_id: Uuid,
     pub snapshot_position: LedgerPosition,
+    pub scope: TopicSnapshotGuardScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopicSnapshotGuardScope {
+    All,
+    MaterialGrants {
+        recipient_id: Uuid,
+        material_ids: BTreeSet<Uuid>,
+    },
+}
+
+impl TopicSnapshotGuard {
+    pub fn for_topic(topic_id: Uuid, snapshot_position: LedgerPosition) -> Self {
+        Self {
+            topic_id,
+            snapshot_position,
+            scope: TopicSnapshotGuardScope::All,
+        }
+    }
+
+    pub fn material_grants(
+        topic_id: Uuid,
+        snapshot_position: LedgerPosition,
+        recipient_id: Uuid,
+        material_ids: BTreeSet<Uuid>,
+    ) -> Self {
+        Self {
+            topic_id,
+            snapshot_position,
+            scope: TopicSnapshotGuardScope::MaterialGrants {
+                recipient_id,
+                material_ids,
+            },
+        }
+    }
+
+    /// Backends call this only for events committed after the snapshot, under
+    /// their atomic write-ordering barrier. No source bodies or versions enter
+    /// this guard: gaining access, not hidden source activity, is the conflict.
+    pub fn matches_material_grant(&self, event: &crate::DomainEvent) -> bool {
+        let TopicSnapshotGuardScope::MaterialGrants {
+            recipient_id,
+            material_ids,
+        } = &self.scope
+        else {
+            return false;
+        };
+        let crate::DomainEvent::ItemShared(shared) = event else {
+            return false;
+        };
+        let crate::SharedItem::Material { material_id } = &shared.item else {
+            return false;
+        };
+        shared.topic_id == self.topic_id
+            && shared.recipients.contains(recipient_id)
+            && material_ids.contains(material_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

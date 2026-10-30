@@ -24,6 +24,8 @@ pub struct ModelAnswer {
     pub inaccessible_evidence_count: u32,
     #[serde(default)]
     pub partial_perspective: PartialPerspective,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<ideapot_wire::AiStaleReasonWire>,
     pub follow_up: Option<FollowUpQuestion>,
 }
 
@@ -78,6 +80,15 @@ pub struct TopicAiContext {
     pub title_text: String,
     pub purpose_text: String,
 }
+/// Exact recorded inputs for one generated output, joined from `EvidenceUsed`.
+/// Missing provenance denotes a legacy output with unknown dependencies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionProvenance {
+    pub output_id: ContentRef,
+    pub command_id: Uuid,
+    pub used_content: Vec<ContentRef>,
+    pub used_event_ids: Vec<EventId>,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTurn {
     pub question: String,
@@ -85,6 +96,7 @@ pub struct SessionTurn {
     pub question_ref: ContentRef,
     pub answer_ref: ContentRef,
     pub event_id: EventId,
+    pub provenance: Option<SessionProvenance>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInsight {
@@ -97,6 +109,7 @@ pub struct SessionSummary {
     pub turns: Vec<ContentRef>,
     pub materials: Vec<crate::MaterialCitation>,
     pub output: ContentRef,
+    pub provenance: Option<SessionProvenance>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSessionView {

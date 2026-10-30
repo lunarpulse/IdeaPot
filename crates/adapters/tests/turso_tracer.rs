@@ -596,10 +596,9 @@ async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
         .sequence_numbers[0];
     // Current snapshot: fresh stream, guard at head — commits at head + 1.
     let mut current = attributed_batch(owner, 3, topic_a, Uuid::from_u128(0x54), 0);
-    current.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
-        topic_id: topic_a,
-        snapshot_position: head,
-    });
+    current.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard::for_topic(
+        topic_a, head,
+    ));
     assert_eq!(
         commit.commit(current).await.unwrap().sequence_numbers[0].0,
         head.0 + 1
@@ -607,10 +606,9 @@ async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
     // Stale snapshot: matching stream versions must still conflict on the
     // topic guard and leave no partial rows.
     let mut stale = attributed_batch(owner, 4, topic_a, Uuid::from_u128(0x55), 0);
-    stale.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
-        topic_id: topic_a,
-        snapshot_position: head,
-    });
+    stale.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard::for_topic(
+        topic_a, head,
+    ));
     assert_eq!(commit.commit(stale.clone()).await, Err(PortError::Conflict));
     assert!(commit
         .ledger()
@@ -625,10 +623,10 @@ async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
         .is_none());
     // A foreign topic guard ignores this history.
     let mut foreign = attributed_batch(owner, 5, topic_a, Uuid::from_u128(0x56), 0);
-    foreign.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
-        topic_id: topic_b,
-        snapshot_position: LedgerPosition::ZERO,
-    });
+    foreign.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard::for_topic(
+        topic_b,
+        LedgerPosition::ZERO,
+    ));
     commit.commit(foreign).await.unwrap();
     // First attribution wins: the shared stream keeps topic A even after an
     // unguarded topic B event, so only a topic B guard passes.
@@ -638,20 +636,18 @@ async fn topic_guard_scopes_conflicts_and_keeps_first_attribution() {
         .unwrap()
         .sequence_numbers[0];
     let mut guard_a = attributed_batch(owner, 7, topic_a, Uuid::from_u128(0x57), 0);
-    guard_a.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
-        topic_id: topic_a,
-        snapshot_position: head,
-    });
+    guard_a.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard::for_topic(
+        topic_a, head,
+    ));
     assert_eq!(
         commit.commit(guard_a).await,
         Err(PortError::Conflict),
         "the stream keeps its first topic for the guard"
     );
     let mut guard_b = attributed_batch(owner, 8, topic_b, Uuid::from_u128(0x58), 0);
-    guard_b.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard {
-        topic_id: topic_b,
-        snapshot_position: head,
-    });
+    guard_b.topic_guard = Some(ideapot_application::ports::TopicSnapshotGuard::for_topic(
+        topic_b, head,
+    ));
     commit.commit(guard_b).await.unwrap();
     let connection = connect(&database).unwrap();
     assert_eq!(

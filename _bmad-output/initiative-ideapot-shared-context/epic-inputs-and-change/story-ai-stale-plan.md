@@ -3,13 +3,13 @@ title: 'AI 파생물 stale 표시와 재생성 전 사용 차단(AD-5/AD-10)'
 type: 'feature'
 ticket: '10'
 created: '2026-10-29'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '73502957809267565f14e79603b45dee2771e606'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -83,10 +83,10 @@ deferred: []
 
 **Execution:**
 
-- [ ] adapters·port -- 세션 읽기 모델 provenance 노출과 세 backend 일치 테스트
-- [ ] application -- 영향 평가기와 진입점, 맥락·요약·replay·공유 enforcement, 개정 claim 표지와 lineage, 짝지은 세계 단위 테스트(등록자 전용 원인), 경합 테스트
-- [ ] wire·web -- stale 표시·선택 비활성·Historical 라벨·재생성
-- [ ] e2e·README -- 개정·철회·접근 상실 뒤 stale 표시, 선택·공유 차단, 재생성, 등록자 전용 원인의 수신자 무변화
+- [x] adapters·port -- 세션 읽기 모델 provenance 노출과 세 backend 일치 테스트
+- [x] application -- 영향 평가기와 진입점, 맥락·요약·replay·공유 enforcement, 개정 claim 표지와 lineage, 짝지은 세계 단위 테스트(등록자 전용 원인), 경합 테스트
+- [x] wire·web -- stale 표시·선택 비활성·Historical 라벨·재생성
+- [x] e2e·README -- 개정·철회·접근 상실 뒤 stale 표시, 선택·공유 차단, 재생성, 등록자 전용 원인의 수신자 무변화
 
 **Acceptance Criteria:**
 
@@ -98,9 +98,32 @@ deferred: []
 
 ## Implementation Notes
 
+- provenance는 새 ledger 필드 없이 `EvidenceUsed`와 정확한 `ContentRef`(id·version)를 조인한다. 같은 본문의 서로 다른 출력 replay를 구별하려고 기존 envelope `causation_id`를 읽기 전용 `command_id`로 노출했다. 기록 없는 옛 출력은 의존 미상으로 두고 stale을 추측하지 않는다.
+- 영향 평가기는 현재 claim fold 대신 실제 사용한 `ClaimRecorded`·`ClaimReviewed`의 과거 인용, 요약 고정 자료·선택 답변, 이전 대화 참조를 따라 전이 폐쇄를 계산한다. `AiImpact::impacted_derivatives`와 응용 함수가 3.11용 Material·Claim 진입점이며 미래 cause kind는 추가하지 않았다.
+- 과거 답변을 쓴 뒤 claim 인용이 바뀌어도 원래 자료 변경을 경합에서 놓치지 않도록, 질문·요약의 기존 viewer별 stream guard에 선택된 출력의 과거 자료 의존을 합쳤다. 숨은 자료는 이 집합과 stale 원인에서 제외한다.
+- replay는 저장된 결과를 재실행하지 않고 현재 소유권·topic 권한을 다시 확인한 뒤 해당 command 출력의 stale만 덧입힌다. 새 생성은 기존 입력 권한·처리 승인·질문 한도 경로를 그대로 쓰며 모델이 보낸 stale 필드는 지워 서버가 결정한다.
+- 개정된 옛 인용도 검토 표지와 모든 관련 개정 source event를 lineage에 넣는다(`private-question-v4`, `share-summary-v3`). 기존 3.9 요약 테스트는 새 표지·lineage 계약과 일치하도록 개정 뒤 새 질문을 만든 뒤 요약하며, 현재 본문 사용 단정은 유지한다.
+- wire 상태는 원인 종류만 담는 생략 가능한 목록이다. Historical 본문은 펼쳐 볼 수 있지만 체크박스·맥락·선택·공유 입력에서 제외한다. UI 재생성은 기존 Ask privately·Generate summary의 새 command를 쓴다.
+- 새 `ai-stale.spec.ts`를 등록하고 README 목록을 갱신했다. 공개 개정·철회·접근 상실, 재생성, Only-me 수신자 불간섭, 다른 topic 격리를 다룬다. 전체 PG·Turso browser gate와 독립 리뷰는 orchestrator가 수행한다. front matter·intent-contract·golden은 변경하지 않았다.
+- e2e의 기존 test-kit 고정 응답은 실제 provider 입력에 있는 검토 표지만 되돌리도록 확장했다. 새 답변·요약의 표지 단정은 claim 배지만 확인하는 대신 실제 재생성 맥락을 검증하며 production 모델 경로는 바꾸지 않는다.
+- 공유 preview/commit은 actor가 볼 수 없는 자료 stream을 버전 약속에서 제외하되 기존 수신자 권한 share-stream guard는 유지한다. 받은 사본은 마지막 권한 snapshot에서 실제 viewer의 원인을 다시 평가한다.
+- 지정 검증 통과: application 128개, wire 2개, web(server) 48개, server 접근 2개, memory·PG·Turso 공용 provenance conformance(PG 1개·Turso 7개), PG AI 1개. 변경된 5개 crate의 all-targets clippy(`-D warnings`), web wasm check, formatter도 통과했다. 로그: `/tmp/ideapot-ai-stale-310-aiiuzq1o/`. 초기 컴파일의 Invariant match·test layout 필드 누락, wire test의 금지된 Value 사용은 수정 후 재검증했다. 전체 workspace·golden·PG/Turso browser gate는 아직 실행하지 않았다.
+- 리뷰 보정(공유 경합): 기존 비영속 `TopicSnapshotGuard`에 범위(`All`·`MaterialGrants`)를 두었다. 공유 commit은 선택한 출력의 과거·전이 자료 id와 viewer만 내부 guard에 담아 마지막 snapshot 뒤 새 직접 공유가 원인을 드러내면 원자적으로 Conflict를 낸다. 숨은 자료 version·수량은 preview token에 넣지 않으며 숨은 개정만으로는 충돌하지 않는다. 기존 전체-topic guard는 생성자만 옮겨 의미를 유지했다. PG ledger barrier·READ COMMITTED, Turso Immediate transaction, memory atomic mutex 안에서 같은 조건을 검사한다.
+- 리뷰 보정(e2e): whole-main 비교에서 workbench·understanding·agreement의 모든 `Read at YYYY-MM-DD HH:MM:SS UTC`만 정규화한다. topic version·count·본문·저장된 다른 시각은 남긴다. 수신자 DTO 비교는 기존처럼 `read_at_micros`만 제외하며 다른 비교에는 추가 가변 read 값이 없다.
+- 리뷰 재검증: application 지정 105개(공유 13개 포함), memory·PG·Turso 공용 guard conformance(PG 1개·Turso 7개), application/adapters all-targets clippy(`-D warnings`), fmt 통과. 새 테스트는 최종 snapshot 후 commit 직전 grant/숨은 개정 interleaving의 Q&A·전이 요약과, 공용 backend의 무관 자료·다른 viewer·다른 topic grant·rollback/idempotency를 검증한다. 로그: `/tmp/ideapot-ai-stale-310-review-egtimjhv/`. browser는 재실행하지 않았다.
+- browser gate 보정: 공개 자료의 claim 단정은 실제 카드 문구 `Public evidence v1 (now v2)`·`Not current: cited evidence changed … Review needed.`를 쓴다. 등록자 전용 개정 문구와 구분하며 나머지 stale·재생성·다른 topic·Only-me 단정은 유지했다.
+- 철회·접근 상실 뒤 재생성 요약 실패의 원인은 서버 lineage가 아니라 이전 요약에서 선택한 `summary_materials`가 UI에서 숨겨진 뒤에도 남아 있던 것이다. 앱 계층의 새 회귀 테스트는 공개 개정·철회·접근 상실 모두에서 표지 있는 새 답변과 자료 없는 요약이 UI 수정 전부터 fresh임을 확인하고, 철회/상실 자료를 다시 붙이는 요청만 `Denied`임을 확인했다. 서버 제외 정책은 약화하지 않았다. UI는 최신 citable 자료 집합으로 선택 상태를 정리하고 submit 때도 다시 교차 확인하며, 여전히 citable인 개정 자료의 명시적 선택은 유지한다.
+- browser 보정 재검증: application 102개(ai_session 30·sharing 13·workbench 59), web(server) 49개, web wasm check, application/web all-targets clippy(`-D warnings`), fmt 통과. 새 web 테스트는 제외·접근 상실 자료 id 제거와 개정 자료 유지, 앱 테스트는 재생성 표지·lineage·fresh 요약·예산을 검증한다. 로그: `/tmp/ideapot-ai-stale-310-browser-fix-ijiyq8r9/`. guard/port/backend는 바꾸지 않았고 browser는 실행하지 않았다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-29 - Review pass
+- verdicts: 2 findings - high 0, medium 2, low 0, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` 공유 commit이 선택한 출력의 과거 근거를 새로 보이게 하는 grant(예: 숨은 Only-me 자료를 sharer에게 직접 공유)가 최종 snapshot과 commit 사이에 생기는 경합을 막지 못해 stale이 된 출력이 게시될 수 있었다. patch: 비영속 `TopicSnapshotGuardScope::{All, MaterialGrants}`로, 선택 출력의 과거·전이 자료 의존에 대한 보는 사람 직접 grant만 원자적으로 Conflict시키고 숨은 개정은 충돌시키지 않는다. PG·Turso·memory가 같은 쓰기 barrier 안에서 확인하고 Q&A·요약 commit interleave 테스트와 공용 backend 테스트를 더했다.
+  - `[medium]` `[patch]` `e2e/ai-stale.spec.ts`의 다른 topic 비교가 `main` 전체를 비교하면서 workbench header 외 understanding·agreement 패널의 `Read at …`도 포함해 읽은 초가 다르면 실패했다. patch: 모든 `Read at YYYY-MM-DD HH:MM:SS UTC` 라벨을 정규화하고 나머지 내용·버전·count 단정은 유지.
 
 ## Design Notes
 
@@ -118,3 +141,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- status: built (2026-10-30)
+- gate(리뷰 patch 전 `/tmp/ideapot-310-gates-run1`, e2e 수정 뒤 `run2`~`run4`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 734 passed(`run1`; 그 뒤 web 단위 테스트·clippy·wasm build는 `run2`와 agent 대상 실행으로 다시 0), extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 30 passed(`run3`), Turso compose e2e 30 passed(`run4`; 새 `ai-stale.spec.ts` 세 변형과 Only-me 변형 포함). golden hex 무변경.
+- gate 중 고친 것: (1) e2e가 공개 자료 개정의 claim 카드에 3.9의 등록자 전용 문구를 기대해 실제 공개 문구로 고쳤다. (2) 요약을 한 번 만든 뒤 자료가 철회·접근 상실되면 UI가 숨은 `summary_materials` 선택을 계속 보내 서버가 정당하게 거부하던 클라이언트 결함을 고쳤다(메타데이터 갱신 때 제외·접근 불가 선택을 지우고 제출 때 한 번 더 거른다). 서버 규칙은 그대로다. (3) 다른 topic 비교가 "Reading shared content…" 비동기 상태를 비교하던 것을 안정된 화면만 비교하도록 고쳤다.
+- e2e 안정성: 머신 부하(load average 30~114)에서 PG·Turso에 걸쳐 서로 다른 무관한 spec(topic-workbench, partial-perspective, withdrawal)이 5초 expect·30초 test timeout으로 번갈아 실패했다. `e2e/playwright.config.ts`에 `timeout: 90_000`, `expect.timeout: 15_000`을 두어 부하 flake를 줄였다(실제 hang은 여전히 잡힌다). 변경된 코드 경로와 연결되는 실패 위치는 없었고 최종 실행은 두 backend 모두 30/30이다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: `present_result()`가 ask 성공 뒤 읽기를 네 번 더해 질문 지연이 늘었다. `EvidenceUsed`가 없는 옛 출력과 prompt 예산으로 빠진 주장은 stale로 만들지 않는다.

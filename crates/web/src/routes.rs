@@ -101,6 +101,7 @@ pub(crate) fn ai_session_failure(
         E::BudgetExhausted => ServerFnError::new("question budget exhausted"),
         E::Denied => ServerFnError::new("request denied"),
         E::Conflict => ServerFnError::new("request conflicts with current state"),
+        E::Invalid(reason) => ServerFnError::new(reason),
         E::ModelUnavailable | E::InvalidModelResponse => {
             ServerFnError::new("AI response unavailable")
         }
@@ -240,12 +241,60 @@ pub(crate) async fn session_payload(
     view: ideapot_application::AiSessionView,
 ) -> Result<AiSessionWire, ServerFnError> {
     let (insights, summaries) = crate::sharing::session_sharing_content(&view).await?;
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let viewer =
+        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+    let snapshot = state
+        .workbench_read
+        .as_ref()
+        .ok_or_else(|| ServerFnError::new("session unavailable"))?
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(|_| ServerFnError::new("session unavailable"))?
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    if !ideapot_application::AccessService::<dyn ideapot_application::AccessReadPort>::session_decision(
+        viewer,
+        &snapshot.access,
+        view.state.owner_id,
+    )
+    .allowed
+    {
+        return Err(ServerFnError::new("not found"));
+    }
+    let impact =
+        ideapot_application::services::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view);
+    let mut summaries = summaries;
+    for summary in &mut summaries {
+        if let Some(source) = view
+            .summaries
+            .iter()
+            .find(|source| source.summary_id.to_string() == summary.summary_id)
+        {
+            if !ideapot_application::AccessService::<dyn ideapot_application::AccessReadPort>::summary_inputs_visible(
+                viewer, &snapshot, view.state.owner_id, &source.materials,
+            ) {
+                summary.available = false;
+                summary.answer = None;
+                summary.inputs.clear();
+                summary.stale.clear();
+            } else if summary.available {
+                summary.stale = impact.stale(source.output.content_id);
+                if let Some(answer) = &mut summary.answer {
+                    answer.stale = summary.stale.clone();
+                }
+            }
+        }
+    }
     let turns = view
         .turns
         .into_iter()
         .map(|turn| {
-            let answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
+            let mut answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
                 .map_err(|_| ServerFnError::new("session unavailable"))?;
+            answer.stale = impact.stale(turn.answer_ref.content_id);
             Ok(AiSessionTurnWire {
                 turn_id: turn.answer_ref.content_id.to_string(),
                 question: turn.question,
@@ -254,6 +303,7 @@ pub(crate) async fn session_payload(
                     hypotheses: answer.hypotheses,
                     unknowns: answer.unknowns,
                     inaccessible_evidence_count: answer.inaccessible_evidence_count,
+                    stale: answer.stale,
                     partial_perspective: ideapot_wire::PartialPerspectiveWire {
                         input_budget: answer.partial_perspective.input_budget,
                         missing: answer
@@ -1506,40 +1556,13 @@ fn Topic(id: String) -> Element {
                                                 label: format!("Select Q&A {} for sharing", index + 1),
                                                 value: ideapot_wire::ShareSelectionWire::Turn { session_id, turn_id },
                                                 selection: sharing_selection,
+                                                disabled: !turn.answer.stale.is_empty(),
                                             }
                                         }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
-                                        PartialPerspectiveNotice {
-                                            perspective: turn.answer.partial_perspective.clone(),
+                                        crate::sharing::SharingAnswer {
+                                            answer: turn.answer.clone(),
                                             onfollow: move |target| perspective_target.set(Some(target)),
-                                        }
-                                        if turn.answer.inaccessible_evidence_count > 0 {
-                                            p { class: "mt-1 text-ui text-ink-soft",
-                                                "{turn.answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible."
-                                            }
-                                        }
-                                        if !turn.answer.evidence.is_empty() {
-                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Evidence" }
-                                            for (item_index, item) in turn.answer.evidence.iter().enumerate() {
-                                                p { key: "evidence-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
-                                            }
-                                        }
-                                        if !turn.answer.hypotheses.is_empty() {
-                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Hypotheses" }
-                                            for (item_index, item) in turn.answer.hypotheses.iter().enumerate() {
-                                                p { key: "hypothesis-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
-                                            }
-                                        }
-                                        if !turn.answer.unknowns.is_empty() {
-                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Unknowns" }
-                                            for (item_index, item) in turn.answer.unknowns.iter().enumerate() {
-                                                p { key: "unknown-{item_index}", class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{item}" }
-                                            }
-                                        }
-                                        if let Some(follow_up) = &turn.answer.follow_up {
-                                            h4 { class: "mt-2 font-semibold text-ink-soft", "Follow-up question" }
-                                            p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{follow_up.question}" }
-                                            p { class: "mt-1 text-ui text-ink-soft", "{follow_up.reason}" }
                                         }
                                     }
                                 }

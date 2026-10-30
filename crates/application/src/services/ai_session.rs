@@ -37,6 +37,7 @@ pub enum AiSessionCommandError {
     Storage,
     ModelUnavailable,
     InvalidModelResponse,
+    Invalid(String),
 }
 impl core::fmt::Display for AiSessionCommandError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -49,6 +50,7 @@ impl core::fmt::Display for AiSessionCommandError {
             Self::Storage => "storage unavailable",
             Self::ModelUnavailable => "model unavailable",
             Self::InvalidModelResponse => "invalid model response",
+            Self::Invalid(reason) => reason,
         })
     }
 }
@@ -272,10 +274,11 @@ pub async fn ask_question(
         .await
         .map_err(map_commit)?
     {
-        return decode_result(
+        let result = decode_result(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        );
+        )?;
+        return present_result(reader, workbench, owner, command_id, result).await;
     }
     let input_budget = input_budget
         .filter(|budget| *budget > 0)
@@ -298,7 +301,7 @@ pub async fn ask_question(
     if !topic_access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
-    let view = reader
+    let mut view = reader
         .session_content(session_id)
         .await
         .map_err(map_commit)?
@@ -342,10 +345,20 @@ pub async fn ask_question(
     if workbench_snapshot.access.facts.version != topic_snapshot.facts.version {
         return Err(AiSessionCommandError::Conflict);
     }
+    let impact = super::ai_impact::AiImpact::evaluate(owner, &workbench_snapshot, &view);
+    view.turns
+        .retain(|turn| !impact.is_stale(turn.answer_ref.content_id));
+    let history_materials = impact.material_dependencies_for(
+        &view
+            .turns
+            .iter()
+            .map(|turn| turn.answer_ref.content_id)
+            .collect::<Vec<_>>(),
+    );
     let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
         &workbench_snapshot,
         owner,
-        &[],
+        &history_materials,
     );
     let perspective_records =
         super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
@@ -485,7 +498,7 @@ pub async fn ask_question(
     if super::context_assembler::ContextAssembler::context_stream_versions(
         &refreshed_workbench,
         owner,
-        &[],
+        &history_materials,
     ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
@@ -523,7 +536,7 @@ pub async fn ask_question(
     if super::context_assembler::ContextAssembler::context_stream_versions(
         &refreshed_workbench,
         owner,
-        &[],
+        &history_materials,
     ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
@@ -533,6 +546,7 @@ pub async fn ask_question(
     }
     answer.inaccessible_evidence_count = context.excluded_count;
     answer.partial_perspective = context.partial_perspective;
+    answer.stale.clear();
     let output =
         serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
     let command = AskQuestion {
@@ -621,10 +635,11 @@ pub async fn ask_question(
         })
         .await
         .map_err(map_commit)?;
-    decode_result(
+    let result = decode_result(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )
+    )?;
+    present_result(reader, workbench, owner, command_id, result).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -787,10 +802,11 @@ pub async fn compose_summary(
         .await
         .map_err(map_commit)?
     {
-        return decode_result(
+        let result = decode_result(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        );
+        )?;
+        return present_result(reader, workbench, owner, command_id, result).await;
     }
     if turn_ids.is_empty() {
         return Err(AiSessionCommandError::Denied);
@@ -816,16 +832,26 @@ pub async fn compose_summary(
     if !access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
-    let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
-        &snapshot,
-        owner,
-        &material_ids,
-    );
     let view = reader
         .session_content(session_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
+    let impact = super::ai_impact::AiImpact::evaluate(owner, &snapshot, &view);
+    if turn_ids.iter().any(|id| impact.is_stale(*id)) {
+        return Err(AiSessionCommandError::Invalid(
+            "Evidence changed — regenerate before use".into(),
+        ));
+    }
+    let mut guard_materials = material_ids.clone();
+    guard_materials.extend(impact.material_dependencies_for(&turn_ids));
+    guard_materials.sort_unstable();
+    guard_materials.dedup();
+    let context_versions = super::context_assembler::ContextAssembler::context_stream_versions(
+        &snapshot,
+        owner,
+        &guard_materials,
+    );
     if view.state.questions_used >= view.state.question_limit
         || (view.state.exhausted && !view.state.resumed)
     {
@@ -951,7 +977,7 @@ pub async fn compose_summary(
     if super::context_assembler::ContextAssembler::context_stream_versions(
         &refresh,
         owner,
-        &material_ids,
+        &guard_materials,
     ) != context_versions
     {
         return Err(AiSessionCommandError::Conflict);
@@ -988,7 +1014,7 @@ pub async fn compose_summary(
     if super::context_assembler::ContextAssembler::context_stream_versions(
         &refreshed,
         owner,
-        &material_ids,
+        &guard_materials,
     ) != context_versions
         || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
             owner,
@@ -1011,6 +1037,7 @@ pub async fn compose_summary(
     }
     answer.partial_perspective = context.partial_perspective;
     answer.inaccessible_evidence_count = context.excluded_count;
+    answer.stale.clear();
     let output = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -1092,10 +1119,11 @@ pub async fn compose_summary(
         })
         .await
         .map_err(map_commit)?;
-    decode_result(
+    let result = decode_result(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )
+    )?;
+    present_result(reader, workbench, owner, command_id, result).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1322,6 +1350,73 @@ fn decode_result(bytes: Vec<u8>, cursor: String) -> Result<AiSessionResult, AiSe
     let mut result: AiSessionResult =
         serde_json::from_slice(&bytes).map_err(|_| AiSessionCommandError::Storage)?;
     result.cursor = cursor;
+    Ok(result)
+}
+
+/// Receipts are immutable, but authorization and freshness are not. Replays
+/// never invoke inference, and identical answer bodies from different commands
+/// are distinguished by the recorded EvidenceUsed envelope's causation id.
+async fn present_result(
+    reader: &dyn AiSessionReadPort,
+    workbench: &dyn crate::WorkbenchReadPort,
+    viewer: Uuid,
+    command_id: Uuid,
+    mut result: AiSessionResult,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    let (state, _) = reader
+        .session_facts(result.session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let access = reader
+        .topic_access_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        viewer,
+        &access,
+        state.owner_id,
+    )
+    .allowed
+    {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let view = reader
+        .session_content(result.session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let snapshot = workbench
+        .workbench_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        viewer,
+        &snapshot.access,
+        state.owner_id,
+    )
+    .allowed
+    {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let provenance = view
+        .turns
+        .iter()
+        .filter_map(|turn| turn.provenance.as_ref())
+        .chain(
+            view.summaries
+                .iter()
+                .filter_map(|summary| summary.provenance.as_ref()),
+        )
+        .find(|provenance| provenance.command_id == command_id);
+    if let Some(answer) = &mut result.answer {
+        answer.stale = provenance.map_or_else(Vec::new, |provenance| {
+            super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
+                .stale(provenance.output_id.content_id)
+        });
+    }
     Ok(result)
 }
 

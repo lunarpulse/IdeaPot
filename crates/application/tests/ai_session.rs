@@ -577,6 +577,7 @@ impl ModelPort for Model {
             inaccessible_evidence_count: 0,
             partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
+            stale: Vec::new(),
         })
     }
 }
@@ -602,6 +603,7 @@ impl ModelPort for BlockingFirstModel {
             inaccessible_evidence_count: 0,
             partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
+            stale: Vec::new(),
         })
     }
 }
@@ -889,6 +891,7 @@ async fn summary_material_fixture(
         question_ref: content_ref(60),
         answer_ref: content_ref(61),
         event_id: Uuid::from_u128(60),
+        provenance: None,
     });
     (
         store,
@@ -953,11 +956,13 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
                 follow_up: None,
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
+                stale: Vec::new(),
             })
             .unwrap(),
             question_ref: content_ref(id),
             answer_ref: content_ref(id + 1),
             event_id: Uuid::from_u128(id),
+            provenance: None,
         });
     }
     let reader = ReadFixture {
@@ -1010,7 +1015,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         })
         .expect("lineage");
     assert_eq!(used.0, "share-summary");
-    assert_eq!(used.1, "share-summary-v2");
+    assert_eq!(used.1, "share-summary-v3");
     assert!(used.2.contains(&content_ref(60)));
     assert!(used.2.contains(&content_ref(61)));
     assert!(!used.2.contains(&content_ref(70)));
@@ -2594,6 +2599,7 @@ async fn summary_approval_withdrawn_before_provider_call_denies_without_inferenc
         question_ref: content_ref(60),
         answer_ref: content_ref(61),
         event_id: Uuid::from_u128(60),
+        provenance: None,
     });
     let reader = WithdrawingApprovalReader {
         inner: ReadFixture {
@@ -2788,5 +2794,249 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
             .header
             .event_id;
         assert!(events.iter().any(|record| matches!(&record.event, DomainEvent::AiSession(AiSessionEvent::EvidenceUsed { used_event_ids, .. }) if used_event_ids.contains(&source_id))));
+    }
+}
+
+#[tokio::test]
+async fn regenerated_marked_answer_composes_without_reattaching_changed_public_material() {
+    use ideapot_application::{
+        approve_data_processing, compose_summary, handle_workbench, ApproveDataProcessing,
+        WorkbenchReadPort,
+    };
+    use ideapot_wire::workbench::{
+        MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire,
+    };
+    async fn workbench(
+        store: &Arc<MemoryCommitPort>,
+        ids: &FakeId,
+        topic: Uuid,
+        action: WorkbenchActionWire,
+    ) {
+        handle_workbench(
+            store.as_ref(),
+            store.clone(),
+            store.clone(),
+            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            store.as_ref(),
+            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids,
+            &FakeClock::new(1),
+            &principal(Uuid::from_u128(31)),
+            WorkbenchCommandWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                action,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    for change in 0..3 {
+        let (store, fixture, ids) =
+            summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+        let material_id = Uuid::from_u128(90);
+        workbench(
+            &store,
+            &ids,
+            fixture.topic,
+            WorkbenchActionWire::RecordClaim {
+                body: "The public source supports this uncertain judgment".into(),
+                form: "Claim".into(),
+                state: "Uncertainty".into(),
+                evidence: vec![MaterialCitationWire {
+                    material_id,
+                    version: 1,
+                }],
+                condition: None,
+                scope: None,
+                review_result: None,
+            },
+        )
+        .await;
+        approve_data_processing(
+            store.as_ref(),
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            ApproveDataProcessing {
+                provider: "openai".into(),
+                model_id: "gpt-6-luna".into(),
+                purpose: "demo".into(),
+                store_responses: false,
+                hosted_tools: vec![],
+                approver_id: fixture.owner,
+                approved_topic_ids: vec![fixture.topic],
+            },
+            ids.next_uuid(),
+        )
+        .await
+        .unwrap();
+        let session = open_ai_session(
+            store.as_ref(),
+            store.as_ref(),
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            fixture.topic,
+            Some(10),
+        )
+        .await
+        .unwrap()
+        .session_id;
+        let model = SummaryModel {
+            inner: Model {
+                calls: AtomicUsize::new(0),
+                fail: false,
+            },
+            prompts: Mutex::new(Vec::new()),
+        };
+        ask_question(
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            session,
+            ids.next_uuid(),
+            "Selected question before the source changes".into(),
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        let initial = store.session_content(session).await.unwrap().unwrap();
+        compose_summary(
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            session,
+            ids.next_uuid(),
+            vec![initial.turns[0].answer_ref.content_id],
+            vec![material_id],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        let action = match change {
+            0 => WorkbenchActionWire::ReviseMaterial {
+                material_id,
+                version: 1,
+                filename: "selected.md".into(),
+                body: "Revised public source".into(),
+                reason: "Updated evidence".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            },
+            1 => WorkbenchActionWire::WithdrawMaterial {
+                material_id,
+                reason: "Source withdrawn".into(),
+            },
+            _ => WorkbenchActionWire::ReportMaterialAccessLost {
+                material_id,
+                reason: "Original location unavailable".into(),
+            },
+        };
+        workbench(&store, &ids, fixture.topic, action).await;
+        let fresh = ask_question(
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            session,
+            ids.next_uuid(),
+            "Selected question regenerated after the source changes".into(),
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        assert!(fresh.answer.unwrap().stale.is_empty());
+        let current = store.session_content(session).await.unwrap().unwrap();
+        let fresh_id = current.turns.last().unwrap().answer_ref.content_id;
+        let marker = if change == 0 {
+            "cited evidence revised; review needed"
+        } else {
+            "cited evidence withdrawn or unavailable; review needed"
+        };
+        assert!(model.prompts.lock().last().unwrap().contains(marker));
+        if change != 0 {
+            let calls = model.inner.calls.load(Ordering::SeqCst);
+            let rejected = compose_summary(
+                store.as_ref(),
+                store.as_ref(),
+                store.as_ref(),
+                store.as_ref(),
+                &model,
+                &ids,
+                &FakeClock::new(1),
+                &principal(fixture.owner),
+                session,
+                ids.next_uuid(),
+                vec![fresh_id],
+                vec![material_id],
+                "gpt-6-luna",
+                Some(12000),
+            )
+            .await;
+            assert_eq!(
+                rejected,
+                Err(AiSessionCommandError::Denied),
+                "a retained hidden checkbox must not reattach an unavailable source"
+            );
+            assert_eq!(model.inner.calls.load(Ordering::SeqCst), calls);
+        }
+        let regenerated = compose_summary(
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            store.as_ref(),
+            &model,
+            &ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            session,
+            ids.next_uuid(),
+            vec![fresh_id],
+            vec![],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        assert!(regenerated.answer.unwrap().stale.is_empty());
+        assert!(model.prompts.lock().last().unwrap().contains(marker));
+        let view = store.session_content(session).await.unwrap().unwrap();
+        let snapshot = store
+            .workbench_snapshot(fixture.topic)
+            .await
+            .unwrap()
+            .unwrap();
+        let impact = ideapot_application::services::ai_impact::AiImpact::evaluate(
+            fixture.owner,
+            &snapshot,
+            &view,
+        );
+        assert!(impact.is_stale(view.turns[0].answer_ref.content_id));
+        assert!(!impact.is_stale(fresh_id));
+        assert!(!impact.is_stale(view.summaries.last().unwrap().output.content_id));
+        assert!(view.summaries.last().unwrap().materials.is_empty());
+        assert_eq!(
+            view.state.questions_used, 4,
+            "rejected material selection spends no question"
+        );
     }
 }

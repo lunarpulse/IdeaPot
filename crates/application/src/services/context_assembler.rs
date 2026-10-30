@@ -7,8 +7,8 @@ use crate::{
     PartialPerspective, PerspectiveKind, PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
-pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v3";
-pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v2";
+pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v4";
+pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v3";
 
 /// How one claim's bodies render: its body, then its current condition and scope if present.
 #[derive(Clone, Copy)]
@@ -17,6 +17,7 @@ struct ClaimLayout {
     condition: bool,
     scope: bool,
     evidence_unavailable: bool,
+    evidence_revised: bool,
 }
 
 impl ClaimLayout {
@@ -26,11 +27,16 @@ impl ClaimLayout {
             condition: claim.condition.is_some(),
             scope: claim.scope.is_some(),
             evidence_unavailable: false,
+            evidence_revised: false,
         }
     }
 
     fn with_unavailable(mut self, unavailable: bool) -> Self {
         self.evidence_unavailable = unavailable;
+        self
+    }
+    fn with_revised(mut self, revised: bool) -> Self {
+        self.evidence_revised = revised;
         self
     }
     fn len(self) -> usize {
@@ -51,6 +57,9 @@ impl ClaimLayout {
         }
         if self.evidence_unavailable {
             text.push_str(" / cited evidence withdrawn or unavailable; review needed");
+        }
+        if self.evidence_revised {
+            text.push_str(" / cited evidence revised; review needed");
         }
         text
     }
@@ -119,7 +128,7 @@ fn visible_evidence_changes(
     snapshot: &WorkbenchSnapshot,
     viewer: Uuid,
     fold: &super::workbench::Fold,
-) -> std::collections::BTreeMap<Uuid, Vec<EventId>> {
+) -> std::collections::BTreeMap<Uuid, Vec<(EventId, Option<u64>)>> {
     let cited: std::collections::BTreeSet<_> = fold
         .claims
         .values()
@@ -137,33 +146,50 @@ fn visible_evidence_changes(
         })
         .map(|citation| citation.material_id)
         .collect();
-    let mut changes = std::collections::BTreeMap::<Uuid, Vec<EventId>>::new();
+    let mut changes = std::collections::BTreeMap::<Uuid, Vec<(EventId, Option<u64>)>>::new();
     for record in &snapshot.events {
-        let material_id = match &record.event {
-            DomainEvent::MaterialWithdrawn(e) => e.material_id,
-            DomainEvent::MaterialAccessLost(e) => e.material_id,
+        let (material_id, version) = match &record.event {
+            DomainEvent::MaterialRevised(e) => (e.material_id, Some(e.version)),
+            DomainEvent::MaterialWithdrawn(e) => (e.material_id, None),
+            DomainEvent::MaterialAccessLost(e) => (e.material_id, None),
             _ => continue,
         };
         if cited.contains(&material_id) {
             changes
                 .entry(material_id)
                 .or_default()
-                .push(record.header.event_id);
+                .push((record.header.event_id, version));
         }
     }
     changes
 }
 
 fn unavailable_evidence_events<'a>(
-    changes: &'a std::collections::BTreeMap<Uuid, Vec<EventId>>,
+    changes: &'a std::collections::BTreeMap<Uuid, Vec<(EventId, Option<u64>)>>,
     claim: &'a ClaimRecorded,
 ) -> impl Iterator<Item = EventId> + 'a {
-    claim
-        .evidence
-        .iter()
-        .filter_map(|citation| changes.get(&citation.material_id))
-        .flatten()
-        .copied()
+    claim.evidence.iter().flat_map(|citation| {
+        changes
+            .get(&citation.material_id)
+            .into_iter()
+            .flatten()
+            .filter(|(_, version)| version.is_none())
+            .map(|(event, _)| *event)
+    })
+}
+
+fn revised_evidence_events<'a>(
+    changes: &'a std::collections::BTreeMap<Uuid, Vec<(EventId, Option<u64>)>>,
+    claim: &'a ClaimRecorded,
+) -> impl Iterator<Item = EventId> + 'a {
+    claim.evidence.iter().flat_map(|citation| {
+        changes
+            .get(&citation.material_id)
+            .into_iter()
+            .flatten()
+            .filter(move |(_, version)| version.is_some_and(|version| version > citation.version))
+            .map(|(event, _)| *event)
+    })
 }
 
 /// A claim's body, current condition and scope, in `ClaimLayout` render order.
@@ -283,6 +309,7 @@ impl ContextAssembler {
                     let unavailable = unavailable_evidence_events(&changes, claim)
                         .next()
                         .is_some();
+                    let revised = revised_evidence_events(&changes, claim).next().is_some();
                     let (kind, label) = match claim.state {
                         EpistemicState::ConditionalAssumption => {
                             (PerspectiveKind::Condition, "조건 · 조건부 가정")
@@ -292,7 +319,7 @@ impl ContextAssembler {
                             "조건 · if 전제, 참으로 채택하지 않음",
                         ),
                         EpistemicState::Uncertainty => (PerspectiveKind::Uncertainty, "불확실성"),
-                        EpistemicState::VerifiedFact if unavailable => {
+                        EpistemicState::VerifiedFact if unavailable || revised => {
                             (PerspectiveKind::Uncertainty, "검증된 사실")
                         }
                         EpistemicState::VerifiedFact => continue,
@@ -308,9 +335,13 @@ impl ContextAssembler {
                         )
                         .collect(),
                         shape: Shape::Claim(
-                            ClaimLayout::of(claim, label).with_unavailable(unavailable),
+                            ClaimLayout::of(claim, label)
+                                .with_unavailable(unavailable)
+                                .with_revised(revised),
                         ),
-                        state_events: unavailable_evidence_events(&changes, claim).collect(),
+                        state_events: unavailable_evidence_events(&changes, claim)
+                            .chain(revised_evidence_events(&changes, claim))
+                            .collect(),
                     }
                 }
                 DomainEvent::TopicInvariantProposed(created) => {
@@ -376,18 +407,28 @@ impl ContextAssembler {
                             .chain(claim_candidates(to, Some(recorded.header.event_id)))
                             .collect(),
                         shape: Shape::Disputes(
-                            ClaimLayout::of(from, endpoint_label(from.state)).with_unavailable(
-                                unavailable_evidence_events(&changes, from).next().is_some(),
-                            ),
-                            ClaimLayout::of(to, endpoint_label(to.state)).with_unavailable(
-                                unavailable_evidence_events(&changes, to).next().is_some(),
-                            ),
+                            ClaimLayout::of(from, endpoint_label(from.state))
+                                .with_unavailable(
+                                    unavailable_evidence_events(&changes, from).next().is_some(),
+                                )
+                                .with_revised(
+                                    revised_evidence_events(&changes, from).next().is_some(),
+                                ),
+                            ClaimLayout::of(to, endpoint_label(to.state))
+                                .with_unavailable(
+                                    unavailable_evidence_events(&changes, to).next().is_some(),
+                                )
+                                .with_revised(
+                                    revised_evidence_events(&changes, to).next().is_some(),
+                                ),
                         ),
                         state_events: [from.claim_id, to.claim_id]
                             .into_iter()
                             .filter_map(|id| current_claim_event(snapshot, id))
                             .chain(unavailable_evidence_events(&changes, from))
                             .chain(unavailable_evidence_events(&changes, to))
+                            .chain(revised_evidence_events(&changes, from))
+                            .chain(revised_evidence_events(&changes, to))
                             .collect(),
                     }
                 }
@@ -670,6 +711,7 @@ mod tests {
                     condition: false,
                     scope: false,
                     evidence_unavailable: false,
+                    evidence_revised: false,
                 }),
                 state_events: Vec::new(),
             },
@@ -772,6 +814,7 @@ mod tests {
             question_ref: reference(id),
             answer_ref: reference(id + 1),
             event_id: Uuid::from_u128(id),
+            provenance: None,
         }
     }
     fn partial_turn(id: u128, question: &str) -> SessionTurn {

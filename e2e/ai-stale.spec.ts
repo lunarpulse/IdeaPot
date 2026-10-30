@@ -1,0 +1,244 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { expect as baseExpect, test } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
+
+const cli = process.env.IDEAPOT_CLI;
+const handles = ["tracer_owner", "tracer_observer"];
+const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
+if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
+const expect = baseExpect.configure({ timeout: 15_000 });
+const reason = "Evidence changed — regenerate before use";
+const summary = (page: Page, index: number) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
+const answer = (page: Page, question: string) => page.getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
+
+for (const change of ["revision", "withdrawal", "access loss"] as const) {
+  test(`public cited-material ${change} makes AI derivatives historical, not reusable`, async ({ browser }) => {
+    test.setTimeout(180_000);
+    const directory = mkdtempSync(join(tmpdir(), "ideapot-ai-stale-"));
+    const context = await browser.newContext();
+    try {
+      const { topic, other } = seed(directory);
+      const material = register(directory, topic, "Public evidence", "Topic members");
+      const claim = cite(directory, topic, material);
+      const page = await context.newPage();
+      await signIn(page, 0);
+      await open(page, other);
+      await ask(page, "Unrelated topic question");
+      await page.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+      await compose(page, 1);
+      await open(page, other);
+      const otherBefore = await stableText(page);
+      await open(page, topic);
+      const firstRequest = await ask(page, "Review the cited evidence");
+      await page.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+      await page.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true }).check();
+      const firstSummaryRequest = await compose(page, 1);
+      await expect(answer(page, "Review the cited evidence")).not.toContainText(reason);
+      await expect(summary(page, 1)).not.toContainText(reason);
+
+      const record = page.locator(`#material-${material}`);
+      let label: string;
+      if (change === "revision") {
+        await revise(record);
+        label = reason;
+        await expect(page.locator(`#claim-${claim}`)).toContainText("Public evidence v1 (now v2)");
+        await expect(page.locator(`#claim-${claim}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
+      } else {
+        const name = change === "withdrawal" ? "Withdraw material" : "Report original location unavailable";
+        const form = await disclosedForm(record, name);
+        await form.getByLabel("Reason", { exact: true }).fill(`Public ${change} for evidence review`);
+        await form.getByRole("button", { name, exact: true }).click();
+        label = change === "withdrawal" ? "Source withdrawn" : "Original location unavailable";
+        await expect(record).toContainText(change === "withdrawal" ? "Withdrawn by" : "Original location unavailable (reported by");
+        await expect(page.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true })).toHaveCount(0);
+      }
+      const old = answer(page, "Review the cited evidence");
+      await expect(old).toContainText(label);
+      await expect(summary(page, 1)).toContainText(label);
+      for (const name of ["Include Q&A 1", "Select Q&A 1 for sharing", "Select summary 1 for sharing"]) {
+        await expect(page.getByRole("checkbox", { name, exact: true })).toBeDisabled();
+        await expect(page.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
+      }
+      await expect(page.getByRole("button", { name: "Generate summary", exact: true })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Review sharing", exact: true })).toHaveAttribute("aria-disabled", "true");
+      await old.locator("summary").filter({ hasText: /^Historical — evidence changed$/ }).click();
+      await expect(old.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
+
+      const freshRequest = await ask(page, "Regenerate using the current evidence state");
+      expect(commandId(freshRequest)).not.toBe(commandId(firstRequest));
+      const fresh = answer(page, "Regenerate using the current evidence state");
+      for (const staleReason of [reason, "Source withdrawn", "Original location unavailable", "Depends on a stale answer"]) await expect(fresh).not.toContainText(staleReason);
+      const marker = change === "revision" ? "cited evidence revised; review needed" : "cited evidence withdrawn or unavailable; review needed";
+      await expect(fresh).toContainText(marker);
+      await expect(old).toContainText(label);
+      await page.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
+      if (change === "revision") await page.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true }).check();
+      const freshSummaryRequest = await compose(page, 2);
+      expect(commandId(freshSummaryRequest)).not.toBe(commandId(firstSummaryRequest));
+      await expect(page.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
+      await expect(summary(page, 2)).not.toContainText(label);
+      await expect(summary(page, 2)).toContainText(marker);
+      if (change === "revision") {
+        await expect(page.locator(`#claim-${claim}`)).toContainText("Public evidence v1 (now v2)");
+        await expect(page.locator(`#claim-${claim}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
+      }
+      await open(page, other);
+      expect(await stableText(page)).toBe(otherBefore);
+      await expect(page.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
+      await expect(page.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeEnabled();
+    } finally {
+      await context.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("Only-me revision changes registrant derivatives but not recipient shared-summary bytes or presentation", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-ai-stale-private-"));
+  const contexts = await Promise.all(handles.map(() => browser.newContext()));
+  try {
+    const { topic } = seed(directory);
+    const material = register(directory, topic, "Private evidence", "Only me");
+    const claim = cite(directory, topic, material);
+    const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
+    await signIn(owner, 0); await signIn(member, 1);
+    await open(owner, topic);
+    await ask(owner, "Review the privately cited claim");
+    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    // Claim-mediated input: do not attach or directly share the Only-me source.
+    await compose(owner, 1);
+    await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
+    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+    const preview = owner.locator('[data-component="sharing-preview"]');
+    await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
+    await preview.getByRole("button", { name: "Share", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    const loaded = member.waitForResponse(response => response.ok() && response.url().includes("read_received_shares_reflected"));
+    await open(member, topic);
+    const request = (await loaded).request();
+    const received = member.getByRole("region", { name: "Shared with you", exact: true });
+    await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();
+    const beforeText = await received.innerText();
+    const beforeDom = await received.innerHTML();
+    const beforeAria = await received.ariaSnapshot();
+    const beforeBytes = await dto(member, request);
+    await revise(owner.locator(`#material-${material}`));
+    await expect(owner.locator(`#claim-${claim}`)).toContainText("your Only-me material");
+    await expect(answer(owner, "Review the privately cited claim")).toContainText(reason);
+    await expect(summary(owner, 1)).toContainText(reason);
+    await expect(owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeDisabled();
+    expect(await dto(member, request)).toBe(beforeBytes);
+    await member.reload(); await ready(member);
+    await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();
+    expect(await received.innerText()).toBe(beforeText);
+    expect(await received.innerHTML()).toBe(beforeDom);
+    expect(await received.ariaSnapshot()).toBe(beforeAria);
+    expect(await dto(member, request)).toBe(beforeBytes);
+    for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
+      for (const secret of [material, "Private evidence", "Private revision reason", reason, "your Only-me material"]) expect(surface).not.toContain(secret);
+    }
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function seed(directory: string): { topic: string; other: string } {
+  const unique = randomUUID();
+  const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+  fixture.topics = ["a", "b"].map(key => ({ key: `${key}-${unique}`, owner: handles[0], title: `AI stale ${key} ${unique}`, purpose: "Review changed evidence", members: [handles[1]], related: [] }));
+  fixture.data_processing.approved_topics = fixture.topics.map((topic: { key: string }) => topic.key);
+  const path = join(directory, "fixture.json");
+  writeFileSync(path, JSON.stringify(fixture));
+  const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
+  const id = (key: string) => seeded.topics.find((entry: { key: string }) => entry.key === `${key}-${unique}`).topic_id;
+  return { topic: id("a"), other: id("b") };
+}
+function workbench(directory: string, topic_id: string, action: unknown): string {
+  const path = join(directory, `${randomUUID()}.json`);
+  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
+  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env })).target_id;
+}
+function register(directory: string, topic: string, title: string, audience: string) {
+  return workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Original evidence", audience, original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } });
+}
+function cite(directory: string, topic: string, material_id: string) {
+  return workbench(directory, topic, { RecordClaim: { body: "A short uncertain claim supported by the cited source", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
+}
+async function signIn(page: Page, index: number) {
+  page.setDefaultTimeout(15_000);
+  await page.goto("/login");
+  await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
+  await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL("**/");
+}
+async function ready(page: Page) {
+  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
+}
+async function open(page: Page, topic: string) {
+  await page.goto(`/topic/${topic}`); await ready(page);
+  const start = page.getByRole("button", { name: "Open private session", exact: true });
+  if (await start.count()) await start.click();
+  await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeEnabled();
+}
+async function ask(page: Page, question: string): Promise<Request> {
+  await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
+  const response = page.waitForResponse(response => response.url().includes("ask_topic_ai") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Ask privately", exact: true }).click();
+  const result = await response;
+  expect(result.ok()).toBe(true);
+  await expect(page.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
+  await expect(answer(page, question)).toBeVisible();
+  return result.request();
+}
+function commandId(request: Request): string {
+  const body = request.postData()!;
+  let id: string | null;
+  try { id = JSON.parse(body).command_id; } catch { id = new URLSearchParams(body).get("command_id"); }
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  return id!;
+}
+async function compose(page: Page, index: number) {
+  const response = page.waitForResponse(response => response.url().includes("generate_sharing_summary") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  const result = await response;
+  expect(result.ok()).toBe(true);
+  await expect(summary(page, index)).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: /^Summary generated\.$/ })).toBeVisible();
+  return result.request();
+}
+async function disclosedForm(root: Locator, name: string) {
+  const disclosure = root.locator("details").filter({ has: root.page().locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
+  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
+  return disclosure.getByRole("form", { name, exact: true });
+}
+async function revise(record: Locator) {
+  const form = await disclosedForm(record, "Register new version");
+  await form.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised evidence") });
+  await form.getByLabel("Reason for new version", { exact: true }).fill("Private revision reason");
+  await form.getByRole("button", { name: "Register new version", exact: true }).click();
+  await expect(record).toContainText("Version 2");
+}
+async function stableText(page: Page) {
+  // The received-shares panel reads asynchronously after navigation; compare only the settled page.
+  await expect(page.locator("main")).not.toContainText("Reading shared content…");
+  return (await page.locator("main").innerText()).replace(
+    /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]",
+  );
+}
+async function dto(page: Page, request: Request) {
+  const value = await page.evaluate(async input => {
+    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: input.body });
+    if (!response.ok) throw new Error("Received shares read failed");
+    return response.json();
+  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body: request.postData() });
+  expect(value.status).toBe("ready");
+  return JSON.stringify(value.value, (key, item) => key === "read_at_micros" ? undefined : item);
+}

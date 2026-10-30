@@ -121,6 +121,7 @@ impl PersistenceHarness for TursoHarness {
             // sharing the commit adapter's single-writer barrier so
             // publications and commits serialize on one engine ordering.
             projections: Arc::new(commit.projections()),
+            sessions: Arc::new(legacy_store(commit)),
         }
     }
 
@@ -506,10 +507,7 @@ async fn populated_database_upgrade_backfills_topic_attribution() {
         0,
         registered_material(owner, topic_a),
     );
-    stale.topic_guard = Some(TopicSnapshotGuard {
-        topic_id: topic_a,
-        snapshot_position: opened_position,
-    });
+    stale.topic_guard = Some(TopicSnapshotGuard::for_topic(topic_a, opened_position));
     assert_eq!(
         commit.commit(stale).await,
         Err(PortError::Conflict),
@@ -522,10 +520,7 @@ async fn populated_database_upgrade_backfills_topic_attribution() {
         0,
         registered_material(owner, topic_a),
     );
-    foreign.topic_guard = Some(TopicSnapshotGuard {
-        topic_id: topic_b,
-        snapshot_position: opened_position,
-    });
+    foreign.topic_guard = Some(TopicSnapshotGuard::for_topic(topic_b, opened_position));
     commit.commit(foreign).await.expect("foreign guard passes");
     // A stream whose first attribution predates 0002 keeps topic A even
     // after a later topic B event and a re-run of the backfill.

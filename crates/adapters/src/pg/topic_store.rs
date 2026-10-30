@@ -11,7 +11,7 @@ use ideapot_application::{
     },
     AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
     ContentRef, DataProcessingApproved, ExtractionIssue, ExtractionState, InputChannel,
-    MaterialAttachment, ReservationState,
+    MaterialAttachment, ReservationState, TopicSnapshotGuardScope,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
 use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
@@ -252,25 +252,55 @@ impl CommitPort for PgTopicStore {
             versions.insert(*stream_id, actual);
             tails.insert(*stream_id, tail);
         }
-        // AD-2 topic-scoped guard: no event belonging to the guarded topic
-        // may have been committed after the snapshot position.
+        // Check the requested scope after expected versions and before writes,
+        // while holding the ledger ordering barrier.
         if let Some(guard) = &batch.topic_guard {
             let snapshot_position =
                 i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
-            let tripped: Option<i64> = sqlx::query_scalar(
-                "SELECT e.sequence_number FROM events e \
-                 WHERE e.sequence_number > $2 \
-                   AND (e.stream_id = $1 OR e.stream_id IN \
-                        (SELECT stream_id FROM topic_workbench_stream_projection \
-                         WHERE topic_id = $1)) \
-                 ORDER BY e.sequence_number LIMIT 1",
-            )
-            .bind(guard.topic_id.to_string())
-            .bind(snapshot_position)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?;
-            if tripped.is_some() {
+            let tripped = match &guard.scope {
+                TopicSnapshotGuardScope::All => {
+                    let row: Option<i64> = sqlx::query_scalar(
+                        "SELECT e.sequence_number FROM events e \
+                         WHERE e.sequence_number > $2 \
+                           AND (e.stream_id = $1 OR e.stream_id IN \
+                                (SELECT stream_id FROM topic_workbench_stream_projection \
+                                 WHERE topic_id = $1)) \
+                         ORDER BY e.sequence_number LIMIT 1",
+                    )
+                    .bind(guard.topic_id.to_string())
+                    .bind(snapshot_position)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                    row.is_some()
+                }
+                TopicSnapshotGuardScope::MaterialGrants { .. } => {
+                    let rows = sqlx::query(
+                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                                payload, metadata, event_id, causation_id, correlation_id, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                         FROM events WHERE sequence_number > $1 AND event_type = 'ItemShared' \
+                         ORDER BY sequence_number",
+                    )
+                    .bind(snapshot_position)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                    let mut matched = false;
+                    for row in rows {
+                        // Never trust metadata without checking its canonical
+                        // event against the hash-bound payload.
+                        let record = super::ledger::decode_recorded_row(&row)?;
+                        if guard.matches_material_grant(&record.event) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    matched
+                }
+            };
+            if tripped {
                 tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);
             }
@@ -623,6 +653,7 @@ impl AiSessionReadPort for PgTopicStore {
         let mut turns = Vec::new();
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
+        let mut provenance = std::collections::BTreeMap::new();
         for row in events {
             let recorded = super::ledger::decode_recorded_row(&row)?;
             let ideapot_application::DomainEvent::AiSession(event) = recorded.event else {
@@ -631,6 +662,7 @@ impl AiSessionReadPort for PgTopicStore {
                 ));
             };
             let event_id = recorded.header.event_id;
+            let command_id = recorded.header.causation_id;
             match event {
                 AiSessionEvent::QuestionAnswered {
                     question, answer, ..
@@ -643,6 +675,7 @@ impl AiSessionReadPort for PgTopicStore {
                         question_ref: question,
                         answer_ref: answer,
                         event_id,
+                        provenance: None,
                     });
                 }
                 AiSessionEvent::InsightRecorded {
@@ -665,15 +698,39 @@ impl AiSessionReadPort for PgTopicStore {
                         turns,
                         materials,
                         output,
+                        provenance: None,
                     });
+                }
+                AiSessionEvent::EvidenceUsed {
+                    output_id,
+                    used_content,
+                    used_event_ids,
+                    ..
+                } => {
+                    provenance.insert(
+                        (output_id.content_id, output_id.version),
+                        ideapot_application::SessionProvenance {
+                            command_id,
+                            output_id,
+                            used_content,
+                            used_event_ids,
+                        },
+                    );
                 }
                 AiSessionEvent::SessionOpened { .. }
                 | AiSessionEvent::QuestionBudgetDebited { .. }
                 | AiSessionEvent::QuestionBudgetExhausted { .. }
                 | AiSessionEvent::QuestionLimitRaised { .. }
-                | AiSessionEvent::AiSessionResumed { .. }
-                | AiSessionEvent::EvidenceUsed { .. } => {}
+                | AiSessionEvent::AiSessionResumed { .. } => {}
             }
+        }
+        for turn in &mut turns {
+            turn.provenance =
+                provenance.remove(&(turn.answer_ref.content_id, turn.answer_ref.version));
+        }
+        for summary in &mut summaries {
+            summary.provenance =
+                provenance.remove(&(summary.output.content_id, summary.output.version));
         }
         tx.commit().await.map_err(database_error)?;
         Ok(Some(ideapot_application::AiSessionView {

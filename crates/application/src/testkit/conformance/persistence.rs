@@ -34,6 +34,7 @@ pub struct PersistencePorts {
     pub content: Arc<dyn ContentStorePort>,
     pub reader: Arc<dyn LedgerReaderPort>,
     pub projections: Arc<dyn ProjectionStorePort>,
+    pub sessions: Arc<dyn AiSessionReadPort>,
 }
 
 #[async_trait]
@@ -870,20 +871,14 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             .expect("topic_guard: seed")
             .sequence_numbers[0];
         let mut current = attributed(owner, 301, topic, Uuid::from_u128(302));
-        current.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: topic,
-            snapshot_position: head,
-        });
+        current.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
         let current_receipt = p
             .commit
             .commit(current)
             .await
             .expect("topic_guard_current: fresh stream with current snapshot must commit");
         let mut stale = attributed(owner, 302, topic, Uuid::from_u128(303));
-        stale.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: topic,
-            snapshot_position: head,
-        });
+        stale.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
         assert_eq!(
             p.commit.commit(stale.clone()).await,
             Err(PortError::Conflict),
@@ -906,10 +901,10 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             "topic_guard_stale: rejected batch must leave no receipt"
         );
         let mut other_topic = attributed(owner, 303, topic, Uuid::from_u128(304));
-        other_topic.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: Uuid::from_u128(399),
-            snapshot_position: LedgerPosition::ZERO,
-        });
+        other_topic.topic_guard = Some(TopicSnapshotGuard::for_topic(
+            Uuid::from_u128(399),
+            LedgerPosition::ZERO,
+        ));
         p.commit
             .commit(other_topic)
             .await
@@ -948,10 +943,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             let commit = p.commit.clone();
             let start = start.clone();
             let mut candidate = attributed(owner, 320 + index, topic, Uuid::from_u128(320 + index));
-            candidate.topic_guard = Some(TopicSnapshotGuard {
-                topic_id: topic,
-                snapshot_position: head,
-            });
+            candidate.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
             tasks.push(tokio::spawn(async move {
                 start.wait().await;
                 commit.commit(candidate).await
@@ -1012,20 +1004,20 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
             .await
             .expect("topic_guard_first_attribution: unguarded second topic event");
         let mut guard_a = attributed(owner, 325, topic_a, Uuid::from_u128(333));
-        guard_a.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: topic_a,
-            snapshot_position: LedgerPosition(head.0 - 1),
-        });
+        guard_a.topic_guard = Some(TopicSnapshotGuard::for_topic(
+            topic_a,
+            LedgerPosition(head.0 - 1),
+        ));
         assert_eq!(
             p.commit.commit(guard_a.clone()).await,
             Err(PortError::Conflict),
             "topic_guard_first_attribution: the stream keeps its first topic for the guard"
         );
         let mut guard_b = attributed(owner, 324, topic_b, Uuid::from_u128(334));
-        guard_b.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: topic_b,
-            snapshot_position: LedgerPosition(head.0 - 1),
-        });
+        guard_b.topic_guard = Some(TopicSnapshotGuard::for_topic(
+            topic_b,
+            LedgerPosition(head.0 - 1),
+        ));
         p.commit
             .commit(guard_b.clone())
             .await
@@ -1096,12 +1088,378 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     );
     transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
     material_attachment(h, owner, &mut transcript).await;
+    ai_session_provenance(h, owner, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
+    material_grant_guard(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
     );
     transcript
+}
+
+/// A selected AI output guards only newly visible historical material grants,
+/// never the versions of material that was hidden from its deciding viewer.
+async fn material_grant_guard(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    viewer: Uuid,
+    transcript: &mut String,
+) {
+    let topic = Uuid::from_u128(490);
+    let other_topic = Uuid::from_u128(491);
+    let material = Uuid::from_u128(492);
+    let unrelated_material = Uuid::from_u128(493);
+    let output_stream = Uuid::from_u128(494);
+    let share = Uuid::from_u128(495);
+    let replace_event = |candidate: &mut CommitBatch, event: DomainEvent| {
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+    };
+    for (scenario, grant, conflicts) in [
+        ("matching", Some((topic, material, viewer)), true),
+        ("hidden_revision", None, false),
+        (
+            "unrelated_material",
+            Some((topic, unrelated_material, viewer)),
+            false,
+        ),
+        ("different_viewer", Some((topic, material, owner)), false),
+        ("other_topic", Some((other_topic, material, viewer)), false),
+    ] {
+        let p = h.fresh().await;
+        for (identity, topic_id) in [(490, topic), (491, other_topic)] {
+            let mut opened = batch(owner, identity, &[(topic_id, 0, 1)]);
+            let reference = opened.content_writes[0].reference.clone();
+            replace_event(
+                &mut opened,
+                DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                    topic_id,
+                    owner_id: owner,
+                    title: reference.clone(),
+                    purpose: reference,
+                })),
+            );
+            p.commit.commit(opened).await.unwrap();
+        }
+        let mut head = LedgerPosition::ZERO;
+        for (identity, material_id) in [(492, material), (493, unrelated_material)] {
+            let mut registered = batch(owner, identity, &[(material_id, 0, 1)]);
+            let reference = registered.content_writes[0].reference.clone();
+            replace_event(
+                &mut registered,
+                DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                    schema_version: 1,
+                    material_id,
+                    topic_id: topic,
+                    title: reference.clone(),
+                    body: reference,
+                    original_location: None,
+                    source_revision: None,
+                    authored_at_micros: None,
+                    audience: crate::MaterialAudience::Registrant,
+                    registered_by: owner,
+                    attachment: None,
+                    offline: None,
+                }),
+            );
+            head = p.commit.commit(registered).await.unwrap().sequence_numbers[0];
+        }
+        let mut selected_output = batch(owner, 494, &[(output_stream, 0, 1)]);
+        selected_output.topic_guard = Some(TopicSnapshotGuard::material_grants(
+            topic,
+            head,
+            viewer,
+            BTreeSet::from([material]),
+        ));
+        // Deliberately no hidden material expected-version guard: the unseen
+        // source may change without invalidating an output until it is shared.
+        let mut revision = batch(owner, 496, &[(material, 1, 1)]);
+        let body = revision.content_writes[0].reference.clone();
+        replace_event(
+            &mut revision,
+            DomainEvent::MaterialRevised(crate::MaterialRevised {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                version: 2,
+                body: body.clone(),
+                reason: body,
+                revised_by: owner,
+                attachment: None,
+            }),
+        );
+        p.commit.commit(revision).await.unwrap();
+        if let Some((topic_id, material_id, recipient)) = grant {
+            let mut shared = batch(owner, 495, &[(share, 0, 1)]);
+            shared.content_writes.clear();
+            replace_event(
+                &mut shared,
+                DomainEvent::ItemShared(crate::ItemShared {
+                    schema_version: 1,
+                    share_id: share,
+                    topic_id,
+                    sharer: owner,
+                    recipients: vec![recipient],
+                    item: crate::SharedItem::Material { material_id },
+                }),
+            );
+            p.commit.commit(shared).await.unwrap();
+        }
+        let before = replay(&p, scenario).await;
+        let result = p.commit.commit(selected_output.clone()).await;
+        if conflicts {
+            assert_eq!(result, Err(PortError::Conflict), "{scenario}");
+            let after = replay(&p, scenario).await;
+            assert_eq!(after.events, before.events, "{scenario}: atomic ledger");
+            assert_eq!(after.watermark, before.watermark, "{scenario}: watermark");
+            assert!(
+                p.reader
+                    .load_events(output_stream)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{scenario}: rejected output stream"
+            );
+            for write in &selected_output.content_writes {
+                assert!(
+                    p.content.get(&write.reference).await.unwrap().is_none(),
+                    "{scenario}: rejected output content"
+                );
+            }
+            assert!(
+                p.commit
+                    .lookup_idempotent(
+                        &selected_output.idempotency.key,
+                        selected_output.idempotency.request_digest,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{scenario}: rejected output receipt"
+            );
+        } else {
+            let receipt = result.expect(scenario);
+            assert_eq!(receipt.sequence_numbers[0].0, before.watermark.0 + 1);
+            assert_eq!(
+                p.reader.load_events(output_stream).await.unwrap(),
+                selected_output.events,
+                "{scenario}: selected output survives unrelated hidden changes"
+            );
+            for write in &selected_output.content_writes {
+                assert_eq!(
+                    p.content.get(&write.reference).await.unwrap(),
+                    Some(write.body.clone()),
+                    "{scenario}: output content"
+                );
+            }
+            assert_eq!(
+                p.commit
+                    .lookup_idempotent(
+                        &selected_output.idempotency.key,
+                        selected_output.idempotency.request_digest,
+                    )
+                    .await
+                    .unwrap(),
+                Some(receipt),
+                "{scenario}: committed output receipt"
+            );
+        }
+        replay(&p, scenario).await.validate_gap_free().unwrap();
+        transcript.push_str(&format!(
+            "material_grant_guard_{scenario}: {} gap_free\n",
+            if conflicts { "conflict atomic" } else { "ok" },
+        ));
+    }
+}
+
+/// Joins are output-scoped, not adjacency-scoped; summary selections remain
+/// independent facts even when a legacy output has no use record.
+async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    use crate::{AiSessionEvent, MaterialCitation, SessionProvenance};
+
+    let p = h.fresh().await;
+    let session_id = Uuid::from_u128(470);
+    let topic_id = Uuid::from_u128(471);
+    let reference = |id, version| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version,
+    };
+    let question = reference(472, 1);
+    let legacy_answer = reference(473, 1);
+    let answer_v1 = reference(474, 1);
+    let answer_v2 = reference(474, 2);
+    let summary_output = reference(475, 1);
+    let legacy_summary_output = reference(476, 1);
+    let material = MaterialCitation {
+        material_id: Uuid::from_u128(477),
+        version: 3,
+    };
+    let selected = vec![answer_v1.clone(), answer_v2.clone()];
+    let used_content = vec![reference(478, 2), reference(479, 4), reference(478, 2)];
+    let used_event_ids = vec![fixture_uuid(480), fixture_uuid(481), fixture_uuid(480)];
+    let evidence = |output_id: ContentRef, content, event_ids| AiSessionEvent::EvidenceUsed {
+        output_id,
+        purpose: "provenance conformance".into(),
+        recipient_id: owner,
+        model_id: "fixture".into(),
+        assembly_version: "fixture".into(),
+        used_content: content,
+        used_event_ids: event_ids,
+        authorization_position: 0,
+        excluded_count: 0,
+        excluded_reason: String::new(),
+    };
+    let events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id,
+            topic_id,
+            owner_id: owner,
+            title: question.clone(),
+            purpose: question.clone(),
+            question_limit: 10,
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id,
+            owner_id: owner,
+            question: question.clone(),
+            answer: legacy_answer.clone(),
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id,
+            owner_id: owner,
+            question: question.clone(),
+            answer: answer_v1.clone(),
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id,
+            owner_id: owner,
+            question: question.clone(),
+            answer: answer_v2.clone(),
+        },
+        AiSessionEvent::SummaryComposed {
+            session_id,
+            owner_id: owner,
+            summary_id: Uuid::from_u128(482),
+            turns: selected.clone(),
+            materials: vec![material.clone()],
+            output: summary_output.clone(),
+        },
+        AiSessionEvent::SummaryComposed {
+            session_id,
+            owner_id: owner,
+            summary_id: Uuid::from_u128(483),
+            turns: selected.clone(),
+            materials: vec![material.clone()],
+            output: legacy_summary_output.clone(),
+        },
+        // Deliberately nonadjacent and reverse output order.
+        evidence(
+            answer_v2.clone(),
+            vec![answer_v1.clone()],
+            vec![fixture_uuid(484)],
+        ),
+        evidence(
+            summary_output.clone(),
+            used_content.clone(),
+            used_event_ids.clone(),
+        ),
+        evidence(
+            answer_v1.clone(),
+            used_content.clone(),
+            used_event_ids.clone(),
+        ),
+        evidence(reference(474, 3), Vec::new(), Vec::new()),
+    ];
+    let mut candidate = batch(owner, 485, &[(session_id, 0, events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let command_id = candidate.events[0].header.causation_id;
+    let answer_event_id = candidate.events[2].header.event_id;
+    candidate.content_writes = [
+        question,
+        legacy_answer,
+        answer_v1.clone(),
+        answer_v2.clone(),
+        summary_output.clone(),
+        legacy_summary_output,
+    ]
+    .into_iter()
+    .map(|reference| ContentWrite {
+        reference,
+        body: "identical output body".into(),
+    })
+    .collect();
+    let receipt = p
+        .commit
+        .commit(candidate)
+        .await
+        .expect("session provenance commit");
+    let view = p
+        .sessions
+        .session_content(session_id)
+        .await
+        .expect("session provenance read")
+        .expect("session exists");
+    assert_eq!(view.version, 10);
+    assert_eq!(
+        view.authorization_position,
+        *receipt.sequence_numbers.last().unwrap()
+    );
+    assert_eq!(view.turns.len(), 3);
+    assert_eq!(view.turns[1].event_id, answer_event_id);
+    assert_eq!(
+        view.turns[0].provenance, None,
+        "legacy answer remains unknown"
+    );
+    assert_eq!(
+        view.turns[1].provenance,
+        Some(SessionProvenance {
+            output_id: answer_v1,
+            command_id,
+            used_content: used_content.clone(),
+            used_event_ids: used_event_ids.clone(),
+        })
+    );
+    assert_eq!(
+        view.turns[2].provenance,
+        Some(SessionProvenance {
+            output_id: answer_v2,
+            command_id,
+            used_content: vec![selected[0].clone()],
+            used_event_ids: vec![fixture_uuid(484)],
+        }),
+        "same content id must retain its own version's lineage"
+    );
+    assert_eq!(view.summaries.len(), 2);
+    assert_eq!(
+        view.summaries[0].provenance,
+        Some(SessionProvenance {
+            output_id: summary_output,
+            command_id,
+            used_content,
+            used_event_ids,
+        })
+    );
+    assert_eq!(
+        view.summaries[1].provenance, None,
+        "legacy summary remains unknown"
+    );
+    for summary in &view.summaries {
+        assert_eq!(summary.turns, selected);
+        assert_eq!(summary.materials, vec![material.clone()]);
+    }
+    assert_eq!(
+        p.sessions.session_content(session_id).await.unwrap(),
+        Some(view),
+        "repeated verified reads retain identical facts"
+    );
+    transcript.push_str(
+        "ai_session_provenance: exact_output_join lineage_order_and_duplicates selected_turns material_pins legacy_missing repeated_read\n",
+    );
 }
 
 /// Only-me revisions use the existing source event and topic snapshot guard,
@@ -1176,10 +1534,7 @@ async fn only_me_revision(
                 body: "Only-me revision reason".into(),
             },
         ];
-        candidate.topic_guard = Some(TopicSnapshotGuard {
-            topic_id: topic,
-            snapshot_position: head,
-        });
+        candidate.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
         replace_event(
             &mut candidate,
             DomainEvent::MaterialRevised(crate::MaterialRevised {

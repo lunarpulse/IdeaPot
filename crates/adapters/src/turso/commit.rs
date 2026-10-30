@@ -3,7 +3,7 @@ use ideapot_application::{
     ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
     AttachmentReservation, BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef,
     ExtractionIssue, ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment,
-    ReservationState,
+    ReservationState, TopicSnapshotGuardScope,
 };
 use ideapot_kernel::{
     canonical::Hash,
@@ -373,25 +373,51 @@ async fn commit_batch(
         }
         tails.insert(stream, tail);
     }
-    // AD-2 topic-scoped guard: no event belonging to the guarded topic may
-    // have been committed after the snapshot position. Same check point as
-    // the PG adapter and the memory fake: after expected-version validation,
-    // before any write.
+    // Check the requested scope after expected versions and before writes,
+    // inside the immediate transaction under the single-writer barrier.
     if let Some(guard) = &batch.topic_guard {
-        let tripped = query(
-            connection,
-            "SELECT sequence_number FROM events WHERE sequence_number > ? \
-             AND (stream_id = ? OR stream_id IN \
-                  (SELECT stream_id FROM topic_workbench_stream_projection \
-                   WHERE topic_id = ?)) ORDER BY sequence_number LIMIT 1",
-            vec![
-                I(i64::try_from(guard.snapshot_position.0).map_err(storage_error)?),
-                T(guard.topic_id.to_string()),
-                T(guard.topic_id.to_string()),
-            ],
-        )
-        .await?;
-        if !tripped.is_empty() {
+        let snapshot_position = i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
+        let tripped = match &guard.scope {
+            TopicSnapshotGuardScope::All => {
+                let rows = query(
+                    connection,
+                    "SELECT sequence_number FROM events WHERE sequence_number > ? \
+                     AND (stream_id = ? OR stream_id IN \
+                          (SELECT stream_id FROM topic_workbench_stream_projection \
+                           WHERE topic_id = ?)) ORDER BY sequence_number LIMIT 1",
+                    vec![
+                        I(snapshot_position),
+                        T(guard.topic_id.to_string()),
+                        T(guard.topic_id.to_string()),
+                    ],
+                )
+                .await?;
+                !rows.is_empty()
+            }
+            TopicSnapshotGuardScope::MaterialGrants { .. } => {
+                let rows = query(
+                    connection,
+                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                            actor_kind,actor_id,payload,metadata,recorded_at \
+                     FROM events WHERE sequence_number > ? AND event_type = 'ItemShared' \
+                     ORDER BY sequence_number",
+                    vec![I(snapshot_position)],
+                )
+                .await?;
+                let mut matched = false;
+                for row in rows {
+                    // Decode checks the reconstructed metadata event against
+                    // the canonical, hash-bound payload before matching.
+                    let record = super::ledger::decode(&row)?;
+                    if guard.matches_material_grant(&record.event) {
+                        matched = true;
+                        break;
+                    }
+                }
+                matched
+            }
+        };
+        if tripped {
             return Err(PortError::Conflict);
         }
     }

@@ -54,7 +54,7 @@ pub use persistence::{
     CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
     IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort,
     ProjectionVersion, ProjectionWrite, ReservationState, TopicSnapshotGuard,
-    TOPIC_PROJECTION_NAME,
+    TopicSnapshotGuardScope, TOPIC_PROJECTION_NAME,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
 pub use projection::{

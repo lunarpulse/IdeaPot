@@ -93,10 +93,10 @@ async fn stale_topic_snapshot_conflicts_even_with_matching_versions() {
         Uuid::from_u128(21),
         0,
         Some(topic),
-        Some(TopicSnapshotGuard {
-            topic_id: topic,
-            snapshot_position: LedgerPosition(head.0 - 1),
-        }),
+        Some(TopicSnapshotGuard::for_topic(
+            topic,
+            LedgerPosition(head.0 - 1),
+        )),
     );
     assert_eq!(
         store.commit(stale.clone()).await,
@@ -130,10 +130,7 @@ async fn current_topic_snapshot_and_foreign_topic_commit() {
             Uuid::from_u128(21),
             0,
             Some(topic),
-            Some(TopicSnapshotGuard {
-                topic_id: topic,
-                snapshot_position: head,
-            }),
+            Some(TopicSnapshotGuard::for_topic(topic, head)),
         ))
         .await
         .expect("current snapshot must commit");
@@ -144,10 +141,10 @@ async fn current_topic_snapshot_and_foreign_topic_commit() {
             Uuid::from_u128(22),
             0,
             Some(topic),
-            Some(TopicSnapshotGuard {
-                topic_id: Uuid::from_u128(99),
-                snapshot_position: LedgerPosition(0),
-            }),
+            Some(TopicSnapshotGuard::for_topic(
+                Uuid::from_u128(99),
+                LedgerPosition(0),
+            )),
         ))
         .await
         .expect("foreign topic guard must ignore this topic's history");
@@ -173,10 +170,7 @@ async fn guard_covers_events_on_the_topic_stream_itself() {
         Uuid::from_u128(30),
         0,
         Some(topic),
-        Some(TopicSnapshotGuard {
-            topic_id: topic,
-            snapshot_position: LedgerPosition(0),
-        }),
+        Some(TopicSnapshotGuard::for_topic(topic, LedgerPosition(0))),
     );
     assert_eq!(
         store.commit(guarded).await,

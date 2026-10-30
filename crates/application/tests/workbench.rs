@@ -936,68 +936,7 @@ impl AiSessionReadPort for AiReader {
         Ok(state.map(|state| (state, version)))
     }
     async fn session_content(&self, session: Uuid) -> Result<Option<AiSessionView>, PortError> {
-        let mut turns = Vec::new();
-        let mut insights = Vec::new();
-        let mut summaries = Vec::new();
-        for recorded in self.store.events() {
-            if recorded.header.stream_id == session {
-                match &recorded.event {
-                    DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
-                        insight_id,
-                        body,
-                        ..
-                    }) => insights.push(ideapot_application::SessionInsight {
-                        insight_id: *insight_id,
-                        body: body.clone(),
-                    }),
-                    DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
-                        summary_id,
-                        turns,
-                        materials,
-                        output,
-                        ..
-                    }) => summaries.push(ideapot_application::SessionSummary {
-                        summary_id: *summary_id,
-                        turns: turns.clone(),
-                        materials: materials.clone(),
-                        output: output.clone(),
-                    }),
-                    _ => {}
-                }
-            }
-            if let DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
-                session_id,
-                question,
-                answer,
-                ..
-            }) = recorded.event
-            {
-                if session_id == session {
-                    turns.push(SessionTurn {
-                        question: self
-                            .store
-                            .get(&question)
-                            .await?
-                            .ok_or(PortError::NotFound)?,
-                        answer: self.store.get(&answer).await?.ok_or(PortError::NotFound)?,
-                        question_ref: question,
-                        answer_ref: answer,
-                        event_id: recorded.header.event_id,
-                    });
-                }
-            }
-        }
-        Ok(self
-            .session_facts(session)
-            .await?
-            .map(|(state, version)| AiSessionView {
-                state,
-                version,
-                authorization_position: LedgerPosition(self.store.event_count() as u64),
-                turns,
-                insights,
-                summaries,
-            }))
+        self.store.session_content(session).await
     }
     async fn session_facts_for_topic(&self, topic: Uuid) -> Result<Vec<(Uuid, Uuid)>, PortError> {
         Ok(self
@@ -1088,6 +1027,7 @@ impl ModelPort for CaptureModel {
                 }],
             },
             follow_up: None,
+            stale: Vec::new(),
         })
     }
 }
@@ -1540,7 +1480,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     assert_eq!(f.store.event_count(), before_retry);
     assert_eq!(model.0.lock().len(), 1);
     let (answer, used, events, version) = last_perspective_answer(&f);
-    assert_eq!(version, "private-question-v3");
+    assert_eq!(version, "private-question-v4");
     assert_eq!(answer.partial_perspective.input_budget, Some(300));
     assert_eq!(
         answer.partial_perspective.missing,
@@ -1643,7 +1583,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     let (answer, _, _, version) = last_perspective_answer(&f);
     assert_eq!(answer.partial_perspective.input_budget, Some(12000));
     assert!(answer.partial_perspective.missing.is_empty());
-    assert_eq!(version, "private-question-v3");
+    assert_eq!(version, "private-question-v4");
     let prompt = &model.0.lock()[0].prompt;
     for text in [
         "VISIBLE_UNCERTAINTY",
@@ -4504,7 +4444,13 @@ async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay
                     let result = path
                         .execute(&f, &workbench, &model, f.ids.as_ref(), session)
                         .await;
-                    let expected_reads = if conflicts && at_read == 1 { 2 } else { 3 };
+                    let expected_reads = if conflicts && at_read == 1 {
+                        2
+                    } else if conflicts {
+                        3
+                    } else {
+                        4
+                    };
                     assert_eq!(workbench.reads.load(Ordering::SeqCst), expected_reads);
                     assert_eq!(
                         model.0.lock().len(),
@@ -4537,26 +4483,28 @@ async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay
 }
 
 #[tokio::test]
-async fn owner_summary_uses_the_current_only_me_material_version_without_new_revision_markers() {
+async fn owner_summary_uses_current_material_and_revision_marker_after_regeneration() {
     let f = Fixture::new().await;
     let material = f.material("Only me", "OWNER_ORIGINAL").await;
     f.claim("Uncertainty", "Owner judgment", vec![cite(material)])
         .await;
+    f.execute(f.owner, AiSourceChange::Revise.action(material))
+        .await
+        .unwrap();
     let (session, mut path) = AiContextPath::prepare(&f, true).await;
     let AiContextPath::Summary { materials, .. } = &mut path else {
         unreachable!();
     };
     materials.push(material);
-    f.execute(f.owner, AiSourceChange::Revise.action(material))
-        .await
-        .unwrap();
     let model = CaptureModel(Mutex::new(Vec::new()));
     path.execute(&f, f.store.as_ref(), &model, f.ids.as_ref(), session)
         .await
         .unwrap();
     assert!(model.0.lock()[0].prompt.contains("PRIVATE_REVISION_BODY"));
     assert!(!model.0.lock()[0].prompt.contains("# OWNER_ORIGINAL"));
-    assert!(!model.0.lock()[0].prompt.contains("Cited material revised"));
+    assert!(model.0.lock()[0]
+        .prompt
+        .contains("cited evidence revised; review needed"));
     let reader = AiReader {
         store: f.store.clone(),
     };
@@ -4569,11 +4517,11 @@ async fn owner_summary_uses_the_current_only_me_material_version_without_new_rev
         }]
     );
     let (_, used, events, version) = last_perspective_answer(&f);
-    assert_eq!(version, "share-summary-v2");
+    assert_eq!(version, "share-summary-v3");
     for record in f.store.events() {
         if let DomainEvent::MaterialRevised(revision) = record.event {
             assert!(used.contains(&revision.body));
-            assert!(!events.contains(&record.header.event_id));
+            assert!(events.contains(&record.header.event_id));
         }
     }
 }
@@ -4791,4 +4739,388 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
             );
         }
     }
+}
+
+async fn stale_test_question(
+    f: &Fixture,
+    reader: &AiReader,
+    model: &CaptureModel,
+    session: Uuid,
+    command: Uuid,
+    question: &str,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    ask_question(
+        f.store.as_ref(),
+        reader,
+        f.store.as_ref(),
+        f.store.as_ref(),
+        model,
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        session,
+        command,
+        question.into(),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_history() {
+    use ideapot_application::services::ai_impact::AiImpact;
+    use ideapot_wire::AiStaleReasonWire;
+    for (change, reason) in [
+        (AiSourceChange::Revise, AiStaleReasonWire::EvidenceRevised),
+        (AiSourceChange::Withdraw, AiStaleReasonWire::SourceWithdrawn),
+        (
+            AiSourceChange::AccessLost,
+            AiStaleReasonWire::OriginalLocationUnavailable,
+        ),
+    ] {
+        let f = Fixture::new().await;
+        let material = f.material("Topic members", "Used source").await;
+        let unrelated = f.material("Topic members", "Unused source").await;
+        let claim = f
+            .claim("Uncertainty", "Cited judgment", vec![cite(material)])
+            .await;
+        let reader = AiReader {
+            store: f.store.clone(),
+        };
+        let session = perspective_session(&f, &reader).await;
+        let model = CaptureModel(Mutex::new(Vec::new()));
+        let first_command = f.ids.next_uuid();
+        stale_test_question(
+            &f,
+            &reader,
+            &model,
+            session,
+            first_command,
+            "OLD_PRIVATE_QUESTION",
+        )
+        .await
+        .unwrap();
+        let first = reader
+            .session_content(session)
+            .await
+            .unwrap()
+            .unwrap()
+            .turns[0]
+            .answer_ref
+            .content_id;
+        let summary_command = f.ids.next_uuid();
+        compose_summary(
+            f.store.as_ref(),
+            &reader,
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            summary_command,
+            vec![first],
+            vec![material],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        let before = reader.session_content(session).await.unwrap().unwrap();
+        let summary = before.summaries[0].output.content_id;
+        f.execute(f.owner, change.action(material)).await.unwrap();
+        let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+        let view = reader.session_content(session).await.unwrap().unwrap();
+        let impact = AiImpact::evaluate(f.owner, &snapshot, &view);
+        assert!(impact.stale(first).contains(&reason));
+        assert!(impact.stale(summary).contains(&reason));
+        assert!(impact
+            .stale(summary)
+            .contains(&AiStaleReasonWire::DependsOnStaleAnswer));
+        assert_eq!(
+            impact.impacted_derivatives(&ChangeTarget::Claim { id: claim }),
+            [first, summary].into_iter().collect()
+        );
+        assert!(impact
+            .impacted_derivatives(&ChangeTarget::Material { id: unrelated })
+            .is_empty());
+        let calls = model.0.lock().len();
+        let events = f.store.event_count();
+        let replay = stale_test_question(
+            &f,
+            &reader,
+            &model,
+            session,
+            first_command,
+            "OLD_PRIVATE_QUESTION",
+        )
+        .await
+        .unwrap();
+        assert!(replay.answer.unwrap().stale.contains(&reason));
+        let replay_summary = compose_summary(
+            f.store.as_ref(),
+            &reader,
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            summary_command,
+            vec![first],
+            vec![material],
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        assert!(replay_summary.answer.unwrap().stale.contains(&reason));
+        assert_eq!(model.0.lock().len(), calls);
+        assert_eq!(f.store.event_count(), events);
+        let rejected = compose_summary(
+            f.store.as_ref(),
+            &reader,
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            f.ids.next_uuid(),
+            vec![first],
+            Vec::new(),
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await;
+        assert!(
+            matches!(rejected, Err(AiSessionCommandError::Invalid(message)) if message.contains("regenerate"))
+        );
+        assert_eq!(model.0.lock().len(), calls);
+        assert_eq!(f.store.event_count(), events);
+        let fresh_command = f.ids.next_uuid();
+        let fresh = stale_test_question(
+            &f,
+            &reader,
+            &model,
+            session,
+            fresh_command,
+            "NEW_PRIVATE_QUESTION",
+        )
+        .await
+        .unwrap();
+        assert!(fresh.answer.unwrap().stale.is_empty());
+        let prompt = model.0.lock().last().unwrap().prompt.clone();
+        assert!(!prompt.contains("OLD_PRIVATE_QUESTION"));
+        let marker = if matches!(change, AiSourceChange::Revise) {
+            "cited evidence revised; review needed"
+        } else {
+            "cited evidence withdrawn or unavailable; review needed"
+        };
+        assert!(prompt.contains(marker));
+        let fresh_view = reader.session_content(session).await.unwrap().unwrap();
+        let fresh_id = fresh_view.turns.last().unwrap().answer_ref.content_id;
+        let fresh_impact = AiImpact::evaluate(f.owner, &snapshot, &fresh_view);
+        assert!(fresh_impact.is_stale(first));
+        assert!(!fresh_impact.is_stale(fresh_id));
+        // Identical model text is not enough to identify a replay: its command
+        // envelope must select the fresh output rather than the old one.
+        let fresh_replay = stale_test_question(
+            &f,
+            &reader,
+            &model,
+            session,
+            fresh_command,
+            "NEW_PRIVATE_QUESTION",
+        )
+        .await
+        .unwrap();
+        assert!(fresh_replay.answer.unwrap().stale.is_empty());
+        compose_summary(
+            f.store.as_ref(),
+            &reader,
+            f.store.as_ref(),
+            f.store.as_ref(),
+            &model,
+            f.ids.as_ref(),
+            &Clock,
+            &principal(f.owner),
+            session,
+            f.ids.next_uuid(),
+            vec![fresh_id],
+            Vec::new(),
+            "gpt-6-luna",
+            Some(12000),
+        )
+        .await
+        .unwrap();
+        let latest = reader.session_content(session).await.unwrap().unwrap();
+        assert_eq!(
+            latest.state.questions_used, 4,
+            "only new generation commands consume budget"
+        );
+        assert_eq!(latest.turns.len(), 2, "historical answer remains");
+        assert_eq!(latest.summaries.len(), 2, "historical summary remains");
+        assert!(!AiImpact::evaluate(f.owner, &snapshot, &latest)
+            .is_stale(latest.summaries.last().unwrap().output.content_id));
+    }
+}
+
+#[tokio::test]
+async fn impact_uses_historical_claim_citations_and_propagates_through_prior_answers() {
+    use ideapot_application::services::ai_impact::AiImpact;
+    let f = Fixture::new().await;
+    let material = f.material("Topic members", "Historical citation").await;
+    let unrelated = f.material("Topic members", "New citation").await;
+    let claim = f
+        .claim("Uncertainty", "Judgment", vec![cite(material)])
+        .await;
+    let reader = AiReader {
+        store: f.store.clone(),
+    };
+    let session = perspective_session(&f, &reader).await;
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    stale_test_question(&f, &reader, &model, session, f.ids.next_uuid(), "First")
+        .await
+        .unwrap();
+    // The next output uses the prior answer, not the old claim's citation.
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: claim,
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: vec![cite(unrelated)],
+            result: "Updated citation".into(),
+        },
+    )
+    .await
+    .unwrap();
+    stale_test_question(&f, &reader, &model, session, f.ids.next_uuid(), "Second")
+        .await
+        .unwrap();
+    f.execute(f.owner, AiSourceChange::Revise.action(material))
+        .await
+        .unwrap();
+    let snapshot = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+    let view = reader.session_content(session).await.unwrap().unwrap();
+    let first = view.turns[0].answer_ref.content_id;
+    let second = view.turns[1].answer_ref.content_id;
+    let impact = AiImpact::evaluate(f.owner, &snapshot, &view);
+    assert!(impact.is_stale(first));
+    assert_eq!(
+        impact.stale(second),
+        vec![ideapot_wire::AiStaleReasonWire::DependsOnStaleAnswer]
+    );
+    assert_eq!(
+        impact.impacted_derivatives(&ChangeTarget::Material { id: material }),
+        [first, second].into_iter().collect()
+    );
+    let mut legacy = view.clone();
+    for turn in &mut legacy.turns {
+        turn.provenance = None;
+    }
+    assert!(!AiImpact::evaluate(f.owner, &snapshot, &legacy).is_stale(first));
+    let other = Fixture::new().await;
+    let other_snapshot = other
+        .store
+        .workbench_snapshot(other.topic)
+        .await
+        .unwrap()
+        .unwrap();
+    // Deterministic fixture ids coincide, so use an explicitly different topic.
+    let mut different = other_snapshot;
+    different.access.facts.topic_id = Uuid::from_u128(999999);
+    assert!(!AiImpact::evaluate(f.owner, &different, &view).is_stale(first));
+}
+
+#[tokio::test]
+async fn private_evidence_impact_is_viewer_scoped_without_hidden_status_bytes() {
+    use ideapot_application::services::ai_impact::AiImpact;
+    for change in [
+        AiSourceChange::Revise,
+        AiSourceChange::Withdraw,
+        AiSourceChange::AccessLost,
+    ] {
+        let f = Fixture::new().await;
+        let material = f.material("Only me", "Owner-only source").await;
+        f.claim("Uncertainty", "Shared judgment", vec![cite(material)])
+            .await;
+        let reader = AiReader {
+            store: f.store.clone(),
+        };
+        let session = perspective_session(&f, &reader).await;
+        let model = CaptureModel(Mutex::new(Vec::new()));
+        stale_test_question(
+            &f,
+            &reader,
+            &model,
+            session,
+            f.ids.next_uuid(),
+            "Private question",
+        )
+        .await
+        .unwrap();
+        let view = reader.session_content(session).await.unwrap().unwrap();
+        let output = view.turns[0].answer_ref.content_id;
+        let before = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+        let member_before =
+            serde_json::to_vec(&AiImpact::evaluate(f.member, &before, &view).stale(output))
+                .unwrap();
+        f.execute(f.owner, change.action(material)).await.unwrap();
+        let after = f.store.workbench_snapshot(f.topic).await.unwrap().unwrap();
+        assert!(AiImpact::evaluate(f.owner, &after, &view).is_stale(output));
+        let member = AiImpact::evaluate(f.member, &after, &view);
+        assert_eq!(
+            serde_json::to_vec(&member.stale(output)).unwrap(),
+            member_before
+        );
+        assert!(member
+            .impacted_derivatives(&ChangeTarget::Material { id: material })
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn historical_answer_dependencies_are_guarded_even_after_claim_citations_change() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members", "Previously cited").await;
+    let claim = f
+        .claim("Uncertainty", "Judgment", vec![cite(material)])
+        .await;
+    let (session, path) = AiContextPath::prepare(&f, true).await;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: claim,
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: Vec::new(),
+            result: "No longer cites source".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let workbench = ContextChangeOnAiRefresh {
+        store: f.store.clone(),
+        ids: f.ids.clone(),
+        principal: f.owner,
+        topic: f.topic,
+        change: AiRefreshChange::Workbench(Box::new(AiSourceChange::Revise.action(material))),
+        at_read: 1,
+        reads: AtomicU64::new(0),
+    };
+    let model = CaptureModel(Mutex::new(Vec::new()));
+    assert_eq!(
+        path.execute(&f, &workbench, &model, f.ids.as_ref(), session)
+            .await,
+        Err(AiSessionCommandError::Conflict)
+    );
+    assert!(model.0.lock().is_empty());
 }

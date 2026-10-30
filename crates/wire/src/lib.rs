@@ -498,6 +498,16 @@ pub struct AiSessionTurnWire {
     pub answer: AiAnswerWire,
 }
 
+/// Viewer-authorized cause categories only; never identifies protected evidence.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AiStaleReasonWire {
+    EvidenceRevised,
+    SourceWithdrawn,
+    OriginalLocationUnavailable,
+    DependsOnStaleAnswer,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAnswerWire {
     pub evidence: Vec<String>,
@@ -507,6 +517,8 @@ pub struct AiAnswerWire {
     pub follow_up: Option<AiFollowUpWire>,
     #[serde(default)]
     pub partial_perspective: PartialPerspectiveWire,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<AiStaleReasonWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -81,6 +81,8 @@ pub struct SharingContentWire {
     pub answer: Option<AiAnswerWire>,
     pub inputs: Vec<SharingInputWire>,
     pub material_metadata: Option<SharingMaterialMetadataWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<crate::AiStaleReasonWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingBlockWire {
@@ -127,4 +129,6 @@ pub struct AiSummaryWire {
     pub answer: Option<AiAnswerWire>,
     pub inputs: Vec<String>,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<crate::AiStaleReasonWire>,
 }

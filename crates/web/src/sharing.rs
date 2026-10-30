@@ -296,6 +296,7 @@ pub(crate) async fn session_sharing_content(
             answer: None,
             inputs: Vec::new(),
             available,
+            stale: Vec::new(),
         };
         if available {
             let body = content
@@ -352,6 +353,8 @@ pub(crate) async fn session_sharing_content(
     {
         return Err(ServerFnError::new("not found"));
     }
+    let impact =
+        ideapot_application::services::ai_impact::AiImpact::evaluate(principal, &current, view);
     for (summary, wire) in view.summaries.iter().zip(&mut summaries) {
         if !AccessService::<dyn AccessReadPort>::summary_inputs_visible(
             principal,
@@ -363,13 +366,24 @@ pub(crate) async fn session_sharing_content(
             wire.answer = None;
             wire.inputs.clear();
         }
+        if wire.available {
+            wire.stale = impact.stale(summary.output.content_id);
+            if let Some(answer) = &mut wire.answer {
+                answer.stale = wire.stale.clone();
+            }
+        }
     }
     Ok((insights, summaries))
 }
 
 fn failure(error: ServerFnError) -> String {
     let text = error.to_string();
-    if text.contains("Conflict") || text.contains("conflict") || text.contains("Sharing changed") {
+    if text.contains("stale") || text.contains("regenerate before use") {
+        "Evidence changed — regenerate before use. Ask the question again or generate a new summary using current inputs.".into()
+    } else if text.contains("Conflict")
+        || text.contains("conflict")
+        || text.contains("Sharing changed")
+    {
         "Sharing changed since the preview; review again.".into()
     } else if text.contains("Denied")
         || text.contains("denied")
@@ -435,6 +449,21 @@ fn toggle<T: PartialEq + 'static>(mut signal: Signal<Vec<T>>, value: T, checked:
         signal.write().push(value);
     }
 }
+
+fn current_summary_materials(
+    selected: &[Uuid],
+    materials: &[ideapot_wire::workbench::MaterialWire],
+) -> Vec<Uuid> {
+    selected
+        .iter()
+        .copied()
+        .filter(|id| {
+            materials
+                .iter()
+                .any(|material| material.material_id == *id && crate::workbench::citable(material))
+        })
+        .collect()
+}
 fn close_preview(mut open: Signal<bool>, focus_return: String) {
     open.set(false);
     crate::workbench::restore_focus(&focus_return);
@@ -461,6 +490,9 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
                 else if content.kind == "Q&A" { "Q&A · original" }
                 else { "{content.kind}" }
                 " · by {content.author}"
+            }
+            if content.answer.is_none() {
+                StaleNotice { reasons: content.stale.clone() }
             }
             if let Some(metadata) = &content.material_metadata {
                 dl { "data-component": "shared-material-metadata",
@@ -498,7 +530,45 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
     }
 }
 #[component]
+pub(crate) fn StaleNotice(reasons: Vec<ideapot_wire::AiStaleReasonWire>) -> Element {
+    use ideapot_wire::AiStaleReasonWire;
+    if reasons.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { "data-component": "ai-stale", role: "status", class: "mt-2 rounded border border-rule p-3",
+            for reason in reasons {
+                p {
+                    match reason {
+                        AiStaleReasonWire::EvidenceRevised => "Evidence changed — regenerate before use",
+                        AiStaleReasonWire::SourceWithdrawn => "Source withdrawn",
+                        AiStaleReasonWire::OriginalLocationUnavailable => "Original location unavailable",
+                        AiStaleReasonWire::DependsOnStaleAnswer => "Depends on a stale answer",
+                    }
+                }
+            }
+            p { "This historical output cannot be used as context, selected, or shared. Ask the question again or generate a new summary using current inputs. Current permissions, processing approval, and the question budget apply." }
+        }
+    }
+}
+
+#[component]
 pub fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
+    rsx! {
+        StaleNotice { reasons: answer.stale.clone() }
+        if answer.stale.is_empty() {
+            AnswerBody { answer, onfollow }
+        } else {
+            details {
+                summary { "Historical — evidence changed" }
+                AnswerBody { answer, onfollow }
+            }
+        }
+    }
+}
+
+#[component]
+fn AnswerBody(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
     rsx! {
         crate::routes::PartialPerspectiveNotice { perspective: answer.partial_perspective.clone(), onfollow }
         if answer.inaccessible_evidence_count > 0 {
@@ -547,7 +617,7 @@ pub fn SharingWorkspace(
     );
     let own_minimum = crate::live_updates::use_minimum(
         Some(topic_id.clone()),
-        &[ChangeKind::Topic, ChangeKind::Share],
+        &[ChangeKind::Topic, ChangeKind::Share, ChangeKind::Material],
     );
     let material_minimum = crate::live_updates::use_minimum(
         Some(topic_id),
@@ -620,9 +690,67 @@ pub fn SharingWorkspace(
     let mut stop_retry = use_signal(|| None::<StopSharingWire>);
     let mut insight = use_signal(String::new);
     let mut insight_retry = use_signal(|| None::<(String, String)>);
-    let summary_turns = use_signal(Vec::<String>::new);
-    let summary_materials = use_signal(Vec::<Uuid>::new);
+    let mut summary_turns = use_signal(Vec::<String>::new);
+    let mut summary_materials = use_signal(Vec::<Uuid>::new);
     let mut summary_retry = use_signal(|| None::<(Vec<String>, Vec<Uuid>, String)>);
+    use_effect(move || {
+        let current = materials.read();
+        let Some(Ok(current)) = &*current else {
+            return;
+        };
+        let retained = current_summary_materials(&summary_materials.peek(), &current.materials);
+        if *summary_materials.peek() != retained {
+            summary_materials.set(retained);
+        }
+    });
+    use_effect(move || {
+        let Some(current) = session() else {
+            return;
+        };
+        let usable_turn = |id: &str| {
+            current
+                .turns
+                .iter()
+                .any(|turn| turn.turn_id == id && turn.answer.stale.is_empty())
+        };
+        let retained_turns: Vec<_> = summary_turns
+            .peek()
+            .iter()
+            .filter(|id| usable_turn(id))
+            .cloned()
+            .collect();
+        if *summary_turns.peek() != retained_turns {
+            summary_turns.set(retained_turns);
+        }
+        let retained_selection: Vec<_> = selection
+            .peek()
+            .iter()
+            .filter(|item| match item {
+                ShareSelectionWire::Turn {
+                    session_id,
+                    turn_id,
+                } if session_id.to_string() == current.session_id => {
+                    usable_turn(&turn_id.to_string())
+                }
+                ShareSelectionWire::Summary {
+                    session_id,
+                    summary_id,
+                } if session_id.to_string() == current.session_id => {
+                    current.summaries.iter().any(|summary| {
+                        summary.summary_id == summary_id.to_string()
+                            && summary.available
+                            && summary.stale.is_empty()
+                    })
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if *selection.peek() != retained_selection {
+            let mut selection = selection;
+            selection.set(retained_selection);
+        }
+    });
     rsx! {
         section { class: "mt-5 rounded border border-rule p-5", "aria-label": "Private sharing selections",
             if let Some(current) = session() {
@@ -655,8 +783,9 @@ pub fn SharingWorkspace(
                 }
                 h2 { "Summaries for sharing" }
                 for (index, turn) in current.turns.iter().enumerate() {
-                    label { class: "block", input { r#type: "checkbox", checked: summary_turns.read().contains(&turn.turn_id), onchange: {
-                        let id = turn.turn_id.clone(); move |event: Event<FormData>| toggle(summary_turns, id.clone(), event.checked())
+                    label { class: "block", input { r#type: "checkbox", disabled: !turn.answer.stale.is_empty(), checked: turn.answer.stale.is_empty() && summary_turns.read().contains(&turn.turn_id), onchange: {
+                        let id = turn.turn_id.clone(); let stale = !turn.answer.stale.is_empty();
+                        move |event: Event<FormData>| { if !stale { toggle(summary_turns, id.clone(), event.checked()); } }
                     } } "Include Q&A {index + 1}" }
                 }
                 if let Some(Ok(data)) = &*materials.read() {
@@ -666,10 +795,14 @@ pub fn SharingWorkspace(
                         } } "Attach material: {material.title}" }
                     }
                 }
-                button { r#type: "button", disabled: pending() || summary_turns.read().is_empty() || current.remaining == 0 || (current.exhausted && !current.resumed),
+                button { r#type: "button", disabled: pending() || !current.turns.iter().any(|turn| turn.answer.stale.is_empty() && summary_turns.read().contains(&turn.turn_id)) || current.remaining == 0 || (current.exhausted && !current.resumed),
                     onclick: move |_| {
                         let Some(current) = session() else { return; };
-                        let turns = summary_turns(); let attached = summary_materials();
+                        let turns: Vec<_> = summary_turns().into_iter().filter(|id| current.turns.iter().any(|turn| &turn.turn_id == id && turn.answer.stale.is_empty())).collect();
+                        let attached = match &*materials.read() {
+                            Some(Ok(data)) => current_summary_materials(&summary_materials.read(), &data.materials),
+                            _ => summary_materials(),
+                        };
                         if pending() || turns.is_empty() || current.remaining == 0 || (current.exhausted && !current.resumed) { return; }
                         let command = summary_retry().filter(|(old_turns, old_materials, _)| old_turns == &turns && old_materials == &attached).map(|(_, _, id)| id).unwrap_or_else(|| Uuid::now_v7().to_string());
                         summary_retry.set(Some((turns.clone(), attached.clone(), command.clone()))); pending.set(true);
@@ -689,7 +822,7 @@ pub fn SharingWorkspace(
                             h4 { "Inputs used" }
                             for (input_index, input) in summary.inputs.iter().enumerate() { p { key: "{input_index}", "{input}" } }
                             if let (Ok(session_id), Ok(summary_id)) = (Uuid::parse_str(&current.session_id), Uuid::parse_str(&summary.summary_id)) {
-                                Selection { label: format!("Select summary {} for sharing", index + 1), value: ShareSelectionWire::Summary { session_id, summary_id }, selection }
+                                Selection { label: format!("Select summary {} for sharing", index + 1), value: ShareSelectionWire::Summary { session_id, summary_id }, selection, disabled: !summary.stale.is_empty() }
                             }
                         } else { p { "This summary is unavailable because you can no longer access one of its inputs." } }
                     }
@@ -803,8 +936,9 @@ pub(crate) fn Selection(
     label: String,
     value: ShareSelectionWire,
     selection: Signal<Vec<ShareSelectionWire>>,
+    #[props(default)] disabled: bool,
 ) -> Element {
-    rsx! { label { class: "block", input { r#type: "checkbox", checked: selection.read().contains(&value), onchange: move |event: Event<FormData>| toggle(selection, value.clone(), event.checked()) } "{label}" } }
+    rsx! { label { class: "block", input { r#type: "checkbox", disabled, checked: !disabled && selection.read().contains(&value), onchange: move |event: Event<FormData>| { if !disabled { toggle(selection, value.clone(), event.checked()); } } } "{label}" } }
 }
 
 #[component]
@@ -878,6 +1012,7 @@ mod tests {
             question: None,
             answer: None,
             inputs: Vec::new(),
+            stale: Vec::new(),
             material_metadata: Some(SharingMaterialMetadataWire {
                 original_location: "Unknown".into(),
                 source_revision: "Unknown".into(),
@@ -935,5 +1070,64 @@ mod tests {
         // Plain text stays as it was shared.
         let markdown = render("Markdown", "[quote] is plain here", None);
         assert!(markdown.contains("[quote] is plain here"));
+    }
+
+    #[component]
+    fn AnswerHarness(answer: AiAnswerWire) -> Element {
+        rsx! { SharingAnswer { answer, onfollow: move |_: String| {} } }
+    }
+
+    #[test]
+    fn stale_answer_is_expandable_history_with_authorized_reasons_only() {
+        let answer: AiAnswerWire = serde_json::from_value(serde_json::json!({
+            "evidence": ["Historical evidence text"],
+            "hypotheses": [],
+            "unknowns": [],
+            "inaccessible_evidence_count": 0,
+            "follow_up": null,
+            "stale": ["evidence_revised", "depends_on_stale_answer"]
+        }))
+        .unwrap();
+        let mut vdom = VirtualDom::new_with_props(AnswerHarness, AnswerHarnessProps { answer });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Evidence changed — regenerate before use"));
+        assert!(html.contains("Depends on a stale answer"));
+        assert!(html.contains("<details"));
+        assert!(html.contains("Historical — evidence changed"));
+        assert!(html.contains("Historical evidence text"));
+        assert!(!html.contains("Source withdrawn"));
+        assert!(!html.contains("Original location unavailable"));
+    }
+
+    #[test]
+    fn summary_material_selection_prunes_excluded_and_missing_sources_but_keeps_revisions() {
+        let mut material: ideapot_wire::workbench::MaterialWire = serde_json::from_str(
+            r#"{
+            "material_id":"00000000-0000-0000-0000-000000000001",
+            "title":"Public evidence","contributor":"Owner","registered_at_micros":1,
+            "version":1,"audience":"Topic members","can_revise":true,"versions":[],
+            "original_location":"Unknown","source_revision":"Unknown","authored_at_micros":null
+        }"#,
+        )
+        .unwrap();
+        let selected = vec![material.material_id, Uuid::from_u128(2)];
+        assert_eq!(
+            current_summary_materials(&selected, &[material.clone()]),
+            vec![material.material_id]
+        );
+        material.version = 2;
+        assert_eq!(
+            current_summary_materials(&selected, &[material.clone()]),
+            vec![material.material_id],
+            "a still-citable revised material remains explicitly selected"
+        );
+        material.excluded = true;
+        assert!(current_summary_materials(&selected, &[material]).is_empty(),
+            "a withdrawn, unavailable, or otherwise excluded source cannot survive as a hidden selection");
+        assert!(
+            current_summary_materials(&selected, &[]).is_empty(),
+            "lost access also removes material ids from the next summary request"
+        );
     }
 }

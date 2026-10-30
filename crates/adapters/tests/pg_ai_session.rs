@@ -58,6 +58,7 @@ impl ModelPort for AnswerModel {
             unknowns: vec![],
             inaccessible_evidence_count: 0,
             partial_perspective: PartialPerspective::default(),
+            stale: Vec::new(),
             follow_up: None,
         })
     }
@@ -86,6 +87,7 @@ impl ModelPort for BlockingFirstModel {
             unknowns: vec![],
             inaccessible_evidence_count: 0,
             partial_perspective: PartialPerspective::default(),
+            stale: Vec::new(),
             follow_up: None,
         })
     }

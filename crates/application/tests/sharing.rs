@@ -559,6 +559,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         follow_up: None,
         inaccessible_evidence_count: 0,
         partial_perspective: Default::default(),
+        stale: Vec::new(),
     };
     let output = reference(51);
     append(
@@ -599,6 +600,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
                     version: 1,
                 }],
                 output,
+                provenance: None,
             }],
         }),
     ));
@@ -1064,6 +1066,7 @@ async fn share_summary_of_pdf(
                 follow_up: None,
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
+                stale: Vec::new(),
             })
             .unwrap(),
         }],
@@ -1082,6 +1085,7 @@ async fn share_summary_of_pdf(
                 turns: vec![],
                 materials: cited,
                 output: output.clone(),
+                provenance: None,
             }],
         }),
     ));
@@ -1336,5 +1340,1049 @@ async fn sharing_an_existing_summary_refuses_withdrawn_or_unavailable_material_i
             share_summary_of_pdf(None, None, Some(lost)).await,
             Err(SharingError::NotFound)
         );
+    }
+}
+
+struct StaleSharingFixture {
+    store: Arc<MemoryCommitPort>,
+    ids: FakeId,
+    owner: Uuid,
+    recipient: Uuid,
+    topic: Uuid,
+    material: Uuid,
+    session: Uuid,
+}
+impl StaleSharingFixture {
+    async fn new(audience: MaterialAudience) -> Self {
+        let store = Arc::new(MemoryCommitPort::default());
+        let ids = FakeId::new(10_000, 20_000);
+        let owner = Uuid::from_u128(1);
+        let recipient = Uuid::from_u128(2);
+        let clock = FakeClock::new(1);
+        let topic = handle_open_topic(
+            store.as_ref(),
+            &ids,
+            &clock,
+            &principal(owner),
+            OpenTopicRequest {
+                command_id: ids.next_uuid(),
+                title: "Topic".into(),
+                purpose: "Purpose".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .topic_id;
+        handle_membership(
+            store.as_ref(),
+            store.clone(),
+            &ids,
+            &clock,
+            &principal(owner),
+            MembershipRequest {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                member_id: recipient,
+                action: MembershipAction::Admit,
+            },
+        )
+        .await
+        .unwrap();
+        let material = Uuid::from_u128(300);
+        append(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                material_id: material,
+                topic_id: topic,
+                title: reference(301),
+                body: reference(302),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience,
+                registered_by: owner,
+                attachment: None,
+                offline: None,
+            }),
+            material,
+            0,
+            vec![
+                ContentWrite {
+                    reference: reference(301),
+                    body: "Protected evidence title".into(),
+                },
+                ContentWrite {
+                    reference: reference(302),
+                    body: "Original evidence body".into(),
+                },
+            ],
+        )
+        .await;
+        let citations = vec![MaterialCitation {
+            material_id: material,
+            version: 1,
+        }];
+        let claim_id = Uuid::from_u128(310);
+        append(
+            store.as_ref(),
+            &ids,
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                schema_version: 1,
+                claim_id,
+                topic_id: topic,
+                body: reference(311),
+                form: ideapot_domain::claim::ContributionForm::Claim,
+                state: ideapot_domain::claim::EpistemicState::ConditionalAssumption,
+                evidence: citations.clone(),
+                condition: None,
+                scope: None,
+                review_result: None,
+                contributor: owner,
+            }),
+            claim_id,
+            0,
+            vec![ContentWrite {
+                reference: reference(311),
+                body: "A claim using the historical evidence".into(),
+            }],
+        )
+        .await;
+        let claim_event = store
+            .events()
+            .iter()
+            .find(|record| {
+                matches!(&record.event, DomainEvent::ClaimRecorded(claim) if claim.claim_id == claim_id)
+            })
+            .unwrap()
+            .header
+            .event_id;
+        let session = Uuid::from_u128(320);
+        let answer = serde_json::to_string(&ModelAnswer {
+            evidence: vec!["Historical generated output".into()],
+            hypotheses: vec![],
+            unknowns: vec![],
+            follow_up: None,
+            inaccessible_evidence_count: 0,
+            partial_perspective: Default::default(),
+            stale: Vec::new(),
+        })
+        .unwrap();
+        let evidence = |output_id, used_content, used_event_ids| {
+            DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+                output_id,
+                purpose: "sharing-test".into(),
+                recipient_id: owner,
+                model_id: "test-model".into(),
+                assembly_version: "recorded-lineage".into(),
+                used_content,
+                used_event_ids,
+                authorization_position: 1,
+                excluded_count: 0,
+                excluded_reason: String::new(),
+            })
+        };
+        let events = vec![
+            (
+                DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                    session_id: session,
+                    topic_id: topic,
+                    owner_id: owner,
+                    title: reference(301),
+                    purpose: reference(302),
+                    question_limit: 10,
+                }),
+                vec![],
+            ),
+            (
+                DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
+                    session_id: session,
+                    owner_id: owner,
+                    question: reference(321),
+                    answer: reference(322),
+                }),
+                vec![
+                    ContentWrite {
+                        reference: reference(321),
+                        body: "Explain the claim".into(),
+                    },
+                    ContentWrite {
+                        reference: reference(322),
+                        body: answer.clone(),
+                    },
+                ],
+            ),
+            (
+                evidence(reference(322), vec![reference(311)], vec![claim_event]),
+                vec![],
+            ),
+            (
+                DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                    session_id: session,
+                    owner_id: owner,
+                    summary_id: Uuid::from_u128(323),
+                    turns: vec![],
+                    materials: citations,
+                    output: reference(323),
+                }),
+                vec![ContentWrite {
+                    reference: reference(323),
+                    body: answer.clone(),
+                }],
+            ),
+            (
+                evidence(reference(323), vec![reference(302)], vec![]),
+                vec![],
+            ),
+            (
+                DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                    session_id: session,
+                    owner_id: owner,
+                    summary_id: Uuid::from_u128(324),
+                    turns: vec![reference(322)],
+                    materials: vec![],
+                    output: reference(324),
+                }),
+                vec![ContentWrite {
+                    reference: reference(324),
+                    body: answer,
+                }],
+            ),
+            (
+                evidence(reference(324), vec![reference(322)], vec![]),
+                vec![],
+            ),
+            (
+                DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
+                    session_id: session,
+                    owner_id: owner,
+                    insight_id: Uuid::from_u128(325),
+                    body: reference(326),
+                }),
+                vec![ContentWrite {
+                    reference: reference(326),
+                    body: "Human insight, not an AI derivative".into(),
+                }],
+            ),
+        ];
+        for (version, (event, content)) in events.into_iter().enumerate() {
+            append(
+                store.as_ref(),
+                &ids,
+                event,
+                session,
+                version as u64,
+                content,
+            )
+            .await;
+        }
+        Self {
+            store,
+            ids,
+            owner,
+            recipient,
+            topic,
+            material,
+            session,
+        }
+    }
+
+    fn service(&self) -> SharingService {
+        SharingService::new(self.store.clone(), self.store.clone(), self.store.clone())
+    }
+
+    fn selections(&self) -> Vec<ShareSelectionWire> {
+        vec![
+            ShareSelectionWire::Turn {
+                session_id: self.session,
+                turn_id: Uuid::from_u128(322),
+            },
+            ShareSelectionWire::Summary {
+                session_id: self.session,
+                summary_id: Uuid::from_u128(323),
+            },
+            ShareSelectionWire::Summary {
+                session_id: self.session,
+                summary_id: Uuid::from_u128(324),
+            },
+            ShareSelectionWire::Insight {
+                session_id: self.session,
+                insight_id: Uuid::from_u128(325),
+            },
+        ]
+    }
+
+    async fn preview(
+        &self,
+        items: Vec<ShareSelectionWire>,
+    ) -> Result<SharingPreviewWire, SharingError> {
+        self.service()
+            .preview(
+                self.owner,
+                SharingPreviewRequestWire {
+                    topic_id: self.topic,
+                    items,
+                    recipients: vec![self.recipient],
+                },
+            )
+            .await
+    }
+
+    async fn publish(&self) -> Vec<Uuid> {
+        let items = self.selections();
+        let preview = self.preview(items.clone()).await.unwrap();
+        handle_share_items(
+            self.store.as_ref(),
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            &self.ids,
+            &FakeClock::new(1),
+            &principal(self.owner),
+            ShareItemsWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                items,
+                recipients: vec![self.recipient],
+                expected_versions: preview.expected_versions,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn change(&self, reason: ideapot_wire::AiStaleReasonWire) {
+        let event = match reason {
+            ideapot_wire::AiStaleReasonWire::EvidenceRevised => {
+                DomainEvent::MaterialRevised(MaterialRevised {
+                    schema_version: 1,
+                    material_id: self.material,
+                    topic_id: self.topic,
+                    version: 2,
+                    body: reference(303),
+                    reason: reference(304),
+                    revised_by: self.owner,
+                    attachment: None,
+                })
+            }
+            ideapot_wire::AiStaleReasonWire::SourceWithdrawn => {
+                DomainEvent::MaterialWithdrawn(MaterialWithdrawn {
+                    schema_version: 1,
+                    material_id: self.material,
+                    topic_id: self.topic,
+                    withdrawn_by: self.owner,
+                    reason: reference(304),
+                })
+            }
+            ideapot_wire::AiStaleReasonWire::OriginalLocationUnavailable => {
+                DomainEvent::MaterialAccessLost(MaterialAccessLost {
+                    schema_version: 1,
+                    material_id: self.material,
+                    topic_id: self.topic,
+                    reported_by: self.owner,
+                    reason: reference(304),
+                })
+            }
+            ideapot_wire::AiStaleReasonWire::DependsOnStaleAnswer => unreachable!(),
+        };
+        append(
+            self.store.as_ref(),
+            &self.ids,
+            event,
+            self.material,
+            1,
+            vec![
+                ContentWrite {
+                    reference: reference(303),
+                    body: "Changed evidence body".into(),
+                },
+                ContentWrite {
+                    reference: reference(304),
+                    body: "Protected change reason".into(),
+                },
+            ],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn shared_ai_copies_use_actual_viewer_visibility_for_each_stale_cause() {
+    use ideapot_wire::AiStaleReasonWire::*;
+    for reason in [
+        EvidenceRevised,
+        SourceWithdrawn,
+        OriginalLocationUnavailable,
+    ] {
+        for audience in [MaterialAudience::TopicMembers, MaterialAudience::Registrant] {
+            let fixture = StaleSharingFixture::new(audience).await;
+            let share_ids = fixture.publish().await;
+            let before = fixture
+                .service()
+                .received(fixture.recipient, fixture.topic)
+                .await
+                .unwrap();
+            let before_bytes = serde_json::to_vec(&before).unwrap();
+            fixture.change(reason).await;
+            let received = fixture
+                .service()
+                .received(fixture.recipient, fixture.topic)
+                .await
+                .unwrap();
+            assert_eq!(
+                received.len(),
+                4,
+                "a stale copy is historical, not retroactively revoked"
+            );
+            if audience == MaterialAudience::Registrant {
+                assert_eq!(serde_json::to_vec(&received).unwrap(), before_bytes);
+                let json = serde_json::to_string(&received).unwrap();
+                for secret in [
+                    "Protected evidence title",
+                    "Protected change reason",
+                    &fixture.material.to_string(),
+                    &fixture.session.to_string(),
+                ] {
+                    assert!(!json.contains(secret), "{secret}");
+                }
+            }
+            let received: Vec<_> = share_ids
+                .iter()
+                .map(|id| received.iter().find(|item| item.share_id == *id).unwrap())
+                .collect();
+            if audience == MaterialAudience::TopicMembers {
+                assert_eq!(received[0].content.stale, vec![reason]);
+                assert_eq!(received[1].content.stale, vec![reason]);
+                assert_eq!(received[2].content.stale, vec![DependsOnStaleAnswer]);
+            }
+            assert!(
+                received[3].content.stale.is_empty(),
+                "human insights never become stale"
+            );
+            for item in &received {
+                if let Some(answer) = &item.content.answer {
+                    assert_eq!(answer.stale, item.content.stale);
+                    assert_eq!(answer.evidence, vec!["Historical generated output"]);
+                }
+            }
+            let own = fixture
+                .service()
+                .own_shares(fixture.owner, fixture.topic)
+                .await
+                .unwrap();
+            let own: Vec<_> = share_ids
+                .iter()
+                .map(|id| own.iter().find(|item| item.share_id == *id).unwrap())
+                .collect();
+            assert_eq!(own[0].content.stale, vec![reason]);
+            assert_eq!(own[1].content.stale, vec![reason]);
+            assert_eq!(own[2].content.stale, vec![DependsOnStaleAnswer]);
+            assert!(own[3].content.stale.is_empty());
+            for selection in fixture.selections().into_iter().take(3) {
+                assert!(matches!(
+                    fixture.preview(vec![selection]).await,
+                    Err(SharingError::Invalid(message)) if message.contains("stale")
+                ));
+            }
+            assert!(fixture
+                .preview(vec![fixture.selections()[3].clone()])
+                .await
+                .is_ok());
+        }
+    }
+}
+
+#[tokio::test]
+async fn forged_stale_qa_and_summary_selections_are_rejected_at_commit() {
+    let fixture = StaleSharingFixture::new(MaterialAudience::TopicMembers).await;
+    fixture
+        .change(ideapot_wire::AiStaleReasonWire::EvidenceRevised)
+        .await;
+    let mut legacy = fixture
+        .store
+        .session_content(fixture.session)
+        .await
+        .unwrap()
+        .unwrap();
+    for turn in &mut legacy.turns {
+        turn.provenance = None;
+    }
+    for summary in &mut legacy.summaries {
+        summary.provenance = None;
+    }
+    let permissive_preview = SharingService::new(
+        fixture.store.clone(),
+        Arc::new(Sessions(fixture.store.clone(), Some(legacy))),
+        fixture.store.clone(),
+    );
+    for selection in fixture.selections().into_iter().take(3) {
+        // Produce a syntactically valid, current token without trusting its
+        // client's assertion that a generated selection is still usable.
+        let items = vec![selection];
+        let preview = permissive_preview
+            .preview(
+                fixture.owner,
+                SharingPreviewRequestWire {
+                    topic_id: fixture.topic,
+                    items: items.clone(),
+                    recipients: vec![fixture.recipient],
+                },
+            )
+            .await
+            .unwrap();
+        let count = fixture.store.event_count();
+        assert!(matches!(
+            handle_share_items(
+                fixture.store.as_ref(),
+                fixture.store.clone(),
+                fixture.store.clone(),
+                fixture.store.clone(),
+                &fixture.ids,
+                &FakeClock::new(1),
+                &principal(fixture.owner),
+                ShareItemsWire {
+                    command_id: fixture.ids.next_uuid(),
+                    topic_id: fixture.topic,
+                    items,
+                    recipients: vec![fixture.recipient],
+                    expected_versions: preview.expected_versions,
+                },
+            )
+            .await,
+            Err(SharingError::Invalid(message)) if message.contains("stale")
+        ));
+        assert_eq!(fixture.store.event_count(), count);
+    }
+}
+
+struct ChangeOnSecondSnapshot {
+    fixture: Arc<StaleSharingFixture>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+#[async_trait]
+impl WorkbenchReadPort for ChangeOnSecondSnapshot {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        if self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            self.fixture
+                .change(ideapot_wire::AiStaleReasonWire::EvidenceRevised)
+                .await;
+        }
+        self.fixture.store.workbench_snapshot(topic_id).await
+    }
+}
+
+#[tokio::test]
+async fn received_copy_rechecks_stale_and_hidden_causes_after_content_reads() {
+    use ideapot_wire::AiStaleReasonWire::*;
+    for audience in [MaterialAudience::TopicMembers, MaterialAudience::Registrant] {
+        let fixture = Arc::new(StaleSharingFixture::new(audience).await);
+        let share_ids = fixture.publish().await;
+        let before = fixture
+            .service()
+            .received(fixture.recipient, fixture.topic)
+            .await
+            .unwrap();
+        let racing = SharingService::new(
+            Arc::new(ChangeOnSecondSnapshot {
+                fixture: fixture.clone(),
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            fixture.store.clone(),
+            fixture.store.clone(),
+        );
+        let received = racing
+            .received(fixture.recipient, fixture.topic)
+            .await
+            .unwrap();
+        if audience == MaterialAudience::Registrant {
+            assert_eq!(
+                serde_json::to_vec(&received).unwrap(),
+                serde_json::to_vec(&before).unwrap()
+            );
+        } else {
+            let turn = received
+                .iter()
+                .find(|item| item.share_id == share_ids[0])
+                .unwrap();
+            assert_eq!(turn.content.stale, vec![EvidenceRevised]);
+            assert_eq!(
+                turn.content.answer.as_ref().unwrap().stale,
+                vec![EvidenceRevised]
+            );
+            let summary = received
+                .iter()
+                .find(|item| item.share_id == share_ids[2])
+                .unwrap();
+            assert_eq!(summary.content.stale, vec![DependsOnStaleAnswer]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn sharing_preview_commit_and_own_read_conflict_on_visible_source_races() {
+    for boundary in 0..3 {
+        let fixture = Arc::new(StaleSharingFixture::new(MaterialAudience::TopicMembers).await);
+        fixture.publish().await;
+        let items = vec![fixture.selections()[0].clone()];
+        let preview = fixture.preview(items.clone()).await.unwrap();
+        let reads = Arc::new(ChangeOnSecondSnapshot {
+            fixture: fixture.clone(),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let service =
+            SharingService::new(reads.clone(), fixture.store.clone(), fixture.store.clone());
+        let count = fixture.store.event_count();
+        match boundary {
+            0 => assert_eq!(
+                service
+                    .preview(
+                        fixture.owner,
+                        SharingPreviewRequestWire {
+                            topic_id: fixture.topic,
+                            items,
+                            recipients: vec![fixture.recipient],
+                        },
+                    )
+                    .await,
+                Err(SharingError::Conflict)
+            ),
+            1 => assert_eq!(
+                handle_share_items(
+                    fixture.store.as_ref(),
+                    reads,
+                    fixture.store.clone(),
+                    fixture.store.clone(),
+                    &fixture.ids,
+                    &FakeClock::new(1),
+                    &principal(fixture.owner),
+                    ShareItemsWire {
+                        command_id: fixture.ids.next_uuid(),
+                        topic_id: fixture.topic,
+                        items,
+                        recipients: vec![fixture.recipient],
+                        expected_versions: preview.expected_versions,
+                    },
+                )
+                .await,
+                Err(SharingError::Conflict)
+            ),
+            _ => assert_eq!(
+                service.own_shares(fixture.owner, fixture.topic).await,
+                Err(SharingError::Conflict)
+            ),
+        }
+        assert_eq!(
+            fixture.store.event_count(),
+            count + 1,
+            "only the raced source change is committed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hidden_source_changes_do_not_change_another_members_preview_or_commit_guards() {
+    let fixture = StaleSharingFixture::new(MaterialAudience::Registrant).await;
+    let session = Uuid::from_u128(400);
+    append(
+        fixture.store.as_ref(),
+        &fixture.ids,
+        DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+            session_id: session,
+            topic_id: fixture.topic,
+            owner_id: fixture.recipient,
+            title: reference(301),
+            purpose: reference(302),
+            question_limit: 10,
+        }),
+        session,
+        0,
+        vec![],
+    )
+    .await;
+    append(
+        fixture.store.as_ref(),
+        &fixture.ids,
+        DomainEvent::AiSession(AiSessionEvent::InsightRecorded {
+            session_id: session,
+            owner_id: fixture.recipient,
+            insight_id: Uuid::from_u128(401),
+            body: reference(402),
+        }),
+        session,
+        1,
+        vec![ContentWrite {
+            reference: reference(402),
+            body: "Recipient's independent human insight".into(),
+        }],
+    )
+    .await;
+    let request = SharingPreviewRequestWire {
+        topic_id: fixture.topic,
+        items: vec![ShareSelectionWire::Insight {
+            session_id: session,
+            insight_id: Uuid::from_u128(401),
+        }],
+        recipients: vec![fixture.owner],
+    };
+    let before = fixture
+        .service()
+        .preview(fixture.recipient, request.clone())
+        .await
+        .unwrap();
+    fixture
+        .change(ideapot_wire::AiStaleReasonWire::EvidenceRevised)
+        .await;
+    let after = fixture
+        .service()
+        .preview(fixture.recipient, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&after).unwrap(),
+        serde_json::to_vec(&before).unwrap()
+    );
+    handle_share_items(
+        fixture.store.as_ref(),
+        fixture.store.clone(),
+        fixture.store.clone(),
+        fixture.store.clone(),
+        &fixture.ids,
+        &FakeClock::new(1),
+        &principal(fixture.recipient),
+        ShareItemsWire {
+            command_id: fixture.ids.next_uuid(),
+            topic_id: fixture.topic,
+            items: request.items,
+            recipients: request.recipients,
+            expected_versions: before.expected_versions,
+        },
+    )
+    .await
+    .expect("a hidden source revision must not invalidate an unrelated member's preview");
+}
+
+#[tokio::test]
+async fn active_source_grants_authorize_private_stale_reasons_on_received_copies() {
+    use ideapot_wire::AiStaleReasonWire::*;
+    for reason in [
+        EvidenceRevised,
+        SourceWithdrawn,
+        OriginalLocationUnavailable,
+    ] {
+        let fixture = StaleSharingFixture::new(MaterialAudience::Registrant).await;
+        let share_ids = fixture.publish().await;
+        let grant_id = Uuid::from_u128(500);
+        append(
+            fixture.store.as_ref(),
+            &fixture.ids,
+            DomainEvent::ItemShared(ItemShared {
+                schema_version: 1,
+                share_id: grant_id,
+                topic_id: fixture.topic,
+                sharer: fixture.owner,
+                recipients: vec![fixture.recipient],
+                item: SharedItem::Material {
+                    material_id: fixture.material,
+                },
+            }),
+            grant_id,
+            0,
+            vec![],
+        )
+        .await;
+        fixture.change(reason).await;
+        let received = fixture
+            .service()
+            .received(fixture.recipient, fixture.topic)
+            .await
+            .unwrap();
+        for id in &share_ids[..2] {
+            let item = received.iter().find(|item| item.share_id == *id).unwrap();
+            assert_eq!(item.content.stale, vec![reason]);
+        }
+        let dependent = received
+            .iter()
+            .find(|item| item.share_id == share_ids[2])
+            .unwrap();
+        assert_eq!(dependent.content.stale, vec![DependsOnStaleAnswer]);
+        handle_stop_sharing(
+            fixture.store.as_ref(),
+            fixture.store.clone(),
+            &fixture.ids,
+            &FakeClock::new(1),
+            &principal(fixture.owner),
+            StopSharingWire {
+                command_id: fixture.ids.next_uuid(),
+                topic_id: fixture.topic,
+                share_id: grant_id,
+            },
+        )
+        .await
+        .unwrap();
+        let after = fixture
+            .service()
+            .received(fixture.recipient, fixture.topic)
+            .await
+            .unwrap();
+        assert_eq!(
+            after.len(),
+            4,
+            "stopping source access does not revoke the owner's derivative copy"
+        );
+        assert!(after.iter().all(|item| item.content.stale.is_empty()));
+        assert!(after.iter().all(|item| item.content.inputs.is_empty()));
+    }
+}
+
+async fn member_derivative_selection(
+    fixture: &StaleSharingFixture,
+    summary: bool,
+) -> ShareSelectionWire {
+    let session = Uuid::from_u128(700);
+    let topic = fixture
+        .store
+        .topic_content(fixture.topic)
+        .await
+        .unwrap()
+        .unwrap();
+    let claim_event = fixture.store.events().iter().find_map(|record| {
+        matches!(&record.event, DomainEvent::ClaimRecorded(claim) if claim.claim_id == Uuid::from_u128(310))
+            .then_some(record.header.event_id)
+    }).unwrap();
+    let output = fixture.store.content(&reference(322)).unwrap();
+    let evidence = |output_id, used_content, used_event_ids| {
+        DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+            output_id,
+            purpose: "sharing-test".into(),
+            recipient_id: fixture.recipient,
+            model_id: "test-model".into(),
+            assembly_version: "recorded-lineage".into(),
+            used_content,
+            used_event_ids,
+            authorization_position: 1,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        })
+    };
+    let events = [
+        (
+            DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                session_id: session,
+                topic_id: fixture.topic,
+                owner_id: fixture.recipient,
+                title: topic.title,
+                purpose: topic.purpose,
+                question_limit: 10,
+            }),
+            vec![],
+        ),
+        (
+            DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
+                session_id: session,
+                owner_id: fixture.recipient,
+                question: reference(701),
+                answer: reference(702),
+            }),
+            vec![
+                ContentWrite {
+                    reference: reference(701),
+                    body: "Member's question".into(),
+                },
+                ContentWrite {
+                    reference: reference(702),
+                    body: output.clone(),
+                },
+            ],
+        ),
+        (
+            evidence(reference(702), vec![reference(311)], vec![claim_event]),
+            vec![],
+        ),
+        (
+            DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                session_id: session,
+                owner_id: fixture.recipient,
+                summary_id: Uuid::from_u128(703),
+                turns: vec![reference(702)],
+                materials: vec![],
+                output: reference(703),
+            }),
+            vec![ContentWrite {
+                reference: reference(703),
+                body: output,
+            }],
+        ),
+        (
+            evidence(reference(703), vec![reference(702)], vec![]),
+            vec![],
+        ),
+    ];
+    for (version, (event, writes)) in events.into_iter().enumerate() {
+        append(
+            fixture.store.as_ref(),
+            &fixture.ids,
+            event,
+            session,
+            version as u64,
+            writes,
+        )
+        .await;
+    }
+    if summary {
+        ShareSelectionWire::Summary {
+            session_id: session,
+            summary_id: Uuid::from_u128(703),
+        }
+    } else {
+        ShareSelectionWire::Turn {
+            session_id: session,
+            turn_id: Uuid::from_u128(702),
+        }
+    }
+}
+
+#[tokio::test]
+async fn material_grant_after_final_snapshot_conflicts_but_hidden_revision_does_not() {
+    use ideapot_application::testkit::conformance::persistence::CommitStage;
+    for summary in [false, true] {
+        for grant in [false, true] {
+            let fixture = Arc::new(StaleSharingFixture::new(MaterialAudience::Registrant).await);
+            let selection = member_derivative_selection(&fixture, summary).await;
+            fixture
+                .change(ideapot_wire::AiStaleReasonWire::EvidenceRevised)
+                .await;
+            let items = vec![selection];
+            let preview = fixture
+                .service()
+                .preview(
+                    fixture.recipient,
+                    SharingPreviewRequestWire {
+                        topic_id: fixture.topic,
+                        items: items.clone(),
+                        recipients: vec![fixture.owner],
+                    },
+                )
+                .await
+                .unwrap();
+            let request = ShareItemsWire {
+                command_id: fixture.ids.next_uuid(),
+                topic_id: fixture.topic,
+                items,
+                recipients: vec![fixture.owner],
+                expected_versions: preview.expected_versions,
+            };
+            // This hook is reached only after select(), blocks(), and the final
+            // stable() snapshot, before the transaction's atomic guard check.
+            let hold = fixture
+                .store
+                .hold_next_commit_at(CommitStage::TransactionCommit);
+            let pending_fixture = fixture.clone();
+            let pending_request = request.clone();
+            let pending = tokio::spawn(async move {
+                handle_share_items(
+                    pending_fixture.store.as_ref(),
+                    pending_fixture.store.clone(),
+                    pending_fixture.store.clone(),
+                    pending_fixture.store.clone(),
+                    &pending_fixture.ids,
+                    &FakeClock::new(1),
+                    &principal(pending_fixture.recipient),
+                    pending_request,
+                )
+                .await
+            });
+            hold.wait_held().await;
+            if grant {
+                let share_id = fixture.ids.next_uuid();
+                append(
+                    fixture.store.as_ref(),
+                    &fixture.ids,
+                    DomainEvent::ItemShared(ItemShared {
+                        schema_version: 1,
+                        share_id,
+                        topic_id: fixture.topic,
+                        sharer: fixture.owner,
+                        recipients: vec![fixture.recipient],
+                        item: SharedItem::Material {
+                            material_id: fixture.material,
+                        },
+                    }),
+                    share_id,
+                    0,
+                    vec![],
+                )
+                .await;
+            } else {
+                append(
+                    fixture.store.as_ref(),
+                    &fixture.ids,
+                    DomainEvent::MaterialRevised(MaterialRevised {
+                        schema_version: 1,
+                        material_id: fixture.material,
+                        topic_id: fixture.topic,
+                        version: 3,
+                        body: reference(305),
+                        reason: reference(306),
+                        revised_by: fixture.owner,
+                        attachment: None,
+                    }),
+                    fixture.material,
+                    2,
+                    vec![
+                        ContentWrite {
+                            reference: reference(305),
+                            body: "Still hidden evidence v3".into(),
+                        },
+                        ContentWrite {
+                            reference: reference(306),
+                            body: "Still hidden reason".into(),
+                        },
+                    ],
+                )
+                .await;
+            }
+            let before_commit = fixture.store.event_count();
+            hold.release();
+            let result = pending.await.unwrap();
+            if grant {
+                assert_eq!(result, Err(SharingError::Conflict));
+                assert_eq!(
+                    fixture.store.event_count(),
+                    before_commit,
+                    "no stale publication committed"
+                );
+                assert!(fixture
+                    .service()
+                    .received(fixture.owner, fixture.topic)
+                    .await
+                    .unwrap()
+                    .is_empty());
+                let retry = handle_share_items(
+                    fixture.store.as_ref(),
+                    fixture.store.clone(),
+                    fixture.store.clone(),
+                    fixture.store.clone(),
+                    &fixture.ids,
+                    &FakeClock::new(1),
+                    &principal(fixture.recipient),
+                    request,
+                )
+                .await;
+                assert!(
+                    matches!(
+                        retry,
+                        Err(SharingError::Conflict) | Err(SharingError::Invalid(_))
+                    ),
+                    "no success receipt survives the rejected transaction"
+                );
+            } else {
+                assert_eq!(result.as_ref().map(Vec::len), Ok(1));
+                assert_eq!(fixture.store.event_count(), before_commit + 1);
+            }
+        }
     }
 }

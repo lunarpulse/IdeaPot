@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod agreement;
+pub mod ai_impact;
 pub mod ai_session;
 pub mod anchoring;
 pub mod artifact_handler;
