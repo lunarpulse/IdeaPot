@@ -185,6 +185,9 @@ pub enum DomainEvent {
     ClaimRecorded(claim::ClaimRecorded),
     ClaimReviewed(claim::ClaimReviewed),
     ClaimRelated(claim::ClaimRelated),
+    ObjectionRaised(claim::ObjectionRaised),
+    ObjectionPositionMaintained(claim::ObjectionPositionMaintained),
+    ObjectionResolved(claim::ObjectionResolved),
     StanceRecorded(stance::StanceRecorded),
 }
 
@@ -264,6 +267,11 @@ impl CanonicalEncode for DomainEvent {
             Self::ClaimRecorded(event) => enc.field("ClaimRecorded", event),
             Self::ClaimReviewed(event) => enc.field("ClaimReviewed", event),
             Self::ClaimRelated(event) => enc.field("ClaimRelated", event),
+            Self::ObjectionRaised(event) => enc.field("ObjectionRaised", event),
+            Self::ObjectionPositionMaintained(event) => {
+                enc.field("ObjectionPositionMaintained", event)
+            }
+            Self::ObjectionResolved(event) => enc.field("ObjectionResolved", event),
             Self::StanceRecorded(event) => enc.field("StanceRecorded", event),
         }
         enc.finish_map();

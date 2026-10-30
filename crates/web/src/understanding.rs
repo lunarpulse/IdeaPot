@@ -183,6 +183,7 @@ fn CheckRecord(check: AlignmentCheckWire) -> Element {
         if check.outcome == "Aligned" { p { "Aligned at Topic v{check.topic_version}." } }
         else { p { "Alignment held at Topic v{check.topic_version}: {unresolved} key question(s) unanswered or unclear." } }
         if let Some(cause) = &check.invalidation { p { "Invalidated at Topic v{cause.topic_version}" } }
+        if check.context_changed { p { "Topic context changed — review your understanding again." } }
         p { "{check.reason}" } p { "{utc(check.recorded_at_micros)}" }
         for answer in &check.answers { div { p { "{answer.question}" } p { "{answer.answer.as_deref().unwrap_or(\"Unanswered\")}" } if answer.meaning_unclear { p { "Meaning still unclear" } } } }
     } }
@@ -450,5 +451,24 @@ mod withdrawal_tests {
             assert!(rendered.contains("Reason: Gone"));
             assert!(!rendered.contains("changed from"));
         }
+    }
+    #[test]
+    fn claim_correction_renders_a_generic_context_change_without_fake_material() {
+        let check = AlignmentCheckWire {
+            alignment_id: Uuid::from_u128(1),
+            topic_version: 3,
+            answers: vec![],
+            reason: "Checked previous context".into(),
+            outcome: "Aligned".into(),
+            recorded_at_micros: 0,
+            invalidation: None,
+            context_changed: true,
+        };
+        let mut vdom = VirtualDom::new_with_props(CheckRecord, CheckRecordProps { check });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Topic context changed"));
+        assert!(!html.contains("material"));
+        assert!(!html.contains("changed from v"));
     }
 }

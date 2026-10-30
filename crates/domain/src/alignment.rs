@@ -250,7 +250,7 @@ pub fn decide_invalidate_alignment(
         return Err(AlignmentError::AlreadyInvalidated);
     }
     if alignment.topic_version.checked_add(1) != Some(command.topic_version)
-        || !crate::cause::valid_material_change(
+        || !crate::cause::valid_context_change(
             command.material_id,
             command.material_version,
             command.cause.as_ref(),

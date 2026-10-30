@@ -534,6 +534,9 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::ClaimRecorded(_)
         | DomainEvent::ClaimReviewed(_)
         | DomainEvent::ClaimRelated(_)
+        | DomainEvent::ObjectionRaised(_)
+        | DomainEvent::ObjectionPositionMaintained(_)
+        | DomainEvent::ObjectionResolved(_)
         | DomainEvent::ItemShared(_)
         | DomainEvent::ShareStopped(_)
         | DomainEvent::TopicOpened(_) => {

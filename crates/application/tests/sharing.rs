@@ -1684,7 +1684,10 @@ impl StaleSharingFixture {
                     reason: reference(304),
                 })
             }
-            ideapot_wire::AiStaleReasonWire::DependsOnStaleAnswer => unreachable!(),
+            ideapot_wire::AiStaleReasonWire::DependsOnStaleAnswer
+            | ideapot_wire::AiStaleReasonWire::ClaimCorrected => {
+                unreachable!("this fixture creates material changes only")
+            }
         };
         append(
             self.store.as_ref(),

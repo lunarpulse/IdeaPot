@@ -235,6 +235,9 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ClaimRecorded(e) => Some(e.topic_id),
         ClaimReviewed(e) => Some(e.topic_id),
         ClaimRelated(e) => Some(e.topic_id),
+        ObjectionRaised(e) => Some(e.topic_id),
+        ObjectionPositionMaintained(e) => Some(e.topic_id),
+        ObjectionResolved(e) => Some(e.topic_id),
         ItemShared(e) => Some(e.topic_id),
         ShareStopped(e) => Some(e.topic_id),
         AiSession(_)
@@ -395,7 +398,12 @@ pub fn notification_decision(
                 N::None
             }
         }
-        ClaimRecorded(_) | ClaimReviewed(_) | ClaimRelated(_) => {
+        ClaimRecorded(_)
+        | ClaimReviewed(_)
+        | ClaimRelated(_)
+        | ObjectionRaised(_)
+        | ObjectionPositionMaintained(_)
+        | ObjectionResolved(_) => {
             if member {
                 N::Claim
             } else {

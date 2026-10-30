@@ -59,6 +59,8 @@ pub struct AlignmentCheckWire {
     pub outcome: String,
     pub recorded_at_micros: i64,
     pub invalidation: Option<AlignmentInvalidationWire>,
+    #[serde(default)]
+    pub context_changed: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlignmentInvalidationWire {

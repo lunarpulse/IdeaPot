@@ -339,16 +339,19 @@ pub fn TopicWorkbench(
                                 }
                                 if claim.evidence_unavailable_count > 0 { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
-                                details {
+                                details { id: "claim-history-{claim.claim_id}",
                                     summary { "Review history" }
-                                    if claim.review_history.is_empty() { p { "None yet" } }
-                                    for review in &claim.review_history {
-                                        p { "{review.previous_state.as_deref().unwrap_or(\"Recorded\")} → {review.state} · {review.reviewer} · {utc(review.recorded_at_micros)}" }
-                                        p { "{review.result.as_deref().unwrap_or(\"Unknown\")}" }
-                                        p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
+                                    div { id: "claim-history-content-{claim.claim_id}",
+                                        if claim.review_history.is_empty() { p { "None yet" } }
+                                        for review in &claim.review_history {
+                                            p { "{review.previous_state.as_deref().unwrap_or(\"Recorded\")} → {review.state} · {review.reviewer} · {utc(review.recorded_at_micros)}" }
+                                            p { "{review.result.as_deref().unwrap_or(\"Unknown\")}" }
+                                            p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
+                                        }
                                     }
                                 }
                                 WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                                Objections { topic_id: data.topic_id, claim: claim.clone(), materials: data.materials.clone(), claims: data.claims.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
                     }
@@ -377,6 +380,52 @@ pub fn TopicWorkbench(
             button { onclick: move |_| resource.restart(), "Retry workbench" }
         } },
         None => rsx! { p { role: "status", "Loading workbench…" } },
+    }
+}
+
+#[component]
+fn Objections(
+    topic_id: Uuid,
+    claim: ClaimWire,
+    materials: Vec<MaterialWire>,
+    claims: Vec<ClaimWire>,
+    reload_generation: u64,
+    oncommitted: EventHandler<()>,
+) -> Element {
+    rsx! {
+        section { "aria-label": "Objections", class: "mt-5 border-t border-rule pt-4",
+            h4 { class: "font-semibold", "Objections" }
+            if claim.objections.is_empty() { p { "None yet" } }
+            for objection in &claim.objections {
+                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "mt-3 rounded border border-rule p-3",
+                    p { "{objection.status} · Raised by {objection.raised_by} · {utc(objection.raised_at_micros)}" }
+                    p { class: "whitespace-pre-wrap", "{objection.reason}" }
+                    if let Some(citation) = &objection.cited_evidence {
+                        if let Some(material) = materials.iter().find(|m| m.material_id == citation.material_id) {
+                            a { href: "#material-{material.material_id}", class: "underline", "Target evidence: {material.title} v{citation.version}" }
+                        }
+                    }
+                    if objection.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(objection.inaccessible_evidence_count)}" } }
+                    for position in &objection.positions {
+                        p { "{position.member} maintained their position · {utc(position.recorded_at_micros)}" }
+                        p { "{position.known_reason.as_deref().unwrap_or(\"No reason recorded\")}" }
+                    }
+                    for resolution in &objection.resolutions {
+                        p { "{resolution.status} · Resolved by {resolution.resolved_by} · {utc(resolution.recorded_at_micros)}" }
+                        p { "{resolution.known_reason.as_deref().unwrap_or(\"No reason recorded\")}" }
+                    }
+                    if let Some(correction) = &objection.correction {
+                        p { "Corrected after objection: {correction.previous_state} → {correction.state}; result {correction.result}" }
+                        a { href: "#claim-history-content-{claim.claim_id}", class: "underline", "View previous state in review history" }
+                    }
+                    WorkbenchForm { topic_id, mode: "Maintain objection", target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                    if objection.status == "Reviewing" || objection.status == "Unresolved" {
+                        WorkbenchForm { topic_id, mode: "Resolve objection", target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                    }
+                }
+            }
+            WorkbenchForm { topic_id, mode: "Raise objection", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation, materials, claims, oncommitted }
+        }
     }
 }
 
@@ -1258,6 +1307,12 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "Review result",
     ),
     ("A review result is required", "Review result"),
+    ("An objection reason is required", "Reason"),
+    ("Accepting an objection requires readable evidence", "Readable evidence"),
+    ("Use evidence that every topic member can see to accept an objection", "Readable evidence"),
+    ("Choose an objection resolution", "Resolution"),
+    ("objection evidence must be cited by the target claim", "Target cited evidence"),
+    ("Withdrawn or unavailable material cannot be cited as evidence", "Readable evidence"),
     (
         "A verified fact requires readable evidence",
         "Readable evidence",
@@ -1410,6 +1465,17 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
                     | "Review result"
                     | "Readable evidence"
             ),
+            "Raise objection" => matches!(field, "Reason" | "Target cited evidence"),
+            "Maintain objection" => field == "Known reason",
+            "Resolve objection" => matches!(
+                field,
+                "Resolution"
+                    | "Known reason"
+                    | "Verification state"
+                    | "Confirmation condition"
+                    | "Review result"
+                    | "Readable evidence"
+            ),
             "Relate claims" => field == "Relation kind",
             _ => false,
         }
@@ -1522,7 +1588,7 @@ fn workbench_field_errors(
     }
     if matches!(
         mode,
-        "Withdraw material" | "Report original location unavailable"
+        "Withdraw material" | "Report original location unavailable" | "Raise objection"
     ) && value(fields, "Reason").trim().is_empty()
     {
         errors.insert("Reason".into(), "A reason is required.".into());
@@ -1578,6 +1644,11 @@ fn WorkbenchForm(
     let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
+    let current_claim_version = claims
+        .iter()
+        .find(|c| c.objections.iter().any(|o| Some(o.objection_id) == target))
+        .map(|c| c.version);
+    let mut draft_claim_version = use_signal(|| None::<u64>);
     let mut dirty = use_signal(|| false);
     let mut conflicted = use_signal(|| false);
     let mut applied_reload = use_signal(|| reload_generation);
@@ -1655,8 +1726,8 @@ fn WorkbenchForm(
             summary { "{mode}" }
             if mode == "Register new version" { button { r#type: "button", onclick: move |_| oncommitted.call(()), "Reload material" } }
             form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
-                oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
-                onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
+                onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
                 onsubmit: move |event| {
                 event.prevent_default();
                 if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
@@ -1665,6 +1736,7 @@ fn WorkbenchForm(
                 if offline_mode { if let Some((_, missing)) = offline_missing(offline_kind, &fields.read()).first() { message.set(Some(format!("{missing}."))); return; } }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 if matches!(mode, "Withdraw material" | "Report original location unavailable") && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
+                if mode == "Raise objection" && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
@@ -1687,6 +1759,18 @@ fn WorkbenchForm(
                     },
                     "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
                     "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
+                    "Raise objection" => {
+                        let Some(claim_id) = target else { return; };
+                        let cited_evidence = claims.iter().find(|c| c.claim_id == claim_id).and_then(|c| c.evidence.iter().find(|e| format!("{}:{}", e.material_id, e.version) == get("Target cited evidence"))).cloned();
+                        WorkbenchActionWire::RaiseObjection { claim_id, version, cited_evidence, reason: get("Reason") }
+                    },
+                    "Maintain objection" => { let Some(objection_id) = target else { return; }; WorkbenchActionWire::MaintainObjection { objection_id, version, known_reason: optional(&f, "Known reason") } },
+                    "Resolve objection" => {
+                        let Some(objection_id) = target else { return; };
+                        let Some(claim) = claims.iter().find(|c| c.objections.iter().any(|o| o.objection_id == objection_id)) else { return; };
+                        let claim_version = draft_claim_version().unwrap_or(claim.version);
+                        WorkbenchActionWire::ResolveObjection { objection_id, version, claim_version, status: get("Resolution"), known_reason: optional(&f, "Known reason"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") }
+                    },
                     "Relate claims" => {
                         let (Ok(claim_id), Ok(related_claim_id)) = (Uuid::parse_str(&get("From claim")), Uuid::parse_str(&get("To claim"))) else { message.set(Some("Choose both claims.".into())); return; };
                         WorkbenchActionWire::RelateClaim { claim_id, related_claim_id, kind: get("Relation kind") }
@@ -1763,6 +1847,23 @@ fn WorkbenchForm(
             },
                 fieldset { disabled: pending(),
                     p { class: "mt-3", "Contributions are visible to all topic members. Material visibility follows your explicit Audience selection." }
+                    if mode == "Raise objection" {
+                        p { "Audience: Topic members. Your objection and reason are visible to all topic members, even when the target evidence is private." }
+                        if let Some(claim) = claims.iter().find(|c| Some(c.claim_id) == target) {
+                            p { "Target claim: {claim.body} · version {viewed_version}" }
+                            Choice { name: "Target cited evidence", fields, errors: field_errors, scope: feedback_id.clone(), options: std::iter::once(("claim-only".into(), "Claim only (no citation target)".into())).chain(claim.evidence.iter().filter_map(|e| materials.iter().find(|m| m.material_id == e.material_id).map(|m| (format!("{}:{}", e.material_id, e.version), format!("{} v{}", m.title, e.version))))).collect() }
+                        }
+                        TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    }
+                    if mode == "Maintain objection" || mode == "Resolve objection" {
+                        p { "Audience: Topic members. Records an explicit action, not team consensus." }
+                        p { "Known reason is optional; unknown motives are never inferred." }
+                        TextField { name: "Known reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    }
+                    if mode == "Resolve objection" {
+                        Choice { name: "Resolution", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Accepted", "Unresolved", "Rejected"].map(|s| (s.into(), s.into())).to_vec() }
+                        p { "Acceptance requires evidence that every topic member can see and a review result. It corrects the claim's review state, not its text." }
+                    }
                     if mode == "Revise purpose" { TextField { name: "Purpose", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Propose invariant" || mode == "Revise invariant" {
                         TextField { name: "Statement", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
@@ -1897,7 +1998,7 @@ fn WorkbenchForm(
                         FieldError { name: AUTHORED_ON, errors: field_errors, scope: feedback_id.clone() }
                         }
                     }
-                    if mode == "Record claim" || mode == "Review claim" {
+                    if mode == "Record claim" || mode == "Review claim" || (mode == "Resolve objection" && value(&fields.read(), "Resolution") == "Accepted") {
                         if mode == "Record claim" {
                             TextField { name: "Claim body", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                             Choice { name: "Contribution form", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Claim", "Opinion", "Insight"].map(|s| (s.into(), s.into())).to_vec() }
@@ -1974,6 +2075,9 @@ mod tests {
             "Report original location unavailable",
             "Record claim",
             "Review claim",
+            "Raise objection",
+            "Maintain objection",
+            "Resolve objection",
             "Relate claims",
         ]
         .map(|mode| (mode, File(None)))
@@ -2920,6 +3024,7 @@ mod tests {
             inaccessible_evidence_count: 1,
             evidence_unavailable_count: 0,
             private_material_revisions: Vec::new(),
+            objections: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -2980,6 +3085,7 @@ mod tests {
             inaccessible_evidence_count: 0,
             evidence_unavailable_count: 0,
             private_material_revisions: Vec::new(),
+            objections: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3083,5 +3189,146 @@ mod withdrawal_tests {
             .is_empty());
             assert!(renders_field(mode, MaterialInput::File(None), "Reason"));
         }
+    }
+}
+
+#[cfg(test)]
+mod objection_tests {
+    use super::*;
+    use ideapot_wire::workbench::{
+        ObjectionCorrectionWire, ObjectionPositionWire, ObjectionResolutionWire, ObjectionWire,
+    };
+
+    fn claim() -> ClaimWire {
+        ClaimWire {
+            claim_id: Uuid::from_u128(1),
+            version: 2,
+            body: "A disputed assertion".into(),
+            form: "Claim".into(),
+            state: "Verified fact".into(),
+            contributor: "owner".into(),
+            evidence: vec![],
+            inaccessible_evidence_count: 0,
+            condition: None,
+            scope: None,
+            review_history: vec![],
+            evidence_unavailable_count: 0,
+            private_material_revisions: vec![],
+            objections: vec![ObjectionWire {
+                objection_id: Uuid::from_u128(2),
+                version: 3,
+                status: "Accepted".into(),
+                raised_by: "member".into(),
+                raised_at_micros: 0,
+                cited_evidence: None,
+                inaccessible_evidence_count: 1,
+                reason: "The conclusion needs checking".into(),
+                positions: vec![ObjectionPositionWire {
+                    member: "owner".into(),
+                    known_reason: None,
+                    recorded_at_micros: 1,
+                }],
+                resolutions: vec![ObjectionResolutionWire {
+                    status: "Accepted".into(),
+                    resolved_by: "member".into(),
+                    known_reason: None,
+                    recorded_at_micros: 2,
+                }],
+                correction: Some(ObjectionCorrectionWire {
+                    previous_state: "Uncertainty".into(),
+                    state: "Verified fact".into(),
+                    result: "Confirmed against public evidence".into(),
+                }),
+            }],
+        }
+    }
+
+    #[component]
+    fn Harness() -> Element {
+        let claim = claim();
+        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {} } }
+    }
+
+    #[test]
+    fn objections_render_explicit_facts_privacy_limit_and_correction_history() {
+        let mut vdom = VirtualDom::new(Harness);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("aria-label=\"Objections\""));
+        assert!(!html.contains("member maintained"));
+        assert!(html.contains("owner maintained their position"));
+        assert_eq!(html.matches("No reason recorded").count(), 2);
+        assert!(html.contains("a limit of independent review, not a rebuttal"));
+        assert!(html.contains("Corrected after objection: Uncertainty → Verified fact; result Confirmed against public evidence"));
+        assert!(
+            html.contains("href=\"#claim-history-content-00000000-0000-0000-0000-000000000001\"")
+        );
+        assert!(html.contains("Audience: Topic members"));
+        assert!(html.contains("Target claim: A disputed assertion"));
+        assert!(!html.contains("Target evidence:"));
+        assert!(!html.contains("aria-label=\"Resolve objection\""));
+        assert!(!html.contains("Directed relations"));
+    }
+
+    #[component]
+    fn ResolutionHarness() -> Element {
+        let claim = claim();
+        rsx! {
+            WorkbenchForm { topic_id: Uuid::from_u128(3), mode: "Resolve objection", target: Some(Uuid::from_u128(2)), viewed_version: 3, reload_generation: 0, initial_fields: Fields::from([("Resolution".into(), "Accepted".into())]), materials: vec![], claims: vec![claim], oncommitted: |_| {} }
+        }
+    }
+
+    #[test]
+    fn accepting_form_reuses_review_fields_and_explains_public_basis() {
+        let mut vdom = VirtualDom::new(ResolutionHarness);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        for label in [
+            "Resolution",
+            "Known reason",
+            "Verification state",
+            "Confirmation condition",
+            "Review result",
+            "Readable evidence",
+        ] {
+            assert!(html.contains(label));
+        }
+        assert!(html.contains("every topic member can see"));
+        assert!(html.contains("not team consensus"));
+        assert!(!html.contains("Claim body"));
+    }
+
+    #[test]
+    fn raise_requires_a_reason_but_maintaining_never_invents_one() {
+        let input = MaterialInput::File(None);
+        assert_eq!(
+            workbench_field_errors("Raise objection", input, &Fields::new(), false),
+            Fields::from([("Reason".into(), "A reason is required.".into())])
+        );
+        assert!(
+            workbench_field_errors("Maintain objection", input, &Fields::new(), false).is_empty()
+        );
+        assert_eq!(
+            server_field_errors(
+                "Resolve objection",
+                input,
+                &ServerFnError::new(
+                    "Use evidence that every topic member can see to accept an objection"
+                )
+            ),
+            Fields::from([(
+                "Readable evidence".into(),
+                "Use evidence that every topic member can see to accept an objection".into()
+            )])
+        );
+    }
+
+    #[test]
+    fn correction_stale_notice_uses_the_same_safe_label_for_sharing() {
+        let mut vdom = VirtualDom::new(
+            || rsx! { crate::sharing::StaleNotice { reasons: vec![ideapot_wire::AiStaleReasonWire::ClaimCorrected] } },
+        );
+        vdom.rebuild_in_place();
+        assert!(dioxus_ssr::render(&vdom).contains("Claim corrected after an objection"));
     }
 }

@@ -76,6 +76,41 @@ pub(crate) struct ClaimRefs {
     pub(crate) version: u64,
     reviews: Vec<ReviewRefs>,
 }
+
+/// Viewer-scoped objection facts for downstream consumers (including story 3.12).
+/// Protected citation identities are removed rather than replaced by placeholders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectionReadModel {
+    pub objection_id: Uuid,
+    pub claim_id: Uuid,
+    pub claim_version: u64,
+    pub version: u64,
+    pub status: ideapot_domain::claim::ObjectionStatus,
+    pub reason: ContentRef,
+    pub raised_by: Uuid,
+    pub raised_at_micros: i64,
+    pub raised_event_id: Uuid,
+    pub cited_evidence: Option<MaterialCitation>,
+    pub inaccessible_evidence_count: u32,
+    pub positions: Vec<ObjectionPositionReadModel>,
+    pub resolutions: Vec<ObjectionResolutionReadModel>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectionPositionReadModel {
+    pub member: Uuid,
+    pub known_reason: Option<ContentRef>,
+    pub recorded_at_micros: i64,
+    pub event_id: Uuid,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectionResolutionReadModel {
+    pub status: ideapot_domain::claim::ObjectionStatus,
+    pub resolved_by: Uuid,
+    pub known_reason: Option<ContentRef>,
+    pub review_event_id: Option<Uuid>,
+    pub recorded_at_micros: i64,
+    pub event_id: Uuid,
+}
 pub(crate) struct MaterialVersionRefs {
     pub(crate) version: u64,
     pub(crate) body: ContentRef,
@@ -646,6 +681,106 @@ impl TopicWorkbenchService {
         self.reauthorize(principal, &snapshot).await?;
         Ok((detail, snapshot.access.authorization_position))
     }
+    pub async fn objections(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<Vec<ObjectionReadModel>, WorkbenchError> {
+        let snapshot = self.snapshot(principal, topic_id).await?;
+        let fold = Fold::from_snapshot(&snapshot);
+        let allowed = allowed_materials(principal, &snapshot, &fold);
+        let mut models = objection_models(&snapshot, &allowed);
+        let current = self.snapshot(principal, topic_id).await?;
+        let current_fold = Fold::from_snapshot(&current);
+        let still_allowed = allowed_materials(principal, &current, &current_fold);
+        for model in &mut models {
+            if model
+                .cited_evidence
+                .as_ref()
+                .is_some_and(|citation| !still_allowed.contains(&citation.material_id))
+            {
+                model.cited_evidence = None;
+                model.inaccessible_evidence_count = 1;
+            }
+        }
+        self.reauthorize(principal, &snapshot).await?;
+        Ok(models)
+    }
+
+    async fn objection_wire(
+        &self,
+        model: ObjectionReadModel,
+        snapshot: &WorkbenchSnapshot,
+    ) -> Result<ObjectionWire, WorkbenchError> {
+        let mut positions = Vec::new();
+        for position in model.positions {
+            positions.push(ObjectionPositionWire {
+                member: handle(snapshot, position.member),
+                known_reason: self.optional_body(position.known_reason.as_ref()).await?,
+                recorded_at_micros: position.recorded_at_micros,
+            });
+        }
+        let mut resolutions = Vec::new();
+        let mut correction = None;
+        for resolution in model.resolutions {
+            if let Some(event_id) = resolution.review_event_id {
+                if let Some(index) = snapshot
+                    .events
+                    .iter()
+                    .position(|event| event.header.event_id == event_id)
+                {
+                    if let DomainEvent::ClaimReviewed(review) = &snapshot.events[index].event {
+                        let previous =
+                            snapshot.events[..index]
+                                .iter()
+                                .rev()
+                                .find_map(|record| match &record.event {
+                                    DomainEvent::ClaimRecorded(event)
+                                        if event.claim_id == model.claim_id =>
+                                    {
+                                        Some(event.state)
+                                    }
+                                    DomainEvent::ClaimReviewed(event)
+                                        if event.claim_id == model.claim_id =>
+                                    {
+                                        Some(event.state)
+                                    }
+                                    _ => None,
+                                });
+                        if let Some(previous) = previous {
+                            correction = Some(ObjectionCorrectionWire {
+                                previous_state: state_label(previous).into(),
+                                state: state_label(review.state).into(),
+                                result: self.body(&review.result).await?,
+                            });
+                        }
+                    }
+                }
+            }
+            resolutions.push(ObjectionResolutionWire {
+                status: objection_status_label(resolution.status).into(),
+                resolved_by: handle(snapshot, resolution.resolved_by),
+                known_reason: self.optional_body(resolution.known_reason.as_ref()).await?,
+                recorded_at_micros: resolution.recorded_at_micros,
+            });
+        }
+        Ok(ObjectionWire {
+            objection_id: model.objection_id,
+            version: model.version,
+            status: objection_status_label(model.status).into(),
+            raised_by: handle(snapshot, model.raised_by),
+            raised_at_micros: model.raised_at_micros,
+            cited_evidence: model.cited_evidence.map(|citation| MaterialCitationWire {
+                material_id: citation.material_id,
+                version: citation.version,
+            }),
+            inaccessible_evidence_count: model.inaccessible_evidence_count,
+            reason: self.body(&model.reason).await?,
+            positions,
+            resolutions,
+            correction,
+        })
+    }
     pub async fn read(
         &self,
         principal: Uuid,
@@ -768,7 +903,19 @@ impl TopicWorkbenchService {
                 condition: self.optional_body(current.condition.as_ref()).await?,
                 scope: self.optional_body(current.scope.as_ref()).await?,
                 review_history,
+                objections: Vec::new(),
             });
+        }
+        for model in objection_models(&snapshot, &allowed) {
+            if let Some(claim) = view
+                .claims
+                .iter_mut()
+                .find(|claim| claim.claim_id == model.claim_id)
+            {
+                claim
+                    .objections
+                    .push(self.objection_wire(model, &snapshot).await?);
+            }
         }
         for relation in &fold.relations {
             view.relations.push(ClaimRelationWire {
@@ -789,6 +936,16 @@ impl TopicWorkbenchService {
         view.materials
             .retain(|material| still_allowed.contains(&material.material_id));
         for claim in &mut view.claims {
+            for objection in &mut claim.objections {
+                if objection
+                    .cited_evidence
+                    .as_ref()
+                    .is_some_and(|citation| !still_allowed.contains(&citation.material_id))
+                {
+                    objection.cited_evidence = None;
+                    objection.inaccessible_evidence_count = 1;
+                }
+            }
             let previous = claim.evidence.len();
             claim.evidence.retain(|citation| {
                 if still_allowed.contains(&citation.material_id) {
@@ -1157,6 +1314,93 @@ fn claim_state(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> ideapot_domain::
     }
     state
 }
+
+fn objection_state(
+    snapshot: &WorkbenchSnapshot,
+    objection_id: Uuid,
+) -> ideapot_domain::claim::ObjectionState {
+    let mut state = ideapot_domain::claim::ObjectionState::default();
+    for recorded in snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == objection_id)
+    {
+        ideapot_domain::claim::evolve_objection(&mut state, &recorded.event);
+    }
+    state
+}
+
+fn objection_status_label(status: ideapot_domain::claim::ObjectionStatus) -> &'static str {
+    use ideapot_domain::claim::ObjectionStatus;
+    match status {
+        ObjectionStatus::Reviewing => "Reviewing",
+        ObjectionStatus::Accepted => "Accepted",
+        ObjectionStatus::Unresolved => "Unresolved",
+        ObjectionStatus::Rejected => "Rejected",
+    }
+}
+
+fn objection_models(
+    snapshot: &WorkbenchSnapshot,
+    allowed: &BTreeSet<Uuid>,
+) -> Vec<ObjectionReadModel> {
+    let mut objections = BTreeMap::new();
+    for record in &snapshot.events {
+        match &record.event {
+            DomainEvent::ObjectionRaised(event) => {
+                let hidden = event
+                    .cited_evidence
+                    .as_ref()
+                    .is_some_and(|citation| !allowed.contains(&citation.material_id));
+                objections.insert(
+                    event.objection_id,
+                    ObjectionReadModel {
+                        objection_id: event.objection_id,
+                        claim_id: event.claim_id,
+                        claim_version: event.claim_version,
+                        version: 1,
+                        status: ideapot_domain::claim::ObjectionStatus::Reviewing,
+                        reason: event.reason.clone(),
+                        raised_by: event.raised_by,
+                        raised_at_micros: record.header.recorded_at,
+                        raised_event_id: record.header.event_id,
+                        cited_evidence: event.cited_evidence.clone().filter(|_| !hidden),
+                        inaccessible_evidence_count: u32::from(hidden),
+                        positions: Vec::new(),
+                        resolutions: Vec::new(),
+                    },
+                );
+            }
+            DomainEvent::ObjectionPositionMaintained(event) => {
+                if let Some(objection) = objections.get_mut(&event.objection_id) {
+                    objection.version += 1;
+                    objection.positions.push(ObjectionPositionReadModel {
+                        member: event.member,
+                        known_reason: event.known_reason.clone(),
+                        recorded_at_micros: record.header.recorded_at,
+                        event_id: record.header.event_id,
+                    });
+                }
+            }
+            DomainEvent::ObjectionResolved(event) => {
+                if let Some(objection) = objections.get_mut(&event.objection_id) {
+                    objection.version += 1;
+                    objection.status = event.status;
+                    objection.resolutions.push(ObjectionResolutionReadModel {
+                        status: event.status,
+                        resolved_by: event.resolved_by,
+                        known_reason: event.known_reason.clone(),
+                        review_event_id: event.review_event_id,
+                        recorded_at_micros: record.header.recorded_at,
+                        event_id: record.header.event_id,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    objections.into_values().collect()
+}
 pub(crate) fn domain_error(error: impl core::fmt::Display) -> WorkbenchError {
     WorkbenchError::Invalid(error.to_string())
 }
@@ -1523,6 +1767,9 @@ pub async fn handle_workbench(
         WorkbenchActionWire::RecordClaim { .. } => "RecordClaim",
         WorkbenchActionWire::ReviewClaim { .. } => "ReviewClaim",
         WorkbenchActionWire::RelateClaim { .. } => "RelateClaim",
+        WorkbenchActionWire::RaiseObjection { .. } => "RaiseObjection",
+        WorkbenchActionWire::MaintainObjection { .. } => "MaintainObjection",
+        WorkbenchActionWire::ResolveObjection { .. } => "ResolveObjection",
     };
     let topic_id = request.topic_id;
     super::observe::command(
@@ -1614,6 +1861,8 @@ async fn handle_workbench_inner(
         topic::evolve_workbench(&mut topic_state, &recorded.event);
     }
     let source_event_id = ids.next_event_id();
+    let mut corrected_claim = None;
+    let mut objection_command = false;
     let (target_id, event) = match request.action {
         WorkbenchActionWire::RevisePurpose {
             purpose_version,
@@ -2164,6 +2413,183 @@ async fn handle_workbench_inner(
             .map_err(domain_error)?;
             (claim_id, DomainEvent::ClaimRelated(event))
         }
+        WorkbenchActionWire::RaiseObjection {
+            claim_id,
+            version,
+            cited_evidence,
+            reason,
+        } => {
+            objection_command = true;
+            let current = fold.claims.get(&claim_id).ok_or(WorkbenchError::NotFound)?;
+            if current.version != version {
+                return Err(WorkbenchError::Conflict);
+            }
+            required(&reason, "An objection reason is required")?;
+            expected.insert(claim_id, fold.versions[&claim_id]);
+            let cited_evidence = cited_evidence
+                .map(|citation| {
+                    if !allowed.contains(&citation.material_id)
+                        || !current.current.evidence.iter().any(|current| {
+                            current.material_id == citation.material_id
+                                && current.version == citation.version
+                        })
+                    {
+                        return Err(WorkbenchError::NotFound);
+                    }
+                    expected.insert(citation.material_id, fold.versions[&citation.material_id]);
+                    Ok(MaterialCitation {
+                        material_id: citation.material_id,
+                        version: citation.version,
+                    })
+                })
+                .transpose()?;
+            let objection_id = ids.next_uuid();
+            expected.insert(objection_id, 0);
+            let event = claim::decide_raise_objection(
+                &claim_state(&snapshot, claim_id),
+                claim::ObjectionRaised {
+                    schema_version: 1,
+                    objection_id,
+                    topic_id: request.topic_id,
+                    claim_id,
+                    claim_version: version,
+                    cited_evidence,
+                    reason: content(&mut writes, ids, reason),
+                    raised_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (objection_id, DomainEvent::ObjectionRaised(event))
+        }
+        WorkbenchActionWire::MaintainObjection {
+            objection_id,
+            version,
+            known_reason,
+        } => {
+            objection_command = true;
+            let state = objection_state(&snapshot, objection_id);
+            let raised = state.objection.as_ref().ok_or(WorkbenchError::NotFound)?;
+            if fold.versions.get(&objection_id).copied() != Some(version) {
+                return Err(WorkbenchError::Conflict);
+            }
+            expected.insert(objection_id, version);
+            expected.insert(raised.claim_id, fold.versions[&raised.claim_id]);
+            let event = claim::decide_maintain_objection(
+                &state,
+                claim::ObjectionPositionMaintained {
+                    schema_version: 1,
+                    objection_id,
+                    topic_id: request.topic_id,
+                    claim_id: raised.claim_id,
+                    member: principal_id,
+                    known_reason: optional_content(&mut writes, ids, known_reason),
+                },
+            )
+            .map_err(domain_error)?;
+            (
+                objection_id,
+                DomainEvent::ObjectionPositionMaintained(event),
+            )
+        }
+        WorkbenchActionWire::ResolveObjection {
+            objection_id,
+            version,
+            claim_version,
+            status,
+            known_reason,
+            state,
+            evidence,
+            condition,
+            result,
+        } => {
+            objection_command = true;
+            let objection = objection_state(&snapshot, objection_id);
+            let raised = objection
+                .objection
+                .as_ref()
+                .ok_or(WorkbenchError::NotFound)?;
+            let claim_id = raised.claim_id;
+            let current = fold.claims.get(&claim_id).ok_or(WorkbenchError::NotFound)?;
+            if fold.versions.get(&objection_id).copied() != Some(version)
+                || current.version != claim_version
+            {
+                return Err(WorkbenchError::Conflict);
+            }
+            let status = match status.as_str() {
+                "Accepted" => claim::ObjectionStatus::Accepted,
+                "Unresolved" => claim::ObjectionStatus::Unresolved,
+                "Rejected" => claim::ObjectionStatus::Rejected,
+                _ => {
+                    return Err(WorkbenchError::Invalid(
+                        "Choose an objection resolution".into(),
+                    ))
+                }
+            };
+            expected.insert(objection_id, version);
+            expected.insert(claim_id, fold.versions[&claim_id]);
+            if let Some(citation) = &raised.cited_evidence {
+                expected.insert(citation.material_id, fold.versions[&citation.material_id]);
+            }
+            let resolution = claim::decide_resolve_objection(
+                &objection,
+                claim::ObjectionResolved {
+                    schema_version: 1,
+                    objection_id,
+                    topic_id: request.topic_id,
+                    claim_id,
+                    status,
+                    resolved_by: principal_id,
+                    known_reason: optional_content(&mut writes, ids, known_reason),
+                    review_event_id: (status == claim::ObjectionStatus::Accepted)
+                        .then_some(source_event_id),
+                },
+            )
+            .map_err(domain_error)?;
+            if status == claim::ObjectionStatus::Accepted {
+                required(&result, "A review result is required")?;
+                let mut evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+                if evidence.is_empty() {
+                    return Err(WorkbenchError::Invalid(
+                        "Accepting an objection requires readable evidence".into(),
+                    ));
+                }
+                if evidence.iter().any(|citation| {
+                    fold.materials[&citation.material_id].registration.audience
+                        != MaterialAudience::TopicMembers
+                }) {
+                    return Err(WorkbenchError::Invalid(
+                        "Use evidence that every topic member can see to accept an objection"
+                            .into(),
+                    ));
+                }
+                // Match ordinary ReviewClaim: do not silently drop citations the
+                // reviewer cannot inspect. They are not new confirming evidence.
+                for citation in &current.current.evidence {
+                    if !allowed.contains(&citation.material_id) {
+                        expected.insert(citation.material_id, fold.versions[&citation.material_id]);
+                        evidence.push(citation.clone());
+                    }
+                }
+                let review = claim::decide_review(
+                    &claim_state(&snapshot, claim_id),
+                    claim::ReviewClaim {
+                        claim_id,
+                        topic_id: request.topic_id,
+                        state: parse_state(&state)?,
+                        evidence,
+                        condition: optional_content(&mut writes, ids, condition),
+                        result: content(&mut writes, ids, result),
+                        reviewer: principal_id,
+                    },
+                )
+                .map_err(domain_error)?;
+                corrected_claim = Some(claim_id);
+                additional_events.push((objection_id, DomainEvent::ObjectionResolved(resolution)));
+                (claim_id, DomainEvent::ClaimReviewed(review))
+            } else {
+                (objection_id, DomainEvent::ObjectionResolved(resolution))
+            }
+        }
     };
     let changed_material = match &event {
         DomainEvent::MaterialRevised(e) => Some((
@@ -2183,20 +2609,40 @@ async fn handle_workbench_inner(
         )),
         _ => None,
     };
-    if let Some((material_id, material_version, kind)) = changed_material.filter(|(id, _, _)| {
-        fold.materials[id].registration.audience == MaterialAudience::TopicMembers
-    }) {
-        let cause = ideapot_domain::cause::ChangeCause {
-            kind,
-            target: ideapot_domain::cause::ChangeTarget::Material { id: material_id },
-            event_id: source_event_id,
-        };
+    let reaction = if let Some(claim_id) = corrected_claim {
+        Some((
+            None,
+            None,
+            ideapot_domain::cause::ChangeCause {
+                kind: ideapot_domain::cause::ChangeCauseKind::ClaimCorrected,
+                target: ideapot_domain::cause::ChangeTarget::Claim { id: claim_id },
+                event_id: source_event_id,
+            },
+        ))
+    } else {
+        changed_material
+            .filter(|(id, _, _)| {
+                fold.materials[id].registration.audience == MaterialAudience::TopicMembers
+            })
+            .map(|(id, version, kind)| {
+                (
+                    Some(id),
+                    Some(version),
+                    ideapot_domain::cause::ChangeCause {
+                        kind,
+                        target: ideapot_domain::cause::ChangeTarget::Material { id },
+                        event_id: source_event_id,
+                    },
+                )
+            })
+    };
+    if let Some((material_id, material_version, cause)) = reaction {
         let advanced = topic::decide_advance_context(
             &topic_state,
             topic::AdvanceTopicContext {
                 topic_id: request.topic_id,
-                material_id: Some(material_id),
-                material_version: Some(material_version),
+                material_id,
+                material_version,
                 cause: Some(cause.clone()),
                 advanced_by: principal_id,
             },
@@ -2243,8 +2689,8 @@ async fn handle_workbench_inner(
                         .version
                         .checked_add(1)
                         .ok_or(WorkbenchError::Conflict)?,
-                    material_id: Some(material_id),
-                    material_version: Some(material_version),
+                    material_id,
+                    material_version,
                     cause: Some(cause.clone()),
                 },
             )
@@ -2263,6 +2709,13 @@ async fn handle_workbench_inner(
         target_id: match &event {
             DomainEvent::TopicInvariantProposed(event) => event.invariant_id,
             DomainEvent::TopicInvariantRevised(event) => event.invariant_id,
+            DomainEvent::ClaimReviewed(_) if corrected_claim.is_some() => additional_events
+                .iter()
+                .find_map(|(_, event)| match event {
+                    DomainEvent::ObjectionResolved(event) => Some(event.objection_id),
+                    _ => None,
+                })
+                .ok_or(WorkbenchError::Unavailable)?,
             _ => target_id,
         },
         cursor: String::new(),
@@ -2280,7 +2733,9 @@ async fn handle_workbench_inner(
                 } else {
                     ids.next_event_id()
                 },
-                causation_id: if index == 0 || changed_material.is_none() {
+                causation_id: if index == 0
+                    || (changed_material.is_none() && corrected_claim.is_none())
+                {
                     key.key
                 } else {
                     source_event_id
@@ -2297,18 +2752,19 @@ async fn handle_workbench_inner(
     let reservation_judged_at_micros = (!attachment_writes.is_empty()).then_some(recorded_at);
     let receipt = commit
         .commit(CommitBatch {
-            topic_guard: changed_material
-                .filter(|(_, _, kind)| {
-                    *kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
+            topic_guard: if objection_command
+                || changed_material.is_some_and(|(_, _, kind)| {
+                    kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
                         || fold.materials[&target_id].registration.audience
                             == MaterialAudience::Registrant
-                })
-                .map(|_| {
-                    crate::TopicSnapshotGuard::for_topic(
-                        request.topic_id,
-                        snapshot.access.authorization_position,
-                    )
-                }),
+                }) {
+                Some(crate::TopicSnapshotGuard::for_topic(
+                    request.topic_id,
+                    snapshot.access.authorization_position,
+                ))
+            } else {
+                None
+            },
             expected_versions: expected
                 .into_iter()
                 .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
@@ -2373,6 +2829,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::MaterialRevised => "MaterialRevised",
             K::MaterialWithdrawn => "MaterialWithdrawn",
             K::MaterialAccessLost => "MaterialAccessLost",
+            K::ClaimCorrected => "ClaimCorrected",
         }
         .into(),
         target: match cause.target {

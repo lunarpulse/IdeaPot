@@ -551,13 +551,14 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 17 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 18 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
-`private-revision.spec.ts` (Only-me revision privacy and active-share boundaries), and
-`ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation). app-e2e, seed and
+`private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
+`ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation), and
+`objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
@@ -954,6 +955,25 @@ The full configured Playwright run also includes `tracer`, `ai-session`, and
 registrant-only claim review line and S-05 version history, unchanged member
 workbench DTOs/cards/topic versions/live notifications, refusal while directly
 shared, successful revision after stopping sharing, and isolation of another topic.
+
+S-06 claim cards keep **Objections** separate from directed **Disputes** relations.
+**Raise objection** identifies the claim version and optional current citation
+target before submission, and explicitly states the **Topic members** audience:
+the objection reason is visible to members even if its citation is private.
+**Maintain objection** records only the member's explicit action and optional
+known reason. **Resolve objection** records Accepted, Unresolved or Rejected;
+an absent reason is displayed as **No reason recorded**, not an inferred motive.
+Acceptance requires at least one currently citable evidence item visible to every
+topic member and a review result. It corrects the claim's state/evidence/condition,
+not its body, and links **Corrected after objection: previous state → state** to
+the preserved review history. A correction advances the topic context and marks
+AI derivatives using the old claim as **Claim corrected after an objection**;
+regenerated derivatives using the current claim remain fresh. Rejection,
+unresolved resolutions and position maintenance do not correct the claim or
+advance the topic. A hidden citation exposes only an independent-review limit
+count, never its ID or title. `objection.spec.ts` exercises these member-facing
+flows and isolation of an unrelated topic.
+
 
 ### S-07 understanding and stance
 

@@ -358,7 +358,7 @@ pub fn decide_advance_context(
     if state.topic_id != Some(command.topic_id) {
         return Err(TopicWorkbenchError::TopicMismatch);
     }
-    if !crate::cause::valid_material_change(
+    if !crate::cause::valid_context_change(
         command.material_id,
         command.material_version,
         command.cause.as_ref(),

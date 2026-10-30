@@ -506,6 +506,7 @@ pub enum AiStaleReasonWire {
     SourceWithdrawn,
     OriginalLocationUnavailable,
     DependsOnStaleAnswer,
+    ClaimCorrected,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

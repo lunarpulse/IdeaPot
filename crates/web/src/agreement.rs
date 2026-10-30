@@ -255,7 +255,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         section { "data-component": "feedback-message",
                             h3 { "Not current — the topic context changed to Topic v{data.topic_version}" }
                             ul { for item in &change.changes { li { "{context_change_text(item)}" } } }
-                            if change.other_topic_changes { p { "The topic itself also changed (purpose, invariants, key questions or members)." } }
+                            if change.other_topic_changes { p { "Topic context changed (purpose, invariants, key questions, members or a corrected claim)." } }
                             p { "Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{data.topic_version}." }
                             p { "Re-check only what changed: confirm your understanding at Topic v{data.topic_version} and state again on this decision." }
                         }

@@ -4839,10 +4839,10 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
         assert!(impact
             .stale(summary)
             .contains(&AiStaleReasonWire::DependsOnStaleAnswer));
-        assert_eq!(
-            impact.impacted_derivatives(&ChangeTarget::Claim { id: claim }),
-            [first, summary].into_iter().collect()
-        );
+        // Material changes are not claim corrections, even when the claim cited them.
+        assert!(impact
+            .impacted_derivatives(&ChangeTarget::Claim { id: claim })
+            .is_empty());
         assert!(impact
             .impacted_derivatives(&ChangeTarget::Material { id: unrelated })
             .is_empty());

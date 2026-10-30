@@ -622,11 +622,11 @@ fn causes_allow_withdrawal_at_v1_and_validate_the_material_target() {
         target: ChangeTarget::Material { id: id(2) },
         event_id: id(99),
     };
-    assert!(valid_material_change(Some(id(2)), Some(1), Some(&cause)));
-    assert!(!valid_material_change(Some(id(3)), Some(1), Some(&cause)));
-    assert!(!valid_material_change(Some(id(2)), Some(0), Some(&cause)));
-    assert!(!valid_material_change(Some(id(2)), Some(1), None));
-    assert!(!valid_material_change(
+    assert!(valid_context_change(Some(id(2)), Some(1), Some(&cause)));
+    assert!(!valid_context_change(Some(id(3)), Some(1), Some(&cause)));
+    assert!(!valid_context_change(Some(id(2)), Some(0), Some(&cause)));
+    assert!(!valid_context_change(Some(id(2)), Some(1), None));
+    assert!(!valid_context_change(
         Some(id(2)),
         Some(1),
         Some(&ChangeCause {

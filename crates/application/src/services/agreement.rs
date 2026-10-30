@@ -203,6 +203,14 @@ impl TopicAgreementService {
                     let (Some(material_id), Some(version)) =
                         (event.material_id, event.material_version)
                     else {
+                        if event.cause.as_ref().is_some_and(|cause| {
+                            super::ai_impact::authorized_claim_correction(
+                                principal, &snapshot, cause,
+                            )
+                            .is_some()
+                        }) {
+                            other_topic_changes = true;
+                        }
                         continue;
                     };
                     let Some(material) = fold.materials.get(&material_id) else {

@@ -3,13 +3,13 @@ title: '근거 이의 기록과 반론 해소(정정 cause와 stale trigger)'
 type: 'feature'
 ticket: '11'
 created: '2026-10-30'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '1ad982a6695789d851db6c2479b937487e2b7d78'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -93,11 +93,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- 이의 이벤트·상태 기계, `ClaimCorrected` cause와 검증, 새 golden, 옛 바이트 decode 테스트
-- [ ] application -- action 3종, 수용 원자 batch와 반응, 숨은 인용 개수·읽기 모델, stale 규칙·진입점, 롤백·재시도·경합 테스트, 숨은 근거 짝지은 세계 테스트
-- [ ] adapters·testkit -- 매핑, attribution, 세 backend conformance 시나리오
-- [ ] wire·web -- S-06 이의 폼·목록·수용 흐름, stale 원인 렌더링, 오류 매핑
-- [ ] e2e·README -- 제기·입장 유지·기각·수용(정정·이전 상태·알림·stale), 숨은 근거, 다른 topic 무변화
+- [x] domain -- 이의 이벤트·상태 기계, `ClaimCorrected` cause와 검증, 새 golden, 옛 바이트 decode 테스트
+- [x] application -- action 3종, 수용 원자 batch와 반응, 숨은 인용 개수·읽기 모델, stale 규칙·진입점, 롤백·재시도·경합 테스트, 숨은 근거 짝지은 세계 테스트
+- [x] adapters·testkit -- 매핑, attribution, 세 backend conformance 시나리오
+- [x] wire·web -- S-06 이의 폼·목록·수용 흐름, stale 원인 렌더링, 오류 매핑
+- [x] e2e·README -- 제기·입장 유지·기각·수용(정정·이전 상태·알림·stale), 숨은 근거, 다른 topic 무변화
 
 **Acceptance Criteria:**
 
@@ -109,9 +109,30 @@ deferred: []
 
 ## Implementation Notes
 
+- 이의는 claim 모듈의 독립 stream이며 순수 결정 함수는 이벤트 형태의 입력과 별도 `ObjectionError`를 쓴다. claim의 본문/검토 version과 이의 stream version은 섞지 않는다. 명시적 입장 유지는 해소 후에도 사람당 한 번 기록할 수 있다(계약은 최종 해소의 재해소만 금지).
+- 수용의 첫 이벤트는 기존 `ClaimReviewed`이고 그 id를 해소의 `review_event_id`와 `ClaimCorrected` cause가 함께 가리킨다. 해소·topic 전진·현재 정렬 무효화와 모든 본문 쓰기는 한 batch다. 세 이의 명령 모두 topic snapshot guard를 쓰며 주장·대상 인용·확인 근거·이의·반응 stream의 버전을 지킨다.
+- 일반 `ReviewClaim`과 같이 보는 사람이 읽지 못하는 기존 인용은 지우지 않고 보존한다. 새로 제출한 확인 근거는 하나 이상이며 모두 `TopicMembers`여야 한다. 직접 공유로 읽을 수 있어도 등록자 전용 자료는 수용 근거로 거부한다.
+- 3.12용 `TopicWorkbenchService::objections(viewer, topic)`은 사유·알려진 이유의 `ContentRef`, 각 이벤트 id·시각·행위자·상태를 제공한다. 인용 대상은 조회 마지막 권한 확인까지 걸러 id/제목 대신 접근 불가 개수만 남긴다. 이번 스토리는 AI의 이의 응답/맥락 반영을 추가하지 않는다.
+- 공용 persistence 시나리오는 기존 `persistence::run`에 등록해 memory·PG·Turso가 같은 수용 batch·이의 attribution·재시도·충돌을 검사한다. 정정은 topic 목록 projection 행을 새로 INSERT하지 않으므로 INSERT 전용 `ProjectionUpdate` fault 대신 실제 쓰는 content/event/idempotency/commit 네 단계의 rollback을 검사한다.
+- stale 평가는 구성원 권한·claim target·실제 `ClaimReviewed` source와 ledger 순서를 확인한 `ClaimCorrected`만 쓴다. Claim 영향 진입점도 같은 정정/lineage 규칙을 쓰므로 3.10의 단순 의존 목록 테스트는 정정 없는 경우 빈 집합으로 바꿨다. 새 정정을 아는 재생성은 fresh이고 기존 전이·서버 사용 차단을 재사용한다. AI/공유의 기존 topic·claim version guard가 수용 경합을 이미 막아 guard API는 늘리지 않았다.
+- S-07은 추가 읽기 필드 `context_changed`로, S-08은 기존 일반 맥락 변경 표시로 material 필드 없는 claim cause를 보존한다. 구체적인 정정 원인 문구 정식화는 3.14에 남긴다.
+- 새 정적 golden은 이의 3종과 claim-cause topic/alignment 반응 2종만 추가했다. `Disputes`·기존 golden·이벤트 바이트·migration·`ChangeKind`는 바꾸지 않았다. 새 review/cause 참조는 UUID 이전 후에 도입돼 legacy numeric 표현이 없으며, 현재 UUID와 혼합 ledger 참조 보존 테스트를 넣었다.
+- 지정 검증은 모두 통과했다: domain 189개(기존 golden 포함), application 136개(새 이의 11·영향 4·memory conformance 포함), wire 38개, web(server) 59개, adapter codec/legacy 18개, PG conformance 1개·Turso conformance 7개. 두 backend feature의 workspace all-targets check, 변경 5개 crate all-targets clippy(`-D warnings`), web wasm check, fmt check도 통과했다. 명령·결과 로그는 `/tmp/ideapot-objection-311-OrIJt0/`에 있다. 단순 action round-trip 테스트는 남기지 않고 옛 claim JSON 바이트 호환 테스트만 유지했다.
+- 통합 검사에서 conformance의 unit `Conflict` match, 새 cause 변형 변환, codec 테스트 숫자 추론, material-only stale 테스트의 exhaustive match를 보정했다. legacy 테스트는 UUID 행의 authoritative `event_id` column을 채운 올바른 fixture와 mixed ledger로 고쳤다. 생산 legacy rewrite 규칙은 바꾸지 않았다.
+- `objection.spec.ts` 세 시나리오를 등록하고 README를 갱신했다. browser/compose 실행, repo-wide gate, 독립 리뷰는 orchestrator에게 남긴다. status/front matter와 intent-contract는 변경하지 않았다.
+- 리뷰 보정: e2e의 기존 `Disputes` 상태 기대값을 실제 소문자 `unresolved`로 고쳤고 관계 의미는 그대로 뒀다. spec 전체의 표시 문구·대소문자·폼/접근성 locator를 실제 workbench·understanding·agreement·sharing·로그인 component와 다시 대조했다. 검토 이력 링크의 fragment target을 닫힌 `details` 자체가 아닌 내부 content로 옮겨 브라우저가 이력을 펼치게 했다. e2e는 summary를 직접 누르지 않고 링크를 따라가 이력의 `open`과 이전 상태의 실제 표시를 검사한다.
+- 리뷰 보정 재검증: web(server) 59개, web wasm check, web all-targets clippy(`-D warnings`) 모두 exit 0이다. 로그는 같은 폴더의 `review-web-tests.log`·`review-wasm-check.log`·`review-web-clippy.log`다. browser는 실행하지 않았다.
+- browser gate 보정: 공유 `Choice`는 select와 option을 label 안에 두므로 Playwright의 exact `getByLabel`이 option 문구까지 포함한 label 텍스트를 비교해 대상을 찾지 못했다. 실제 control은 접근 가능한 combobox이고 대상 option 값은 `material_id:version`이 맞다. spec의 대상 인용·해소 상태·검증 상태 select를 모두 정확한 accessible name의 `getByRole("combobox")`로 바꿨다. 나머지 세 시나리오의 입력 label/role·option 값·상태·오류 문구를 공유 Choice/TextField와 실제 각 component에 다시 대조했으며 생산 component의 권한·값·오류 처리는 바꾸지 않았다. `cargo fmt --all`·`cargo fmt --check` 모두 exit 0(각 `gate-fix-fmt.log`·`gate-fix-fmt-check.log`)이며 browser 재실행은 orchestrator에게 남긴다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-30 - Review pass
+- verdicts: 2 findings - high 0, medium 2, low 0, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` `e2e/objection.spec.ts`가 기존 `Disputes` 관계의 소문자 상태 `unresolved`를 대문자 "Unresolved"로 기대해 등록된 시나리오가 반드시 실패했다. patch: 기대값을 실제 문구로 바꾸고(관계 의미는 그대로) 전체 spec의 문구·대소문자·locator를 컴포넌트와 다시 대조했다.
+  - `[medium]` `[patch]` 정정 후 "View previous state in review history" 링크가 닫힌 `<details>` 자체를 가리켜 이력이 열리지 않았다. patch: fragment 대상을 `<details>` 안쪽 이력 본문으로 옮겼고 e2e가 링크를 눌러 열림과 이전 상태 이력을 확인한다.
 
 ## Design Notes
 
@@ -131,3 +152,11 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-30)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-311-gates-run1`, 실패 단계 재실행 `run2`·`run3`): fmt 0(patch 뒤 포맷 수정 후), workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 768 passed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, 라이선스 deny·NOTICE diff 0, PG compose e2e 33 passed, Turso compose e2e 33 passed(새 `objection.spec.ts` 세 시나리오 포함). 기존 golden hex 무변경, 새 golden 5개만 추가.
+- gate 중 고친 것: (1) 리뷰 patch 뒤 `cargo fmt --check`가 한 줄에서 실패해 포맷했다. (2) 새 e2e 세 시나리오가 `getByLabel("Target cited evidence", { exact: true })`로 `<select>`를 찾지 못했다. 공용 `Choice`가 select와 option 텍스트를 `<label>` 안에 넣어 exact label 비교가 option 문구까지 포함하기 때문이며 컴포넌트의 접근성·값은 맞아서 spec의 여섯 select 상호작용을 `getByRole("combobox", { name, exact: true })`로 바꿨다.
+- 실패로 남은 것: wasm32 clippy(`crates/web/src/live_updates.rs:160` `clone_on_copy`)는 3.2 이전부터 있는 실패로 deferred-work에 있다.
+- 남은 위험: 이의 사유 본문은 topic 구성원에게 보인다. 주장 본문 정정은 후속이다. 명시적 입장 유지는 최종 해소 뒤에도 사람당 한 번 기록할 수 있다(계약이 최종 해소의 재해소만 금지).

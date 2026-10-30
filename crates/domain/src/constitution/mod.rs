@@ -271,6 +271,9 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::ClaimRecorded(_)
         | crate::DomainEvent::ClaimReviewed(_)
         | crate::DomainEvent::ClaimRelated(_)
+        | crate::DomainEvent::ObjectionRaised(_)
+        | crate::DomainEvent::ObjectionPositionMaintained(_)
+        | crate::DomainEvent::ObjectionResolved(_)
         | crate::DomainEvent::ItemShared(_)
         | crate::DomainEvent::ShareStopped(_)
         | crate::DomainEvent::TopicOpened(_) => {

@@ -170,6 +170,19 @@ impl TopicUnderstandingService {
                     } else {
                         None
                     };
+                    let context_changed =
+                        invalidations
+                            .get(&event.alignment_id)
+                            .is_some_and(|invalidated| {
+                                invalidated.material_id.is_none()
+                                    && invalidated.material_version.is_none()
+                                    && invalidated.cause.as_ref().is_some_and(|cause| {
+                                        super::ai_impact::authorized_claim_correction(
+                                            principal, &snapshot, cause,
+                                        )
+                                        .is_some()
+                                    })
+                            });
                     view.my_checks.push(AlignmentCheckWire {
                         alignment_id: event.alignment_id,
                         topic_version: event.topic_version,
@@ -182,6 +195,7 @@ impl TopicUnderstandingService {
                         .into(),
                         recorded_at_micros: recorded.header.recorded_at,
                         invalidation,
+                        context_changed,
                     });
                 }
                 DomainEvent::StanceRecorded(event)

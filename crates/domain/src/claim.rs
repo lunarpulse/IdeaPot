@@ -379,3 +379,270 @@ pub fn evolve(state: &mut ClaimState, event: &crate::DomainEvent) {
         _ => {}
     }
 }
+
+/// An objection is independent of the claim stream until an accepted review.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectionStatus {
+    #[default]
+    Reviewing,
+    Accepted,
+    Unresolved,
+    Rejected,
+}
+
+impl CanonicalEncode for ObjectionStatus {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Reviewing => "Reviewing",
+            Self::Accepted => "Accepted",
+            Self::Unresolved => "Unresolved",
+            Self::Rejected => "Rejected",
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionRaised {
+    pub schema_version: u32,
+    pub objection_id: Uuid,
+    pub topic_id: Uuid,
+    pub claim_id: Uuid,
+    pub claim_version: u64,
+    pub cited_evidence: Option<MaterialCitation>,
+    pub reason: ContentRef,
+    pub raised_by: Uuid,
+}
+
+impl CanonicalEncode for ObjectionRaised {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("cited_evidence", &self.cited_evidence);
+        enc.field("claim_id", &self.claim_id);
+        enc.field("claim_version", &self.claim_version);
+        enc.field("objection_id", &self.objection_id);
+        enc.field("raised_by", &self.raised_by);
+        enc.field("reason", &self.reason);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionPositionMaintained {
+    pub schema_version: u32,
+    pub objection_id: Uuid,
+    pub topic_id: Uuid,
+    pub claim_id: Uuid,
+    pub member: Uuid,
+    pub known_reason: Option<ContentRef>,
+}
+
+impl CanonicalEncode for ObjectionPositionMaintained {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("claim_id", &self.claim_id);
+        enc.field("known_reason", &self.known_reason);
+        enc.field("member", &self.member);
+        enc.field("objection_id", &self.objection_id);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionResolved {
+    pub schema_version: u32,
+    pub objection_id: Uuid,
+    pub topic_id: Uuid,
+    pub claim_id: Uuid,
+    pub status: ObjectionStatus,
+    pub resolved_by: Uuid,
+    pub known_reason: Option<ContentRef>,
+    pub review_event_id: Option<Uuid>,
+}
+
+impl CanonicalEncode for ObjectionResolved {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("claim_id", &self.claim_id);
+        enc.field("known_reason", &self.known_reason);
+        enc.field("objection_id", &self.objection_id);
+        enc.field("resolved_by", &self.resolved_by);
+        enc.field("review_event_id", &self.review_event_id);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("status", &self.status);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectionState {
+    pub objection: Option<ObjectionRaised>,
+    pub status: ObjectionStatus,
+    pub positions: Vec<ObjectionPositionMaintained>,
+    pub resolutions: Vec<ObjectionResolved>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectionError {
+    NotFound,
+    TopicMismatch,
+    InvalidReference,
+    CitationNotOnClaim,
+    DuplicatePosition,
+    AlreadyResolved,
+    InvalidResolution,
+}
+
+impl core::fmt::Display for ObjectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "objection or target claim not found",
+            Self::TopicMismatch => "objection and claim must belong to the same topic",
+            Self::InvalidReference => "objection references require a positive version",
+            Self::CitationNotOnClaim => "objection evidence must be cited by the target claim",
+            Self::DuplicatePosition => "this member already maintained a position",
+            Self::AlreadyResolved => "accepted and rejected objections cannot be resolved again",
+            Self::InvalidResolution => "invalid objection resolution status or claim review link",
+        })
+    }
+}
+impl std::error::Error for ObjectionError {}
+
+pub fn decide_raise_objection(
+    state: &ClaimState,
+    command: ObjectionRaised,
+) -> Result<ObjectionRaised, ObjectionError> {
+    let claim = state.claim.as_ref().ok_or(ObjectionError::NotFound)?;
+    if command.claim_id != claim.claim_id {
+        return Err(ObjectionError::NotFound);
+    }
+    if command.topic_id != claim.topic_id {
+        return Err(ObjectionError::TopicMismatch);
+    }
+    if command.claim_version == 0
+        || command.reason.version == 0
+        || command
+            .cited_evidence
+            .as_ref()
+            .is_some_and(|c| c.version == 0)
+    {
+        return Err(ObjectionError::InvalidReference);
+    }
+    if command
+        .cited_evidence
+        .as_ref()
+        .is_some_and(|c| !claim.evidence.contains(c))
+    {
+        return Err(ObjectionError::CitationNotOnClaim);
+    }
+    Ok(command)
+}
+
+fn objection_target(
+    state: &ObjectionState,
+    objection_id: Uuid,
+    topic_id: Uuid,
+    claim_id: Uuid,
+) -> Result<(), ObjectionError> {
+    let objection = state.objection.as_ref().ok_or(ObjectionError::NotFound)?;
+    if objection.objection_id != objection_id || objection.claim_id != claim_id {
+        return Err(ObjectionError::NotFound);
+    }
+    if objection.topic_id != topic_id {
+        return Err(ObjectionError::TopicMismatch);
+    }
+    Ok(())
+}
+
+pub fn decide_maintain_objection(
+    state: &ObjectionState,
+    command: ObjectionPositionMaintained,
+) -> Result<ObjectionPositionMaintained, ObjectionError> {
+    objection_target(
+        state,
+        command.objection_id,
+        command.topic_id,
+        command.claim_id,
+    )?;
+    if command
+        .known_reason
+        .as_ref()
+        .is_some_and(|r| r.version == 0)
+    {
+        return Err(ObjectionError::InvalidReference);
+    }
+    if state.positions.iter().any(|p| p.member == command.member) {
+        return Err(ObjectionError::DuplicatePosition);
+    }
+    Ok(command)
+}
+
+pub fn decide_resolve_objection(
+    state: &ObjectionState,
+    command: ObjectionResolved,
+) -> Result<ObjectionResolved, ObjectionError> {
+    objection_target(
+        state,
+        command.objection_id,
+        command.topic_id,
+        command.claim_id,
+    )?;
+    if matches!(
+        state.status,
+        ObjectionStatus::Accepted | ObjectionStatus::Rejected
+    ) {
+        return Err(ObjectionError::AlreadyResolved);
+    }
+    if command
+        .known_reason
+        .as_ref()
+        .is_some_and(|r| r.version == 0)
+    {
+        return Err(ObjectionError::InvalidReference);
+    }
+    if command.status == ObjectionStatus::Reviewing
+        || (state.status == ObjectionStatus::Unresolved
+            && command.status == ObjectionStatus::Unresolved)
+        || (command.status == ObjectionStatus::Accepted) != command.review_event_id.is_some()
+    {
+        return Err(ObjectionError::InvalidResolution);
+    }
+    Ok(command)
+}
+
+pub fn evolve_objection(state: &mut ObjectionState, event: &crate::DomainEvent) {
+    match event {
+        crate::DomainEvent::ObjectionRaised(objection) if state.objection.is_none() => {
+            state.objection = Some(objection.clone());
+            state.status = ObjectionStatus::Reviewing;
+        }
+        crate::DomainEvent::ObjectionPositionMaintained(position)
+            if objection_target(
+                state,
+                position.objection_id,
+                position.topic_id,
+                position.claim_id,
+            )
+            .is_ok() =>
+        {
+            state.positions.push(position.clone());
+        }
+        crate::DomainEvent::ObjectionResolved(resolution)
+            if objection_target(
+                state,
+                resolution.objection_id,
+                resolution.topic_id,
+                resolution.claim_id,
+            )
+            .is_ok() =>
+        {
+            state.status = resolution.status;
+            state.resolutions.push(resolution.clone());
+        }
+        _ => {}
+    }
+}

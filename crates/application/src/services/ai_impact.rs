@@ -3,13 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AiSessionView, ChangeTarget, DomainEvent, MaterialCitation, Uuid, WorkbenchSnapshot};
+use crate::{
+    AiSessionView, ChangeCause, ChangeCauseKind, ChangeTarget, DomainEvent, MaterialCitation,
+    RecordedDomainEvent, Uuid, WorkbenchSnapshot,
+};
 use ideapot_wire::AiStaleReasonWire;
 
 #[derive(Default)]
 struct Dependencies {
     materials: Vec<MaterialCitation>,
-    claims: BTreeSet<Uuid>,
+    corrected_claims: BTreeSet<Uuid>,
     outputs: BTreeSet<Uuid>,
 }
 
@@ -20,6 +23,33 @@ pub struct AiImpact {
     stale: BTreeMap<Uuid, Vec<AiStaleReasonWire>>,
     dependencies: BTreeMap<Uuid, Dependencies>,
     visible_materials: BTreeSet<Uuid>,
+}
+
+/// Claim records are topic-member visible even when some citations are hidden.
+/// Validate the cause's source fact without reading or exposing citation content.
+pub(crate) fn authorized_claim_correction<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(usize, &'a RecordedDomainEvent)> {
+    if !snapshot.access.facts.members.contains(&viewer)
+        || cause.kind != ChangeCauseKind::ClaimCorrected
+    {
+        return None;
+    }
+    let ChangeTarget::Claim { id } = cause.target else {
+        return None;
+    };
+    snapshot.events.iter().enumerate().find(|(_, record)| {
+        record.header.event_id == cause.event_id
+            && record.header.stream_id == id
+            && matches!(
+                &record.event,
+                DomainEvent::ClaimReviewed(review)
+                    if review.claim_id == id
+                        && review.topic_id == snapshot.access.facts.topic_id
+            )
+    })
 }
 
 impl AiImpact {
@@ -47,6 +77,37 @@ impl AiImpact {
             visible_materials,
             ..Self::default()
         };
+        let mut corrections: BTreeMap<Uuid, BTreeMap<Uuid, usize>> = BTreeMap::new();
+        for record in &snapshot.events {
+            let cause = match &record.event {
+                DomainEvent::TopicContextAdvanced(event)
+                    if event.topic_id == snapshot.access.facts.topic_id
+                        && event.material_id.is_none()
+                        && event.material_version.is_none() =>
+                {
+                    event.cause.as_ref()
+                }
+                DomainEvent::AlignmentInvalidated(event)
+                    if event.topic_id == snapshot.access.facts.topic_id
+                        && event.material_id.is_none()
+                        && event.material_version.is_none() =>
+                {
+                    event.cause.as_ref()
+                }
+                _ => None,
+            };
+            let Some(cause) = cause else {
+                continue;
+            };
+            let Some((index, correction)) = authorized_claim_correction(viewer, snapshot, cause)
+            else {
+                continue;
+            };
+            corrections
+                .entry(correction.header.stream_id)
+                .or_default()
+                .insert(correction.header.event_id, index);
+        }
         let nodes = session
             .turns
             .iter()
@@ -68,24 +129,33 @@ impl AiImpact {
                 materials: materials.to_vec(),
                 ..Dependencies::default()
             };
-            for record in &snapshot.events {
+            for (index, record) in snapshot.events.iter().enumerate() {
                 if !provenance.used_event_ids.contains(&record.header.event_id) {
                     continue;
                 }
-                match &record.event {
-                    DomainEvent::ClaimRecorded(claim) => {
-                        dependencies
-                            .materials
-                            .extend(claim.evidence.iter().cloned());
-                        dependencies.claims.insert(claim.claim_id);
+                let claim = match &record.event {
+                    DomainEvent::ClaimRecorded(claim)
+                        if claim.topic_id == snapshot.access.facts.topic_id =>
+                    {
+                        Some((claim.claim_id, &claim.evidence))
                     }
-                    DomainEvent::ClaimReviewed(claim) => {
-                        dependencies
-                            .materials
-                            .extend(claim.evidence.iter().cloned());
-                        dependencies.claims.insert(claim.claim_id);
+                    DomainEvent::ClaimReviewed(claim)
+                        if claim.topic_id == snapshot.access.facts.topic_id =>
+                    {
+                        Some((claim.claim_id, &claim.evidence))
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some((claim_id, evidence)) = claim {
+                    dependencies.materials.extend(evidence.iter().cloned());
+                    if corrections.get(&claim_id).is_some_and(|corrections| {
+                        corrections.iter().any(|(event_id, correction_index)| {
+                            index < *correction_index
+                                && !provenance.used_event_ids.contains(event_id)
+                        })
+                    }) {
+                        dependencies.corrected_claims.insert(claim_id);
+                    }
                 }
             }
             for turn in &session.turns {
@@ -99,6 +169,9 @@ impl AiImpact {
                 }
             }
             let mut reasons = Vec::new();
+            if !dependencies.corrected_claims.is_empty() {
+                reasons.push(AiStaleReasonWire::ClaimCorrected);
+            }
             for citation in &dependencies.materials {
                 if !result.visible_materials.contains(&citation.material_id) {
                     continue;
@@ -174,8 +247,8 @@ impl AiImpact {
             .is_some_and(|reasons| !reasons.is_empty())
     }
 
-    /// Reusable 3.11 entry point. Historical claim events, not today's claim
-    /// fold, establish dependency. Transitive outputs are included as well.
+    /// Historical claim events establish dependency, but only a later authorized
+    /// correction missing from lineage impacts a claim's derivatives.
     pub fn impacted_derivatives(&self, target: &ChangeTarget) -> BTreeSet<Uuid> {
         let mut affected: BTreeSet<_> = self
             .dependencies
@@ -189,7 +262,7 @@ impl AiImpact {
                                 .iter()
                                 .any(|citation| citation.material_id == *id)
                     }
-                    ChangeTarget::Claim { id } => deps.claims.contains(id),
+                    ChangeTarget::Claim { id } => deps.corrected_claims.contains(id),
                     // Invariant impact belongs to story 3.13.
                     ChangeTarget::Invariant { .. } => false,
                 };

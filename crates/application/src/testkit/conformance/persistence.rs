@@ -1091,6 +1091,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     ai_session_provenance(h, owner, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
+    objection_correction(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -2450,6 +2451,353 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
         } else {
             "material_withdrawn: atomic recovered replay cause_round_trip\n"
         });
+    }
+}
+
+/// Story 3.11: every backend runs the same objection/review/reaction transaction,
+/// including failed writes, replay, stream guards and objection-only attribution.
+async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    let topic = Uuid::from_u128(600);
+    let claim = Uuid::from_u128(601);
+    let objection = Uuid::from_u128(602);
+    let material = Uuid::from_u128(603);
+    let alignment = Uuid::from_u128(604);
+    let replace_events = |candidate: &mut CommitBatch, events: Vec<DomainEvent>| {
+        assert_eq!(candidate.events.len(), events.len());
+        for (record, event) in candidate.events.iter_mut().zip(events) {
+            record.header.payload = canonicalize(&event);
+            record.event = event;
+        }
+    };
+    let seed = || {
+        let mut candidate = batch(
+            owner,
+            600,
+            &[
+                (topic, 0, 1),
+                (material, 0, 1),
+                (claim, 0, 1),
+                (objection, 0, 1),
+                (alignment, 0, 1),
+            ],
+        );
+        let reference = candidate.content_writes[0].reference.clone();
+        replace_events(
+            &mut candidate,
+            vec![
+                DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                    topic_id: topic,
+                    owner_id: owner,
+                    title: reference.clone(),
+                    purpose: reference.clone(),
+                })),
+                DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                    schema_version: 1,
+                    material_id: material,
+                    topic_id: topic,
+                    title: reference.clone(),
+                    body: reference.clone(),
+                    original_location: None,
+                    source_revision: None,
+                    authored_at_micros: None,
+                    audience: crate::MaterialAudience::TopicMembers,
+                    registered_by: owner,
+                    attachment: None,
+                    offline: None,
+                }),
+                DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+                    schema_version: 1,
+                    claim_id: claim,
+                    topic_id: topic,
+                    body: reference.clone(),
+                    form: crate::ContributionForm::Claim,
+                    state: crate::EpistemicState::Uncertainty,
+                    evidence: vec![],
+                    condition: None,
+                    scope: None,
+                    review_result: None,
+                    contributor: owner,
+                }),
+                DomainEvent::ObjectionRaised(crate::ObjectionRaised {
+                    schema_version: 1,
+                    objection_id: objection,
+                    topic_id: topic,
+                    claim_id: claim,
+                    claim_version: 1,
+                    cited_evidence: None,
+                    reason: reference.clone(),
+                    raised_by: owner,
+                }),
+                DomainEvent::AlignmentRecorded(crate::AlignmentRecorded {
+                    schema_version: 1,
+                    alignment_id: alignment,
+                    topic_id: topic,
+                    member: owner,
+                    topic_version: 1,
+                    answers: vec![],
+                    reason: reference,
+                    outcome: crate::AlignmentOutcome::Aligned,
+                }),
+            ],
+        );
+        candidate
+    };
+    let correction = |head| {
+        let mut candidate = batch(
+            owner,
+            601,
+            &[
+                (claim, 1, 1),
+                (objection, 1, 1),
+                (topic, 1, 1),
+                (alignment, 1, 1),
+                (material, 1, 0),
+            ],
+        );
+        candidate.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
+        let reference = candidate.content_writes[0].reference.clone();
+        let review_event_id = candidate.events[0].header.event_id;
+        let cause = crate::ChangeCause {
+            kind: crate::ChangeCauseKind::ClaimCorrected,
+            target: crate::ChangeTarget::Claim { id: claim },
+            event_id: review_event_id,
+        };
+        replace_events(
+            &mut candidate,
+            vec![
+                DomainEvent::ClaimReviewed(crate::ClaimReviewed {
+                    schema_version: 1,
+                    claim_id: claim,
+                    topic_id: topic,
+                    state: crate::EpistemicState::VerifiedFact,
+                    evidence: vec![crate::MaterialCitation {
+                        material_id: material,
+                        version: 1,
+                    }],
+                    condition: None,
+                    result: reference,
+                    reviewer: owner,
+                }),
+                DomainEvent::ObjectionResolved(crate::ObjectionResolved {
+                    schema_version: 1,
+                    objection_id: objection,
+                    topic_id: topic,
+                    claim_id: claim,
+                    status: crate::ObjectionStatus::Accepted,
+                    resolved_by: owner,
+                    known_reason: None,
+                    review_event_id: Some(review_event_id),
+                }),
+                DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+                    schema_version: 1,
+                    topic_id: topic,
+                    material_id: None,
+                    material_version: None,
+                    cause: Some(cause.clone()),
+                    advanced_by: owner,
+                }),
+                DomainEvent::AlignmentInvalidated(crate::AlignmentInvalidated {
+                    schema_version: 1,
+                    alignment_id: alignment,
+                    topic_id: topic,
+                    member: owner,
+                    topic_version: 2,
+                    material_id: None,
+                    material_version: None,
+                    cause: Some(cause),
+                }),
+            ],
+        );
+        for record in candidate.events.iter_mut().skip(1) {
+            record.header.causation_id = review_event_id;
+        }
+        candidate
+    };
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = h.fresh().await;
+        let seeded = p.commit.commit(seed()).await.expect("objection: seed");
+        let head = *seeded
+            .sequence_numbers
+            .last()
+            .expect("objection: seed head");
+        let candidate = correction(head);
+        h.fail_next_commit_at(stage).await;
+        assert!(matches!(
+            p.commit.commit(candidate.clone()).await,
+            Err(PortError::Unavailable(_))
+        ));
+        let before = replay(&p, "objection: rollback").await;
+        assert_eq!(before.events.len(), 5, "objection: no partial correction");
+        for stream in [claim, objection, topic, alignment, material] {
+            assert_eq!(p.reader.load_events(stream).await.unwrap().len(), 1);
+        }
+        assert!(p
+            .content
+            .get(&candidate.content_writes[0].reference)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(p
+            .commit
+            .lookup_idempotent(
+                &candidate.idempotency.key,
+                candidate.idempotency.request_digest
+            )
+            .await
+            .unwrap()
+            .is_none());
+        let receipt = p
+            .commit
+            .commit(candidate.clone())
+            .await
+            .expect("objection: recover");
+        assert_eq!(
+            p.commit
+                .commit(candidate.clone())
+                .await
+                .expect("objection: retry"),
+            receipt
+        );
+        let after = replay(&p, "objection: replay").await;
+        assert_eq!(after.events.len(), 9);
+        after.validate_gap_free().unwrap();
+        for (index, stream) in [claim, objection, topic, alignment].into_iter().enumerate() {
+            let stored = p.reader.load_events(stream).await.unwrap();
+            assert_eq!(stored.len(), 2);
+            assert_eq!(stored[1], candidate.events[index]);
+        }
+        let mut conflict = candidate.clone();
+        conflict.idempotency.key.key = Uuid::from_u128(602);
+        assert!(matches!(
+            p.commit.commit(conflict.clone()).await,
+            Err(PortError::Conflict)
+        ));
+        assert!(p
+            .commit
+            .lookup_idempotent(
+                &conflict.idempotency.key,
+                conflict.idempotency.request_digest
+            )
+            .await
+            .unwrap()
+            .is_none());
+        let mut digest_conflict = candidate.clone();
+        digest_conflict.idempotency.request_digest = [2; 32];
+        assert!(matches!(
+            p.commit.commit(digest_conflict).await,
+            Err(PortError::Conflict)
+        ));
+        assert_eq!(replay(&p, "objection: conflicts").await.events.len(), 9);
+        transcript.push_str(&format!("objection_correction_{stage:?}: atomic recovered retry conflict uuid_cause_round_trip\n"));
+    }
+
+    // A stale guard on any one dependency, including read-only evidence, must
+    // roll back the entire correction even while the topic snapshot is current.
+    let p = h.fresh().await;
+    let seeded = p.commit.commit(seed()).await.unwrap();
+    let candidate = correction(*seeded.sequence_numbers.last().unwrap());
+    for (index, dependency) in ["claim", "objection", "topic", "alignment", "evidence"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut stale = candidate.clone();
+        stale.expected_versions[index].version = 0;
+        assert!(matches!(
+            p.commit.commit(stale.clone()).await,
+            Err(PortError::Conflict)
+        ));
+        assert_eq!(
+            replay(&p, "objection: stale dependency").await.events.len(),
+            5
+        );
+        assert!(p
+            .content
+            .get(&stale.content_writes[0].reference)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(p
+            .commit
+            .lookup_idempotent(&stale.idempotency.key, stale.idempotency.request_digest)
+            .await
+            .unwrap()
+            .is_none());
+        transcript.push_str(&format!("objection_guard_{dependency}: conflict atomic\n"));
+    }
+
+    // Each objection variant on a newly attributed stream must participate in
+    // the topic guard, without requiring a claim or topic stream write.
+    for (index, event) in [
+        DomainEvent::ObjectionRaised(crate::ObjectionRaised {
+            schema_version: 1,
+            objection_id: Uuid::from_u128(610),
+            topic_id: topic,
+            claim_id: claim,
+            claim_version: 1,
+            cited_evidence: None,
+            reason: ContentRef {
+                content_id: Uuid::from_u128(10600),
+                version: 1,
+            },
+            raised_by: owner,
+        }),
+        DomainEvent::ObjectionPositionMaintained(crate::ObjectionPositionMaintained {
+            schema_version: 1,
+            objection_id: Uuid::from_u128(611),
+            topic_id: topic,
+            claim_id: claim,
+            member: owner,
+            known_reason: None,
+        }),
+        DomainEvent::ObjectionResolved(crate::ObjectionResolved {
+            schema_version: 1,
+            objection_id: Uuid::from_u128(612),
+            topic_id: topic,
+            claim_id: claim,
+            status: crate::ObjectionStatus::Rejected,
+            resolved_by: owner,
+            known_reason: None,
+            review_event_id: None,
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = h.fresh().await;
+        let seeded = p.commit.commit(seed()).await.unwrap();
+        let head = *seeded.sequence_numbers.last().unwrap();
+        let stream = Uuid::from_u128(610 + index as u128);
+        let mut changed = batch(owner, 610 + index as u128, &[(stream, 0, 1)]);
+        replace_events(&mut changed, vec![event]);
+        let changed_receipt = p.commit.commit(changed).await.unwrap();
+        let mut guarded = batch(owner, 620 + index as u128, &[]);
+        guarded.topic_guard = Some(TopicSnapshotGuard::for_topic(topic, head));
+        assert!(matches!(
+            p.commit.commit(guarded.clone()).await,
+            Err(PortError::Conflict)
+        ));
+        assert!(p
+            .content
+            .get(&guarded.content_writes[0].reference)
+            .await
+            .unwrap()
+            .is_none());
+        guarded.topic_guard = Some(TopicSnapshotGuard::for_topic(
+            topic,
+            changed_receipt.sequence_numbers[0],
+        ));
+        p.commit
+            .commit(guarded)
+            .await
+            .expect("objection: refreshed topic guard");
+        transcript.push_str(&format!(
+            "objection_attribution_{index}: stale_conflict refreshed_ok\n"
+        ));
     }
 }
 

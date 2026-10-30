@@ -144,7 +144,7 @@ pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRe
 pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{
     ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
-    RelationKind,
+    ObjectionPositionMaintained, ObjectionRaised, ObjectionResolved, ObjectionStatus, RelationKind,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

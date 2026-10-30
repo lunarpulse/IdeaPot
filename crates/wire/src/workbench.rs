@@ -97,6 +97,28 @@ pub enum WorkbenchActionWire {
         evidence: Vec<MaterialCitationWire>,
         result: String,
     },
+    RaiseObjection {
+        claim_id: Uuid,
+        version: u64,
+        cited_evidence: Option<MaterialCitationWire>,
+        reason: String,
+    },
+    MaintainObjection {
+        objection_id: Uuid,
+        version: u64,
+        known_reason: Option<String>,
+    },
+    ResolveObjection {
+        objection_id: Uuid,
+        version: u64,
+        claim_version: u64,
+        status: String,
+        known_reason: Option<String>,
+        state: String,
+        evidence: Vec<MaterialCitationWire>,
+        condition: Option<String>,
+        result: String,
+    },
     RelateClaim {
         claim_id: Uuid,
         related_claim_id: Uuid,
@@ -283,6 +305,41 @@ pub struct ClaimWire {
     /// the registrant's Only-me materials. Empty is omitted for other viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_material_revisions: Vec<PrivateMaterialRevisionWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objections: Vec<ObjectionWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionWire {
+    pub objection_id: Uuid,
+    pub version: u64,
+    pub status: String,
+    pub raised_by: String,
+    pub raised_at_micros: i64,
+    pub cited_evidence: Option<MaterialCitationWire>,
+    pub inaccessible_evidence_count: u32,
+    pub reason: String,
+    pub positions: Vec<ObjectionPositionWire>,
+    pub resolutions: Vec<ObjectionResolutionWire>,
+    pub correction: Option<ObjectionCorrectionWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionPositionWire {
+    pub member: String,
+    pub known_reason: Option<String>,
+    pub recorded_at_micros: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionResolutionWire {
+    pub status: String,
+    pub resolved_by: String,
+    pub known_reason: Option<String>,
+    pub recorded_at_micros: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectionCorrectionWire {
+    pub previous_state: String,
+    pub state: String,
+    pub result: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateMaterialRevisionWire {

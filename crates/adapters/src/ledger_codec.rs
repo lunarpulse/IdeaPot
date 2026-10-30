@@ -401,6 +401,21 @@ pub fn reconstruct_event(
                 .map(DomainEvent::ClaimRelated)
                 .map_err(|error| error.to_string())
         }
+        "ObjectionRaised" => {
+            serde_json::from_value::<ideapot_application::ObjectionRaised>(event_json.clone())
+                .map(DomainEvent::ObjectionRaised)
+                .map_err(|error| error.to_string())
+        }
+        "ObjectionPositionMaintained" => serde_json::from_value::<
+            ideapot_application::ObjectionPositionMaintained,
+        >(event_json.clone())
+        .map(DomainEvent::ObjectionPositionMaintained)
+        .map_err(|error| error.to_string()),
+        "ObjectionResolved" => {
+            serde_json::from_value::<ideapot_application::ObjectionResolved>(event_json.clone())
+                .map(DomainEvent::ObjectionResolved)
+                .map_err(|error| error.to_string())
+        }
         other => Err(format!("unknown event_type: {other}")),
     }
 }

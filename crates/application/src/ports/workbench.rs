@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone)]
 pub struct WorkbenchSnapshot {
     pub access: TopicAccessSnapshot,
-    /// Topic stream plus material, claim, sharing, alignment and stance streams, in ledger order.
+    /// Topic stream plus material, claim, objection, sharing, alignment and stance streams, in ledger order.
     /// Events contain content references only, never content bodies.
     pub events: Vec<RecordedDomainEvent>,
     pub handles: BTreeMap<Uuid, String>,

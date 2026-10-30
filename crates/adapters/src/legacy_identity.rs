@@ -207,6 +207,9 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// Rewrite numeric `used_event_ids` items (pre-patch `EventId = u64`) anywhere
 /// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
 /// `ComposeSummary.generation`).
+/// Objection review links and claim-correction causes were introduced after
+/// durable UUID identities; they have no historical numeric representation.
+/// Leave those references untouched, including when scanning mixed ledgers.
 fn rewrite_references(
     value: &mut Value,
     resolve: &mut dyn FnMut(u64) -> Result<Uuid, String>,
@@ -331,6 +334,51 @@ mod tests {
             planned[1].metadata["event"]["EvidenceUsed"]["used_event_ids"],
             json!([legacy_event_uuid(topic, 5).to_string()])
         );
+        assert_eq!(planned[1].legacy_id, Some(7));
+    }
+
+    #[test]
+    fn current_objection_review_and_correction_references_remain_unchanged() {
+        let review = Uuid::from_u128(100);
+        let event_id = Uuid::from_u128(101);
+        let command = Uuid::from_u128(102);
+        let payload = json!({
+            "review_event_id": review,
+            "cause": { "kind": "ClaimCorrected", "event_id": review }
+        });
+        let mut current = row(
+            1,
+            Uuid::from_u128(103),
+            1,
+            command,
+            json!({
+                "event": payload,
+                "event_id": event_id,
+                "causation_id": command,
+                "correlation_id": command
+            }),
+        );
+        current.event_id = Some(event_id);
+        current.causation_id = Some(command);
+        current.correlation_id = Some(command);
+        let planned = plan_legacy_identity(vec![
+            current,
+            row(
+                2,
+                Uuid::from_u128(104),
+                1,
+                command,
+                json!({
+                    "event_id": 7,
+                    "event": payload,
+                }),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(planned[0].event_id, event_id);
+        assert_eq!(planned[0].metadata["event"], payload);
+        assert_eq!(planned[0].legacy_id, None);
+        assert_eq!(planned[1].metadata["event"], payload);
         assert_eq!(planned[1].legacy_id, Some(7));
     }
 
