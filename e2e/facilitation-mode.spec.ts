@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { ready } from "./support";
+import { commit, form, ready } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -34,7 +34,7 @@ test("unselected questions retain the ordinary answer without a facilitation mod
     await openSession(page, approved);
     await expect(mode(page)).toHaveValue("");
     await expect(mode(page).locator("option:checked")).toHaveText("Choose explicitly");
-    await expect(mode(page).locator("option")).toHaveText(["Choose explicitly", "Clarification"]);
+    await expect(mode(page).locator("option")).toHaveText(["Choose explicitly", "Clarification", "Conflict detection", "Minority views", "Insight generation", "Socratic questioning"]);
     const question = `Ordinary private question ${randomUUID()}`;
     const payload = await ask(page, question);
     expect(payload.turns).toHaveLength(1);
@@ -61,6 +61,53 @@ test("unselected questions retain the ordinary answer without a facilitation mod
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+for (const [value, label] of [
+  ["conflict_detection", "Conflict detection"],
+  ["minority_views", "Minority views"],
+  ["insight_generation", "Insight generation"],
+  ["socratic", "Socratic questioning"],
+]) {
+  test(`${label} reaches the model and persists without creating claims`, async ({ browser }) => {
+    const directory = mkdtempSync(join(tmpdir(), "ideapot-mode-expanded-"));
+    const context = await browser.newContext();
+    try {
+      const { approved } = seed(directory);
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await signIn(page, 0);
+      await openSession(page, approved);
+      const claims = page.getByRole("region", { name: "Claims", exact: true }).locator('article[id^="claim-"]');
+      const before = await claims.count();
+      await mode(page).selectOption(value);
+      const question = `${label} question ${randomUUID()}`;
+      const payload = await ask(page, question);
+      expect(payload.turns[0].facilitation_mode).toBe(value);
+      const result = answer(page, question);
+      await expect(result.getByText(`Facilitation mode: ${label}`, { exact: true })).toBeVisible();
+      await expect(result.getByText(`Facilitation mode: ${value}`, { exact: true })).toBeVisible();
+      await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+      await expect(mode(page)).toHaveValue("");
+      await page.reload();
+      await ready(page);
+      await expect(result.getByText(`Facilitation mode: ${label}`, { exact: true })).toBeVisible();
+      await expect(claims).toHaveCount(before);
+      if (value === "insight_generation") {
+        const record = await form(page, "Record claim");
+        const body = `Direct human contribution ${randomUUID()}`;
+        await record.getByLabel("Claim body", { exact: true }).fill(body);
+        await record.getByLabel("Contribution form").selectOption({ label: "Claim" });
+        await record.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
+        await commit(page, record, "Record claim");
+        await expect(page.getByRole("heading", { name: body, exact: true })).toBeVisible();
+        await expect(claims).toHaveCount(before + 1);
+      }
+    } finally {
+      await context.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
 
 test("explicit clarification reaches the model, persists on reopen and resets only after submission", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-mode-selected-"));

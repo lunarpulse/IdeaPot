@@ -1486,7 +1486,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     assert_eq!(f.store.event_count(), before_retry);
     assert_eq!(model.0.lock().len(), 1);
     let (answer, used, events, version) = last_perspective_answer(&f);
-    assert_eq!(version, "private-question-v6");
+    assert_eq!(version, "private-question-v7");
     assert_eq!(answer.partial_perspective.input_budget, Some(300));
     assert_eq!(
         answer.partial_perspective.missing,
@@ -1591,7 +1591,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     let (answer, _, _, version) = last_perspective_answer(&f);
     assert_eq!(answer.partial_perspective.input_budget, Some(12000));
     assert!(answer.partial_perspective.missing.is_empty());
-    assert_eq!(version, "private-question-v6");
+    assert_eq!(version, "private-question-v7");
     let prompt = &model.0.lock()[0].prompt;
     for text in [
         "VISIBLE_UNCERTAINTY",

@@ -2505,6 +2505,91 @@ async fn legacy_and_caused_material_changes_are_merged_in_topic_order_without_lo
 }
 
 #[tokio::test]
+async fn insight_answer_does_not_record_claims_and_direct_contribution_still_works() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    f.claim(material).await;
+    let count = || {
+        f.store
+            .events()
+            .iter()
+            .filter(|record| matches!(&record.event, DomainEvent::ClaimRecorded(_)))
+            .count()
+    };
+    let before = count();
+    let session = f.session().await;
+    let result = f
+        .ask_mode(
+            &Model::default(),
+            session,
+            f.ids.next_uuid(),
+            None,
+            Some("insight_generation"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.answer.unwrap().hypotheses, ["Recorded hypothesis"]);
+    assert_eq!(count(), before);
+    let direct = f.claim(material).await;
+    assert_eq!(count(), before + 1);
+    assert!(f.store.events().iter().any(|record| matches!(&record.event, DomainEvent::ClaimRecorded(claim) if claim.claim_id == direct)));
+}
+
+#[tokio::test]
+async fn all_modes_persist_replay_and_conflict_with_another_selected_mode() {
+    for mode in [
+        "clarification",
+        "conflict_detection",
+        "minority_views",
+        "insight_generation",
+        "socratic",
+    ] {
+        let f = Fixture::new().await;
+        let session = f.session().await;
+        let command = f.ids.next_uuid();
+        let model = Model::default();
+        let first = f
+            .ask_mode(&model, session, command, None, Some(mode))
+            .await
+            .unwrap();
+        assert_eq!(first.facilitation_mode.as_deref(), Some(mode));
+        assert_eq!(
+            f.view(session).await.turns[0]
+                .provenance
+                .as_ref()
+                .unwrap()
+                .facilitation_mode
+                .as_deref(),
+            Some(mode)
+        );
+        assert!(model.0.lock()[0].prompt.starts_with(
+            ideapot_application::services::context_assembler::facilitation_mode_prompt(mode)
+                .unwrap()
+        ));
+        let events = f.store.events();
+        assert_eq!(
+            f.ask_mode(&model, session, command, None, Some(mode))
+                .await
+                .unwrap(),
+            first
+        );
+        let other = if mode == "socratic" {
+            "clarification"
+        } else {
+            "socratic"
+        };
+        assert_eq!(
+            f.ask_mode(&model, session, command, None, Some(other))
+                .await,
+            Err(AiSessionCommandError::Conflict)
+        );
+        assert_eq!(model.0.lock().len(), 1);
+        assert_eq!(f.store.events(), events);
+        assert_eq!(f.view(session).await.state.questions_used, 1);
+    }
+}
+
+#[tokio::test]
 async fn clarification_persists_in_evidence_receipt_and_replay_without_another_debit() {
     use ideapot_kernel::sha2::{Digest, Sha256};
     let f = Fixture::new().await;
@@ -2605,7 +2690,14 @@ async fn unknown_facilitation_modes_are_invalid_before_provider_or_commit() {
     let session = f.session().await;
     let model = Model::default();
     let events = f.store.events();
-    for mode in ["", "Clarification", " clarification", "socratic"] {
+    for mode in [
+        "",
+        " ",
+        "Clarification",
+        " clarification",
+        "Socratic",
+        "conflict-detection",
+    ] {
         let result = f
             .ask_mode(&model, session, f.ids.next_uuid(), None, Some(mode))
             .await;

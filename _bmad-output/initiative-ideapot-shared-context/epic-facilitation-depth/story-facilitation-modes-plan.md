@@ -3,13 +3,13 @@ title: '나머지 퍼실리테이션 방식과 직접 기여 구분'
 type: 'feature'
 ticket: '2'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '31f0335dd6a81a7a741e9cd045c3c0b6089f71f1'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -89,9 +89,20 @@ deferred: []
 
 ## Implementation Notes
 
+- application 허용 집합을 소문자 다섯 값으로 넓혔다. assembler는 방식마다 소유한 중립 지침 문단을 이의 frame 뒤·사용자 입력 앞에 넣고 `private-question-v7`을 기록한다. 요약 버전·응답 스키마·기존 golden·저장 형식은 그대로다.
+- S-03 선택 option과 소유자 답변의 표시 이름을 다섯 방식으로 확장했다. 미선택·질문 후 초기화·재시도 식별·공유 답변 경계는 기존 4.1 경로를 유지한다.
+- test-kit은 선택한 방식의 정확한 assembler 문단만 반사한다. 다섯 방식의 사용자 필드 위조·이의 병용, prompt 도달·다른 문단 배제·순서, 저장·replay·방식 변경 Conflict, 닫힌 집합 거부, wire 왕복을 회귀 테스트로 덮는다.
+- 등록된 기존 e2e spec을 확장하여 네 새 방식의 선택·표시·재열기와 claim 수 불변, 통찰 생성 후 직접 claim 기록을 확인한다. compose·Playwright·workspace gate는 이 실행 범위 밖이며 targeted 결과와 미검증 항목은 구현 인계에 기록한다.
+- 리뷰 보완: 직접 claim 기록 e2e는 공유 `form` helper로 닫힌 disclosure를 연 뒤 `commit` helper로 제출 응답·`Committed.`·workbench 재읽기를 기다린다. 통찰 생성 지침에도 기록된 진술을 확정 사실로 취급하지 않는다는 금지 문구를 명시했다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (gpt-6.1-terra high)
+- verdicts: 2 findings - high 1, medium 0, low 1, false 0, maybe-false 0
+  - `[high]` `[patch]` 새 e2e의 직접 claim 단계가 닫힌 `<details>` 안의 "Record claim" 폼을 role 질의로 바로 찾아 항상 시간 초과였다. patch: 공용 `form`·`commit` helper로 폼을 열고 commit 완료를 기다린다.
+  - `[low]` `[patch]` `insight_generation` 지침에만 "기록된 진술을 확정된 사실로 다루지 않는다" 문구가 없었다. patch: 추가(방식 표지 접두는 그대로).
 
 ## Design Notes
 
@@ -108,3 +119,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-42-gates-run2`, e2e 수정 뒤 `run3`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 889 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance` 0, `cargo xtask verify` 0, wasm build 0, wasm32 clippy 0, 라이선스 deny·NOTICE diff 0, Turso compose e2e 51 passed, PG compose e2e 51 passed. golden hex 무변경.
+- 리뷰는 gpt-6.1-terra high로 수행했다. 지적 2건(high 1, low 1)을 patch로 닫았다.
+- gate 중 고친 것: 새 e2e의 직접 claim 단계가 공용 `Choice` select에 `getByLabel(…, { exact: true })`를 써 시간 초과였다(select의 option 문구가 label 안에 있어서). exact 없이 부분 일치로 바꿨다. 같은 함정은 4.1 지시에 있었지만 구현이 놓쳤다.
+- 운영: 리뷰 도중 게이트를 중단하면서 고아 `cargo test --workspace` 프로세스가 남아 구현자의 cargo와 겹쳤다. 바로 종료했고 결과에는 영향이 없다(게이트를 처음부터 다시 돌렸다).
+- 남은 위험: 방식 지침은 영어 한 문단씩이며 실제 모델의 준수는 가짜 모델 테스트로 보증되지 않는다. 방식은 질문 동등성(4.3)에 아직 쓰이지 않는다.

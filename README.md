@@ -638,7 +638,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
 `objection.spec.ts` (objection lifecycle, accepted corrections and history, live member refresh, context invalidation, AI regeneration, hidden citations and private-evidence refusal),
 `objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy),
-`facilitation-mode.spec.ts` (unselected questions, explicit clarification and generated-content notices, persisted private mode, per-question reset, recipient/nonowner privacy, and unchanged budget/processing-approval guards),
+`facilitation-mode.spec.ts` (unselected questions, all five explicit facilitation modes and generated-content notices, persisted private modes, per-question reset, AI insights without automatic claims and direct contribution, recipient/nonowner privacy, and unchanged budget/processing-approval guards),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and

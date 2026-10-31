@@ -261,10 +261,16 @@ pub async fn ask_question(
     input_budget: Option<u32>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     let owner = principal_id(principal)?;
-    if facilitation_mode
-        .as_deref()
-        .is_some_and(|mode| mode != "clarification")
-    {
+    if facilitation_mode.as_deref().is_some_and(|mode| {
+        !matches!(
+            mode,
+            "clarification"
+                | "conflict_detection"
+                | "minority_views"
+                | "insight_generation"
+                | "socratic"
+        )
+    }) {
         return Err(AiSessionCommandError::Invalid(
             "unknown facilitation mode".into(),
         ));

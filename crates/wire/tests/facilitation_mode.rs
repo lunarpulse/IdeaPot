@@ -25,31 +25,39 @@ fn legacy_requests_and_turns_default_to_no_mode_without_changing_bytes() {
 }
 
 #[test]
-fn clarification_round_trips_on_requests_and_owner_turns_only() {
-    let mut request: AskTopicAiRequestWire = serde_json::from_str(LEGACY_REQUEST).unwrap();
-    request.facilitation_mode = Some("clarification".into());
-    let encoded = serde_json::to_string(&request).unwrap();
-    assert!(encoded.contains(r#""facilitation_mode":"clarification""#));
-    assert_eq!(
-        serde_json::from_str::<AskTopicAiRequestWire>(&encoded).unwrap(),
-        request
-    );
+fn all_modes_round_trip_on_requests_and_owner_turns_only() {
+    for mode in [
+        "clarification",
+        "conflict_detection",
+        "minority_views",
+        "insight_generation",
+        "socratic",
+    ] {
+        let mut request: AskTopicAiRequestWire = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        request.facilitation_mode = Some(mode.into());
+        let encoded = serde_json::to_string(&request).unwrap();
+        assert!(encoded.contains(&format!(r#""facilitation_mode":"{mode}""#)));
+        assert_eq!(
+            serde_json::from_str::<AskTopicAiRequestWire>(&encoded).unwrap(),
+            request
+        );
 
-    let mut turn = AiSessionTurnWire {
-        turn_id: "turn".into(),
-        question: "Question".into(),
-        answer: serde_json::from_str(LEGACY_ANSWER).unwrap(),
-        facilitation_mode: Some("clarification".into()),
-    };
-    let encoded = serde_json::to_string(&turn).unwrap();
-    assert!(encoded.contains(r#""facilitation_mode":"clarification""#));
-    assert_eq!(
-        serde_json::from_str::<AiSessionTurnWire>(&encoded).unwrap(),
-        turn
-    );
-    assert_eq!(serde_json::to_string(&turn.answer).unwrap(), LEGACY_ANSWER);
-    turn.facilitation_mode = None;
-    assert!(!serde_json::to_string(&turn)
-        .unwrap()
-        .contains("facilitation_mode"));
+        let mut turn = AiSessionTurnWire {
+            turn_id: "turn".into(),
+            question: "Question".into(),
+            answer: serde_json::from_str(LEGACY_ANSWER).unwrap(),
+            facilitation_mode: Some(mode.into()),
+        };
+        let encoded = serde_json::to_string(&turn).unwrap();
+        assert!(encoded.contains(&format!(r#""facilitation_mode":"{mode}""#)));
+        assert_eq!(
+            serde_json::from_str::<AiSessionTurnWire>(&encoded).unwrap(),
+            turn
+        );
+        assert_eq!(serde_json::to_string(&turn.answer).unwrap(), LEGACY_ANSWER);
+        turn.facilitation_mode = None;
+        assert!(!serde_json::to_string(&turn)
+            .unwrap()
+            .contains("facilitation_mode"));
+    }
 }

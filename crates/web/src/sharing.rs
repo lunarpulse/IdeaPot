@@ -4,6 +4,17 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::*;
 
+pub(crate) fn facilitation_mode_label(mode: &str) -> Option<&'static str> {
+    match mode {
+        "clarification" => Some("Clarification"),
+        "conflict_detection" => Some("Conflict detection"),
+        "minority_views" => Some("Minority views"),
+        "insight_generation" => Some("Insight generation"),
+        "socratic" => Some("Socratic questioning"),
+        _ => None,
+    }
+}
+
 #[cfg(feature = "server")]
 fn service() -> Result<ideapot_application::services::sharing::SharingService, ServerFnError> {
     let state = crate::app_state::app_state();

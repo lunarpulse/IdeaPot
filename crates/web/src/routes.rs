@@ -1606,8 +1606,8 @@ fn Topic(id: String) -> Element {
                                             }
                                         }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
-                                        if turn.facilitation_mode.as_deref() == Some("clarification") {
-                                            p { class: "mt-1 text-ui text-ink-soft", "Facilitation mode: Clarification" }
+                                        if let Some(label) = turn.facilitation_mode.as_deref().and_then(crate::sharing::facilitation_mode_label) {
+                                            p { class: "mt-1 text-ui text-ink-soft", "Facilitation mode: {label}" }
                                         }
                                         crate::sharing::SharingAnswer {
                                             answer: turn.answer.clone(),
@@ -1738,6 +1738,10 @@ fn Topic(id: String) -> Element {
                                         class: "rounded border border-border-default bg-surface-base p-3 text-ink",
                                         option { value: "", "Choose explicitly" }
                                         option { value: "clarification", "Clarification" }
+                                        option { value: "conflict_detection", "Conflict detection" }
+                                        option { value: "minority_views", "Minority views" }
+                                        option { value: "insight_generation", "Insight generation" }
+                                        option { value: "socratic", "Socratic questioning" }
                                     }
                                     label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
                                     textarea {

@@ -7,14 +7,26 @@ use crate::{
     PartialPerspective, PerspectiveKind, PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
-pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v6";
+pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v7";
 pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v3";
 /// The leading byte-length frame is assembler-owned; field text cannot open or
 /// close it. The test-kit reads this frame rather than searching user content.
 pub const OBJECTION_PROMPT_FRAME_PREFIX: &str = "IdeaPot objection frame: ";
 /// An assembler-owned instruction before all user-controlled fields.
 pub const FACILITATION_MODE_PROMPT_LINE: &str =
-    "IdeaPot facilitation mode: clarification — 기록된 근거·가설·미확인을 구분하고 판정하지 않는다.\n";
+    "IdeaPot facilitation mode: clarification — Identify ambiguous terms and assumptions; distinguish recorded evidence, hypotheses, and unknowns without judging people or treating recorded statements as established facts.\n";
+
+/// Assembler-owned neutral instructions; never inferred from participant text.
+pub fn facilitation_mode_prompt(mode: &str) -> Option<&'static str> {
+    match mode {
+        "clarification" => Some(FACILITATION_MODE_PROMPT_LINE),
+        "conflict_detection" => Some("IdeaPot facilitation mode: conflict_detection — Surface conflicts among recorded claims, opinions, and conditions neutrally, showing both sides as recorded without deciding who is right. Distinguish recorded evidence, hypotheses, and unknowns; do not treat recorded statements as established facts.\n"),
+        "minority_views" => Some("IdeaPot facilitation mode: minority_views — Surface minority or not-yet-addressed perspectives present in the record without treating numbers or speaking volume as authority. Distinguish recorded evidence, hypotheses, and unknowns; do not judge people or treat recorded statements as established facts.\n"),
+        "insight_generation" => Some("IdeaPot facilitation mode: insight_generation — Propose insights from the record as unverified hypotheses, not established facts or consensus; do not treat recorded statements as established facts. Distinguish recorded evidence, hypotheses, and unknowns without judging people.\n"),
+        "socratic" => Some("IdeaPot facilitation mode: socratic — Help understanding through questions rather than asserting conclusions; put questions in the unknowns and follow-up question fields of the unchanged response schema. Distinguish recorded evidence, hypotheses, and unknowns; do not judge people or treat recorded statements as established facts.\n"),
+        _ => None,
+    }
+}
 
 /// How one claim's bodies render: its body, then its current condition and scope if present.
 #[derive(Clone, Copy)]
@@ -756,8 +768,8 @@ impl ContextAssembler {
             excluded_count: evidence.excluded_count, excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
         };
-        if facilitation_mode == Some("clarification") {
-            result.prompt.insert_str(0, FACILITATION_MODE_PROMPT_LINE);
+        if let Some(paragraph) = facilitation_mode.and_then(facilitation_mode_prompt) {
+            result.prompt.insert_str(0, paragraph);
         }
         let include_event = |event: EventId, result: &mut AssembledContext| {
             if !result.used_event_ids.contains(&event) {
@@ -1371,55 +1383,75 @@ mod tests {
 
     #[test]
     fn clarification_is_framed_before_user_fields_without_changing_evidence_or_budget() {
-        for selected_objection in [false, true] {
-            let assemble = |mode| {
-                ContextAssembler::private_question(
-                    &session(),
-                    "title",
-                    "purpose",
-                    "question",
-                    EvidenceFilterResult {
-                        allowed: (1..=5).map(candidate).collect(),
-                        excluded_count: 0,
-                        excluded_reason: "none".into(),
-                        authorization_position: LedgerPosition(1),
-                    },
-                    &[reference(1), reference(2), reference(3)],
-                    if selected_objection {
-                        vec![objection("recorded reason", 0)]
-                    } else {
-                        Vec::new()
-                    },
-                    12000,
-                    &approval(),
-                    "model",
-                    mode,
-                )
-                .unwrap()
-            };
-            let legacy = assemble(None);
-            let selected = assemble(Some("clarification"));
-            let (leading, body) = if selected_objection {
-                let framed = selected
-                    .prompt
-                    .strip_prefix(OBJECTION_PROMPT_FRAME_PREFIX)
-                    .unwrap();
-                let (length, contents) = framed.split_once('\n').unwrap();
-                let size = length.parse::<usize>().unwrap();
-                let body = &contents[size..];
-                (&selected.prompt[..selected.prompt.len() - body.len()], body)
-            } else {
-                ("", selected.prompt.as_str())
-            };
-            assert!(body.starts_with(FACILITATION_MODE_PROMPT_LINE));
-            let original_body = body.strip_prefix(FACILITATION_MODE_PROMPT_LINE).unwrap();
-            assert!(original_body.starts_with("사안 제목: title\n사안 목적: purpose\n"));
-            assert_eq!(format!("{leading}{original_body}"), legacy.prompt);
-            assert_eq!(selected.used_content, legacy.used_content);
-            assert_eq!(selected.used_event_ids, legacy.used_event_ids);
-            assert_eq!(selected.partial_perspective, legacy.partial_perspective);
-            assert_eq!(selected.excluded_count, legacy.excluded_count);
-            assert_eq!(selected.excluded_reason, legacy.excluded_reason);
+        for mode in [
+            "clarification",
+            "conflict_detection",
+            "minority_views",
+            "insight_generation",
+            "socratic",
+        ] {
+            for selected_objection in [false, true] {
+                let assemble = |mode| {
+                    ContextAssembler::private_question(
+                        &session(),
+                        "title",
+                        "purpose",
+                        "question",
+                        EvidenceFilterResult {
+                            allowed: (1..=5).map(candidate).collect(),
+                            excluded_count: 0,
+                            excluded_reason: "none".into(),
+                            authorization_position: LedgerPosition(1),
+                        },
+                        &[reference(1), reference(2), reference(3)],
+                        if selected_objection {
+                            vec![objection("recorded reason", 0)]
+                        } else {
+                            Vec::new()
+                        },
+                        12000,
+                        &approval(),
+                        "model",
+                        mode,
+                    )
+                    .unwrap()
+                };
+                let legacy = assemble(None);
+                let selected = assemble(Some(mode));
+                let (leading, body) = if selected_objection {
+                    let framed = selected
+                        .prompt
+                        .strip_prefix(OBJECTION_PROMPT_FRAME_PREFIX)
+                        .unwrap();
+                    let (length, contents) = framed.split_once('\n').unwrap();
+                    let size = length.parse::<usize>().unwrap();
+                    let body = &contents[size..];
+                    (&selected.prompt[..selected.prompt.len() - body.len()], body)
+                } else {
+                    ("", selected.prompt.as_str())
+                };
+                let paragraph = facilitation_mode_prompt(mode).unwrap();
+                assert!(body.starts_with(paragraph));
+                for other in [
+                    "clarification",
+                    "conflict_detection",
+                    "minority_views",
+                    "insight_generation",
+                    "socratic",
+                ] {
+                    if other != mode {
+                        assert!(!body.contains(facilitation_mode_prompt(other).unwrap()));
+                    }
+                }
+                let original_body = body.strip_prefix(paragraph).unwrap();
+                assert!(original_body.starts_with("사안 제목: title\n사안 목적: purpose\n"));
+                assert_eq!(format!("{leading}{original_body}"), legacy.prompt);
+                assert_eq!(selected.used_content, legacy.used_content);
+                assert_eq!(selected.used_event_ids, legacy.used_event_ids);
+                assert_eq!(selected.partial_perspective, legacy.partial_perspective);
+                assert_eq!(selected.excluded_count, legacy.excluded_count);
+                assert_eq!(selected.excluded_reason, legacy.excluded_reason);
+            }
         }
     }
 }
