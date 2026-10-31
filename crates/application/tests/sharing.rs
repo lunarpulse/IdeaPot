@@ -1473,6 +1473,7 @@ impl StaleSharingFixture {
             DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
                 output_id,
                 purpose: "sharing-test".into(),
+                facilitation_mode: None,
                 recipient_id: owner,
                 model_id: "test-model".into(),
                 assembly_version: "recorded-lineage".into(),
@@ -2162,6 +2163,7 @@ async fn member_derivative_selection(
         DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
             output_id,
             purpose: "sharing-test".into(),
+            facilitation_mode: None,
             recipient_id: fixture.recipient,
             model_id: "test-model".into(),
             assembly_version: "recorded-lineage".into(),

@@ -475,6 +475,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             command_id: Uuid::now_v7().to_string(),
             question: "Private question sentinel".into(),
             objection_id: None,
+            facilitation_mode: None,
         }),
     )
     .await
@@ -486,11 +487,22 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             command_id: Uuid::now_v7().to_string(),
             question: "Selected second question sentinel".into(),
             objection_id: None,
+            facilitation_mode: Some("clarification".into()),
         }),
     )
     .await
     .expect("second question");
     assert_eq!(session.turns.len(), 2);
+    assert_eq!(session.turns[0].facilitation_mode, None);
+    assert_eq!(
+        session.turns[1].facilitation_mode.as_deref(),
+        Some("clarification")
+    );
+    let reopened =
+        with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
+            .await
+            .expect("reopened session");
+    assert_eq!(reopened.turns, session.turns);
     assert_ne!(session.turns[0].answer, session.turns[1].answer);
     for body in ["Selected insight", "Unselected insight sentinel"] {
         session = with_request_principal(
@@ -653,6 +665,12 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         original_preview.content[0].answer.as_ref(),
         Some(&session.turns[1].answer)
     );
+    assert!(
+        !serde_json::to_string(&original_preview.content)
+            .expect("serialize original preview")
+            .contains("facilitation_mode"),
+        "owner facilitation mode must not enter a shared preview"
+    );
     let original_share = with_request_principal(
         Some(actor(owner)),
         share_selected_items(ShareItemsWire {
@@ -682,6 +700,10 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         Some(&session.turns[1].answer)
     );
     let json = serde_json::to_string(&received).expect("serialize original delivery");
+    assert!(
+        !json.contains("facilitation_mode"),
+        "owner facilitation mode must not enter recipient delivery"
+    );
     for secret in [
         "Private question sentinel",
         "Private answer sentinel",

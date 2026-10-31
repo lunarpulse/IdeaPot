@@ -50,6 +50,8 @@ pub struct AskQuestion {
     pub authorization_position: i64,
     pub excluded_count: u32,
     pub excluded_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +107,8 @@ pub enum AiSessionEvent {
         authorization_position: i64,
         excluded_count: u32,
         excluded_reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facilitation_mode: Option<String>,
     },
     QuestionBudgetDebited {
         session_id: Uuid,
@@ -192,6 +196,7 @@ pub fn decide_ask(
             authorization_position: command.authorization_position,
             excluded_count: command.excluded_count,
             excluded_reason: command.excluded_reason,
+            facilitation_mode: command.facilitation_mode,
         },
         AiSessionEvent::QuestionBudgetDebited {
             session_id: state.session_id,
@@ -235,7 +240,9 @@ pub fn decide_compose_summary(
         return Err(AiSessionError::OwnerMismatch);
     }
     let output = command.generation.answer.clone();
-    let mut events = decide_ask(state, command.generation)?;
+    let mut generation = command.generation;
+    generation.facilitation_mode = None;
+    let mut events = decide_ask(state, generation)?;
     events[0] = AiSessionEvent::SummaryComposed {
         session_id: state.session_id,
         owner_id: state.owner_id,
@@ -412,6 +419,7 @@ impl CanonicalEncode for AiSessionEvent {
                 authorization_position,
                 excluded_count,
                 excluded_reason,
+                facilitation_mode,
             } => {
                 enc.begin_map();
                 enc.field("assembly_version", assembly_version);
@@ -419,6 +427,7 @@ impl CanonicalEncode for AiSessionEvent {
                 enc.field("event_type", "EvidenceUsed");
                 enc.field("excluded_count", excluded_count);
                 enc.field("excluded_reason", excluded_reason);
+                enc.field("facilitation_mode", facilitation_mode);
                 enc.field("model_id", model_id);
                 enc.field("output_id", output_id);
                 enc.field("purpose", purpose);
@@ -501,6 +510,7 @@ mod tests {
             authorization_position: 42,
             excluded_count: 0,
             excluded_reason: "none".into(),
+            facilitation_mode: None,
         };
         let events = decide_ask(&initial, question.clone()).unwrap_or_default();
         assert!(matches!(

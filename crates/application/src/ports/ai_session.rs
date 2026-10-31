@@ -85,12 +85,14 @@ pub struct TopicAiContext {
 }
 /// Exact recorded inputs for one generated output, joined from `EvidenceUsed`.
 /// Missing provenance denotes a legacy output with unknown dependencies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProvenance {
     pub output_id: ContentRef,
     pub command_id: Uuid,
     pub used_content: Vec<ContentRef>,
     pub used_event_ids: Vec<EventId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTurn {

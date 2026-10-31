@@ -3,13 +3,13 @@ title: '퍼실리테이션 방식 tracer: 명료화 방식 선택'
 type: 'feature'
 ticket: '1'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '796afb995966b64d1a2b864191ee1748920c5251'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -96,9 +96,28 @@ deferred: []
 
 ## Implementation Notes
 
+- `facilitation_mode`는 선택적 문자열로 유지하고 application에서 `clarification`만 허용한다. 미선택 canonical·JSON·digest는 필드를 생략하며, 선택값은 `0xfe` 구분 뒤 digest에 추가한다.
+- 방식은 `EvidenceUsed` → memory·PG·Turso의 `SessionProvenance` → 소유자 turn으로 전달하고 receipt에도 남긴다. 공유 답변 JSON과 stale·lineage·context guard에는 넣지 않는다.
+- assembler 버전은 미선택을 포함하여 `private-question-v6`로 올린다. 방식 지침은 사용자 필드 앞, 선택 이의의 길이 frame 뒤에 둔다. 가짜 모델은 이 위치의 정확한 assembler 줄만 반사한다.
+- S-03은 공유 `Choice` 대신 id로 연결한 label/select를 사용한다. 질문 성공 후 선택을 초기화하고 재시도 식별에는 방식을 포함한다. 생성 표지는 공통 `AnswerBody`, 방식 표시는 비공개 turn에만 둔다.
+- 기존 golden hex는 수정하지 않고 방식이 있는 `EvidenceUsed` golden만 추가한다. 전체 compose·Playwright·workspace gate는 이 구현 실행에서 돌리지 않으며 targeted 검증 결과는 인계 보고에 기록한다.
+- 통합 e2e에서 확인한 기존 partial-perspective의 heading 인접 계약을 보존하도록 생성 표지를 partial notice·접근 불가 근거 개수 뒤, Evidence 제목 앞에 둔다. SSR 회귀 테스트는 이 순서를 직접 단정한다.
+- 리뷰 보강: 전송 중단 후 같은 방식 재시도는 command id 유지, 방식 변경 재시도는 새 id·새 방식 전송을 e2e로 확인한다. 수동 follow-up 클릭과 구조상 자명한 부재 단정은 제거하고 Node 호환성을 위해 일반 Promise deferred를 쓴다.
+
 ## Plan Change Log
 
+- 2026-10-31 (리뷰 후): intent-contract는 바꾸지 않고 해석을 명확히 한다. "받는 사람에게 방식이 보이지 않는다"는 소유자 쪽 방식 라벨과 근거 사용 기록(provenance) 필드에 대한 약속이다. test-kit 가짜 모델이 답변 근거 문장에 쓰는 "Facilitation mode: clarification"은 공유되는 답변 내용의 일부이며 production 모델의 출력 문구가 아니다.
+
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (gpt-6.1-terra high)
+- verdicts: 4 findings - high 0, medium 0, low 4, false 0, maybe-false 0
+- findings:
+  - `[low]` `[patch]` 재시도 규칙(방식이 바뀌면 새 command id)을 덮는 테스트가 없다. patch: e2e에서 첫 `ask_topic_ai`를 한 번 중단하고 같은 방식 재제출은 같은 command id, 방식 변경 재제출은 다른 id와 `facilitation_mode`를 단정한다.
+  - `[low]` `[bad_spec]` 가짜 모델 근거 문구가 공유 답변에 실려 수신자에게 보인다. 계약 해석을 위 Plan Change Log로 명확히 했고 코드는 바꾸지 않는다.
+  - `[low]` `[patch]` `sharing.rs` 단위 테스트와 수신자 e2e의 "방식 라벨 없음" 단정이 구조상 실패할 수 없다. patch: 지우거나 소유자 turn(`Some`)에는 라벨이 있고 같은 답변으로 만든 공유 화면에는 없음을 보는 단정으로 바꾼다.
+  - `[low]` `[patch]` follow-up 클릭 단계는 follow-up이 수동 텍스트라 아무것도 검증하지 못한다. patch: 지우거나 "수동 follow-up이 제출·방식 변경을 하지 않음" 단정으로 바꾼다.
+- 확인 요청: e2e의 `Promise.withResolvers`가 Playwright 이미지의 Node에서 지원되는지 확인하고, 불확실하면 쓰지 않는다.
 
 ## Design Notes
 
@@ -116,3 +135,12 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(`/tmp/ideapot-41-gates-run1`, 리뷰·e2e 수정 뒤 `run2`~`run6`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 886 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, wasm32 clippy 0, 라이선스 deny·NOTICE diff 0, Turso compose e2e 47 passed, PG compose e2e 47 passed(`run6`; 새 `facilitation-mode.spec.ts` 포함). 기존 golden hex 무변경, 새 golden 1개만 추가.
+- 리뷰는 gpt-6.1-terra high(`reviewer`)로 수행했다. 지적 4건(low)을 patch 3건·계약 해석 명확화 1건으로 닫았다.
+- gate 중 고친 것: (1) 생성 표지를 partial 표지 앞에 두어 기존 `partial-perspective` e2e의 DOM 인접 단정이 깨졌다 — 표지를 partial·접근 불가 개수 뒤, Evidence 앞으로 옮기고 순서 회귀 테스트를 더했다. 리뷰는 다른 spec이 영향받지 않는다고 보고했으나 놓친 것이다. (2) `private-revision.spec.ts`가 "Reading shared content…" 비동기 상태를 비교하던 것을 settle 뒤 비교하도록 고쳤다.
+- PG e2e 불안정: 5번의 PG 실행 중 `invariant-impact`(2회)·`withdrawal`(1회)이 다중 사용자 합의 단계에서 한 번씩 실패했고 같은 코드의 수동 전체 실행 3회와 `run6`은 통과했다. 4.1 변경과 연결되는 위치가 아니고(3.7·3.9·3.13·3.15 gate에서도 같은 종류가 있었다) deferred-work에 패턴을 기록했다.
+- 남은 위험: 가짜 모델의 방식 표지는 공유 답변 내용으로 보인다(test-kit 전용). 방식은 `clarification` 하나뿐이다(4.2).

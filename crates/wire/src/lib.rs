@@ -486,6 +486,8 @@ pub struct AskTopicAiRequestWire {
     pub question: String,
     #[serde(default)]
     pub objection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
 }
 
 /// Private, owner-authorized AI session snapshot. It contains no user or access-control metadata.
@@ -508,6 +510,8 @@ pub struct AiSessionTurnWire {
     pub turn_id: String,
     pub question: String,
     pub answer: AiAnswerWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
 }
 
 /// Viewer-authorized cause categories only; never identifies protected evidence.

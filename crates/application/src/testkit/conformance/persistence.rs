@@ -1281,6 +1281,8 @@ async fn material_grant_guard(
 
 /// Joins are output-scoped, not adjacency-scoped; summary selections remain
 /// independent facts even when a legacy output has no use record.
+/// Selected facilitation modes survive every backend; absent legacy/unselected
+/// modes and summaries remain `None` without changing evidence lineage.
 async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
     use crate::{AiSessionEvent, MaterialCitation, SessionProvenance};
 
@@ -1304,17 +1306,28 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
     let selected = vec![answer_v1.clone(), answer_v2.clone()];
     let used_content = vec![reference(478, 2), reference(479, 4), reference(478, 2)];
     let used_event_ids = vec![fixture_uuid(480), fixture_uuid(481), fixture_uuid(480)];
-    let evidence = |output_id: ContentRef, content, event_ids| AiSessionEvent::EvidenceUsed {
-        output_id,
-        purpose: "provenance conformance".into(),
-        recipient_id: owner,
-        model_id: "fixture".into(),
-        assembly_version: "fixture".into(),
-        used_content: content,
-        used_event_ids: event_ids,
-        authorization_position: 0,
-        excluded_count: 0,
-        excluded_reason: String::new(),
+    let evidence = |output_id: ContentRef, content, event_ids, mode: Option<&str>| {
+        let event = AiSessionEvent::EvidenceUsed {
+            output_id,
+            purpose: "provenance conformance".into(),
+            facilitation_mode: mode.map(str::to_owned),
+            recipient_id: owner,
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            used_content: content,
+            used_event_ids: event_ids,
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        };
+        let encoded = serde_json::to_string(&event).expect("encode evidence use");
+        if mode.is_none() {
+            assert!(
+                !encoded.contains("\"facilitation_mode\""),
+                "unselected evidence retains the legacy wire shape"
+            );
+        }
+        serde_json::from_str(&encoded).expect("decode selected or legacy evidence use")
     };
     let events = vec![
         AiSessionEvent::SessionOpened {
@@ -1364,18 +1377,21 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             answer_v2.clone(),
             vec![answer_v1.clone()],
             vec![fixture_uuid(484)],
+            Some("clarification"),
         ),
         evidence(
             summary_output.clone(),
             used_content.clone(),
             used_event_ids.clone(),
+            None,
         ),
         evidence(
             answer_v1.clone(),
             used_content.clone(),
             used_event_ids.clone(),
+            None,
         ),
-        evidence(reference(474, 3), Vec::new(), Vec::new()),
+        evidence(reference(474, 3), Vec::new(), Vec::new(), None),
     ];
     let mut candidate = batch(owner, 485, &[(session_id, 0, events.len())]);
     for (recorded, event) in candidate.events.iter_mut().zip(events) {
@@ -1428,6 +1444,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             command_id,
             used_content: used_content.clone(),
             used_event_ids: used_event_ids.clone(),
+            facilitation_mode: None,
         })
     );
     assert_eq!(
@@ -1437,8 +1454,9 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             command_id,
             used_content: vec![selected[0].clone()],
             used_event_ids: vec![fixture_uuid(484)],
+            facilitation_mode: Some("clarification".into()),
         }),
-        "same content id must retain its own version's lineage"
+        "same content id must retain its own version's lineage and selected mode"
     );
     assert_eq!(view.summaries.len(), 2);
     assert_eq!(
@@ -1448,6 +1466,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             command_id,
             used_content,
             used_event_ids,
+            facilitation_mode: None,
         })
     );
     assert_eq!(
@@ -1464,7 +1483,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
         "repeated verified reads retain identical facts"
     );
     transcript.push_str(
-        "ai_session_provenance: exact_output_join lineage_order_and_duplicates selected_turns material_pins legacy_missing repeated_read\n",
+        "ai_session_provenance: exact_output_join lineage_order_and_duplicates selected_turns material_pins selected_mode legacy_unselected_mode_none legacy_missing repeated_read\n",
     );
 }
 

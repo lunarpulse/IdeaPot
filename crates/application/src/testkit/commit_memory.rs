@@ -842,6 +842,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                     output_id,
                     used_content,
                     used_event_ids,
+                    facilitation_mode,
                     ..
                 }) => {
                     provenance.insert(
@@ -851,6 +852,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                             output_id: output_id.clone(),
                             used_content: used_content.clone(),
                             used_event_ids: used_event_ids.clone(),
+                            facilitation_mode: facilitation_mode.clone(),
                         },
                     );
                 }

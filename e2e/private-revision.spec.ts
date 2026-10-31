@@ -156,6 +156,8 @@ async function topicVersion(page: Page) {
 }
 async function workbenchTextWithoutReadTime(page: Page) {
   const workbench = page.locator('[data-component="topic-workbench"]');
+  // The received-shares panel reads asynchronously after navigation; compare only the settled page.
+  await expect(workbench).not.toContainText("Reading shared content…");
   const readTime = await workbench.locator(":scope > header > p").filter({ hasText: /^Read at / }).innerText();
   // Remove just the header's read-time presentation, not recorded event times.
   return (await workbench.innerText()).replace(readTime, "Read at [read timestamp]");

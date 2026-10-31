@@ -576,6 +576,7 @@ fn AnswerBody(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
         if answer.inaccessible_evidence_count > 0 {
             p { "{answer.inaccessible_evidence_count} evidence items were omitted because they are not accessible." }
         }
+        p { "data-component": "ai-generated-notice", class: "mt-2 text-ui text-ink-soft", "생성된 내용(검증 아님)" }
         h4 { "Evidence" }
         for (index, text) in answer.evidence.iter().enumerate() { p { key: "e-{index}", class: "whitespace-pre-wrap", "{text}" } }
         h4 { "Hypotheses" }
@@ -1077,6 +1078,90 @@ mod tests {
     #[component]
     fn AnswerHarness(answer: AiAnswerWire) -> Element {
         rsx! { SharingAnswer { answer, onfollow: move |_: String| {} } }
+    }
+
+    #[test]
+    fn shared_answer_labels_generated_content() {
+        for stale in [
+            Vec::new(),
+            vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised],
+        ] {
+            let content = SharingContentWire {
+                kind: "Q&A".into(),
+                title: "Shared answer".into(),
+                author: "Owner".into(),
+                body: String::new(),
+                question: Some("Question".into()),
+                answer: Some(AiAnswerWire {
+                    evidence: vec!["Generated evidence".into()],
+                    hypotheses: vec!["Generated hypothesis".into()],
+                    unknowns: vec!["Generated unknown".into()],
+                    inaccessible_evidence_count: 0,
+                    follow_up: Some(ideapot_wire::AiFollowUpWire {
+                        question: "Suggested question".into(),
+                        reason: "Remaining uncertainty".into(),
+                    }),
+                    partial_perspective: Default::default(),
+                    stale,
+                }),
+                inputs: Vec::new(),
+                stale: Vec::new(),
+                material_metadata: None,
+            };
+            let mut vdom =
+                VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
+            vdom.rebuild_in_place();
+            let html = dioxus_ssr::render(&vdom);
+            for text in [
+                "data-component=\"ai-generated-notice\"",
+                "생성된 내용(검증 아님)",
+                "Evidence",
+                "Hypotheses",
+                "Unknowns",
+                "Follow-up question",
+                "Generated evidence",
+                "Suggested question",
+            ] {
+                assert!(html.contains(text), "{text}: {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn generated_notice_preserves_partial_notice_adjacency_and_answer_section_order() {
+        fn ordered_answer(answer: AiAnswerWire) -> Element {
+            rsx! {
+                h3 { "Private AI response" }
+                SharingAnswer { answer, onfollow: move |_: String| {} }
+            }
+        }
+        let answer = AiAnswerWire {
+            evidence: vec!["Recorded input".into()],
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 1,
+            follow_up: None,
+            partial_perspective: ideapot_wire::PartialPerspectiveWire {
+                input_budget: Some(1),
+                missing: vec![ideapot_wire::MissingPerspectiveWire {
+                    kind: ideapot_wire::PerspectiveKindWire::Condition,
+                    target: ideapot_wire::PerspectiveTargetWire::Claim {
+                        id: Uuid::from_u128(1).to_string(),
+                    },
+                }],
+            },
+            stale: Vec::new(),
+        };
+        let mut vdom = VirtualDom::new_with_props(ordered_answer, answer);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        let after_heading = html.split_once("</h3>").unwrap().1;
+        assert!(after_heading.starts_with("<div data-component=\"partial-perspective\""));
+        let partial = html.find("data-component=\"partial-perspective\"").unwrap();
+        let inaccessible = html.find("1 evidence items were omitted").unwrap();
+        let generated = html.find("data-component=\"ai-generated-notice\"").unwrap();
+        let evidence = html.find("<h4>Evidence</h4>").unwrap();
+        assert!(partial < inaccessible && inaccessible < generated && generated < evidence);
     }
 
     #[test]

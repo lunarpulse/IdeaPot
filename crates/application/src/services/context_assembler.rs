@@ -7,11 +7,14 @@ use crate::{
     PartialPerspective, PerspectiveKind, PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
-pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v5";
+pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v6";
 pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v3";
 /// The leading byte-length frame is assembler-owned; field text cannot open or
 /// close it. The test-kit reads this frame rather than searching user content.
 pub const OBJECTION_PROMPT_FRAME_PREFIX: &str = "IdeaPot objection frame: ";
+/// An assembler-owned instruction before all user-controlled fields.
+pub const FACILITATION_MODE_PROMPT_LINE: &str =
+    "IdeaPot facilitation mode: clarification — 기록된 근거·가설·미확인을 구분하고 판정하지 않는다.\n";
 
 /// How one claim's bodies render: its body, then its current condition and scope if present.
 #[derive(Clone, Copy)]
@@ -738,6 +741,7 @@ impl ContextAssembler {
         input_budget: u32,
         approval: &DataProcessingApproved,
         model_id: &str,
+        facilitation_mode: Option<&str>,
     ) -> Result<AssembledContext, super::ai_session::AiSessionCommandError> {
         if evidence
             .allowed
@@ -752,6 +756,9 @@ impl ContextAssembler {
             excluded_count: evidence.excluded_count, excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
         };
+        if facilitation_mode == Some("clarification") {
+            result.prompt.insert_str(0, FACILITATION_MODE_PROMPT_LINE);
+        }
         let include_event = |event: EventId, result: &mut AssembledContext| {
             if !result.used_event_ids.contains(&event) {
                 result.used_event_ids.push(event);
@@ -1003,6 +1010,7 @@ mod tests {
             budget,
             &approval(),
             "model",
+            None,
         )
         .unwrap()
     }
@@ -1226,6 +1234,7 @@ mod tests {
             100,
             &approval(),
             "model",
+            None,
         );
         assert_eq!(
             result,
@@ -1295,6 +1304,7 @@ mod tests {
                 12000,
                 &approval(),
                 "model",
+                None,
             )
             .unwrap();
             assert_eq!(result.excluded_count, count + 1);
@@ -1338,6 +1348,7 @@ mod tests {
                     12000,
                     &approval(),
                     "model",
+                    None,
                 )
                 .unwrap();
                 if selected {
@@ -1355,6 +1366,60 @@ mod tests {
                     assert!(!result.prompt.starts_with(OBJECTION_PROMPT_FRAME_PREFIX));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn clarification_is_framed_before_user_fields_without_changing_evidence_or_budget() {
+        for selected_objection in [false, true] {
+            let assemble = |mode| {
+                ContextAssembler::private_question(
+                    &session(),
+                    "title",
+                    "purpose",
+                    "question",
+                    EvidenceFilterResult {
+                        allowed: (1..=5).map(candidate).collect(),
+                        excluded_count: 0,
+                        excluded_reason: "none".into(),
+                        authorization_position: LedgerPosition(1),
+                    },
+                    &[reference(1), reference(2), reference(3)],
+                    if selected_objection {
+                        vec![objection("recorded reason", 0)]
+                    } else {
+                        Vec::new()
+                    },
+                    12000,
+                    &approval(),
+                    "model",
+                    mode,
+                )
+                .unwrap()
+            };
+            let legacy = assemble(None);
+            let selected = assemble(Some("clarification"));
+            let (leading, body) = if selected_objection {
+                let framed = selected
+                    .prompt
+                    .strip_prefix(OBJECTION_PROMPT_FRAME_PREFIX)
+                    .unwrap();
+                let (length, contents) = framed.split_once('\n').unwrap();
+                let size = length.parse::<usize>().unwrap();
+                let body = &contents[size..];
+                (&selected.prompt[..selected.prompt.len() - body.len()], body)
+            } else {
+                ("", selected.prompt.as_str())
+            };
+            assert!(body.starts_with(FACILITATION_MODE_PROMPT_LINE));
+            let original_body = body.strip_prefix(FACILITATION_MODE_PROMPT_LINE).unwrap();
+            assert!(original_body.starts_with("사안 제목: title\n사안 목적: purpose\n"));
+            assert_eq!(format!("{leading}{original_body}"), legacy.prompt);
+            assert_eq!(selected.used_content, legacy.used_content);
+            assert_eq!(selected.used_event_ids, legacy.used_event_ids);
+            assert_eq!(selected.partial_perspective, legacy.partial_perspective);
+            assert_eq!(selected.excluded_count, legacy.excluded_count);
+            assert_eq!(selected.excluded_reason, legacy.excluded_reason);
         }
     }
 }

@@ -979,6 +979,7 @@ async fn pg_durable_identity_migration_reencodes_genuine_legacy_payloads() {
     let evidence_used = AiSessionEvent::EvidenceUsed {
         output_id: output.clone(),
         purpose: "answer-assembly".to_owned(),
+        facilitation_mode: None,
         recipient_id: recipient,
         model_id: "test-model".to_owned(),
         assembly_version: "1".to_owned(),
@@ -1525,6 +1526,7 @@ async fn insert_legacy_evidence(
     let mut metadata = serde_json::json!({ "event": AiSessionEvent::EvidenceUsed {
         output_id: output,
         purpose: "answer-assembly".to_owned(),
+        facilitation_mode: None,
         recipient_id: recipient,
         model_id: "test-model".to_owned(),
         assembly_version: "1".to_owned(),

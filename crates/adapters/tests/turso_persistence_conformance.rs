@@ -1019,6 +1019,7 @@ async fn write_f003219_file(database: &turso::Database, receipt_event_id: u64) -
         let event = ideapot_application::AiSessionEvent::EvidenceUsed {
             output_id: output.clone(),
             purpose: "answer-assembly".to_owned(),
+            facilitation_mode: None,
             recipient_id: recipient,
             model_id: "test-model".to_owned(),
             assembly_version: "1".to_owned(),

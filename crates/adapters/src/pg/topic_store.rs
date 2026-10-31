@@ -707,6 +707,7 @@ impl AiSessionReadPort for PgTopicStore {
                     output_id,
                     used_content,
                     used_event_ids,
+                    facilitation_mode,
                     ..
                 } => {
                     provenance.insert(
@@ -716,6 +717,7 @@ impl AiSessionReadPort for PgTopicStore {
                             output_id,
                             used_content,
                             used_event_ids,
+                            facilitation_mode,
                         },
                     );
                 }

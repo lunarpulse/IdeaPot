@@ -275,6 +275,7 @@ impl Fixture {
             self.ids.next_uuid(),
             question.into(),
             None,
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -499,6 +500,7 @@ async fn correction_impact_propagates_through_answer_and_summary_only_lineage() 
         command_id: f.ids.next_uuid(),
         used_content: vec![first.clone()],
         used_event_ids: Vec::new(),
+        facilitation_mode: None,
     });
     let second_ref = second.answer_ref.clone();
     view.turns.push(second);
@@ -516,6 +518,7 @@ async fn correction_impact_propagates_through_answer_and_summary_only_lineage() 
             command_id: f.ids.next_uuid(),
             used_content: vec![second_ref.clone()],
             used_event_ids: Vec::new(),
+            facilitation_mode: None,
         }),
     });
     f.correct(claim, 1, material).await;
@@ -822,8 +825,37 @@ impl Fixture {
             command,
             "What should we examine next?".into(),
             objection,
+            None,
             "gpt-6-luna",
             Some(budget),
+        )
+        .await
+    }
+
+    async fn ask_mode(
+        &self,
+        model: &dyn ModelPort,
+        session: Uuid,
+        command: Uuid,
+        objection: Option<Uuid>,
+        mode: Option<&str>,
+    ) -> Result<AiSessionResult, AiSessionCommandError> {
+        ask_question(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            model,
+            &self.ids,
+            &self.clock,
+            &principal(self.owner),
+            session,
+            command,
+            "What should we examine next?".into(),
+            objection,
+            mode.map(str::to_owned),
+            "gpt-6-luna",
+            Some(12000),
         )
         .await
     }
@@ -1039,6 +1071,7 @@ async fn hidden_citation_keeps_objection_reason_without_material_identity_or_sou
             f.ids.next_uuid(),
             "Examine this objection".into(),
             Some(objection),
+            None,
             "gpt-6-luna",
             Some(12000),
         )
@@ -1329,6 +1362,7 @@ async fn old_receipt_without_follow_up_replays_without_model_or_new_output() {
     );
     let decoded: AiSessionResult = serde_json::from_str(&old).unwrap();
     assert!(decoded.answer.as_ref().unwrap().follow_up.is_none());
+    assert_eq!(decoded.facilitation_mode, None);
     let mut digest = Sha256::new();
     digest.update(session.as_bytes());
     digest.update(b"What should we examine next?");
@@ -1360,6 +1394,7 @@ async fn old_receipt_without_follow_up_replays_without_model_or_new_output() {
         .await
         .unwrap();
     assert_eq!(replay.answer, decoded.answer);
+    assert_eq!(replay.facilitation_mode, None);
     assert!(model.0.lock().is_empty());
     assert_eq!(f.store.event_count(), before);
     assert_eq!(f.view(session).await.state.questions_used, 0);
@@ -1460,6 +1495,7 @@ async fn hidden_citation_revision_during_objection_inference_does_not_cause_conf
         f.ids.next_uuid(),
         "Investigate the concern".into(),
         Some(objection),
+        None,
         "gpt-6-luna",
         Some(12000),
     )
@@ -1554,6 +1590,7 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             f.ids.next_uuid(),
             "Examine the recorded objection".into(),
             Some(objection),
+            None,
             "gpt-6-luna",
             Some(12000),
         );
@@ -1795,6 +1832,7 @@ async fn invariant_impact_propagates_but_omitted_legacy_and_unrelated_lineage_st
         command_id: f.ids.next_uuid(),
         used_content: vec![first.clone()],
         used_event_ids: Vec::new(),
+        facilitation_mode: None,
     });
     let dependent_ref = dependent.answer_ref.clone();
     view.turns.push(dependent);
@@ -1812,6 +1850,7 @@ async fn invariant_impact_propagates_but_omitted_legacy_and_unrelated_lineage_st
             command_id: f.ids.next_uuid(),
             used_content: vec![dependent_ref.clone()],
             used_event_ids: Vec::new(),
+            facilitation_mode: None,
         }),
     });
 
@@ -2463,4 +2502,291 @@ async fn legacy_and_caused_material_changes_are_merged_in_topic_order_without_lo
             assert!(checks.my_checks[0].invalidation_reasons[0].contains("changed from v2 to v3"));
         }
     }
+}
+
+#[tokio::test]
+async fn clarification_persists_in_evidence_receipt_and_replay_without_another_debit() {
+    use ideapot_kernel::sha2::{Digest, Sha256};
+    let f = Fixture::new().await;
+    let session = f.session().await;
+    let command = f.ids.next_uuid();
+    let model = Model::default();
+    let first = f
+        .ask_mode(&model, session, command, None, Some("clarification"))
+        .await
+        .unwrap();
+    assert_eq!(first.facilitation_mode.as_deref(), Some("clarification"));
+    assert_eq!(first.remaining, 9);
+    let view = f.view(session).await;
+    assert_eq!(view.turns.len(), 1);
+    let provenance = view.turns[0].provenance.as_ref().unwrap();
+    assert_eq!(
+        provenance.facilitation_mode.as_deref(),
+        Some("clarification")
+    );
+    assert_eq!(provenance.command_id, command);
+    assert!(f.store.events().iter().any(|record| matches!(
+        &record.event,
+        DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+            output_id, purpose, facilitation_mode, ..
+        }) if output_id == &view.turns[0].answer_ref
+            && purpose == "private-question"
+            && facilitation_mode.as_deref() == Some("clarification")
+    )));
+    let stored_answer: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+        serde_json::from_str(&view.turns[0].answer).unwrap();
+    assert!(!stored_answer.contains_key("facilitation_mode"));
+
+    let mut digest = Sha256::new();
+    digest.update(session.as_bytes());
+    digest.update(b"What should we examine next?");
+    digest.update([0xfe]);
+    digest.update(b"clarification");
+    let receipt = f
+        .store
+        .lookup_idempotent(
+            &IdempotencyKey {
+                principal_id: f.owner,
+                command_type: "AskQuestion".into(),
+                scope_marker: session.to_string(),
+                key: command,
+            },
+            digest.finalize().into(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let persisted: AiSessionResult = serde_json::from_slice(&receipt.result_bytes).unwrap();
+    assert_eq!(
+        persisted.facilitation_mode.as_deref(),
+        Some("clarification")
+    );
+    assert_eq!(persisted.answer, first.answer);
+    let events = f.store.events();
+    let replay = f
+        .ask_mode(&model, session, command, None, Some("clarification"))
+        .await
+        .unwrap();
+    assert_eq!(first, replay);
+    assert_eq!(
+        f.ask_mode(&model, session, command, None, None).await,
+        Err(AiSessionCommandError::Conflict)
+    );
+    assert_eq!(model.0.lock().len(), 1);
+    assert_eq!(f.store.events(), events);
+    assert_eq!(f.view(session).await.state.questions_used, 1);
+
+    let denied = ask_question(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.store.as_ref(),
+        &model,
+        &f.ids,
+        &f.clock,
+        &principal(f.member),
+        session,
+        f.ids.next_uuid(),
+        "Read another member's private clarification".into(),
+        None,
+        Some("clarification".into()),
+        "gpt-6-luna",
+        Some(12000),
+    )
+    .await;
+    assert_eq!(denied, Err(AiSessionCommandError::NotFound));
+    assert_eq!(model.0.lock().len(), 1);
+    assert_eq!(f.store.events(), events);
+}
+
+#[tokio::test]
+async fn unknown_facilitation_modes_are_invalid_before_provider_or_commit() {
+    let f = Fixture::new().await;
+    let session = f.session().await;
+    let model = Model::default();
+    let events = f.store.events();
+    for mode in ["", "Clarification", " clarification", "socratic"] {
+        let result = f
+            .ask_mode(&model, session, f.ids.next_uuid(), None, Some(mode))
+            .await;
+        assert!(
+            matches!(result, Err(AiSessionCommandError::Invalid(_))),
+            "{mode:?}: {result:?}"
+        );
+        assert!(model.0.lock().is_empty());
+        assert_eq!(f.store.events(), events);
+        let view = f.view(session).await;
+        assert!(view.turns.is_empty());
+        assert_eq!(view.state.questions_used, 0);
+    }
+}
+
+#[tokio::test]
+async fn unselected_mode_keeps_legacy_digest_with_and_without_objection() {
+    use ideapot_kernel::sha2::{Digest, Sha256};
+    for selected in [false, true] {
+        let f = Fixture::new().await;
+        let material = f.material("Topic members").await;
+        let claim = f.claim(material).await;
+        let objection = selected.then_some(f.raise(claim, 1).await);
+        let session = f.session().await;
+        let command = f.ids.next_uuid();
+        let model = Model::default();
+        let first = f
+            .ask_mode(&model, session, command, objection, None)
+            .await
+            .unwrap();
+        assert_eq!(first.facilitation_mode, None);
+        let mut legacy_digest = Sha256::new();
+        legacy_digest.update(session.as_bytes());
+        legacy_digest.update(b"What should we examine next?");
+        if let Some(objection) = objection {
+            legacy_digest.update([0xff]);
+            legacy_digest.update(objection.as_bytes());
+        }
+        let receipt = f
+            .store
+            .lookup_idempotent(
+                &IdempotencyKey {
+                    principal_id: f.owner,
+                    command_type: "AskQuestion".into(),
+                    scope_marker: session.to_string(),
+                    key: command,
+                },
+                legacy_digest.finalize().into(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let json: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+            serde_json::from_slice(&receipt.result_bytes).unwrap();
+        assert!(!json.contains_key("facilitation_mode"));
+        let view = f.view(session).await;
+        assert_eq!(
+            view.turns[0].provenance.as_ref().unwrap().facilitation_mode,
+            None
+        );
+        let events = f.store.events();
+        assert_eq!(
+            f.ask_mode(&model, session, command, objection, Some("clarification"))
+                .await,
+            Err(AiSessionCommandError::Conflict)
+        );
+        assert_eq!(
+            f.ask_mode(&model, session, command, objection, None)
+                .await
+                .unwrap(),
+            first
+        );
+        assert_eq!(model.0.lock().len(), 1);
+        assert_eq!(f.store.events(), events);
+        assert_eq!(f.view(session).await.state.questions_used, 1);
+    }
+}
+
+#[tokio::test]
+async fn clarification_follows_objection_frame_without_changing_lineage_budget_or_staleness() {
+    use ideapot_application::services::context_assembler::{
+        FACILITATION_MODE_PROMPT_LINE, OBJECTION_PROMPT_FRAME_PREFIX,
+    };
+    let mut outcomes = Vec::new();
+    for mode in [None, Some("clarification")] {
+        let f = Fixture::new().await;
+        let material = f.material("Topic members").await;
+        let claim = f.claim(material).await;
+        let objection = f.raise(claim, 1).await;
+        let session = f.session().await;
+        let model = Model::default();
+        let command = f.ids.next_uuid();
+        let result = f
+            .ask_mode(&model, session, command, Some(objection), mode)
+            .await
+            .unwrap();
+        let prompt = model.0.lock()[0].prompt.clone();
+        let framed = prompt.strip_prefix(OBJECTION_PROMPT_FRAME_PREFIX).unwrap();
+        let (length, body) = framed.split_once('\n').unwrap();
+        let (objection_block, after_objection) = body.split_at(length.parse::<usize>().unwrap());
+        assert!(objection_block.starts_with("[Objection]"));
+        assert!(objection_block.ends_with("[End objection]\n"));
+        if mode.is_some() {
+            assert!(after_objection.starts_with(FACILITATION_MODE_PROMPT_LINE));
+            assert!(after_objection
+                .strip_prefix(FACILITATION_MODE_PROMPT_LINE)
+                .unwrap()
+                .starts_with("사안 제목:"));
+        } else {
+            assert!(after_objection.starts_with("사안 제목:"));
+            assert!(!prompt.contains(FACILITATION_MODE_PROMPT_LINE));
+        }
+        let view = f.view(session).await;
+        let provenance = view.turns[0].provenance.as_ref().unwrap().clone();
+        let snapshot = f.snapshot().await;
+        let impact = AiImpact::evaluate(f.owner, &snapshot, &view);
+        assert!(!impact.is_stale(provenance.output_id.content_id));
+        f.resolve(objection, 1, material, "Accepted").await;
+        let snapshot = f.snapshot().await;
+        let stale =
+            AiImpact::evaluate(f.owner, &snapshot, &view).stale(provenance.output_id.content_id);
+        assert_eq!(stale, vec![AiStaleReasonWire::ClaimCorrected]);
+        let replay = f
+            .ask_mode(&model, session, command, Some(objection), mode)
+            .await
+            .unwrap();
+        assert_eq!(replay.facilitation_mode.as_deref(), mode);
+        assert_eq!(replay.answer.unwrap().stale, stale);
+        assert_eq!(model.0.lock().len(), 1);
+        outcomes.push((
+            prompt,
+            provenance.used_content,
+            provenance.used_event_ids,
+            result.answer,
+        ));
+    }
+    let plain = &outcomes[0];
+    let selected = &outcomes[1];
+    assert_eq!(
+        selected.0.replacen(FACILITATION_MODE_PROMPT_LINE, "", 1),
+        plain.0
+    );
+    assert_eq!(selected.1, plain.1);
+    assert_eq!(selected.2, plain.2);
+    assert_eq!(selected.3, plain.3);
+}
+
+#[tokio::test]
+async fn summary_of_clarification_answer_does_not_inherit_private_facilitation_mode() {
+    use ideapot_application::services::context_assembler::FACILITATION_MODE_PROMPT_LINE;
+    let f = Fixture::new().await;
+    let session = f.session().await;
+    let model = Model::default();
+    f.ask_mode(
+        &model,
+        session,
+        f.ids.next_uuid(),
+        None,
+        Some("clarification"),
+    )
+    .await
+    .unwrap();
+    let turn = f.view(session).await.turns[0].answer_ref.content_id;
+    let summary = f.summary(&model, session, turn).await.unwrap();
+    assert_eq!(summary.facilitation_mode, None);
+    {
+        let requests = model.0.lock();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].purpose, "share-summary");
+        assert!(!requests[1].prompt.contains(FACILITATION_MODE_PROMPT_LINE));
+    }
+    let view = f.view(session).await;
+    let provenance = view.summaries[0].provenance.as_ref().unwrap();
+    assert_eq!(provenance.facilitation_mode, None);
+    assert!(f.store.events().iter().any(|record| matches!(
+        &record.event,
+        DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+            output_id, purpose, facilitation_mode, assembly_version, ..
+        }) if output_id == &view.summaries[0].output
+            && purpose == "share-summary"
+            && facilitation_mode.is_none()
+            && assembly_version == "share-summary-v3"
+    )));
 }

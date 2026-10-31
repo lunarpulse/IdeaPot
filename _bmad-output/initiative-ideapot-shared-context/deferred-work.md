@@ -121,3 +121,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-invariant-impact-plan.md`
   summary: The legacy ledger writers disagree on the unit of `recorded_at`: `PgLedgerWriter` treats it as milliseconds (`to_timestamp($15::numeric / 1000.0)`, no micros flag) while `TursoLedgerWriter` assumes microseconds; both server and CLI artifact import pass `now_millis()`, so Turso-imported artifacts get a millisecond value read as microseconds.
   evidence: Found by the 3.13 review on 2026-10-31 (`pg/ledger.rs` ~828-850, `turso/ledger_writer.rs` ~91, `web/src/routes.rs` ~819). Pre-existing; only artifact import timestamps (`ArtifactSummary.last_imported_at`) are affected.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-facilitation-mode-tracer-plan.md`
+  summary: PG compose e2e intermittently fails one multi-user consensus step in a different spec each run (`invariant-impact` submit response not ok at `establishConsensus`, `withdrawal`/`consensus`/`alignment-stance` "Your statement" form or statement submit missing), then passes unchanged on rerun; the Turso profile has not shown it since story 3.10.
+  evidence: Seen in the 3.7, 3.9, 3.13, 3.15 and 4.1 gate runs (4.1: three of five PG runs, passing runs 1-2, 6 and three manual full runs with a debug print). Not reproduced alone. Suspect a missed or late agreement/understanding live-update refresh or a conflict at the statement commit; investigate in the epic 4 refactor sweep or a dedicated spike before the epic integration suite.

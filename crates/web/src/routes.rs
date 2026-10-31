@@ -302,6 +302,9 @@ pub(crate) async fn session_payload(
             Ok(AiSessionTurnWire {
                 turn_id: turn.answer_ref.content_id.to_string(),
                 question: turn.question,
+                facilitation_mode: turn
+                    .provenance
+                    .and_then(|provenance| provenance.facilitation_mode),
                 answer: AiAnswerWire {
                     evidence: answer.evidence,
                     hypotheses: answer.hypotheses,
@@ -539,6 +542,7 @@ pub async fn ask_topic_ai(
         command_id,
         question,
         objection_id,
+        facilitation_mode,
     } = request;
     let (state, _) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
@@ -590,6 +594,7 @@ pub async fn ask_topic_ai(
         command_id,
         question,
         objection_id,
+        facilitation_mode,
         model_id,
         state.ai_context_input_budget,
     )
@@ -1473,9 +1478,10 @@ fn Topic(id: String) -> Element {
     let mut session = use_signal(|| None::<AiSessionWire>);
     let mut loaded_topic_id = use_signal(|| None::<String>);
     let mut question = use_signal(String::new);
+    let mut facilitation_mode = use_signal(String::new);
     let mut pending = use_signal(|| false);
     let mut message = use_signal(|| None::<String>);
-    let mut ask_retry = use_signal(|| None::<(String, Option<Uuid>, String)>);
+    let mut ask_retry = use_signal(|| None::<(String, Option<Uuid>, Option<String>, String)>);
     let mut selected_objection = use_signal(|| None::<Uuid>);
     let mut resume_retry = use_signal(|| None::<String>);
     let mut perspective_target = use_signal(|| None::<String>);
@@ -1497,6 +1503,7 @@ fn Topic(id: String) -> Element {
             loaded_cursor.set(None);
             session.set(None);
             question.set(String::new());
+            facilitation_mode.set(String::new());
             selected_objection.set(None);
             ask_retry.set(None);
             resume_retry.set(None);
@@ -1515,6 +1522,7 @@ fn Topic(id: String) -> Element {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
                 question.set(String::new());
+                facilitation_mode.set(String::new());
                 selected_objection.set(None);
                 ask_retry.set(None);
                 resume_retry.set(None);
@@ -1598,6 +1606,9 @@ fn Topic(id: String) -> Element {
                                             }
                                         }
                                         h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
+                                        if turn.facilitation_mode.as_deref() == Some("clarification") {
+                                            p { class: "mt-1 text-ui text-ink-soft", "Facilitation mode: Clarification" }
+                                        }
                                         crate::sharing::SharingAnswer {
                                             answer: turn.answer.clone(),
                                             onfollow: move |target| perspective_target.set(Some(target)),
@@ -1677,13 +1688,15 @@ fn Topic(id: String) -> Element {
                                         let topic_id = loaded_topic_id().unwrap_or_default();
                                         let value = question();
                                         let objection_id = selected_objection();
+                                        let mode = facilitation_mode();
+                                        let mode = (!mode.is_empty()).then_some(mode);
                                         if value.trim().is_empty() || pending() { return; }
                                         let command_id = ask_retry()
-                                            .filter(|(previous_question, previous_objection, _)| previous_question == &value && previous_objection == &objection_id)
-                                            .map(|(_, _, command_id)| command_id)
+                                            .filter(|(previous_question, previous_objection, previous_mode, _)| previous_question == &value && previous_objection == &objection_id && previous_mode == &mode)
+                                            .map(|(_, _, _, command_id)| command_id)
                                             .unwrap_or_else(|| {
                                                 let command_id = Uuid::now_v7().to_string();
-                                                ask_retry.set(Some((value.clone(), objection_id, command_id.clone())));
+                                                ask_retry.set(Some((value.clone(), objection_id, mode.clone(), command_id.clone())));
                                                 command_id
                                             });
                                         pending.set(true);
@@ -1692,6 +1705,7 @@ fn Topic(id: String) -> Element {
                                             let result = ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
                                                 session_id, command_id, question: value,
                                                 objection_id: objection_id.map(|id| id.to_string()),
+                                                facilitation_mode: mode,
                                             }).await;
                                             if loaded_topic_id() != Some(topic_id) { return; }
                                             match result {
@@ -1699,6 +1713,7 @@ fn Topic(id: String) -> Element {
                                                     ask_retry.set(None);
                                                     resource.restart();
                                                     question.set(String::new());
+                                                    facilitation_mode.set(String::new());
                                                 }
                                                 Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
                                             }
@@ -1713,6 +1728,16 @@ fn Topic(id: String) -> Element {
                                             onclick: move |_| selected_objection.set(None),
                                             "Clear selected objection"
                                         }
+                                    }
+                                    label { r#for: "private-ai-mode", class: "text-doc-body text-ink", "Facilitation mode" }
+                                    select {
+                                        id: "private-ai-mode",
+                                        value: "{facilitation_mode}",
+                                        disabled: private_question_input_disabled(session.read().as_ref(), pending()),
+                                        onchange: move |event| facilitation_mode.set(event.value()),
+                                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
+                                        option { value: "", "Choose explicitly" }
+                                        option { value: "clarification", "Clarification" }
                                     }
                                     label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
                                     textarea {

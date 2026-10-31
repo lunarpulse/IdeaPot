@@ -25,6 +25,8 @@ pub struct AiSessionResult {
     pub topic_id: Uuid,
     pub remaining: u32,
     pub answer: Option<ModelAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
     pub cursor: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +207,7 @@ pub async fn open_ai_session(
         topic_id,
         remaining: limit,
         answer: None,
+        facilitation_mode: None,
         cursor: String::new(),
     };
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
@@ -253,10 +256,19 @@ pub async fn ask_question(
     command_id: Uuid,
     question: String,
     objection_id: Option<Uuid>,
+    facilitation_mode: Option<String>,
     model_id: &str,
     input_budget: Option<u32>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     let owner = principal_id(principal)?;
+    if facilitation_mode
+        .as_deref()
+        .is_some_and(|mode| mode != "clarification")
+    {
+        return Err(AiSessionCommandError::Invalid(
+            "unknown facilitation mode".into(),
+        ));
+    }
     let key = IdempotencyKey {
         principal_id: owner,
         command_type: "AskQuestion".into(),
@@ -269,6 +281,10 @@ pub async fn ask_question(
     if let Some(id) = objection_id {
         request_hash.update([0xff]);
         request_hash.update(id.as_bytes());
+    }
+    if let Some(mode) = &facilitation_mode {
+        request_hash.update([0xfe]);
+        request_hash.update(mode.as_bytes());
     }
     let digest = request_hash.finalize().into();
     // Hold the scoped identity across lookup, provider I/O, and the atomic
@@ -492,6 +508,7 @@ pub async fn ask_question(
         input_budget,
         &approval,
         model_id,
+        facilitation_mode.as_deref(),
     )?;
     let refreshed_snapshot = reader
         .topic_access_snapshot(view.state.topic_id)
@@ -593,6 +610,7 @@ pub async fn ask_question(
         .map_err(|_| AiSessionCommandError::Storage)?,
         excluded_count: context.excluded_count,
         excluded_reason: context.excluded_reason,
+        facilitation_mode: facilitation_mode.clone(),
     };
     let events = ideapot_domain::ai_session::decide_ask(&view.state, command)
         .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
@@ -628,6 +646,7 @@ pub async fn ask_question(
             .question_limit
             .saturating_sub(view.state.questions_used + 1),
         answer: Some(answer),
+        facilitation_mode,
         cursor: String::new(),
     };
     let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
@@ -754,6 +773,7 @@ pub async fn record_insight(
         topic_id: state.topic_id,
         remaining: state.question_limit.saturating_sub(state.questions_used),
         answer: None,
+        facilitation_mode: None,
         cursor: String::new(),
     };
     let receipt = commit
@@ -1104,6 +1124,7 @@ pub async fn compose_summary(
                 .map_err(|_| AiSessionCommandError::Storage)?,
                 excluded_count: context.excluded_count,
                 excluded_reason: context.excluded_reason,
+                facilitation_mode: None,
             },
         },
     )
@@ -1124,6 +1145,7 @@ pub async fn compose_summary(
             .question_limit
             .saturating_sub(view.state.questions_used + 1),
         answer: Some(answer.clone()),
+        facilitation_mode: None,
         cursor: String::new(),
     };
     let receipt = commit
@@ -1468,6 +1490,7 @@ fn existing_session_result(view: crate::AiSessionView, topic_id: Uuid) -> AiSess
             .question_limit
             .saturating_sub(view.state.questions_used),
         answer: None,
+        facilitation_mode: None,
         cursor: String::new(),
     }
 }
