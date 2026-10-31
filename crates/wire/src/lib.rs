@@ -7,7 +7,7 @@
 #![allow(clippy::disallowed_types)]
 //!
 //! Internal crate dependency: `kernel` only (adapter-free, domain-free).
-//! External serde-boundary dependencies: `serde`, `serde_json`, `uuid`.
+//! External dependencies: `serde`, `serde_json`, `uuid`, and shared Unicode question normalization.
 //!
 //! This crate is the serde boundary: wire DTOs serialize with `serde_json`,
 //! distinct from the canonical codec in `kernel` which hashes `EventHeader.payload`.
@@ -33,7 +33,9 @@ pub use sharing_policy::*;
 pub mod understanding;
 pub use understanding::*;
 
+use caseless::Caseless;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 // ============================================================================
@@ -512,6 +514,62 @@ pub struct AiSessionTurnWire {
     pub answer: AiAnswerWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facilitation_mode: Option<String>,
+}
+
+/// Conservative question equivalence shared by the browser lookup guard and
+/// application matching: NFKC, full case folding, collapsed whitespace, then
+/// trailing sentence punctuation removal. No paraphrase or fuzzy matching.
+pub fn normalize_reuse_question(question: &str) -> String {
+    let mut normalized = String::with_capacity(question.len());
+    let mut pending_space = false;
+    for character in question.nfkc().default_case_fold() {
+        if character.is_whitespace() {
+            pending_space = !normalized.is_empty();
+        } else {
+            if pending_space {
+                normalized.push(' ');
+                pending_space = false;
+            }
+            normalized.push(character);
+        }
+    }
+    let length = normalized
+        .trim_end_matches(|character: char| {
+            character.is_whitespace() || matches!(character, '.' | '?' | '!' | '。' | '？' | '！')
+        })
+        .len();
+    normalized.truncate(length);
+    normalized
+}
+
+/// An existing AI turn readable by the asker and every question recipient.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReuseCandidateWire {
+    pub session_id: String,
+    pub turn_id: String,
+    pub source: ReuseSourceWire,
+    pub author: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facilitation_mode: Option<String>,
+    pub answer: AiAnswerWire,
+    pub changed_context: Vec<ReuseContextChangeWire>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReuseSourceWire {
+    Own,
+    Shared,
+}
+
+/// Visible change categories, never identities or counts of hidden facts.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ReuseContextChangeWire {
+    Claim,
+    Invariant,
+    Material,
 }
 
 /// Viewer-authorized cause categories only; never identifies protected evidence.

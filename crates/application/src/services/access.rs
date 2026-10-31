@@ -8,6 +8,47 @@ use ideapot_domain::access::{decide_access, AccessDecision, AccessDenial, Access
 use crate::{ports::AccessReadPort, ContentRef, EventId, PortError, TopicAccessSnapshot, Uuid};
 pub use ideapot_domain::access::NotificationDecision;
 
+/// A turn is readable through its own session or an active, identity-matching
+/// S-04 grant. A copied answer never grants access to its private session.
+pub struct AnswerAccess;
+
+impl AnswerAccess {
+    pub fn readable_by(
+        viewer: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        session: &crate::AiSessionView,
+        turn: &crate::SessionTurn,
+    ) -> bool {
+        if session.state.topic_id != snapshot.access.facts.topic_id {
+            return false;
+        }
+        if AccessService::<dyn AccessReadPort>::session_decision(
+            viewer,
+            &snapshot.access,
+            session.state.owner_id,
+        )
+        .allowed
+        {
+            return true;
+        }
+        AccessService::<dyn AccessReadPort>::sharing_states(snapshot)
+            .iter()
+            .any(|state| {
+                state.share.as_ref().is_some_and(|share| {
+                    share.topic_id == session.state.topic_id
+                        && share.sharer == session.state.owner_id
+                        && matches!(&share.item, crate::SharedItem::Turn {
+                            session_id, question, answer,
+                        } if *session_id == session.state.session_id
+                            && *question == turn.question_ref
+                            && *answer == turn.answer_ref)
+                }) && AccessService::<dyn AccessReadPort>::shared_item_visible(
+                    viewer, snapshot, state,
+                )
+            })
+    }
+}
+
 impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Sized>
     AccessService<P>
 {

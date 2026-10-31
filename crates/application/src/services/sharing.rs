@@ -569,50 +569,7 @@ impl SharingService {
         let mut answer: ideapot_wire::AiAnswerWire =
             serde_json::from_str(&self.text(reference).await?)
                 .map_err(|_| SharingError::Unavailable)?;
-        // Missing-perspective metadata is filtered to records present in this topic snapshot.
-        let claims: BTreeSet<_> = snapshot
-            .events
-            .iter()
-            .filter_map(|recorded| match &recorded.event {
-                DomainEvent::ClaimRecorded(item) => Some(item.claim_id.to_string()),
-                _ => None,
-            })
-            .collect();
-        let invariants: BTreeSet<_> = snapshot
-            .events
-            .iter()
-            .filter_map(|recorded| match &recorded.event {
-                DomainEvent::TopicInvariantProposed(item) => Some(item.invariant_id.to_string()),
-                _ => None,
-            })
-            .collect();
-        let objections: BTreeSet<_> = snapshot
-            .events
-            .iter()
-            .filter_map(|recorded| match &recorded.event {
-                DomainEvent::ObjectionRaised(item)
-                    if claims.contains(&item.claim_id.to_string()) =>
-                {
-                    Some(item.objection_id.to_string())
-                }
-                _ => None,
-            })
-            .collect();
-        answer
-            .partial_perspective
-            .missing
-            .retain(|missing| match &missing.target {
-                ideapot_wire::PerspectiveTargetWire::Claim { id } => claims.contains(id),
-                ideapot_wire::PerspectiveTargetWire::Invariant { id } => invariants.contains(id),
-                ideapot_wire::PerspectiveTargetWire::Objection { id } => objections.contains(id),
-                ideapot_wire::PerspectiveTargetWire::Disputes { from, to } => {
-                    claims.contains(from) && claims.contains(to)
-                }
-            });
-        // Inaccessible-input counts belong to the private generation recipient, not a new reader.
-        answer.inaccessible_evidence_count = 0;
-        // Stored bytes never authorize stale reasons for a different viewer.
-        answer.stale.clear();
+        filter_shared_answer(&mut answer, snapshot);
         Ok(answer)
     }
     fn recipients(
@@ -1142,4 +1099,53 @@ pub async fn handle_stop_sharing(
         })
         .await?;
     serde_json::from_slice(&receipt.result_bytes).map_err(|_| SharingError::Unavailable)
+}
+
+/// Preserve S-04 presentation boundaries for every read-time use of a shared turn.
+pub(crate) fn filter_shared_answer(
+    answer: &mut ideapot_wire::AiAnswerWire,
+    snapshot: &WorkbenchSnapshot,
+) {
+    // Missing-perspective metadata is filtered to records present in this topic snapshot.
+    let claims: BTreeSet<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|recorded| match &recorded.event {
+            DomainEvent::ClaimRecorded(item) => Some(item.claim_id.to_string()),
+            _ => None,
+        })
+        .collect();
+    let invariants: BTreeSet<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|recorded| match &recorded.event {
+            DomainEvent::TopicInvariantProposed(item) => Some(item.invariant_id.to_string()),
+            _ => None,
+        })
+        .collect();
+    let objections: BTreeSet<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|recorded| match &recorded.event {
+            DomainEvent::ObjectionRaised(item) if claims.contains(&item.claim_id.to_string()) => {
+                Some(item.objection_id.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    answer
+        .partial_perspective
+        .missing
+        .retain(|missing| match &missing.target {
+            ideapot_wire::PerspectiveTargetWire::Claim { id } => claims.contains(id),
+            ideapot_wire::PerspectiveTargetWire::Invariant { id } => invariants.contains(id),
+            ideapot_wire::PerspectiveTargetWire::Objection { id } => objections.contains(id),
+            ideapot_wire::PerspectiveTargetWire::Disputes { from, to } => {
+                claims.contains(from) && claims.contains(to)
+            }
+        });
+    // Inaccessible-input counts belong to the private generation recipient, not a new reader.
+    answer.inaccessible_evidence_count = 0;
+    // Stored bytes never authorize stale reasons for a different viewer.
+    answer.stale.clear();
 }

@@ -9,6 +9,8 @@ ideapot-kernel = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
+caseless = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [features]
 

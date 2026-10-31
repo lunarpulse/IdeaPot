@@ -19,7 +19,7 @@ use ideapot_kernel::{
 };
 use ideapot_web::{
     app_state::{init_app_state, AppState},
-    routes::{ask_topic_ai, open_topic_ai_session},
+    routes::{ask_topic_ai, find_reuse_candidates, open_topic_ai_session, read_reuse_candidate},
     sharing::{
         generate_sharing_summary, preview_sharing, read_own_shares, read_received_shares,
         save_private_insight, share_selected_items, stop_selected_share,
@@ -683,6 +683,99 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     )
     .await
     .expect("share original")[0];
+    // Reuse authenticates the request rather than accepting a viewer identity,
+    // and an active S-04 grant exposes only the selected turn.
+    let question = session.turns[1].question.clone();
+    assert!(with_request_principal(
+        Some(actor(observer)),
+        find_reuse_candidates(
+            topic.to_string(),
+            question.clone(),
+            Some("clarification".into())
+        ),
+    )
+    .await
+    .expect("unknown intermediate lineage")
+    .is_empty());
+    let lineage_share = share(
+        owner,
+        topic,
+        vec![ShareSelectionWire::Turn {
+            session_id,
+            turn_id: session.turns[0].turn_id.parse().expect("first turn id"),
+        }],
+        vec![observer],
+    )
+    .await[0];
+    let before_reuse = store.event_count();
+    let offered = with_request_principal(
+        Some(actor(observer)),
+        find_reuse_candidates(
+            topic.to_string(),
+            question.clone(),
+            Some("clarification".into()),
+        ),
+    )
+    .await
+    .expect("recipient reuse candidates");
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].source, ReuseSourceWire::Shared);
+    assert_eq!(offered[0].turn_id, session.turns[1].turn_id);
+    assert_eq!(offered[0].question, question);
+    let reused = with_request_principal(
+        Some(actor(observer)),
+        read_reuse_candidate(
+            topic.to_string(),
+            offered[0].session_id.clone(),
+            offered[0].turn_id.clone(),
+        ),
+    )
+    .await
+    .expect("fresh recipient reuse read");
+    assert_eq!(reused, Some(offered[0].clone()));
+    assert!(with_request_principal(
+        Some(actor(consultant)),
+        find_reuse_candidates(
+            topic.to_string(),
+            question.clone(),
+            Some("clarification".into())
+        ),
+    )
+    .await
+    .expect("third member read")
+    .is_empty());
+    assert!(with_request_principal(
+        Some(actor(consultant)),
+        read_reuse_candidate(
+            topic.to_string(),
+            offered[0].session_id.clone(),
+            offered[0].turn_id.clone(),
+        ),
+    )
+    .await
+    .expect("third member direct read")
+    .is_none());
+    assert!(with_request_principal(
+        None,
+        find_reuse_candidates(
+            topic.to_string(),
+            question.clone(),
+            Some("clarification".into())
+        ),
+    )
+    .await
+    .is_err());
+    assert_eq!(store.event_count(), before_reuse);
+    with_request_principal(
+        Some(actor(owner)),
+        stop_selected_share(StopSharingWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            share_id: lineage_share,
+        }),
+    )
+    .await
+    .expect("stop intermediate lineage grant");
     let received = with_request_principal(Some(actor(observer)), read_received_shares(topic))
         .await
         .expect("received original");
@@ -728,6 +821,26 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     )
     .await
     .expect("stop original share");
+    let after_revoke = store.event_count();
+    assert!(with_request_principal(
+        Some(actor(observer)),
+        read_reuse_candidate(
+            topic.to_string(),
+            offered[0].session_id.clone(),
+            offered[0].turn_id.clone(),
+        ),
+    )
+    .await
+    .expect("revoked reuse read")
+    .is_none());
+    assert!(with_request_principal(
+        Some(actor(observer)),
+        find_reuse_candidates(topic.to_string(), question, Some("clarification".into())),
+    )
+    .await
+    .expect("revoked reuse listing")
+    .is_empty());
+    assert_eq!(store.event_count(), after_revoke);
     let summary = ShareSelectionWire::Summary {
         session_id,
         summary_id: session.summaries[0].summary_id.parse().expect("summary id"),

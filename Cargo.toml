@@ -61,6 +61,10 @@ prometheus = { version = "0.14.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 
+# Conservative question matching (NFKC, full Unicode case folding)
+unicode-normalization = { version = "0.1" }
+caseless = { version = "0.2.2" }
+
 # Markdown parsing
 pulldown-cmark = { version = "0.13", default-features = false }
 

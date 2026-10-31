@@ -493,6 +493,71 @@ pub async fn load_topic_ai_reflected(
     crate::live_updates::reflected(value, position, minimum)
 }
 
+#[cfg(feature = "server")]
+fn reuse_service() -> Result<ideapot_application::ReuseCandidates<'static>, ServerFnError> {
+    let state = app_state();
+    Ok(ideapot_application::ReuseCandidates::new(
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("earlier answers unavailable"))?,
+        state
+            .workbench_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("earlier answers unavailable"))?,
+        state.ledger_reader.as_ref(),
+    ))
+}
+
+#[cfg(feature = "server")]
+async fn reuse_asker() -> Result<Uuid, ServerFnError> {
+    let state = app_state();
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))
+}
+
+#[server]
+pub async fn find_reuse_candidates(
+    topic_id: String,
+    question: String,
+    facilitation_mode: Option<String>,
+) -> Result<Vec<ideapot_wire::ReuseCandidateWire>, ServerFnError> {
+    let asker = reuse_asker().await?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    reuse_service()?
+        .find(
+            asker,
+            &[asker],
+            topic_id,
+            &question,
+            facilitation_mode.as_deref(),
+        )
+        .await
+        .map_err(|error| persistence_failure(error, "earlier answers"))
+}
+
+#[server]
+pub async fn read_reuse_candidate(
+    topic_id: String,
+    session_id: String,
+    turn_id: String,
+) -> Result<Option<ideapot_wire::ReuseCandidateWire>, ServerFnError> {
+    let asker = reuse_asker().await?;
+    let (Ok(topic_id), Ok(session_id), Ok(turn_id)) = (
+        Uuid::parse_str(&topic_id),
+        Uuid::parse_str(&session_id),
+        Uuid::parse_str(&turn_id),
+    ) else {
+        return Ok(None);
+    };
+    reuse_service()?
+        .read(asker, &[asker], topic_id, session_id, turn_id)
+        .await
+        .map_err(|error| persistence_failure(error, "earlier answer"))
+}
+
 #[server]
 pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, ServerFnError> {
     let state = app_state();
@@ -1547,6 +1612,20 @@ fn Topic(id: String) -> Element {
     } else {
         None
     };
+    // Replacing this keyed scope cancels every outstanding reuse read, including
+    // A → B → A edits; a late response can never repopulate a different draft.
+    let reuse_key = format!(
+        "{:?}",
+        (
+            &id,
+            session
+                .read()
+                .as_ref()
+                .map(|current| current.session_id.as_str()),
+            question(),
+            facilitation_mode(),
+        )
+    );
     match cursor {
         Some(cursor) => {
             rsx! {
@@ -1750,6 +1829,18 @@ fn Topic(id: String) -> Element {
                                         disabled: private_question_input_disabled(session.read().as_ref(), pending()),
                                         oninput: move |event| question.set(event.value()),
                                         class: "min-h-24 rounded border border-border-default bg-surface-base p-3 text-ink",
+                                    }
+                                    if !question().trim().is_empty() {
+                                        crate::sharing::ReuseAnswers {
+                                            key: "{reuse_key}",
+                                            topic_id: id.clone(),
+                                            question: question(),
+                                            facilitation_mode: {
+                                                let mode = facilitation_mode();
+                                                (!mode.is_empty()).then_some(mode)
+                                            },
+                                            onfollow: move |target| perspective_target.set(Some(target)),
+                                        }
                                     }
                                     button {
                                         r#type: "submit",

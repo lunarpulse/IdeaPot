@@ -15,6 +15,7 @@ pub mod context_assembler;
 mod context_reason;
 mod observe;
 pub mod presence;
+pub mod reuse_candidates;
 pub mod round_opening;
 pub mod sharing;
 pub mod sharing_policy;

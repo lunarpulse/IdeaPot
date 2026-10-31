@@ -3,13 +3,13 @@ title: '접근 범위 안의 기존 답 먼저 보여 주기와 재질문 이유
 type: 'feature'
 ticket: '3'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'eb4d45ec0202269966f8aa84597255c5a37d15d2'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -100,9 +100,30 @@ deferred: []
 
 ## Implementation Notes
 
+- `ReuseCandidates`는 기존 session·workbench·ledger 읽기 port만 사용한다. 첫 snapshot에서 후보 원본을 모으고, 반환 직전 두 번째 snapshot으로 접근·공통 가시 근거의 stale을 다시 판정한다. S-04의 turn identity 검사와 공유 답변 필터를 재사용하며 숨은 후보의 식별자·개수는 응답에 넣지 않는다.
+- 질문 정규화는 wire의 공용 함수(NFKC·Unicode full case-fold·공백·끝 구두점)로 서버와 브라우저가 같이 쓴다. 정규화 3자 미만이면 서버 후보 조회를 시작하지 않는다. 방식·topic·provenance 일치는 application에서 보수적으로 비교한다.
+- 변경 이유는 기존 ledger의 정확한 답변 이벤트 순서 뒤에 있는 보이는 claim·불변 조건·자료 사실만 쓴다. workbench snapshot에 세션 이벤트가 없으므로 기존 `LedgerReaderPort`를 함께 주입한다. topic version·전역 head를 질문 동등성이나 공개 fingerprint로 쓰지 않는다.
+- S-03 목록은 600ms 대기 후 수동 선택 가능한 `section/ul/li`로 표시한다. 질문·요약에 접두어를 붙여 기존 turn의 exact-text·article 선택자를 보존한다. Use는 새 서버 읽기만 수행하고, Ask again은 입력을 남긴 채 목록만 닫으며 기존 Ask privately 경로·한도 차감은 바꾸지 않는다.
+- 새 browser spec을 등록하고 README 목록을 갱신한다. 실제 seed/ask 경로로 provenance 없는 옛 답을 만들 수 없어 그 경계는 application의 typed read fixture로 검증한다. compose·전체 e2e·workspace gate는 이 구현 실행 범위 밖이다.
+- 리뷰 보정(계보): `used_content`·`used_event_ids`가 가리키는 이전 세션 turn을 모두가 읽을 수 없거나 그 계보가 없으면 후보 자체를 UNKNOWN으로 제외한다(전이 참조 포함). 변경 전부터 제외하므로 숨은 변경으로 제시 여부가 바뀌지 않는다. 별도 turn 필터를 제거하고 공통 가시 snapshot·전체 세션에 기존 `AiImpact::evaluate(질문자)`를 그대로 적용하여 stale 답을 fresh로 바꾸지 않는다.
+- 조사 보정: S-04 `answer()`는 저장된 stale을 지우지만 실제 전달은 `RenderedContent::reflect_stale`가 보는 사람 기준으로 다시 채운다. 따라서 새 테스트는 실제 공유 stale 표시를 유지하면서 재사용 서비스가 독립적으로 다시 판정하는 것을 확인한다.
+- 지정 검증: application 전체(새 재사용 14개 포함), wire 전체(새 3개), web(server) 80개, server 공유 접근 1개 통과. workspace all-targets check(pg·turso), web wasm check, application·wire·web·server의 all-targets clippy(`-D warnings`) 통과. 로그는 `/tmp/ideapot-43-targeted-ugi16imy/`에 남겼다. 첫 실행에서 테스트의 처리 승인 purpose와 개인 동의 전제·기존 공유 stale 표시 가정을 고친 뒤 전체 관련 테스트를 통과했다.
+- 리뷰 보정(UI·테스트): Use 읽기의 일시 오류는 목록을 다시 열어 같은 입력으로 재시도할 수 있게 하고, unavailable은 계속 목록을 닫는다. 두 버튼의 정확한 이름은 유지하되 항목별 작성자 줄을 `aria-describedby`로 연결했다. 숨은 자료 변경 회귀는 변경 이유가 비어 있는 독립 fixture에서 등록·개정 뒤에도 비어 있음을 확인한다. browser spec에는 첫 Use 전송 실패 뒤 같은 후보 재시도를 추가했다.
+- 식별자 유지 이유: 현재 Use 요청은 세션·답변의 정확한 immutable identity를 보내 새 읽기를 수행한다. 후보 DTO의 `session_id`·`turn_id`는 그 요청과 DOM 항목 식별에만 쓰고 세션 접근 권한을 주지 않는다. 공유 후보는 그 답과 계보에 대한 현재 권한을 통과한 경우에만 식별자를 내보내며, 재읽기에서도 동일하게 검사한다. 새 opaque-token 저장·codec은 도입하지 않았다.
+- 리뷰 보정 재검증: application 전체와 최종 재사용 14개, web(server) 81개, server 공유 접근 1개 통과. application·web·server all-targets clippy(`-D warnings`)와 web wasm check도 통과했다. 로그: `/tmp/ideapot-43-review-0p2yoswm/`. 작성자 설명 id가 Use closure에 이동된 문자열을 뒤에서 빌려 초기 컴파일이 실패한 것은 항목 index 기반의 고유 설명 id로 고쳤다. 새 browser 전송 실패·재시도 단계는 compose gate에서 확인한다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (opus-5.5 reviewer era: gpt-6.1-terra high)
+- verdicts: 5 findings - high 0, medium 2, low 3, false 0, maybe-false 0
+  - `[medium]` `[patch]` 새 의존성 `caseless`가 NOTICE에 없어 라이선스 gate의 NOTICE diff가 실패한다. patch: cargo-about으로 NOTICE를 다시 생성했다(MIT, 허용 목록 안).
+  - `[medium]` `[bad_spec]`→patch 질문자·수신자 모두 읽을 수 없는 이전 turn을 쓴 답(Q2가 공유되지 않은 Q1을 씀)이 Q1이 stale이 돼도 제시됐다. 계획의 공통 가시 집합 규칙은 유지하되 읽을 수 없는 turn을 참조하는 계보는 알 수 없는 계보로 보아 제시하지 않는다. 생성 시점에 고정된 속성이라 숨은 변경 oracle이 아니다.
+  - `[low]` `[patch]` 숨은 변경 단정이 이미 Material 이유가 있는 fixture라 실패할 수 없었다. patch: 이유가 비어 있는 독립 fixture로 바꿨다.
+  - `[low]` `[patch]` Use 읽기 실패 때 목록이 사라져 재시도할 수 없었다. patch: 전송 오류면 목록을 다시 연다.
+  - `[low]` `[patch]` 후보 버튼 이름이 중복됐다. patch: 이름은 유지하고 항목별 `aria-describedby`로 작성자 줄을 가리킨다.
+- 유지: 후보 DTO의 `session_id`·turn id는 Use 재읽기의 정확한 신원 확인에 필요해 남겼다(권한 확인 후에만 반환).
 
 ## Design Notes
 
@@ -121,3 +142,11 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(리뷰 patch 뒤 `/tmp/ideapot-43-gates-run1`, PG e2e 재실행 `run2`): fmt·workspace clippy(pg)·clippy(s3)·clippy(extract) 0, `cargo test --workspace` 909 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance` 0, `cargo xtask verify` 0, wasm build 0, wasm32 clippy 0, 라이선스 deny·NOTICE diff 0(NOTICE에 `caseless 0.2.2 — MIT` 추가), Turso compose e2e 55 passed, PG compose e2e 55 passed(`run2`). golden hex 무변경.
+- 모델 배정이 이 스토리 도중 바뀌어(구현 gpt-6.1-sol → 이후 sonnet-5.5, 리뷰 gpt-6.1-terra high → 이후 haiku-5.5) 4.3의 구현·리뷰는 gpt 계열로 끝났다.
+- PG e2e 첫 실행(`run1`)에서 `objection.spec.ts`가 합의 진술 단계("Your statement" 폼 부재)로 한 번 실패했고 같은 코드로 재실행하면 통과했다. 같은 종류의 간헐 실패 원인을 읽기 전용으로 조사해 가설 셋을 deferred-work에 기록했다(4.10 정리에서 확인).
+- 남은 위험: 자료·본인 이해 확인 후보와 사용 기록 이벤트는 deferred다. 후보 DTO가 `session_id`·turn id를 담는다(권한 확인 뒤에만). 정규화 일치만 쓰므로 의역은 놓친다(안전한 쪽).

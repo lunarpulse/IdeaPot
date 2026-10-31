@@ -80,6 +80,7 @@ regenerate on every dependency change and commit; CI asserts this is current):
 - bytemuck_derive 1.12.1 — Zlib OR Apache-2.0 OR MIT
 - byteorder 1.5.0 — Unlicense OR MIT
 - bytes 1.12.1 — MIT
+- caseless 0.2.2 — MIT
 - cbc 0.1.2 — MIT OR Apache-2.0
 - cc 1.10.0 — MIT OR Apache-2.0
 - cesu8 1.1.0 — Apache-2.0 OR MIT
