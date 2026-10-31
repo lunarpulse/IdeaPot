@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { disclosedForm as form } from "./support";
+import { disclosedForm as form, expectTopicVersionOf } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -85,10 +85,13 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill("What does the evidence establish?");
     await commit(add, "Add key question");
-    await expect(understanding(member)).toContainText("What does the evidence establish?");
+    for (const page of [owner, member]) await expect(understanding(page)).toContainText("What does the evidence establish?");
+    await expectTopicVersionOf(panel(owner), understanding(owner));
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed after checking public evidence");
     await commit(propose, "Propose decision wording");
+    // A proposal replaces its form without a status; the next commit must not race it.
+    await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     for (const page of [owner, member]) {
       await align(page);
       await agree(page);

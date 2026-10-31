@@ -7,6 +7,12 @@ export async function disclosedForm(root: Locator, name: string): Promise<Locato
   return disclosure.getByRole("form", { name, exact: true });
 }
 
+/** A draft pins the topic version its panel shows when typing starts, and each panel refreshes from its own notification. After committing through `source`, wait for `target` to show the same topic version. */
+export async function expectTopicVersionOf(target: Locator, source: Locator): Promise<void> {
+  const version = (await source.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1];
+  await expect(target.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+}
+
 export async function ready(page: Page): Promise<void> {
   await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
 }

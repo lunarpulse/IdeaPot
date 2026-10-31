@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { disclosedForm as form } from "./support";
+import { disclosedForm as form, expectTopicVersionOf } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -228,6 +228,7 @@ async function establishConsensus(owner: Page, member: Page) {
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submit(add, "Add key question", "understanding");
   for (const page of [owner, member]) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+  await expectTopicVersionOf(consensus(owner), understanding(owner));
   const propose = await form(consensus(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed within the recorded provenance boundary");
   await submit(propose, "Propose decision wording", "agreement");
