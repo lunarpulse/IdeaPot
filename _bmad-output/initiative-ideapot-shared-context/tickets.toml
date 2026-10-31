@@ -46,7 +46,7 @@ id = 4
 slug = "epic-facilitation-depth"
 title = "퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제"
 covers = ["CAP-8", "I4", "CAP-11", "CAP-18", "CAP-19"]
-after = [{ epic = 1, needs = "facilitation 모듈·ContextAssembler와 SSE 변경 알림" }]
+after = [{ epic = 1, needs = "facilitation 모듈·ContextAssembler와 SSE 변경 알림" }, { epic = 3, needs = "AI 파생물 stale 표시·이의 AI 응답·S-12 기본 공유값 관리" }]
 
 [[epic]]
 id = 5
