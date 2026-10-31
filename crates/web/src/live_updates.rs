@@ -234,6 +234,7 @@ mod tests {
             ChangeKind::Claim,
             ChangeKind::Share,
             ChangeKind::AiSession,
+            ChangeKind::ExpertRequest,
             ChangeKind::Understanding,
             ChangeKind::Agreement,
         ] {

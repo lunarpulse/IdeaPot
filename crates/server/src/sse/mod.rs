@@ -352,6 +352,7 @@ pub async fn subscribe(
                             NotificationDecision::Claim => ChangeKind::Claim,
                             NotificationDecision::Share => ChangeKind::Share,
                             NotificationDecision::AiSession => ChangeKind::AiSession,
+                            NotificationDecision::ExpertRequest => ChangeKind::ExpertRequest,
                             NotificationDecision::Understanding => ChangeKind::Understanding,
                             NotificationDecision::Agreement => ChangeKind::Agreement,
                             NotificationDecision::None => unreachable!("filtered by AccessService"),

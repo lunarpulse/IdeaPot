@@ -1006,6 +1006,24 @@ impl AiSessionReadPort for AiReader {
                 _ => None,
             }))
     }
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        self.store
+            .expert_request_recipient(session_id, request_id)
+            .await
+    }
+    async fn expert_requests_addressed_to(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        self.store
+            .expert_requests_addressed_to(topic_id, recipient)
+            .await
+    }
 }
 struct CaptureModel(Mutex<Vec<ModelRequest>>);
 #[async_trait]

@@ -653,3 +653,194 @@ async fn expired_session_token_and_missing_cookie_are_refused_at_subscribe() {
         Some(StatusCode::UNAUTHORIZED)
     );
 }
+
+const SESSION: u128 = 400;
+const REQUEST: u128 = 500;
+
+fn session_event(position: u64, event: ideapot_application::AiSessionEvent) -> SequencedEvent {
+    let mut sequenced = material(position, false);
+    sequenced.stream_version = position;
+    sequenced.recorded.header.stream_id = Uuid::from_u128(SESSION);
+    sequenced.recorded.event = DomainEvent::AiSession(event);
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+/// One request sent from principal 2's private session to principal 1, with its
+/// debit and exhaustion, followed by a public material as an ordering fence.
+fn request_page() -> Vec<SequencedEvent> {
+    use ideapot_application::AiSessionEvent as E;
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(901),
+        version: 1,
+    };
+    vec![
+        session_event(
+            1,
+            E::ExpertRequestRecorded {
+                session_id: Uuid::from_u128(SESSION),
+                owner_id: Uuid::from_u128(2),
+                request_id: Uuid::from_u128(REQUEST),
+                topic_id: Uuid::from_u128(100),
+                recipient_id: Uuid::from_u128(1),
+                question: reference.clone(),
+                reason: reference,
+                scope: ideapot_application::ExpertRequestScope::Recipient,
+                context_topic_version: 1,
+                source_turn_id: Uuid::from_u128(701),
+            },
+        ),
+        session_event(
+            2,
+            E::ExpertRequestDispatched {
+                session_id: Uuid::from_u128(SESSION),
+                request_id: Uuid::from_u128(REQUEST),
+            },
+        ),
+        session_event(
+            3,
+            E::QuestionBudgetDebited {
+                session_id: Uuid::from_u128(SESSION),
+                used: 4,
+            },
+        ),
+        session_event(
+            4,
+            E::QuestionBudgetExhausted {
+                session_id: Uuid::from_u128(SESSION),
+            },
+        ),
+        material(5, false),
+    ]
+}
+
+/// Principal 1 is the related recipient of the request in `request_page`.
+fn expert_fixture() -> (Arc<SseState>, Arc<NotificationReads>) {
+    let (state, _, reads) = fixture(request_page(), 5);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(902),
+        version: 1,
+    };
+    reads
+        .topics
+        .lock()
+        .get_mut(&Uuid::from_u128(100))
+        .unwrap()
+        .access
+        .facts
+        .related
+        .insert(Uuid::from_u128(1));
+    reads.sessions.lock().insert(
+        Uuid::from_u128(SESSION),
+        (
+            ideapot_application::AiSessionState {
+                session_id: Uuid::from_u128(SESSION),
+                topic_id: Uuid::from_u128(100),
+                owner_id: Uuid::from_u128(2),
+                title: reference.clone(),
+                purpose: reference,
+                question_limit: 4,
+                questions_used: 4,
+                exhausted: true,
+                resumed: false,
+            },
+            4,
+        ),
+    );
+    reads.expert_recipients.lock().insert(
+        (Uuid::from_u128(SESSION), Uuid::from_u128(REQUEST)),
+        Uuid::from_u128(1),
+    );
+    (state, reads)
+}
+
+/// The notification frame carries exactly these keys and nothing else.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExactNotification {
+    schema_version: u16,
+    kind: ChangeKind,
+    topic_id: Option<Uuid>,
+    cursor: String,
+}
+
+async fn next_exact_notification(body: &mut axum::body::BodyDataStream) -> ExactNotification {
+    let bytes = tokio::time::timeout(Duration::from_secs(1), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap();
+    serde_json::from_str(data).unwrap()
+}
+
+fn decoded(notification: &ExactNotification) -> LedgerPosition {
+    ChaChaCursorToken::new([7; 32])
+        .decode(&notification.cursor)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn expert_request_dispatch_replays_only_to_the_current_recipient() {
+    let (state, _) = expert_fixture();
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    let recheck = next_exact_notification(&mut body).await;
+    assert_eq!(
+        (recheck.kind, recheck.topic_id),
+        (ChangeKind::AccessRecheck, None)
+    );
+    // Recorded, debit and exhaustion are not the recipient's to hear about;
+    // only the dispatch is, and it names the topic but nothing else.
+    let request = next_exact_notification(&mut body).await;
+    assert_eq!(request.kind, ChangeKind::ExpertRequest);
+    assert_eq!(request.topic_id, Some(Uuid::from_u128(100)));
+    assert_eq!(request.schema_version, 1);
+    assert_eq!(decoded(&request), LedgerPosition(2));
+    let fence = next_exact_notification(&mut body).await;
+    assert_eq!(fence.kind, ChangeKind::Material);
+    assert_eq!(decoded(&fence), LedgerPosition(5));
+}
+
+#[tokio::test]
+async fn revoked_recipient_replay_gets_no_expert_request() {
+    for revocation in ["no longer related", "requester removed"] {
+        let (state, reads) = expert_fixture();
+        {
+            let mut topics = reads.topics.lock();
+            let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+            match revocation {
+                "no longer related" => {
+                    facts.related.remove(&Uuid::from_u128(1));
+                }
+                _ => {
+                    facts.members.remove(&Uuid::from_u128(2));
+                }
+            }
+        }
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        assert_eq!(
+            next_exact_notification(&mut body).await.kind,
+            ChangeKind::AccessRecheck,
+            "{revocation}"
+        );
+        // The very next frame is the later public material: the dispatch at
+        // position 2 was judged on current facts and skipped.
+        let next = next_exact_notification(&mut body).await;
+        assert_eq!(next.kind, ChangeKind::Material, "{revocation}");
+        assert_eq!(decoded(&next), LedgerPosition(5), "{revocation}");
+    }
+}

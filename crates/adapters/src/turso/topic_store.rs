@@ -1004,6 +1004,7 @@ impl AiSessionReadPort for TursoTopicStore {
                 };
                 let event_id = recorded.header.event_id;
                 let command_id = recorded.header.causation_id;
+                let recorded_at = recorded.header.recorded_at;
                 match event {
                     AiSessionEvent::QuestionAnswered {
                         question, answer, ..
@@ -1064,6 +1065,7 @@ impl AiSessionReadPort for TursoTopicStore {
                             &event,
                             event_id,
                             command_id,
+                            recorded_at,
                         )?;
                     }
                     AiSessionEvent::SessionOpened { .. }
@@ -1224,6 +1226,106 @@ impl AiSessionReadPort for TursoTopicStore {
         finish_read(read, outcome).await
     }
 
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        self.catch_up_topic_projections().await?;
+        let mut connection = super::connect(&self.commit.database)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            for row in &session_event_rows(&read, session_id).await? {
+                if let DomainEvent::AiSession(AiSessionEvent::ExpertRequestRecorded {
+                    request_id: recorded_request,
+                    recipient_id,
+                    ..
+                }) = super::ledger::decode(row)?.event
+                {
+                    if recorded_request == request_id {
+                        return Ok(Some(recipient_id));
+                    }
+                }
+            }
+            Ok(None)
+        }
+        .await;
+        finish_read(read, outcome).await
+    }
+
+    async fn expert_requests_addressed_to(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        self.catch_up_topic_projections().await?;
+        let mut connection = super::connect(&self.commit.database)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            let sessions = query(
+                &read,
+                "SELECT session_id, owner_id FROM ai_session_projection WHERE topic_id = ? \
+                 ORDER BY session_id",
+                vec![T(topic_id.to_string())],
+            )
+            .await?;
+            let mut requests = Vec::new();
+            for session in &sessions {
+                let session_id = canonical_uuid("session_id", &session.text(0)?)?;
+                let requester_id = canonical_uuid("owner_id", &session.text(1)?)?;
+                let mut folded = Vec::new();
+                for row in &session_event_rows(&read, session_id).await? {
+                    let recorded = super::ledger::decode(row)?;
+                    if let DomainEvent::AiSession(
+                        event @ (AiSessionEvent::ExpertRequestRecorded { .. }
+                        | AiSessionEvent::ExpertRequestDispatched { .. }),
+                    ) = &recorded.event
+                    {
+                        ideapot_application::fold_expert_request(
+                            &mut folded,
+                            event,
+                            recorded.header.event_id,
+                            recorded.header.causation_id,
+                            recorded.header.recorded_at,
+                        )?;
+                    }
+                }
+                for mut request in folded {
+                    if request.recipient_id != recipient
+                        || request.status != ideapot_application::ExpertRequestStatus::Pending
+                    {
+                        continue;
+                    }
+                    request.question = snapshot_content(&read, &request.question_ref).await?;
+                    request.reason = snapshot_content(&read, &request.reason_ref).await?;
+                    requests.push(ideapot_application::AddressedExpertRequest {
+                        session_id,
+                        requester_id,
+                        topic_id,
+                        request,
+                    });
+                }
+            }
+            requests.sort_by(|a, b| {
+                (b.request.dispatched_at_micros, b.request.request_id)
+                    .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
+            });
+            let position = ledger_head(&read).await?;
+            Ok(ideapot_application::AddressedExpertRequests {
+                requests,
+                position: LedgerPosition::try_from(position).map_err(storage_error)?,
+            })
+        }
+        .await;
+        finish_read(read, outcome).await
+    }
+
     async fn session_facts(
         &self,
         session_id: Uuid,
@@ -1237,6 +1339,22 @@ impl AiSessionReadPort for TursoTopicStore {
         let outcome = session_row(&read, session_id).await;
         finish_read(read, outcome).await
     }
+}
+
+/// One session stream's `AiSession` rows in stream order, undecoded.
+async fn session_event_rows(
+    read: &::turso::Connection,
+    session_id: Uuid,
+) -> Result<Vec<Row>, PortError> {
+    query(
+        read,
+        "SELECT sequence_number,stream_id,stream_version,schema_version,event_type, \
+         actor_kind,actor_id,payload,metadata,recorded_at \
+         FROM events WHERE stream_id = ? AND event_type = 'AiSession' \
+         ORDER BY stream_version",
+        vec![T(session_id.to_string())],
+    )
+    .await
 }
 
 /// Close the read scope: a deferred transaction's commit publishes nothing,

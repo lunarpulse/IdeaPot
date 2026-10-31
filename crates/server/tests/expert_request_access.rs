@@ -20,12 +20,16 @@ use ideapot_kernel::{
 };
 use ideapot_web::{
     app_state::{init_app_state, AppState},
+    expert_request::{list_expert_candidates, read_incoming_expert_requests_reflected},
     routes::{
         ask_topic_ai, list_expert_requests, open_topic_ai_session, request_expert_clarification,
         send_expert_request,
     },
 };
-use ideapot_wire::{ExpertRequestBlockWire, ExpertRequestCreateWire, ExpertRequestStatusWire};
+use ideapot_wire::{
+    ExpertRequestBlockWire, ExpertRequestCreateWire, ExpertRequestStatusWire,
+    IncomingExpertRequestWire, ReflectedReadWire,
+};
 use std::sync::Arc;
 
 fn actor(id: Uuid) -> Principal {
@@ -69,11 +73,14 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     let owner = Uuid::from_u128(1);
     let recipient = Uuid::from_u128(2);
     let bystander = Uuid::from_u128(3);
+    let colleague = Uuid::from_u128(4);
+    let outsider = Uuid::from_u128(9);
     let store = Arc::new(MemoryCommitPort::default());
     for (id, handle) in [
         (owner, "junho"),
         (recipient, "jimin"),
         (bystander, "minseo"),
+        (colleague, "dana"),
     ] {
         store.set_handle(id, handle);
     }
@@ -102,6 +109,13 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
             },
         ),
         (bystander, MembershipAction::Admit),
+        (colleague, MembershipAction::Admit),
+        (
+            colleague,
+            MembershipAction::Relate {
+                reason: "ran the survey".into(),
+            },
+        ),
     ] {
         handle_membership(
             store.as_ref(),
@@ -188,6 +202,46 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     let turn = answered.turns[0].turn_id.clone();
     let events = store.event_count();
 
+    // Candidates: the owner alone sees the related members, nothing is written.
+    let anonymous_candidates =
+        with_request_principal(None, list_expert_candidates(session.session_id.clone()))
+            .await
+            .expect_err("anonymous candidates");
+    assert!(anonymous_candidates.to_string().contains("unauthenticated"));
+    for who in [recipient, bystander, colleague, outsider] {
+        let error = with_request_principal(
+            Some(actor(who)),
+            list_expert_candidates(session.session_id.clone()),
+        )
+        .await
+        .expect_err("non-owner candidates")
+        .to_string();
+        assert!(error.contains("not found"), "{error}");
+    }
+    let candidates = with_request_principal(
+        Some(actor(owner)),
+        list_expert_candidates(session.session_id.clone()),
+    )
+    .await
+    .expect("owner candidates");
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.handle.as_str(),
+                    candidate.reason.as_str(),
+                    candidate.member_id.as_str(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            ("dana", "ran the survey", colleague.to_string().as_str()),
+            ("jimin", "knows", recipient.to_string().as_str()),
+        ]
+    );
+    assert_eq!(store.event_count(), events, "suggesting writes nothing");
+
     let anonymous = with_request_principal(
         None,
         request_expert_clarification(create(&session.session_id, &turn, recipient, "Q")),
@@ -267,6 +321,99 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0], sent);
     assert_eq!(listed[1], waiting);
+
+    // The recipient reads exactly the dispatched request; the unresolved one
+    // stays invisible, and nobody else can tell either exists.
+    let incoming = |who: Option<Uuid>| {
+        let topic = topic.to_string();
+        async move {
+            with_request_principal(
+                who.map(actor),
+                read_incoming_expert_requests_reflected(topic, None),
+            )
+            .await
+        }
+    };
+    let ReflectedReadWire::Ready {
+        value: received, ..
+    } = incoming(Some(recipient)).await.expect("recipient read")
+    else {
+        panic!("a read without a minimum is ready");
+    };
+    assert_eq!(received.len(), 1);
+    let item = &received[0];
+    assert_eq!(item.request_id, sent.request_id);
+    assert_eq!(
+        (item.requester.as_str(), item.question.as_str()),
+        ("junho", "First?")
+    );
+    assert_eq!(item.context_topic_version, sent.context_topic_version);
+    assert_eq!(Some(item.sent_at_micros), sent.sent_at_micros);
+    // The recipient's DTO has exactly these keys and none of the private
+    // session's identifiers.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ExactKeys {
+        request_id: String,
+        requester: String,
+        question: String,
+        reason: String,
+        context_topic_version: u64,
+        sent_at_micros: i64,
+    }
+    let text = serde_json::to_string(item).expect("recipient item json");
+    let keys: ExactKeys = serde_json::from_str(&text).expect("exact recipient keys");
+    assert_eq!(
+        (
+            keys.request_id.as_str(),
+            keys.requester.as_str(),
+            keys.question.as_str()
+        ),
+        (sent.request_id.as_str(), "junho", "First?")
+    );
+    assert_eq!(
+        (
+            keys.reason.as_str(),
+            keys.context_topic_version,
+            keys.sent_at_micros
+        ),
+        (
+            sent.reason.as_str(),
+            sent.context_topic_version,
+            item.sent_at_micros
+        )
+    );
+    for private in [session.session_id.as_str(), turn.as_str()] {
+        assert!(!text.contains(private), "{text}");
+    }
+    let nothing_for_related = incoming(Some(colleague)).await.expect("related, none sent");
+    let nothing_for_bystander = incoming(Some(bystander)).await.expect("unrelated member");
+    let nothing_for_owner = incoming(Some(owner)).await.expect("requester");
+    // Cursor tokens are freshly sealed per read, so compare what was returned.
+    let values = |read: ReflectedReadWire<Vec<IncomingExpertRequestWire>>| match read {
+        ReflectedReadWire::Ready { value, .. } => value,
+        ReflectedReadWire::Pending => panic!("a read without a minimum is ready"),
+    };
+    let nothing_for_related = values(nothing_for_related);
+    assert!(nothing_for_related.is_empty());
+    assert_eq!(nothing_for_related, values(nothing_for_bystander));
+    assert_eq!(nothing_for_related, values(nothing_for_owner));
+    for who in [Some(outsider), None] {
+        let error = incoming(who).await.expect_err("not a member").to_string();
+        assert!(error.contains("not found"), "{error}");
+    }
+    assert_eq!(
+        (
+            listed[0].recipient_handle.as_deref(),
+            listed[0].recipient_can_see
+        ),
+        (Some("jimin"), true)
+    );
+    assert_eq!(
+        (listed[1].recipient_can_see, listed[1].sent_at_micros),
+        (false, None),
+        "an unresolved request is not visible to its recipient"
+    );
     let refused = with_request_principal(
         Some(actor(owner)),
         send_expert_request(
@@ -278,4 +425,40 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     .await
     .expect_err("blocked send");
     assert!(refused.to_string().contains("question budget exhausted"));
+
+    // Revoking the recipient hides the request; the owner sees why.
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Remove,
+        },
+    )
+    .await
+    .expect("remove recipient");
+    let error = incoming(Some(recipient))
+        .await
+        .expect_err("removed recipient")
+        .to_string();
+    assert!(error.contains("not found"), "{error}");
+    let after = with_request_principal(
+        Some(actor(owner)),
+        list_expert_requests(session.session_id.clone()),
+    )
+    .await
+    .expect("owner list after removal");
+    assert_eq!(
+        (
+            after[0].status,
+            after[0].recipient_handle.clone(),
+            after[0].recipient_can_see
+        ),
+        (ExpertRequestStatusWire::Pending, None, false)
+    );
 }

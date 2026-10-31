@@ -50,6 +50,10 @@ pub struct ExpertRequestSummary {
     pub status: ExpertRequestStatus,
     pub blocked_by: Option<ExpertRequestBlock>,
     pub remaining: u32,
+    /// Whether the recipient can read this request now: dispatched and still
+    /// a related member while the requester is still a member.
+    pub recipient_can_see: bool,
+    pub dispatched_at_micros: Option<i64>,
 }
 
 /// Immutable receipt payload; the current state is read again on every replay.
@@ -88,7 +92,7 @@ fn map_decision(error: AiSessionError) -> AiSessionCommandError {
 
 /// The owner's current session view plus the topic facts it was authorized
 /// against, or `NotFound` for anyone else.
-async fn owned_view(
+pub(super) async fn owned_view(
     reader: &dyn AiSessionReadPort,
     owner: Uuid,
     session_id: Uuid,
@@ -153,6 +157,14 @@ fn summarize(
             .state
             .question_limit
             .saturating_sub(view.state.questions_used),
+        recipient_can_see: request.status == ExpertRequestStatus::Pending
+            && super::access::AccessService::<dyn AccessReadPort>::expert_request_visible(
+                request.recipient_id,
+                facts,
+                viewer,
+                request.recipient_id,
+            ),
+        dispatched_at_micros: request.dispatched_at_micros,
     }
 }
 

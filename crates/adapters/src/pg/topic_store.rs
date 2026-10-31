@@ -19,6 +19,16 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
 
+/// One session stream's `AiSession` rows, with the columns `decode_recorded_row`
+/// needs to verify them, in stream order.
+const SESSION_EVENTS_QUERY: &str = "SELECT stream_id, stream_version, schema_version, \
+     event_type, actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+     event_id, causation_id, correlation_id, \
+     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+     (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+     FROM events WHERE stream_id = $1 AND event_type = 'AiSession' \
+     ORDER BY stream_version";
+
 #[derive(Clone)]
 pub struct PgTopicStore {
     pool: PgPool,
@@ -666,6 +676,7 @@ impl AiSessionReadPort for PgTopicStore {
             };
             let event_id = recorded.header.event_id;
             let command_id = recorded.header.causation_id;
+            let recorded_at = recorded.header.recorded_at;
             match event {
                 AiSessionEvent::QuestionAnswered {
                     question, answer, ..
@@ -729,6 +740,7 @@ impl AiSessionReadPort for PgTopicStore {
                         &event,
                         event_id,
                         command_id,
+                        recorded_at,
                     )?;
                 }
                 AiSessionEvent::SessionOpened { .. }
@@ -867,6 +879,106 @@ impl AiSessionReadPort for PgTopicStore {
         })
         .transpose()
     }
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        let rows = sqlx::query(SESSION_EVENTS_QUERY)
+            .bind(session_id.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database_error)?;
+        for row in rows {
+            let recorded = super::ledger::decode_recorded_row(&row)?;
+            if let ideapot_application::DomainEvent::AiSession(
+                AiSessionEvent::ExpertRequestRecorded {
+                    request_id: recorded_request,
+                    recipient_id,
+                    ..
+                },
+            ) = recorded.event
+            {
+                if recorded_request == request_id {
+                    return Ok(Some(recipient_id));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn expert_requests_addressed_to(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        let mut tx = self.begin_topic_projection_read().await?;
+        let sessions = sqlx::query_as::<_, (String, String)>(
+            "SELECT session_id, owner_id FROM ai_session_projection WHERE topic_id = $1 \
+             ORDER BY session_id",
+        )
+        .bind(topic_id.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let mut requests = Vec::new();
+        for (session, owner) in sessions {
+            let session_id = super::ledger::parse_canonical_uuid("session_id", &session)?;
+            let requester_id = super::ledger::parse_canonical_uuid("owner_id", &owner)?;
+            let rows = sqlx::query(SESSION_EVENTS_QUERY)
+                .bind(&session)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(database_error)?;
+            let mut folded = Vec::new();
+            for row in rows {
+                let recorded = super::ledger::decode_recorded_row(&row)?;
+                if let ideapot_application::DomainEvent::AiSession(
+                    event @ (AiSessionEvent::ExpertRequestRecorded { .. }
+                    | AiSessionEvent::ExpertRequestDispatched { .. }),
+                ) = &recorded.event
+                {
+                    ideapot_application::fold_expert_request(
+                        &mut folded,
+                        event,
+                        recorded.header.event_id,
+                        recorded.header.causation_id,
+                        recorded.header.recorded_at,
+                    )?;
+                }
+            }
+            for mut request in folded {
+                if request.recipient_id != recipient
+                    || request.status != ideapot_application::ExpertRequestStatus::Pending
+                {
+                    continue;
+                }
+                request.question = snapshot_content(&mut tx, &request.question_ref).await?;
+                request.reason = snapshot_content(&mut tx, &request.reason_ref).await?;
+                requests.push(ideapot_application::AddressedExpertRequest {
+                    session_id,
+                    requester_id,
+                    topic_id,
+                    request,
+                });
+            }
+        }
+        requests.sort_by(|a, b| {
+            (b.request.dispatched_at_micros, b.request.request_id)
+                .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
+        });
+        let position: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        Ok(ideapot_application::AddressedExpertRequests {
+            requests,
+            position: LedgerPosition::try_from(position).map_err(storage_error)?,
+        })
+    }
+
     async fn session_facts(
         &self,
         session_id: Uuid,

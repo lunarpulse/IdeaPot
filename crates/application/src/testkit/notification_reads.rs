@@ -2,8 +2,8 @@
 //! Explicit metadata snapshots for notification-policy and transport tests.
 use crate::{
     ports::{
-        AccessReadPort, AiSessionReadPort, AiSessionView, TopicAiContext, WorkbenchReadPort,
-        WorkbenchSnapshot,
+        AccessReadPort, AddressedExpertRequests, AiSessionReadPort, AiSessionView, TopicAiContext,
+        WorkbenchReadPort, WorkbenchSnapshot,
     },
     AiSessionState, DataProcessingApproved, LedgerPosition, PortError, TopicAccessSnapshot, Uuid,
 };
@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 pub struct NotificationReads {
     pub topics: Mutex<BTreeMap<Uuid, WorkbenchSnapshot>>,
     pub sessions: Mutex<BTreeMap<Uuid, (AiSessionState, u64)>>,
+    /// Recorded recipient per `(session, request)`, the only request fact
+    /// notification policy may read.
+    pub expert_recipients: Mutex<BTreeMap<(Uuid, Uuid), Uuid>>,
     pub workbench_reads: std::sync::atomic::AtomicUsize,
 }
 #[async_trait]
@@ -80,5 +83,23 @@ impl AiSessionReadPort for NotificationReads {
         &self,
     ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
         Ok(None)
+    }
+    async fn expert_request_recipient(
+        &self,
+        session: Uuid,
+        request: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        Ok(self
+            .expert_recipients
+            .lock()
+            .get(&(session, request))
+            .copied())
+    }
+    async fn expert_requests_addressed_to(
+        &self,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<AddressedExpertRequests, PortError> {
+        Err(PortError::Denied)
     }
 }

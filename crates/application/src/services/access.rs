@@ -60,10 +60,13 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
     ) -> Result<Vec<Option<(NotificationDecision, Uuid)>>, PortError> {
         let mut topics = std::collections::BTreeMap::new();
         let mut sessions = std::collections::BTreeMap::new();
+        let mut recipients = std::collections::BTreeMap::new();
         let mut metadata = Vec::with_capacity(events.len());
         for sequenced in events {
             let recorded = &sequenced.recorded;
-            let (topic_id, owner) = if matches!(recorded.event, crate::DomainEvent::AiSession(_)) {
+            let (topic_id, session_facts) = if let crate::DomainEvent::AiSession(event) =
+                &recorded.event
+            {
                 let session = recorded.header.stream_id;
                 if let std::collections::btree_map::Entry::Vacant(entry) = sessions.entry(session) {
                     entry.insert(self.reads.session_facts(session).await?);
@@ -72,7 +75,33 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
                     metadata.push(None);
                     continue;
                 };
-                (state.topic_id, Some(state.owner_id))
+                // Only a dispatch can reach a recipient; the lookup reads the
+                // recorded recipient id, never the request text.
+                let expert_recipient = if let crate::AiSessionEvent::ExpertRequestDispatched {
+                    request_id,
+                    ..
+                } = event
+                {
+                    let key = (session, *request_id);
+                    if let std::collections::btree_map::Entry::Vacant(entry) = recipients.entry(key)
+                    {
+                        entry.insert(
+                            self.reads
+                                .expert_request_recipient(session, *request_id)
+                                .await?,
+                        );
+                    }
+                    recipients[&key]
+                } else {
+                    None
+                };
+                (
+                    state.topic_id,
+                    Some(ideapot_domain::access::SessionNotificationFacts {
+                        owner: state.owner_id,
+                        expert_recipient,
+                    }),
+                )
             } else {
                 let Some(topic_id) = ideapot_domain::access::notification_topic(&recorded.event)
                 else {
@@ -84,7 +113,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
             if let std::collections::btree_map::Entry::Vacant(entry) = topics.entry(topic_id) {
                 entry.insert(self.reads.workbench_snapshot(topic_id).await?);
             }
-            metadata.push(Some((topic_id, owner)));
+            metadata.push(Some((topic_id, session_facts)));
         }
         let mut decisions = vec![None; events.len()];
         for (topic_id, snapshot) in topics {
@@ -101,7 +130,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
                 })
                 .collect();
             for (index, (sequenced, metadata)) in events.iter().zip(&metadata).enumerate() {
-                let Some((event_topic, owner)) = metadata else {
+                let Some((event_topic, session)) = metadata else {
                     continue;
                 };
                 if *event_topic != topic_id {
@@ -113,7 +142,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
                     &snapshot.access.facts,
                     &materials,
                     &shares,
-                    *owner,
+                    *session,
                 );
                 decisions[index] =
                     (decision != NotificationDecision::None).then_some((decision, topic_id));
@@ -377,6 +406,17 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
             material,
             &Self::sharing_states(snapshot),
         )
+    }
+
+    /// The single policy for who may read a clarification request; every read,
+    /// notification and requester-facing flag calls this with current facts.
+    pub fn expert_request_visible(
+        principal: Uuid,
+        facts: &ideapot_domain::access::TopicAccessFacts,
+        requester: Uuid,
+        recipient: Uuid,
+    ) -> bool {
+        ideapot_domain::access::expert_request_visible(principal, facts, requester, recipient)
     }
 
     pub fn summary_inputs_visible(

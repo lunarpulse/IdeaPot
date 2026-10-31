@@ -104,10 +104,10 @@ pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    fold_expert_request, AiSessionReadPort, AiSessionView, ExpertRequestRecord, FollowUpQuestion,
-    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
-    PerspectiveKind, PerspectiveTarget, SessionInsight, SessionProvenance, SessionSummary,
-    SessionTurn, TopicAiContext,
+    fold_expert_request, AddressedExpertRequest, AddressedExpertRequests, AiSessionReadPort,
+    AiSessionView, ExpertRequestRecord, FollowUpQuestion, MissingPerspective, ModelAnswer,
+    ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
+    SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -148,6 +148,9 @@ pub use services::ai_session::{
 pub use services::expert_request::{
     dispatch_expert_request, expert_requests, request_expert_clarification, ExpertRequestBlock,
     ExpertRequestSummary,
+};
+pub use services::expert_request_delivery::{
+    ExpertCandidate, ExpertRequestDelivery, IncomingExpertRequest,
 };
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{

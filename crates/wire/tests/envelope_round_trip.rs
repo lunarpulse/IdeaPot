@@ -403,6 +403,10 @@ fn change_notification_contract_and_unknown_kind() {
             "cursor": "opaque-token"
         })
     );
+    assert_eq!(
+        serde_json::to_value(ChangeKind::ExpertRequest).unwrap(),
+        serde_json::json!("expert_request")
+    );
     let unknown: ChangeNotificationWire = serde_json::from_value(serde_json::json!({
         "schema_version": 2, "kind": "future_kind", "topic_id": null, "cursor": "opaque"
     }))

@@ -558,13 +558,42 @@ against the new state.
 When the limit is used up, or the session is paused after exhaustion, the request
 is still recorded but stays **unresolved**: nothing is debited and nothing is
 sent. Raising the limit with `ideapot-cli admin session-limit` and resuming the
-session in S-03 do not send it either; only the owner's explicit send command
+session in S-03 do not send it either; only the owner's explicit **Send now**
 (a new command id) moves an unresolved request to pending, and only while the
 session has questions left and the recipient is still a related topic member.
-Until the recipient-facing delivery arrives, requests and their text are visible
-only to the session owner, and the recipient receives no notification. The
-server functions are `request_expert_clarification`, `send_expert_request` and
-`list_expert_requests`; there is no new screen yet.
+A pending request whose recipient later loses access keeps its debit: the
+question it used is not returned.
+
+In S-03 every AI turn of the owner has **Ask an expert about Q&A n**. The composer
+lists the topic's current related members other than the owner, each with the
+reason they were related. These suggestions are computed from topic facts (no
+model call, no ranking) and nothing is preselected: the owner chooses one
+recipient and confirms the question and reason, which are prefilled from the
+turn's AI follow-up suggestion when there is one. **Preview request** shows
+exactly what will be stored and delivered — topic, recipient, related reason,
+question, reason, that only the owner and that recipient can see it, what is not
+shared (the private session, its other questions and answers, and its evidence)
+and whether sending uses one of the remaining questions or will be saved as
+unresolved — before **Send request**. **Expert requests you sent** shows each
+request's state: pending and visible to the recipient, pending but no longer
+visible, or unresolved with its reason and, once nothing blocks it, **Send now**.
+
+The recipient sees pending requests addressed to them on that topic's page under
+**Expert requests for you**: requester handle, question, reason, visibility, the
+topic version recorded with the request and the send time. That read carries no
+session, turn or command identifier and never opens the requester's session. A
+request is visible only while the recipient is a current member and a current
+related member and the requester is still a member; this is evaluated at every
+read and notification. The recipient receives a content-free `expert_request`
+notification; other members receive neither `expert_request` nor `ai_session`
+for it and get the same empty list as a recipient with nothing addressed to
+them. Unresolved requests are never shown or notified to the recipient.
+Removing the recipient hides the request from their list, live notifications and
+`Last-Event-ID` replay; admitting them again does not restore it, but relating
+them again (`ideapot-cli admin topic-member relate`) does. The server functions
+are `request_expert_clarification`, `send_expert_request`,
+`list_expert_requests`, `list_expert_candidates` and
+`read_incoming_expert_requests_reflected`.
 
 ### S-12 sharing defaults and CLI-designated administrators
 
@@ -651,7 +680,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 24 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 25 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -662,6 +691,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `objection-ai.spec.ts` (explicit objection selection and submission, single-question debit, passive follow-up, prompt-derived recorded facts and hidden-citation privacy),
 `facilitation-mode.spec.ts` (unselected questions, all five explicit facilitation modes and generated-content notices, persisted private modes, per-question reset, AI insights without automatic claims and direct contribution, recipient/nonowner privacy, and unchanged budget/processing-approval guards),
 `answer-reuse.spec.ts` (normalized own-answer candidates and mode/topic boundaries, read-only Use and ordinary re-ask debit, shared attribution and visible-change reasons, third-member privacy, revocation before Use, and stale own/shared-answer exclusion),
+`expert-request.spec.ts` (related-member candidates without preselection, browser-side validation, the full request preview and edit, recipient-only live delivery and content-free `expert_request` notification, no session/turn identifiers for the recipient, unrelated-member and other-topic isolation behind a public-material fence, recipient removal with `Last-Event-ID` replay, re-admission and re-relation, and limit-blocked unresolved requests sent only explicitly after a limit raise and resume),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
@@ -672,7 +702,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 23 baseline specifications first;
+The `existing` Playwright project runs the 24 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1326,8 +1356,9 @@ creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
 Authenticated screens share one `EventSource` at `/api/events` per browser tab.
 The server emits only named `change` notifications with
 `{ "schema_version": 1, "kind": "material", "topic_id": "<UUID>", "cursor": "<opaque token>" }`.
-Kinds are `resync`, `access_recheck`, `topic`, `material`, `claim`, `share`, and
-`ai_session`. Notifications contain no record identifiers, content, actor,
+Kinds are `resync`, `access_recheck`, `topic`, `material`, `claim`, `share`,
+`ai_session`, and `expert_request` (only to a request's current recipient).
+Notifications contain no record identifiers, content, actor,
 timestamp, denial reason, or numeric ledger position. The SSE `id` is exactly
 the notification's cursor: an authenticated, randomized ChaCha20Poly1305 token
 using the same `CURSOR_KEY` as topic and command receipts.
@@ -1337,8 +1368,8 @@ history. A valid `Last-Event-ID` first receives `access_recheck`, then visible
 commits after its cursor in ledger order. Invalid, damaged, wrong-key, and
 future cursors receive the same recheck at the head, without historical replay.
 Both starting signals, and all access rechecks, have `topic_id: null`.
-Delivery applies current AD-8 membership, private-material, sharing, and session
-ownership policy. It reserves bounded queue capacity before rechecking each
+Delivery applies current AD-8 membership, private-material, sharing, session
+ownership and expert-request recipient policy. It reserves bounded queue capacity before rechecking each
 candidate, then enqueues without another capacity wait. Revocation while the
 queue is full cannot release a stale authorization grant. Removed members and
 affected share recipients receive only an identifier-free access recheck;

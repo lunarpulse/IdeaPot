@@ -219,7 +219,7 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
 }
 
 #[tokio::test]
-async fn expert_request_events_notify_only_the_session_owner() {
+async fn expert_request_dispatch_notifies_owner_and_current_recipient_only() {
     let owner = Uuid::from_u128(1);
     let recipient = Uuid::from_u128(2);
     let other_member = Uuid::from_u128(3);
@@ -290,15 +290,41 @@ async fn expert_request_events_notify_only_the_session_owner() {
             2,
         ),
     );
-    let access = AccessService::new(reads);
+    reads
+        .expert_recipients
+        .lock()
+        .insert((session, Uuid::from_u128(700)), recipient);
+    let access = AccessService::new(reads.clone());
+    // `NotificationReads::session_content` is `Denied`: no path reads a request body.
     assert_eq!(
         access.notifications(owner, &page).await.unwrap(),
         vec![Some((N::AiSession, topic)), Some((N::AiSession, topic))]
     );
-    for viewer in [recipient, other_member] {
-        assert_eq!(
-            access.notifications(viewer, &page).await.unwrap(),
-            vec![None, None]
-        );
-    }
+    assert_eq!(
+        access.notifications(recipient, &page).await.unwrap(),
+        vec![None, Some((N::ExpertRequest, topic))]
+    );
+    assert_eq!(
+        access.notifications(other_member, &page).await.unwrap(),
+        vec![None, None]
+    );
+    // A recipient who is no longer a related member hears nothing at replay time.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .related
+        .remove(&recipient);
+    assert_eq!(
+        access.notifications(recipient, &page).await.unwrap(),
+        vec![None, None]
+    );
+    // The owner's own notification does not depend on the recipient.
+    assert_eq!(
+        access.notifications(owner, &page).await.unwrap(),
+        vec![Some((N::AiSession, topic)), Some((N::AiSession, topic))]
+    );
 }

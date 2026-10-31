@@ -445,6 +445,7 @@ pub enum ChangeKind {
     Claim,
     Share,
     AiSession,
+    ExpertRequest,
     Understanding,
     Agreement,
     #[serde(other)]
@@ -677,6 +678,35 @@ pub struct ExpertRequestWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<ExpertRequestBlockWire>,
     pub remaining: u32,
+    /// Display handle of the recipient while they are a current topic member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_handle: Option<String>,
+    /// Whether the recipient can read it now (dispatched, still a related member).
+    #[serde(default)]
+    pub recipient_can_see: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_micros: Option<i64>,
+}
+
+/// A related topic member the owner may choose as a request recipient, with
+/// the reason they were related. A suggestion, never a ranking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertCandidateWire {
+    pub member_id: String,
+    pub handle: String,
+    pub reason: String,
+}
+
+/// What a recipient may read about a request sent to them: no session, turn,
+/// command or requester-budget identifier exists on this type.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IncomingExpertRequestWire {
+    pub request_id: String,
+    pub requester: String,
+    pub question: String,
+    pub reason: String,
+    pub context_topic_version: u64,
+    pub sent_at_micros: i64,
 }
 
 /// Generic safe error code; user-supplied private content never enters an error envelope.

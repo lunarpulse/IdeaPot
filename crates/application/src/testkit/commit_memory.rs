@@ -815,6 +815,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                     event,
                     recorded.header.event_id,
                     recorded.header.causation_id,
+                    recorded.header.recorded_at,
                 )?,
                 crate::DomainEvent::AiSession(crate::AiSessionEvent::QuestionAnswered {
                     question,
@@ -971,6 +972,97 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                 }
                 _ => None,
             }))
+    }
+
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        Ok(self
+            .state
+            .lock()
+            .events
+            .iter()
+            .filter(|(_, recorded)| recorded.header.stream_id == session_id)
+            .find_map(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::ExpertRequestRecorded {
+                    request_id: recorded_request,
+                    recipient_id,
+                    ..
+                }) if *recorded_request == request_id => Some(*recipient_id),
+                _ => None,
+            }))
+    }
+
+    async fn expert_requests_addressed_to(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<crate::AddressedExpertRequests, PortError> {
+        let state = self.state.lock();
+        let sessions: BTreeMap<Uuid, Uuid> = state
+            .events
+            .iter()
+            .filter_map(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::AiSession(crate::AiSessionEvent::SessionOpened {
+                    session_id,
+                    owner_id,
+                    topic_id: session_topic,
+                    ..
+                }) if *session_topic == topic_id => Some((*session_id, *owner_id)),
+                _ => None,
+            })
+            .collect();
+        let mut folded: BTreeMap<Uuid, Vec<crate::ExpertRequestRecord>> = BTreeMap::new();
+        for (_, recorded) in &state.events {
+            let crate::DomainEvent::AiSession(
+                event @ (crate::AiSessionEvent::ExpertRequestRecorded { .. }
+                | crate::AiSessionEvent::ExpertRequestDispatched { .. }),
+            ) = &recorded.event
+            else {
+                continue;
+            };
+            if !sessions.contains_key(&recorded.header.stream_id) {
+                continue;
+            }
+            crate::fold_expert_request(
+                folded.entry(recorded.header.stream_id).or_default(),
+                event,
+                recorded.header.event_id,
+                recorded.header.causation_id,
+                recorded.header.recorded_at,
+            )?;
+        }
+        let mut requests = Vec::new();
+        for (session_id, records) in folded {
+            for mut request in records {
+                if request.recipient_id != recipient
+                    || request.status != ideapot_domain::ai_session::ExpertRequestStatus::Pending
+                {
+                    continue;
+                }
+                request.question = memory_content(&state, &request.question_ref)?;
+                request.reason = memory_content(&state, &request.reason_ref)?;
+                requests.push(crate::AddressedExpertRequest {
+                    session_id,
+                    requester_id: sessions[&session_id],
+                    topic_id,
+                    request,
+                });
+            }
+        }
+        requests.sort_by(|a, b| {
+            (b.request.dispatched_at_micros, b.request.request_id)
+                .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
+        });
+        Ok(crate::AddressedExpertRequests {
+            requests,
+            position: state
+                .events
+                .last()
+                .map_or(LedgerPosition::ZERO, |(position, _)| *position),
+        })
     }
 }
 

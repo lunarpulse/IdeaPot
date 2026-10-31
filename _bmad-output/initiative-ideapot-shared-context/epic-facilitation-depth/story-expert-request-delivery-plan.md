@@ -3,13 +3,13 @@ title: '전문가 명료화 요청 미리보기와 수신자 전달'
 type: 'feature'
 ticket: '5'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '60998114b53c75f9adb3ce7dd2921f04ca7d8e59'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -141,9 +141,18 @@ deferred: []
 
 ## Implementation Notes
 
+- **계층별 구현:** domain `AccessTarget::ExpertRequest`·`expert_request_visible`·`NotificationDecision::ExpertRequest`·`SessionNotificationFacts`(`access.rs`); application `AccessService::expert_request_visible`·`notifications()`의 `(session, request)`별 수신자 조회, `ExpertRequestRecord.{recorded_at_micros, dispatched_at_micros}`·`fold_expert_request` 인자, port `expert_request_recipient`·`expert_requests_addressed_to`(memory·PG·Turso·`NotificationReads`·테스트 fake), `ExpertRequestSummary.{recipient_can_see, dispatched_at_micros}`, 새 `services/expert_request_delivery.rs`(`candidates`·`member_handles`·`incoming_reflected`); wire `ChangeKind::ExpertRequest`·`ExpertCandidateWire`·`IncomingExpertRequestWire`·`ExpertRequestWire` 필드 3개; server SSE 매핑; web `expert_request.rs`(서버 함수 2개, `ExpertRequestComposer`·`SentExpertRequests`·`IncomingExpertRequests`)와 `routes.rs` Topic 배치; e2e·README.
+- **계획 밖 결정:** (1) `candidates`·`incoming_reflected`는 4.4 서비스와 맞춰 `&Principal`을 받는다(`principal_id`로 파싱, 서버 함수는 기존 `owned_ai_session`/`workbench::principal` 선확인 유지). (2) `crate::workbench::utc`가 이미 ` UTC`를 붙이므로 수신자 줄은 `sent {utc}`로 한 번만 UTC가 나온다. (3) 후보 읽기 실패 때만 composer에 alert `Related members could not be loaded.`를 둔다(계획 문구에 없는 실패 경로). (4) 보내기 실패가 `Choose a related topic member other than yourself`이면 선택을 비우고 폼으로 돌아가 후보를 다시 읽는다. (5) 소유자 목록 재읽기는 세션 signal 값이 같아도 갱신되도록 Topic의 `loaded_cursor`를 prop(`refresh`)으로 넘긴다. (6) 보낸 직후 결과 status는 Topic의 `expert_notice` signal로 두어 목록 section 안에 표시한다(목록이 비어 있으면 section 자체가 없다). (7) PG는 `SESSION_EVENTS_QUERY` 상수로 세션 stream 이벤트를 읽는다(동적 SQL 금지).
+- **읽기 경계:** 수신자 목록은 세션 `session_content`를 호출하지 않는다. 알림 판정은 `expert_request_recipient`(Recorded 이벤트 메타데이터만)만 읽고 `NotificationReads::session_content`는 계속 `Denied`다. `incoming_reflected`는 첫 snapshot·port 읽기·두 번째 `topic_access_snapshot`으로 두 번 판정하고 position은 두 읽기 중 작은 값이다.
+- **검증(실행):** `cargo test -p ideapot-domain -p ideapot-wire -p ideapot-application`(신규 `expert_request_delivery` 11개, `notifications`의 교체 테스트, domain 표 테스트 2개 포함), `-p ideapot-server --lib sse`(신규 2개)와 `--features server --test expert_request_access`, 메모리·Turso·PG 공용 conformance(`expert_request_delivery_reads`), web 서버 clippy·wasm check. e2e `expert-request.spec.ts`는 작성만 했고 실행하지 않았다(오케스트레이터 gate).
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (haiku-5.5 reviewer)
+- verdicts: 1 finding - high 0, medium 0, low 1, false 0, maybe-false 0
+  - `[low]` `[defer]` `AccessService::notifications()`가 `ExpertRequestDispatched`마다 수신자 조회로 session stream 전체를 읽어 비수신자 viewer에게도 비용이 든다(결과는 정확). 세션당 한 번 읽거나 현재 구성원일 때만 조회하도록 줄이는 것은 후속(deferred-work).
 
 ## Design Notes
 
@@ -181,3 +190,10 @@ deferred: []
   3. 소진 뒤 미해결과 명시 발송(`IDEAPOT_QUESTION_LIMIT ≥ 2`, `test.setTimeout(240_000)`): `limit − 1`번 질문 → 요청 1 발송(잔여 0) → 요청 2 미리보기 한도 줄 `Not sent now: your question limit is used up…` → 보내면 응답 `unresolved`·`blocked_by: "question_limit"`, `Request saved as unresolved; it was not sent.` → 수신자 새로고침 뒤 항목 1개뿐 → CLI `admin session-limit --session … --limit {limit+1} --actor-id {owner}` 뒤 소유자 항목이 중지 문구·Send now 없음 → `Resume session` 뒤 `Unresolved — ready to send.`·Send now → 응답 `pending`, 수신자 실시간 항목 2개.
 - 라이선스 deny와 NOTICE diff -- expected: exit 0(새 의존성 없음)
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 변경 없음
+
+## Auto Run Result
+
+- 결과: built. 2026-10-31.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 941 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 58 passed, e2e_turso 58 passed.
+- 리뷰: haiku-5.5 reviewer 1건(low, defer → deferred-work). 패치 없음.
+- 새 이벤트·골든·마이그레이션·의존성 없음.

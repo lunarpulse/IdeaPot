@@ -2,6 +2,7 @@ pub mod agreement;
 pub mod app;
 pub mod app_state;
 pub mod components;
+pub mod expert_request;
 pub(crate) mod live_updates;
 pub mod routes;
 pub mod sharing;

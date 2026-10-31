@@ -715,6 +715,7 @@ pub async fn resume_topic_ai_session(
 fn expert_request_wire(
     summary: ideapot_application::ExpertRequestSummary,
     view: &ideapot_application::AiSessionView,
+    handles: &std::collections::BTreeMap<Uuid, String>,
 ) -> ideapot_wire::ExpertRequestWire {
     use ideapot_application::{ExpertRequestBlock, ExpertRequestStatus};
     use ideapot_wire::{ExpertRequestBlockWire, ExpertRequestStatusWire};
@@ -727,6 +728,7 @@ fn expert_request_wire(
             || summary.source_turn_id.to_string(),
             |turn| turn.answer_ref.content_id.to_string(),
         );
+    let recipient_handle = handles.get(&summary.recipient_id).cloned();
     ideapot_wire::ExpertRequestWire {
         request_id: summary.request_id.to_string(),
         session_id: summary.session_id.to_string(),
@@ -749,6 +751,9 @@ fn expert_request_wire(
             ExpertRequestBlock::SessionPaused => ExpertRequestBlockWire::SessionPaused,
         }),
         remaining: summary.remaining,
+        recipient_handle,
+        recipient_can_see: summary.recipient_can_see,
+        sent_at_micros: summary.dispatched_at_micros,
     }
 }
 
@@ -800,8 +805,9 @@ pub async fn request_expert_clarification(
     )
     .await
     .map_err(ai_session_failure)?;
-    let (_, view) = owned_ai_session(&request.session_id).await?;
-    Ok(expert_request_wire(summary, &view))
+    let (state, view) = owned_ai_session(&request.session_id).await?;
+    let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
+    Ok(expert_request_wire(summary, &view, &handles))
 }
 
 /// Owner's explicit send of an unresolved request, after a limit raise and resume.
@@ -841,8 +847,9 @@ pub async fn send_expert_request(
     )
     .await
     .map_err(ai_session_failure)?;
-    let (_, view) = owned_ai_session(&session_id).await?;
-    Ok(expert_request_wire(summary, &view))
+    let (state, view) = owned_ai_session(&session_id).await?;
+    let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
+    Ok(expert_request_wire(summary, &view, &handles))
 }
 
 #[server]
@@ -868,9 +875,10 @@ pub async fn list_expert_requests(
     )
     .await
     .map_err(ai_session_failure)?;
+    let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
     Ok(summaries
         .into_iter()
-        .map(|summary| expert_request_wire(summary, &view))
+        .map(|summary| expert_request_wire(summary, &view, &handles))
         .collect())
 }
 
@@ -1717,6 +1725,8 @@ fn Topic(id: String) -> Element {
     let mut sharing_open = use_signal(|| false);
     let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
     let workbench_revision = use_signal(|| 0_u64);
+    let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
+    let mut expert_notice = use_signal(|| None::<String>);
 
     let (refresh_failed, access_denied) = {
         let result = resource.read_unchecked();
@@ -1739,6 +1749,8 @@ fn Topic(id: String) -> Element {
             sharing_selection.set(Vec::new());
             sharing_open.set(false);
             sharing_focus_return.set("review-sharing".into());
+            expert_draft.set(None);
+            expert_notice.set(None);
             message.set(None);
             pending.set(false);
         }
@@ -1758,6 +1770,8 @@ fn Topic(id: String) -> Element {
                 sharing_selection.set(Vec::new());
                 sharing_open.set(false);
                 sharing_focus_return.set("review-sharing".into());
+                expert_draft.set(None);
+                expert_notice.set(None);
                 message.set(None);
                 pending.set(false);
             }
@@ -1823,6 +1837,7 @@ fn Topic(id: String) -> Element {
                         }
                         crate::understanding::TopicUnderstanding { key: "understanding-{id}", topic_id: id.clone() }
                         crate::agreement::TopicAgreement { key: "agreement-{id}", topic_id: id.clone() }
+                        crate::expert_request::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
                             "aria-labelledby": "private-ai-heading",
@@ -1855,7 +1870,61 @@ fn Topic(id: String) -> Element {
                                             answer: turn.answer.clone(),
                                             onfollow: move |target| perspective_target.set(Some(target)),
                                         }
+                                        button {
+                                            r#type: "button",
+                                            id: "expert-request-opener-{index}",
+                                            disabled: pending(),
+                                            class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
+                                            onclick: {
+                                                let turn_id = turn.turn_id.clone();
+                                                let follow_up = turn.answer.follow_up.clone();
+                                                move |_| {
+                                                    expert_notice.set(None);
+                                                    expert_draft.set(Some(crate::expert_request::ExpertDraft {
+                                                        index,
+                                                        turn_id: turn_id.clone(),
+                                                        question: follow_up.as_ref().map(|f| f.question.clone()).unwrap_or_default(),
+                                                        reason: follow_up.as_ref().map(|f| f.reason.clone()).unwrap_or_default(),
+                                                        prefilled: follow_up.is_some(),
+                                                    }));
+                                                }
+                                            },
+                                            "Ask an expert about Q&A {index + 1}"
+                                        }
                                     }
+                                }
+                                if let Some(draft) = expert_draft() {
+                                    crate::expert_request::ExpertRequestComposer {
+                                        key: "{draft.turn_id}",
+                                        session: current.clone(),
+                                        topic_title: match &*resource.read_unchecked() {
+                                            Some(Ok(((_, title, _, _), _))) => title.clone(),
+                                            _ => String::new(),
+                                        },
+                                        draft: draft.clone(),
+                                        onclose: {
+                                            let index = draft.index;
+                                            move |_| {
+                                                expert_draft.set(None);
+                                                crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
+                                            }
+                                        },
+                                        onsent: {
+                                            let index = draft.index;
+                                            move |sent: ideapot_wire::ExpertRequestWire| {
+                                                expert_notice.set(Some(crate::expert_request::send_notice(&sent)));
+                                                expert_draft.set(None);
+                                                resource.restart();
+                                                crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
+                                            }
+                                        },
+                                    }
+                                }
+                                crate::expert_request::SentExpertRequests {
+                                    session: current.clone(),
+                                    refresh: loaded_cursor().unwrap_or_default(),
+                                    notice: expert_notice,
+                                    onchanged: move |_| resource.restart(),
                                 }
                                 if current.exhausted && !current.resumed {
                                     p { role: "status", class: "mt-4 text-doc-body text-ink-soft",

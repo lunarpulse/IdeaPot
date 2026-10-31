@@ -100,6 +100,19 @@ impl AiSessionReadPort for PausedDetailReader {
     {
         Ok(None)
     }
+    async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {
+        Ok(None)
+    }
+    async fn expert_requests_addressed_to(
+        &self,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        Ok(ideapot_application::AddressedExpertRequests {
+            requests: Vec::new(),
+            position: Default::default(),
+        })
+    }
 }
 
 #[tokio::test]

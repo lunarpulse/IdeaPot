@@ -135,6 +135,10 @@ pub struct ExpertRequestRecord {
     pub recorded_event_id: EventId,
     pub command_id: Uuid,
     pub dispatched_event_id: Option<EventId>,
+    /// Envelope time (UTC microseconds) of the recording event.
+    pub recorded_at_micros: i64,
+    /// Envelope time of the dispatch event; `None` while unresolved.
+    pub dispatched_at_micros: Option<i64>,
 }
 
 /// Shared by every backend so request lifecycle folding cannot drift. Bodies
@@ -144,6 +148,7 @@ pub fn fold_expert_request(
     event: &AiSessionEvent,
     event_id: EventId,
     causation_id: Uuid,
+    recorded_at_micros: i64,
 ) -> Result<(), PortError> {
     match event {
         AiSessionEvent::ExpertRequestRecorded {
@@ -178,6 +183,8 @@ pub fn fold_expert_request(
                 recorded_event_id: event_id,
                 command_id: causation_id,
                 dispatched_event_id: None,
+                recorded_at_micros,
+                dispatched_at_micros: None,
             });
         }
         AiSessionEvent::ExpertRequestDispatched { request_id, .. } => {
@@ -194,6 +201,7 @@ pub fn fold_expert_request(
             }
             request.status = ExpertRequestStatus::Pending;
             request.dispatched_event_id = Some(event_id);
+            request.dispatched_at_micros = Some(recorded_at_micros);
         }
         _ => {}
     }
@@ -209,6 +217,25 @@ pub struct AiSessionView {
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
     pub expert_requests: Vec<ExpertRequestRecord>,
+}
+
+/// One dispatched request addressed to a recipient, with only its own bodies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressedExpertRequest {
+    pub session_id: Uuid,
+    /// The owner of the session the request was recorded on.
+    pub requester_id: Uuid,
+    pub topic_id: Uuid,
+    pub request: ExpertRequestRecord,
+}
+
+/// Pending requests addressed to one recipient, read from one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressedExpertRequests {
+    /// Ordered by `(dispatched_at_micros desc, request_id desc)`.
+    pub requests: Vec<AddressedExpertRequest>,
+    /// The ledger head of the same read snapshot.
+    pub position: LedgerPosition,
 }
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {
@@ -226,4 +253,20 @@ pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync 
     async fn current_data_processing(
         &self,
     ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError>;
+    /// Recorded recipient of one request on a session stream. Metadata only:
+    /// request bodies are not read, so notification paths can call it.
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError>;
+    /// Dispatched (`Pending`) requests addressed to `recipient` on any session
+    /// of the topic, with only those requests' question and reason bodies and
+    /// never any other session content. No authorization is decided here; the
+    /// caller MUST apply `expert_request_visible` before returning anything.
+    async fn expert_requests_addressed_to(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<AddressedExpertRequests, PortError>;
 }

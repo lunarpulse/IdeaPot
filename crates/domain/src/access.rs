@@ -43,6 +43,14 @@ pub enum AccessTarget<'a> {
         private_owner: Option<Uuid>,
         shared_recipients: &'a BTreeSet<Uuid>,
     },
+    /// A clarification request: visible to the requester and to the one named
+    /// recipient, who must still be a related member while the requester is
+    /// still a member (the same rule as shared items).
+    ExpertRequest {
+        topic: &'a TopicAccessFacts,
+        requester: Uuid,
+        recipient: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +104,18 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
             });
             (topic.members.contains(&principal), owner)
         }
+        AccessTarget::ExpertRequest {
+            topic,
+            requester,
+            recipient,
+        } => {
+            let member = topic.members.contains(&principal);
+            let allowed = principal == requester
+                || (principal == recipient
+                    && topic.members.contains(&requester)
+                    && crate::ai_session::expert_recipient_eligible(topic, requester, recipient));
+            (member, if allowed { None } else { Some(requester) })
+        }
     };
     if !member {
         AccessDecision::Deny(AccessDenial::TopicMembership)
@@ -104,6 +124,24 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
     } else {
         AccessDecision::Allow
     }
+}
+
+/// Whether `principal` may read a clarification request between `requester`
+/// and `recipient` under the current topic facts.
+pub fn expert_request_visible(
+    principal: Uuid,
+    topic: &TopicAccessFacts,
+    requester: Uuid,
+    recipient: Uuid,
+) -> bool {
+    decide_access(
+        principal,
+        AccessTarget::ExpertRequest {
+            topic,
+            requester,
+            recipient,
+        },
+    ) == AccessDecision::Allow
 }
 
 /// Current membership bounds even explicit private-material grants.
@@ -194,6 +232,14 @@ pub fn derivative_inputs_visible(
         })
 }
 
+/// Session facts resolved by the application for a private-session event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionNotificationFacts {
+    pub owner: Uuid,
+    /// The recorded recipient when the event dispatches a request.
+    pub expert_recipient: Option<Uuid>,
+}
+
 /// A notification decision contains no content and never grants read access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationDecision {
@@ -204,6 +250,7 @@ pub enum NotificationDecision {
     Claim,
     Share,
     AiSession,
+    ExpertRequest,
     Understanding,
     Agreement,
 }
@@ -269,7 +316,7 @@ pub fn notification_decision(
     topic: &TopicAccessFacts,
     materials: &[&crate::source::MaterialRegistered],
     shares: &[crate::sharing::ShareState],
-    session_owner: Option<Uuid>,
+    session: Option<SessionNotificationFacts>,
 ) -> NotificationDecision {
     use crate::DomainEvent::*;
     use NotificationDecision as N;
@@ -450,16 +497,29 @@ pub fn notification_decision(
                 N::None
             }
         }
-        AiSession(_) => {
-            if session_owner.is_some_and(|owner| {
-                decide_access(principal, AccessTarget::Session { topic, owner })
-                    == AccessDecision::Allow
-            }) {
+        AiSession(event) => match session {
+            Some(facts)
+                if decide_access(
+                    principal,
+                    AccessTarget::Session {
+                        topic,
+                        owner: facts.owner,
+                    },
+                ) == AccessDecision::Allow =>
+            {
                 N::AiSession
-            } else {
-                N::None
             }
-        }
+            Some(facts)
+                if matches!(
+                    event,
+                    crate::ai_session::AiSessionEvent::ExpertRequestDispatched { .. }
+                ) && facts.expert_recipient == Some(principal)
+                    && expert_request_visible(principal, topic, facts.owner, principal) =>
+            {
+                N::ExpertRequest
+            }
+            _ => N::None,
+        },
         AnchorReceiptRecorded(_)
         | SharingAdminDesignated(_)
         | SharingAdminRevoked(_)
@@ -521,6 +581,7 @@ pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEv
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DomainEvent;
 
     #[test]
     fn relatedness_does_not_grant_access_and_private_session_requires_owner_membership() {
@@ -632,6 +693,17 @@ mod tests {
                         topic: &related_facts,
                         owner,
                         related_can_read,
+                    },
+                    // Not in the list above: relatedness decides the recipient's
+                    // access to a request, so it is not invariant here.
+                    AccessTarget::ExpertRequest {
+                        requester,
+                        recipient,
+                        ..
+                    } => AccessTarget::ExpertRequest {
+                        topic: &related_facts,
+                        requester,
+                        recipient,
                     },
                 };
                 assert_eq!(
@@ -823,21 +895,183 @@ mod tests {
             DomainEvent::AiSession(crate::ai_session::AiSessionEvent::QuestionBudgetExhausted {
                 session_id: Uuid::from_u128(400),
             });
+        let owner_facts = Some(SessionNotificationFacts {
+            owner,
+            expert_recipient: None,
+        });
         assert_eq!(
-            notification_decision(owner, &private_session, &facts, &[], &[], Some(owner)),
+            notification_decision(owner, &private_session, &facts, &[], &[], owner_facts),
             N::None
         );
         facts.members.insert(owner);
         assert_eq!(
-            notification_decision(owner, &private_session, &facts, &[], &[], Some(owner)),
+            notification_decision(owner, &private_session, &facts, &[], &[], owner_facts),
             N::AiSession
         );
         assert_eq!(
-            notification_decision(recipient, &private_session, &facts, &[], &[], Some(owner)),
+            notification_decision(recipient, &private_session, &facts, &[], &[], owner_facts),
             N::None
         );
         assert_eq!(
             notification_decision(owner, &private_session, &facts, &[], &[], None),
+            N::None
+        );
+    }
+
+    fn expert_facts(members: &[u128], related: &[u128]) -> TopicAccessFacts {
+        TopicAccessFacts {
+            topic_id: Uuid::from_u128(900),
+            members: members.iter().map(|id| Uuid::from_u128(*id)).collect(),
+            related: related.iter().map(|id| Uuid::from_u128(*id)).collect(),
+            version: 4,
+        }
+    }
+
+    #[test]
+    fn expert_request_is_visible_only_to_the_requester_and_a_current_related_recipient() {
+        let (requester, recipient, other) =
+            (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let decide = |principal: Uuid, facts: &TopicAccessFacts| {
+            decide_access(
+                principal,
+                AccessTarget::ExpertRequest {
+                    topic: facts,
+                    requester,
+                    recipient,
+                },
+            )
+        };
+        let current = expert_facts(&[1, 2, 3], &[2]);
+        assert_eq!(decide(requester, &current), AccessDecision::Allow);
+        assert_eq!(decide(recipient, &current), AccessDecision::Allow);
+        assert_eq!(
+            decide(other, &current),
+            AccessDecision::Deny(AccessDenial::PrivateOwner)
+        );
+        // The recipient is no longer related: the request disappears for them.
+        assert_eq!(
+            decide(recipient, &expert_facts(&[1, 2, 3], &[])),
+            AccessDecision::Deny(AccessDenial::PrivateOwner)
+        );
+        // The recipient left the topic.
+        assert_eq!(
+            decide(recipient, &expert_facts(&[1, 3], &[2])),
+            AccessDecision::Deny(AccessDenial::TopicMembership)
+        );
+        // The requester left: the recipient no longer sees it; neither does the requester.
+        assert_eq!(
+            decide(recipient, &expert_facts(&[2, 3], &[2])),
+            AccessDecision::Deny(AccessDenial::PrivateOwner)
+        );
+        assert_eq!(
+            decide(requester, &expert_facts(&[2, 3], &[2])),
+            AccessDecision::Deny(AccessDenial::TopicMembership)
+        );
+        // A request addressed to oneself is never eligible for the recipient role.
+        let self_addressed =
+            |principal: Uuid| expert_request_visible(principal, &current, requester, requester);
+        assert!(self_addressed(requester));
+        assert!(!self_addressed(other));
+        assert!(expert_request_visible(
+            recipient, &current, requester, recipient
+        ));
+        assert!(!expert_request_visible(
+            other, &current, requester, recipient
+        ));
+    }
+
+    #[test]
+    fn expert_request_notifications_reach_only_the_owner_and_the_dispatched_recipient() {
+        use crate::ai_session::AiSessionEvent as E;
+        use NotificationDecision as N;
+        let (owner, recipient, other) =
+            (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let session_id = Uuid::from_u128(400);
+        let request_id = Uuid::from_u128(500);
+        let dispatched = DomainEvent::AiSession(E::ExpertRequestDispatched {
+            session_id,
+            request_id,
+        });
+        let recorded = DomainEvent::AiSession(E::ExpertRequestRecorded {
+            session_id,
+            owner_id: owner,
+            request_id,
+            topic_id: Uuid::from_u128(900),
+            recipient_id: recipient,
+            question: crate::topic::ContentRef {
+                content_id: Uuid::from_u128(600),
+                version: 1,
+            },
+            reason: crate::topic::ContentRef {
+                content_id: Uuid::from_u128(601),
+                version: 1,
+            },
+            scope: crate::ai_session::ExpertRequestScope::Recipient,
+            context_topic_version: 4,
+            source_turn_id: Uuid::from_u128(43),
+        });
+        let debited = DomainEvent::AiSession(E::QuestionBudgetExhausted { session_id });
+        let facts = |expert_recipient| {
+            Some(SessionNotificationFacts {
+                owner,
+                expert_recipient,
+            })
+        };
+        let current = expert_facts(&[1, 2, 3], &[2]);
+        let decide = |principal, event: &DomainEvent, topic: &TopicAccessFacts, recipient| {
+            notification_decision(principal, event, topic, &[], &[], facts(recipient))
+        };
+        assert_eq!(
+            decide(owner, &dispatched, &current, Some(recipient)),
+            N::AiSession
+        );
+        assert_eq!(
+            decide(recipient, &dispatched, &current, Some(recipient)),
+            N::ExpertRequest
+        );
+        assert_eq!(
+            decide(other, &dispatched, &current, Some(recipient)),
+            N::None
+        );
+        assert_eq!(decide(recipient, &dispatched, &current, None), N::None);
+        assert_eq!(
+            decide(recipient, &dispatched, &current, Some(other)),
+            N::None
+        );
+        assert_eq!(
+            decide(recipient, &recorded, &current, Some(recipient)),
+            N::None
+        );
+        assert_eq!(
+            decide(recipient, &debited, &current, Some(recipient)),
+            N::None
+        );
+        // Revocation: not related any more, removed, or the requester removed.
+        assert_eq!(
+            decide(
+                recipient,
+                &dispatched,
+                &expert_facts(&[1, 2, 3], &[]),
+                Some(recipient)
+            ),
+            N::None
+        );
+        assert_eq!(
+            decide(
+                recipient,
+                &dispatched,
+                &expert_facts(&[1, 3], &[2]),
+                Some(recipient)
+            ),
+            N::None
+        );
+        assert_eq!(
+            decide(
+                recipient,
+                &dispatched,
+                &expert_facts(&[2, 3], &[2]),
+                Some(recipient)
+            ),
             N::None
         );
     }

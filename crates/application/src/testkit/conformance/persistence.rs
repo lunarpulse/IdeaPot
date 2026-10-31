@@ -1098,6 +1098,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     sharing_policy(h, owner, &mut transcript).await;
     sharing_policy_conflicts(h, owner, &mut transcript).await;
     expert_request_budget(h, owner, &mut transcript).await;
+    expert_request_delivery_reads(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -5212,6 +5213,434 @@ async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcr
     }
     transcript.push_str(
         "expert_request_budget: fault_rollback atomic_debit replay_current digest_conflict ineligible_one_message owner_human_only concurrent_never_overdraw exhausted_unresolved raise_alone_paused resume_alone_unresolved explicit_send_debits recipient_left_blocked stale_topic_conflict stale_session_conflict\n",
+    );
+}
+
+/// Seeds a private session of `owner` in `topic` that answered one question
+/// and returns the session id with the answered turn's event id.
+async fn seed_answered_session(
+    p: &PersistencePorts,
+    owner: Uuid,
+    topic: Uuid,
+    session: Uuid,
+    identity: u128,
+    opening: ContentRef,
+) -> Uuid {
+    use crate::AiSessionEvent;
+    let reference = |id: u128| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version: 1,
+    };
+    let events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id: session,
+            topic_id: topic,
+            owner_id: owner,
+            title: opening.clone(),
+            purpose: opening,
+            question_limit: 4,
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id: session,
+            owner_id: owner,
+            question: reference(identity + 1),
+            answer: reference(identity + 2),
+        },
+        AiSessionEvent::QuestionBudgetDebited {
+            session_id: session,
+            used: 1,
+        },
+    ];
+    let mut seed = batch(owner, identity, &[(session, 0, events.len())]);
+    for (recorded, event) in seed.events.iter_mut().zip(events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let turn = seed.events[1].header.event_id;
+    seed.content_writes = [
+        (identity + 1, "seed question"),
+        (identity + 2, "seed answer"),
+    ]
+    .into_iter()
+    .map(|(id, body)| ContentWrite {
+        reference: reference(id),
+        body: body.into(),
+    })
+    .collect();
+    p.commit
+        .commit(seed)
+        .await
+        .expect("expert request delivery: session fixture");
+    turn
+}
+
+/// The narrow recipient reads return exactly the dispatched requests
+/// addressed to one recipient in one topic, in send order, with their bodies,
+/// on every backend; revocation is judged on current facts.
+async fn expert_request_delivery_reads(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{
+        handle_membership, AiSessionCommandError as Error, ExpertRequestDelivery,
+        ExpertRequestScope, ExpertRequestStatus as Status, MembershipAction, MembershipRequest,
+    };
+
+    let expert = h
+        .fixture_principals()
+        .into_iter()
+        .find(|principal| *principal != owner)
+        .unwrap_or(Uuid::from_u128(999_999));
+    let w = ExpertWorld::open(h, owner, expert, true).await;
+    let human = |id: Uuid| crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    };
+
+    // The owner's session: three requests are sent, then the limit blocks one.
+    let mut sent = Vec::new();
+    for (command, millis) in [(60u128, 1_000i64), (61, 2_000), (62, 3_000)] {
+        w.clock.set_time(millis);
+        sent.push(
+            w.request(command, &format!("Q{command}"))
+                .await
+                .expect("sent request"),
+        );
+    }
+    w.clock.set_time(4_000);
+    let blocked = w.request(63, "Q63").await.expect("blocked request");
+    assert_eq!(blocked.status, Status::Unresolved);
+
+    // The expert's own session addresses the owner, who is related too.
+    handle_membership(
+        w.p.commit.as_ref(),
+        w.p.access.clone(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &w.principal,
+        MembershipRequest {
+            command_id: fixture_uuid(0x44061),
+            topic_id: w.topic,
+            member_id: owner,
+            action: MembershipAction::Relate {
+                reason: "asked the question".into(),
+            },
+        },
+    )
+    .await
+    .expect("relate owner");
+    let opening = ContentRef {
+        content_id: Uuid::from_u128(0x31502 + 10000),
+        version: 1,
+    };
+    let expert_session = Uuid::from_u128(0x44102);
+    let expert_turn = seed_answered_session(
+        &w.p,
+        expert,
+        w.topic,
+        expert_session,
+        0x44120,
+        opening.clone(),
+    )
+    .await;
+    w.clock.set_time(5_000);
+    let expert_request = crate::request_expert_clarification(
+        w.p.commit.as_ref(),
+        w.p.sessions.as_ref(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &human(expert),
+        expert_session,
+        fixture_uuid(70),
+        owner,
+        expert_turn,
+        "E1".into(),
+        "expert reason".into(),
+    )
+    .await
+    .expect("expert's request");
+    assert_eq!(expert_request.status, Status::Pending);
+
+    // A second topic with the same people and one request of its own.
+    let other_topic = Uuid::from_u128(0x44200);
+    let mut open = batch(owner, 0x44200, &[(other_topic, 0, 1)]);
+    let title = open.content_writes[0].reference.clone();
+    let event = DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+        topic_id: other_topic,
+        owner_id: owner,
+        title: title.clone(),
+        purpose: title.clone(),
+    }));
+    open.events[0].header.payload = canonicalize(&event);
+    open.events[0].event = event;
+    w.p.commit.commit(open).await.expect("second topic");
+    for (index, action) in [
+        MembershipAction::Admit,
+        MembershipAction::Relate {
+            reason: "second topic expert".into(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        handle_membership(
+            w.p.commit.as_ref(),
+            w.p.access.clone(),
+            w.ids.as_ref(),
+            w.clock.as_ref(),
+            &w.principal,
+            MembershipRequest {
+                command_id: fixture_uuid(0x44210 + index as u128),
+                topic_id: other_topic,
+                member_id: expert,
+                action,
+            },
+        )
+        .await
+        .expect("second topic membership");
+    }
+    let other_session = Uuid::from_u128(0x44202);
+    let other_turn =
+        seed_answered_session(&w.p, owner, other_topic, other_session, 0x44220, title).await;
+    w.clock.set_time(6_000);
+    let other_request = crate::request_expert_clarification(
+        w.p.commit.as_ref(),
+        w.p.sessions.as_ref(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &w.principal,
+        other_session,
+        fixture_uuid(80),
+        expert,
+        other_turn,
+        "Other topic".into(),
+        "other reason".into(),
+    )
+    .await
+    .expect("other topic request");
+
+    // The expert's requests in the first topic: dispatched ones only, newest
+    // first, with their own bodies and the session owner as requester.
+    let addressed =
+        w.p.sessions
+            .expert_requests_addressed_to(w.topic, expert)
+            .await
+            .expect("addressed requests");
+    let seen: Vec<_> = addressed
+        .requests
+        .iter()
+        .map(|item| {
+            (
+                item.request.request_id,
+                item.request.question.as_str(),
+                item.request.reason.as_str(),
+                item.request.dispatched_at_micros,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (sent[2].request_id, "Q62", "reason", Some(3_000_000)),
+            (sent[1].request_id, "Q61", "reason", Some(2_000_000)),
+            (sent[0].request_id, "Q60", "reason", Some(1_000_000)),
+        ],
+        "newest first; the unresolved, other-topic and other-recipient requests are absent"
+    );
+    for item in &addressed.requests {
+        assert_eq!(
+            (item.session_id, item.requester_id, item.topic_id),
+            (w.session, owner, w.topic)
+        );
+        assert_eq!(item.request.recipient_id, expert);
+        assert_eq!(item.request.status, Status::Pending);
+        assert_eq!(item.request.scope, ExpertRequestScope::Recipient);
+        assert_eq!(item.request.source_turn_id, w.turn);
+        assert!(item.request.context_topic_version > 0);
+    }
+    assert_eq!(addressed.requests[0].request.command_id, fixture_uuid(62));
+    let head =
+        w.p.access
+            .topic_access_snapshot(w.topic)
+            .await
+            .unwrap()
+            .expect("topic")
+            .authorization_position;
+    assert_eq!(addressed.position, head, "read position is the ledger head");
+
+    // The owner receives only the request the expert's session sent.
+    let to_owner =
+        w.p.sessions
+            .expert_requests_addressed_to(w.topic, owner)
+            .await
+            .unwrap();
+    assert_eq!(to_owner.requests.len(), 1);
+    let item = &to_owner.requests[0];
+    assert_eq!(
+        (
+            item.session_id,
+            item.requester_id,
+            item.request.request_id,
+            item.request.question.as_str(),
+            item.request.reason.as_str(),
+            item.request.dispatched_at_micros,
+        ),
+        (
+            expert_session,
+            expert,
+            expert_request.request_id,
+            "E1",
+            "expert reason",
+            Some(5_000_000),
+        )
+    );
+
+    // The second topic's request belongs to that topic alone.
+    let elsewhere =
+        w.p.sessions
+            .expert_requests_addressed_to(other_topic, expert)
+            .await
+            .unwrap();
+    assert_eq!(
+        elsewhere
+            .requests
+            .iter()
+            .map(|item| (item.request.request_id, item.topic_id, item.session_id))
+            .collect::<Vec<_>>(),
+        vec![(other_request.request_id, other_topic, other_session)]
+    );
+    // Someone nothing was sent to gets an empty answer.
+    assert!(w
+        .p
+        .sessions
+        .expert_requests_addressed_to(w.topic, Uuid::from_u128(0x44099))
+        .await
+        .unwrap()
+        .requests
+        .is_empty());
+
+    // Notification-side metadata: the recorded recipient, nothing else.
+    let sessions = w.p.sessions.as_ref();
+    for request in sent.iter().chain([&blocked]) {
+        assert_eq!(
+            sessions
+                .expert_request_recipient(w.session, request.request_id)
+                .await
+                .unwrap(),
+            Some(expert)
+        );
+    }
+    assert_eq!(
+        sessions
+            .expert_request_recipient(expert_session, expert_request.request_id)
+            .await
+            .unwrap(),
+        Some(owner)
+    );
+    assert_eq!(
+        sessions
+            .expert_request_recipient(w.session, expert_request.request_id)
+            .await
+            .unwrap(),
+        None,
+        "a request id on another session's stream is unknown"
+    );
+    assert_eq!(
+        sessions
+            .expert_request_recipient(w.session, Uuid::from_u128(0x44098))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // The service over the same ports: current facts decide, twice.
+    let w = &w;
+    let delivery = ExpertRequestDelivery {
+        sessions,
+        workbench: w.p.workbench.as_ref(),
+        content: w.p.content.as_ref(),
+    };
+    let incoming = |viewer: Uuid| {
+        let delivery = &delivery;
+        let principal = human(viewer);
+        async move { delivery.incoming_reflected(&principal, w.topic).await }
+    };
+    assert_eq!(
+        incoming(expert)
+            .await
+            .unwrap()
+            .0
+            .iter()
+            .map(|request| request.question.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Q62", "Q61", "Q60"]
+    );
+    assert_eq!(
+        incoming(owner)
+            .await
+            .unwrap()
+            .0
+            .iter()
+            .map(|request| request.question.as_str())
+            .collect::<Vec<_>>(),
+        vec!["E1"]
+    );
+    let candidates = delivery
+        .candidates(&human(owner), w.session)
+        .await
+        .expect("candidates");
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| (candidate.member_id, candidate.reason.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(expert, "knows the subject")]
+    );
+    assert_eq!(
+        delivery
+            .member_handles(w.topic)
+            .await
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [owner, expert].into()
+    );
+    let membership = |command: u128, action| async move {
+        handle_membership(
+            w.p.commit.as_ref(),
+            w.p.access.clone(),
+            w.ids.as_ref(),
+            w.clock.as_ref(),
+            &w.principal,
+            MembershipRequest {
+                command_id: fixture_uuid(command),
+                topic_id: w.topic,
+                member_id: expert,
+                action,
+            },
+        )
+        .await
+        .expect("revocation fixture");
+    };
+    membership(0x44070, MembershipAction::Remove).await;
+    assert_eq!(incoming(expert).await.map(|_| ()), Err(Error::NotFound));
+    membership(0x44071, MembershipAction::Admit).await;
+    assert!(incoming(expert).await.unwrap().0.is_empty());
+    membership(
+        0x44072,
+        MembershipAction::Relate {
+            reason: "again".into(),
+        },
+    )
+    .await;
+    assert_eq!(incoming(expert).await.unwrap().0.len(), 3);
+    transcript.push_str(
+        "expert_request_delivery_reads: addressed_order_and_bodies unresolved_hidden topic_scoped recipient_scoped recipient_metadata_only service_two_snapshots revocation_and_relate\n",
     );
 }
 

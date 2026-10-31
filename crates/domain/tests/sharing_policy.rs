@@ -2,7 +2,7 @@
 use ideapot_domain::{
     access::{
         material_visible, notification_decision, notification_topic, NotificationDecision,
-        TopicAccessFacts,
+        SessionNotificationFacts, TopicAccessFacts,
     },
     sharing_policy::{topic_policy_stream_id, workspace_policy_stream_id},
     DomainEvent, SharingAdminDesignated, SharingAdminRevoked, SharingAudience, SharingDefaultSet,
@@ -360,7 +360,10 @@ fn topic_members_default_never_grants_private_session_notifications() {
             &topic_facts(),
             &[],
             &[],
-            Some(id(2))
+            Some(SessionNotificationFacts {
+                owner: id(2),
+                expert_recipient: None
+            })
         ),
         NotificationDecision::None
     );
