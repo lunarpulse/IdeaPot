@@ -170,6 +170,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
             }],
             insights: Vec::new(),
             summaries: Vec::new(),
+            expert_requests: Vec::new(),
         },
         pause_next_read: AtomicBool::new(false),
         entered: Notify::new(),

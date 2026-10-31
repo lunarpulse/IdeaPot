@@ -602,6 +602,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
                 output,
                 provenance: None,
             }],
+            expert_requests: vec![],
         }),
     ));
     let service = SharingService::new(store.clone(), sessions.clone(), store.clone());
@@ -1087,6 +1088,7 @@ async fn share_summary_of_pdf(
                 output: output.clone(),
                 provenance: None,
             }],
+            expert_requests: vec![],
         }),
     ));
     if let Some(lost) = availability_loss {

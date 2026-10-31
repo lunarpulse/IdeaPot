@@ -931,6 +931,7 @@ mod tests {
             turns: Vec::new(),
             insights: Vec::new(),
             summaries: Vec::new(),
+            expert_requests: Vec::new(),
         }
     }
     fn approval() -> DataProcessingApproved {

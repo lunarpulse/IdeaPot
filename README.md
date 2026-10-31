@@ -544,6 +544,28 @@ cargo run -p ideapot-cli -- admin session-limit \
   --session "$SESSION_ID" --limit 12 --actor-id "$OWNER_ID"
 ```
 
+#### Expert clarification requests and the session question limit
+
+A session owner can ask a related topic member (never themselves) for
+clarification, citing one of the session's AI turns. The question and reason are
+the owner's own confirmed text; no model is called. The request is recorded on the
+originating private session and counts as one question of that session's limit,
+exactly like a private question or a summary. It is sent and debited in one
+atomic commit, so concurrent requests, questions and summaries can never spend
+more than the limit; the loser fails with a conflict and retrying judges it
+against the new state.
+
+When the limit is used up, or the session is paused after exhaustion, the request
+is still recorded but stays **unresolved**: nothing is debited and nothing is
+sent. Raising the limit with `ideapot-cli admin session-limit` and resuming the
+session in S-03 do not send it either; only the owner's explicit send command
+(a new command id) moves an unresolved request to pending, and only while the
+session has questions left and the recipient is still a related topic member.
+Until the recipient-facing delivery arrives, requests and their text are visible
+only to the session owner, and the recipient receives no notification. The
+server functions are `request_expert_clarification`, `send_expert_request` and
+`list_expert_requests`; there is no new screen yet.
+
 ### S-12 sharing defaults and CLI-designated administrators
 
 Sharing defaults have one **deployment-wide workspace scope**, not multiple

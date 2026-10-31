@@ -13,6 +13,7 @@ pub mod command_handler;
 pub mod comment_handler;
 pub mod context_assembler;
 mod context_reason;
+pub mod expert_request;
 mod observe;
 pub mod presence;
 pub mod reuse_candidates;

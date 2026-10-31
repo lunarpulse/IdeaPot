@@ -6,6 +6,7 @@ use ideapot_kernel::hashchain::EventId;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
+use crate::access::TopicAccessFacts;
 use crate::claim::MaterialCitation;
 use crate::topic::ContentRef;
 
@@ -64,6 +65,62 @@ pub struct RaiseQuestionLimit {
 pub struct ResumeAiSession {
     pub session_id: Uuid,
     pub owner_id: Uuid,
+}
+
+/// Who may read a request body. 4.4 has one closed value; wider audiences are
+/// a later, separate decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpertRequestScope {
+    Recipient,
+}
+
+impl CanonicalEncode for ExpertRequestScope {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Recipient => "Recipient",
+        });
+    }
+}
+
+/// Request lifecycle created by this story: recorded only, or sent once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpertRequestStatus {
+    Unresolved,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestExpert {
+    pub session_id: Uuid,
+    pub owner_id: Uuid,
+    pub request_id: Uuid,
+    pub recipient_id: Uuid,
+    pub question: ContentRef,
+    pub reason: ContentRef,
+    pub scope: ExpertRequestScope,
+    pub source_turn_id: EventId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchExpertRequest {
+    pub session_id: Uuid,
+    pub owner_id: Uuid,
+    pub request_id: Uuid,
+}
+
+/// The folded facts of one recorded request that the dispatch decision needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertRequestFacts {
+    pub request_id: Uuid,
+    pub recipient_id: Uuid,
+    pub status: ExpertRequestStatus,
+}
+
+/// Why the session cannot spend a question right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetBlock {
+    QuestionLimit,
+    SessionPaused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +182,22 @@ pub enum AiSessionEvent {
         session_id: Uuid,
         owner_id: Uuid,
     },
+    ExpertRequestRecorded {
+        session_id: Uuid,
+        owner_id: Uuid,
+        request_id: Uuid,
+        topic_id: Uuid,
+        recipient_id: Uuid,
+        question: ContentRef,
+        reason: ContentRef,
+        scope: ExpertRequestScope,
+        context_topic_version: u64,
+        source_turn_id: EventId,
+    },
+    ExpertRequestDispatched {
+        session_id: Uuid,
+        request_id: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +220,8 @@ pub enum AiSessionError {
     BudgetExhausted,
     InvalidIncrease,
     SessionMissing,
+    RecipientIneligible,
+    RequestAlreadyDispatched,
 }
 
 pub fn initial_state() -> Option<AiSessionState> {
@@ -174,10 +249,9 @@ pub fn decide_ask(
     if state.owner_id != command.owner_id {
         return Err(AiSessionError::OwnerMismatch);
     }
-    if state.questions_used >= state.question_limit || (state.exhausted && !state.resumed) {
+    if budget_block(state).is_some() {
         return Err(AiSessionError::BudgetExhausted);
     }
-    let used = state.questions_used + 1;
     let mut events = vec![
         AiSessionEvent::QuestionAnswered {
             session_id: state.session_id,
@@ -198,16 +272,118 @@ pub fn decide_ask(
             excluded_reason: command.excluded_reason,
             facilitation_mode: command.facilitation_mode,
         },
-        AiSessionEvent::QuestionBudgetDebited {
-            session_id: state.session_id,
-            used,
-        },
     ];
+    events.extend(debit_events(state));
+    Ok(events)
+}
+
+/// `Some` when the session cannot spend another question: the limit is used up,
+/// or it was exhausted and the owner has not resumed it since.
+pub fn budget_block(state: &AiSessionState) -> Option<BudgetBlock> {
+    if state.questions_used >= state.question_limit {
+        Some(BudgetBlock::QuestionLimit)
+    } else if state.exhausted && !state.resumed {
+        Some(BudgetBlock::SessionPaused)
+    } else {
+        None
+    }
+}
+
+/// One question's debit; the last one also exhausts the session. Callers must
+/// have checked `budget_block` first.
+fn debit_events(state: &AiSessionState) -> Vec<AiSessionEvent> {
+    let used = state.questions_used + 1;
+    let mut events = vec![AiSessionEvent::QuestionBudgetDebited {
+        session_id: state.session_id,
+        used,
+    }];
     if used == state.question_limit {
         events.push(AiSessionEvent::QuestionBudgetExhausted {
             session_id: state.session_id,
         });
     }
+    events
+}
+
+/// A recipient must be a current related topic member other than the requester.
+/// Relatedness is a subset of membership, but both are checked so a stale
+/// related entry never grants a request on its own.
+pub fn expert_recipient_eligible(
+    facts: &TopicAccessFacts,
+    requester: Uuid,
+    recipient: Uuid,
+) -> bool {
+    recipient != requester
+        && facts.members.contains(&recipient)
+        && facts.related.contains(&recipient)
+}
+
+/// Record a human-confirmed request and, when the session can spend a question,
+/// send it in the same decision. A blocked session records it unresolved.
+pub fn decide_request_expert(
+    state: &AiSessionState,
+    facts: &TopicAccessFacts,
+    command: RequestExpert,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if command.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if command.owner_id != state.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    if !expert_recipient_eligible(facts, command.owner_id, command.recipient_id) {
+        return Err(AiSessionError::RecipientIneligible);
+    }
+    let mut events = vec![AiSessionEvent::ExpertRequestRecorded {
+        session_id: state.session_id,
+        owner_id: state.owner_id,
+        request_id: command.request_id,
+        topic_id: state.topic_id,
+        recipient_id: command.recipient_id,
+        question: command.question,
+        reason: command.reason,
+        scope: command.scope,
+        context_topic_version: facts.version,
+        source_turn_id: command.source_turn_id,
+    }];
+    if budget_block(state).is_none() {
+        events.push(AiSessionEvent::ExpertRequestDispatched {
+            session_id: state.session_id,
+            request_id: command.request_id,
+        });
+        events.extend(debit_events(state));
+    }
+    Ok(events)
+}
+
+/// Send an already recorded unresolved request; only the owner's explicit
+/// command moves it, never a resume or a limit raise.
+pub fn decide_dispatch_expert_request(
+    state: &AiSessionState,
+    facts: &TopicAccessFacts,
+    request: &ExpertRequestFacts,
+    command: DispatchExpertRequest,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if command.session_id != state.session_id || command.request_id != request.request_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if command.owner_id != state.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    if request.status != ExpertRequestStatus::Unresolved {
+        return Err(AiSessionError::RequestAlreadyDispatched);
+    }
+    if !expert_recipient_eligible(facts, command.owner_id, request.recipient_id) {
+        return Err(AiSessionError::RecipientIneligible);
+    }
+    if budget_block(state).is_some() {
+        return Err(AiSessionError::BudgetExhausted);
+    }
+    let mut events = vec![AiSessionEvent::ExpertRequestDispatched {
+        session_id: state.session_id,
+        request_id: command.request_id,
+    }];
+    events.extend(debit_events(state));
     Ok(events)
 }
 
@@ -337,7 +513,9 @@ pub fn evolve(state: &mut Option<AiSessionState>, event: &AiSessionEvent) {
         AiSessionEvent::QuestionAnswered { .. }
         | AiSessionEvent::InsightRecorded { .. }
         | AiSessionEvent::SummaryComposed { .. }
-        | AiSessionEvent::EvidenceUsed { .. } => {}
+        | AiSessionEvent::EvidenceUsed { .. }
+        | AiSessionEvent::ExpertRequestRecorded { .. }
+        | AiSessionEvent::ExpertRequestDispatched { .. } => {}
     }
 }
 
@@ -466,6 +644,42 @@ impl CanonicalEncode for AiSessionEvent {
                 enc.begin_map();
                 enc.field("event_type", "AiSessionResumed");
                 enc.field("owner_id", owner_id);
+                enc.field("session_id", session_id);
+                enc.finish_map();
+            }
+            Self::ExpertRequestRecorded {
+                session_id,
+                owner_id,
+                request_id,
+                topic_id,
+                recipient_id,
+                question,
+                reason,
+                scope,
+                context_topic_version,
+                source_turn_id,
+            } => {
+                enc.begin_map();
+                enc.field("context_topic_version", context_topic_version);
+                enc.field("event_type", "ExpertRequestRecorded");
+                enc.field("owner_id", owner_id);
+                enc.field("question", question);
+                enc.field("reason", reason);
+                enc.field("recipient_id", recipient_id);
+                enc.field("request_id", request_id);
+                enc.field("scope", scope);
+                enc.field("session_id", session_id);
+                enc.field("source_turn_id", source_turn_id);
+                enc.field("topic_id", topic_id);
+                enc.finish_map();
+            }
+            Self::ExpertRequestDispatched {
+                session_id,
+                request_id,
+            } => {
+                enc.begin_map();
+                enc.field("event_type", "ExpertRequestDispatched");
+                enc.field("request_id", request_id);
                 enc.field("session_id", session_id);
                 enc.finish_map();
             }

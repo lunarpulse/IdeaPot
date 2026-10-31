@@ -1,6 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use std::collections::BTreeSet;
+
 use ideapot_domain::{
-    ai_session::{self, AiSessionEvent, AiSessionState, AskQuestion, ComposeSummary},
+    access::TopicAccessFacts,
+    ai_session::{
+        self, AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, BudgetBlock,
+        ComposeSummary, DispatchExpertRequest, ExpertRequestFacts, ExpertRequestScope,
+        ExpertRequestStatus, RaiseQuestionLimit, RequestExpert, ResumeAiSession,
+    },
     topic::ContentRef,
 };
 use ideapot_kernel::{
@@ -201,5 +208,376 @@ fn clarification_question_and_evidence_json_roundtrip() -> Result<(), serde_json
             assert_eq!(serde_json::from_str::<AiSessionEvent>(&encoded)?, event);
         }
     }
+    Ok(())
+}
+
+const REQUESTER: u128 = 3;
+const EXPERT: u128 = 31;
+
+fn facts(members: &[u128], related: &[u128]) -> TopicAccessFacts {
+    TopicAccessFacts {
+        topic_id: Uuid::from_u128(2),
+        members: members.iter().copied().map(Uuid::from_u128).collect(),
+        related: related
+            .iter()
+            .copied()
+            .map(Uuid::from_u128)
+            .collect::<BTreeSet<_>>(),
+        version: 7,
+    }
+}
+
+fn eligible_facts() -> TopicAccessFacts {
+    facts(&[REQUESTER, EXPERT], &[REQUESTER, EXPERT])
+}
+
+fn request() -> RequestExpert {
+    RequestExpert {
+        session_id: Uuid::from_u128(1),
+        owner_id: Uuid::from_u128(REQUESTER),
+        request_id: Uuid::from_u128(40),
+        recipient_id: Uuid::from_u128(EXPERT),
+        question: content(41),
+        reason: content(42),
+        scope: ExpertRequestScope::Recipient,
+        source_turn_id: Uuid::from_u128(43),
+    }
+}
+
+fn fold(state: &AiSessionState, events: &[AiSessionEvent]) -> AiSessionState {
+    let mut folded = Some(state.clone());
+    for event in events {
+        ai_session::evolve(&mut folded, event);
+    }
+    folded.unwrap_or_else(|| state.clone())
+}
+
+fn recorded_event(state: &AiSessionState) -> AiSessionEvent {
+    AiSessionEvent::ExpertRequestRecorded {
+        session_id: state.session_id,
+        owner_id: state.owner_id,
+        request_id: Uuid::from_u128(40),
+        topic_id: state.topic_id,
+        recipient_id: Uuid::from_u128(EXPERT),
+        question: content(41),
+        reason: content(42),
+        scope: ExpertRequestScope::Recipient,
+        context_topic_version: 7,
+        source_turn_id: Uuid::from_u128(43),
+    }
+}
+
+fn dispatched_event(state: &AiSessionState) -> AiSessionEvent {
+    AiSessionEvent::ExpertRequestDispatched {
+        session_id: state.session_id,
+        request_id: Uuid::from_u128(40),
+    }
+}
+
+#[test]
+fn request_with_budget_records_dispatches_and_debits_in_order() {
+    let initial = AiSessionState {
+        question_limit: 3,
+        ..state()
+    };
+    let events = ai_session::decide_request_expert(&initial, &eligible_facts(), request());
+    assert_eq!(
+        events,
+        Ok(vec![
+            recorded_event(&initial),
+            dispatched_event(&initial),
+            AiSessionEvent::QuestionBudgetDebited {
+                session_id: initial.session_id,
+                used: 1
+            },
+        ])
+    );
+    let after = fold(&initial, &events.unwrap_or_default());
+    assert_eq!((after.questions_used, after.exhausted), (1, false));
+}
+
+#[test]
+fn last_request_also_exhausts_and_blocks_everything_after() {
+    let initial = state();
+    let events = ai_session::decide_request_expert(&initial, &eligible_facts(), request())
+        .unwrap_or_default();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            AiSessionEvent::ExpertRequestRecorded { .. },
+            AiSessionEvent::ExpertRequestDispatched { .. },
+            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+            AiSessionEvent::QuestionBudgetExhausted { .. },
+        ]
+    ));
+    let after = fold(&initial, &events);
+    assert_eq!(
+        ai_session::budget_block(&after),
+        Some(BudgetBlock::QuestionLimit)
+    );
+    assert_eq!(
+        ai_session::decide_ask(&after, question(None)),
+        Err(AiSessionError::BudgetExhausted)
+    );
+    // A blocked session still records, without debiting.
+    assert_eq!(
+        ai_session::decide_request_expert(&after, &eligible_facts(), request()),
+        Ok(vec![recorded_event(&after)])
+    );
+}
+
+#[test]
+fn paused_session_records_only_until_resumed() {
+    let mut paused = state();
+    paused.question_limit = 2;
+    paused.questions_used = 1;
+    paused.exhausted = true;
+    assert_eq!(
+        ai_session::budget_block(&paused),
+        Some(BudgetBlock::SessionPaused)
+    );
+    assert_eq!(
+        ai_session::decide_request_expert(&paused, &eligible_facts(), request()),
+        Ok(vec![recorded_event(&paused)])
+    );
+    let resumed = fold(
+        &paused,
+        &[AiSessionEvent::AiSessionResumed {
+            session_id: paused.session_id,
+            owner_id: paused.owner_id,
+        }],
+    );
+    assert_eq!(ai_session::budget_block(&resumed), None);
+    assert!(matches!(
+        ai_session::decide_request_expert(&resumed, &eligible_facts(), request())
+            .unwrap_or_default()
+            .as_slice(),
+        [
+            AiSessionEvent::ExpertRequestRecorded { .. },
+            AiSessionEvent::ExpertRequestDispatched { .. },
+            AiSessionEvent::QuestionBudgetDebited { used: 2, .. },
+            AiSessionEvent::QuestionBudgetExhausted { .. },
+        ]
+    ));
+}
+
+#[test]
+fn recorded_context_version_comes_from_topic_facts() {
+    let events = ai_session::decide_request_expert(&state(), &eligible_facts(), request())
+        .unwrap_or_default();
+    assert!(matches!(
+        events.first(),
+        Some(AiSessionEvent::ExpertRequestRecorded {
+            context_topic_version: 7,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn recipient_eligibility_is_one_closed_rule() {
+    let requester = Uuid::from_u128(REQUESTER);
+    let expert = Uuid::from_u128(EXPERT);
+    assert!(ai_session::expert_recipient_eligible(
+        &eligible_facts(),
+        requester,
+        expert
+    ));
+    for (label, topic, recipient) in [
+        ("not a member", facts(&[REQUESTER], &[REQUESTER]), EXPERT),
+        (
+            "member but not related",
+            facts(&[REQUESTER, EXPERT], &[REQUESTER]),
+            EXPERT,
+        ),
+        (
+            "related but not member",
+            facts(&[REQUESTER], &[REQUESTER, EXPERT]),
+            EXPERT,
+        ),
+        ("requester", eligible_facts(), REQUESTER),
+        ("unknown id", eligible_facts(), 99),
+    ] {
+        assert!(
+            !ai_session::expert_recipient_eligible(&topic, requester, Uuid::from_u128(recipient)),
+            "{label}"
+        );
+        let command = RequestExpert {
+            recipient_id: Uuid::from_u128(recipient),
+            ..request()
+        };
+        assert_eq!(
+            ai_session::decide_request_expert(&state(), &topic, command),
+            Err(AiSessionError::RecipientIneligible),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn request_rejects_wrong_owner_and_session() {
+    assert_eq!(
+        ai_session::decide_request_expert(
+            &state(),
+            &eligible_facts(),
+            RequestExpert {
+                owner_id: Uuid::from_u128(9),
+                ..request()
+            }
+        ),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    assert_eq!(
+        ai_session::decide_request_expert(
+            &state(),
+            &eligible_facts(),
+            RequestExpert {
+                session_id: Uuid::from_u128(9),
+                ..request()
+            }
+        ),
+        Err(AiSessionError::SessionMissing)
+    );
+}
+
+fn dispatch() -> DispatchExpertRequest {
+    DispatchExpertRequest {
+        session_id: Uuid::from_u128(1),
+        owner_id: Uuid::from_u128(REQUESTER),
+        request_id: Uuid::from_u128(40),
+    }
+}
+
+fn unresolved() -> ExpertRequestFacts {
+    ExpertRequestFacts {
+        request_id: Uuid::from_u128(40),
+        recipient_id: Uuid::from_u128(EXPERT),
+        status: ExpertRequestStatus::Unresolved,
+    }
+}
+
+#[test]
+fn dispatch_needs_budget_and_resume_and_raise_never_send_by_themselves() {
+    let initial = state();
+    let exhausted = fold(
+        &initial,
+        &ai_session::decide_ask(&initial, question(None)).unwrap_or_default(),
+    );
+    assert_eq!(
+        ai_session::decide_dispatch_expert_request(
+            &exhausted,
+            &eligible_facts(),
+            &unresolved(),
+            dispatch()
+        ),
+        Err(AiSessionError::BudgetExhausted)
+    );
+    let raised = fold(
+        &exhausted,
+        &ai_session::decide_raise_limit(
+            &exhausted,
+            RaiseQuestionLimit {
+                session_id: exhausted.session_id,
+                new_limit: 2,
+            },
+        )
+        .unwrap_or_default(),
+    );
+    // Raised but not resumed: still paused.
+    assert_eq!(
+        ai_session::decide_dispatch_expert_request(
+            &raised,
+            &eligible_facts(),
+            &unresolved(),
+            dispatch()
+        ),
+        Err(AiSessionError::BudgetExhausted)
+    );
+    let resumed = fold(
+        &raised,
+        &ai_session::decide_resume(
+            &raised,
+            ResumeAiSession {
+                session_id: raised.session_id,
+                owner_id: raised.owner_id,
+            },
+        )
+        .unwrap_or_default(),
+    );
+    let events = ai_session::decide_dispatch_expert_request(
+        &resumed,
+        &eligible_facts(),
+        &unresolved(),
+        dispatch(),
+    );
+    assert_eq!(
+        events,
+        Ok(vec![
+            dispatched_event(&resumed),
+            AiSessionEvent::QuestionBudgetDebited {
+                session_id: resumed.session_id,
+                used: 2
+            },
+            AiSessionEvent::QuestionBudgetExhausted {
+                session_id: resumed.session_id
+            },
+        ])
+    );
+}
+
+#[test]
+fn dispatch_rejects_pending_ineligible_and_foreign_requests() {
+    let initial = AiSessionState {
+        question_limit: 3,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::decide_dispatch_expert_request(
+            &initial,
+            &eligible_facts(),
+            &ExpertRequestFacts {
+                status: ExpertRequestStatus::Pending,
+                ..unresolved()
+            },
+            dispatch()
+        ),
+        Err(AiSessionError::RequestAlreadyDispatched)
+    );
+    assert_eq!(
+        ai_session::decide_dispatch_expert_request(
+            &initial,
+            &facts(&[REQUESTER, EXPERT], &[REQUESTER]),
+            &unresolved(),
+            dispatch()
+        ),
+        Err(AiSessionError::RecipientIneligible)
+    );
+    assert_eq!(
+        ai_session::decide_dispatch_expert_request(
+            &initial,
+            &eligible_facts(),
+            &unresolved(),
+            DispatchExpertRequest {
+                owner_id: Uuid::from_u128(9),
+                ..dispatch()
+            }
+        ),
+        Err(AiSessionError::OwnerMismatch)
+    );
+}
+
+#[test]
+fn expert_request_events_roundtrip_through_serde() -> Result<(), serde_json::Error> {
+    let initial = state();
+    for event in [recorded_event(&initial), dispatched_event(&initial)] {
+        let encoded = serde_json::to_string(&event)?;
+        assert_eq!(serde_json::from_str::<AiSessionEvent>(&encoded)?, event);
+    }
+    assert!(serde_json::to_string(&dispatched_event(&initial))?
+        .starts_with(r#"{"ExpertRequestDispatched""#));
+    assert_eq!(
+        serde_json::to_string(&ExpertRequestScope::Recipient)?,
+        r#""Recipient""#
+    );
     Ok(())
 }

@@ -192,3 +192,65 @@ fn legacy_material_context_bytes_decode_without_a_cause() {
     )
     .expect("old canonical bytes remain unchanged");
 }
+
+#[test]
+fn expert_request_events_roundtrip_the_ledger_codec_and_keep_their_ledger_payload() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{AiSessionEvent, ContentRef, ExpertRequestScope};
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let session = Uuid::from_u128(1);
+    let cases = [
+        (
+            AiSessionEvent::ExpertRequestRecorded {
+                session_id: session,
+                owner_id: Uuid::from_u128(3),
+                request_id: Uuid::from_u128(21),
+                topic_id: Uuid::from_u128(2),
+                recipient_id: Uuid::from_u128(22),
+                question: reference(6),
+                reason: reference(7),
+                scope: ExpertRequestScope::Recipient,
+                context_topic_version: 9,
+                source_turn_id: Uuid::from_u128(23),
+            },
+            "Recipient",
+        ),
+        (
+            AiSessionEvent::ExpertRequestDispatched {
+                session_id: session,
+                request_id: Uuid::from_u128(21),
+            },
+            "ExpertRequestDispatched",
+        ),
+    ];
+    for (event, marker) in cases {
+        let domain = DomainEvent::AiSession(event);
+        let recorded = RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: Uuid::from_u128(73),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: Uuid::from_u128(3).to_string(),
+                },
+                recorded_at: 1,
+                stream_id: session,
+                payload: canonicalize(&domain),
+            },
+            event: domain.clone(),
+        };
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, "AiSession");
+        assert!(wire.payload.to_string().contains(marker));
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("AiSession", &metadata).expect("ledger codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("AiSession", &rebuilt, &recorded.header.payload)
+            .expect("reconstructed metadata matches the stored canonical payload");
+    }
+}

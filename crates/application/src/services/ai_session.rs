@@ -1356,7 +1356,7 @@ pub async fn resume_ai_session(
     Ok(())
 }
 
-fn record(
+pub(super) fn record(
     event: DomainEvent,
     principal: &Principal,
     stream_id: Uuid,
@@ -1395,17 +1395,17 @@ fn record_with_id(
         event,
     }
 }
-fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
+pub(super) fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
     principal
         .actor
         .id
         .parse()
         .map_err(|_| AiSessionCommandError::Unauthenticated)
 }
-fn hash(bytes: &[u8]) -> [u8; 32] {
+pub(super) fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
-fn map_commit(error: PortError) -> AiSessionCommandError {
+pub(super) fn map_commit(error: PortError) -> AiSessionCommandError {
     match error {
         PortError::Conflict => AiSessionCommandError::Conflict,
         PortError::NotFound => AiSessionCommandError::NotFound,

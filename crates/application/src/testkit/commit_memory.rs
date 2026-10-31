@@ -103,7 +103,8 @@ impl MemoryCommitPort {
         *self.failure.lock() = Some(stage);
     }
 
-    /// Memory commits pause before taking the atomic ordering/state mutex.
+    /// Memory commits pause before taking the atomic ordering/state mutex; the
+    /// `_stage` argument is ignored because memory has no per-stage commit points.
     pub fn hold_next_commit_at(&self, _stage: CommitStage) -> Box<dyn CommitHold> {
         let reached = Arc::new(Notify::new());
         let (release, released) = oneshot::channel();
@@ -799,12 +800,22 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         let mut turns = Vec::new();
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
+        let mut expert_requests = Vec::new();
         let mut provenance = BTreeMap::new();
         for (_, recorded) in &state.events {
             if recorded.header.stream_id != session_id {
                 continue;
             }
             match &recorded.event {
+                crate::DomainEvent::AiSession(
+                    event @ (crate::AiSessionEvent::ExpertRequestRecorded { .. }
+                    | crate::AiSessionEvent::ExpertRequestDispatched { .. }),
+                ) => crate::fold_expert_request(
+                    &mut expert_requests,
+                    event,
+                    recorded.header.event_id,
+                    recorded.header.causation_id,
+                )?,
                 crate::DomainEvent::AiSession(crate::AiSessionEvent::QuestionAnswered {
                     question,
                     answer,
@@ -867,6 +878,10 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             summary.provenance =
                 provenance.remove(&(summary.output.content_id, summary.output.version));
         }
+        for request in &mut expert_requests {
+            request.question = memory_content(&state, &request.question_ref)?;
+            request.reason = memory_content(&state, &request.reason_ref)?;
+        }
         Ok(Some(crate::AiSessionView {
             state: session,
             version,
@@ -877,6 +892,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             turns,
             insights,
             summaries,
+            expert_requests,
         }))
     }
 

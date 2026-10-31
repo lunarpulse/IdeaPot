@@ -1,6 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_domain::{
-    ai_session::AiSessionEvent, data_processing::DataProcessingApproved, topic::ContentRef,
+    ai_session::{AiSessionEvent, ExpertRequestScope},
+    data_processing::DataProcessingApproved,
+    topic::ContentRef,
 };
 use ideapot_kernel::{
     canonical::{CanonicalEncode, CanonicalEncoder},
@@ -148,6 +150,30 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
                 owner_id: owner,
             }),
             include_str!("golden/ai_session_resumed.canonical.hex"),
+        ),
+        (
+            "ai_expert_request_recorded",
+            encode_hex(&AiSessionEvent::ExpertRequestRecorded {
+                session_id: session,
+                owner_id: owner,
+                request_id: Uuid::from_u128(21),
+                topic_id: topic,
+                recipient_id: Uuid::from_u128(22),
+                question: question.clone(),
+                reason: answer.clone(),
+                scope: ExpertRequestScope::Recipient,
+                context_topic_version: 9,
+                source_turn_id: Uuid::from_u128(23),
+            }),
+            include_str!("golden/ai_expert_request_recorded.canonical.hex"),
+        ),
+        (
+            "ai_expert_request_dispatched",
+            encode_hex(&AiSessionEvent::ExpertRequestDispatched {
+                session_id: session,
+                request_id: Uuid::from_u128(21),
+            }),
+            include_str!("golden/ai_expert_request_dispatched.canonical.hex"),
         ),
         (
             "data_processing_approved",

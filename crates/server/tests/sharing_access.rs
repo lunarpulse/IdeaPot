@@ -120,7 +120,9 @@ impl AiSessionReadPort for Reader {
                     AiSessionEvent::QuestionAnswered { .. }
                     | AiSessionEvent::EvidenceUsed { .. }
                     | AiSessionEvent::InsightRecorded { .. }
-                    | AiSessionEvent::SummaryComposed { .. } => {}
+                    | AiSessionEvent::SummaryComposed { .. }
+                    | AiSessionEvent::ExpertRequestRecorded { .. }
+                    | AiSessionEvent::ExpertRequestDispatched { .. } => {}
                 }
             }
         }

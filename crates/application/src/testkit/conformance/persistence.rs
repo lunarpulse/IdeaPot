@@ -1097,6 +1097,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     artifact_links(h, owner, second_principal, &mut transcript).await;
     sharing_policy(h, owner, &mut transcript).await;
     sharing_policy_conflicts(h, owner, &mut transcript).await;
+    expert_request_budget(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -4477,6 +4478,741 @@ impl CommitPort for PausedSharingCommit {
         let batch = self.pending.lock().take().expect("held sharing batch");
         self.inner.commit(batch).await
     }
+}
+
+/// Every commit waits until `parties` commits have been judged against the same
+/// stream versions, then commits one at a time: the first lands and the rest
+/// hold a stale expected version.
+struct GatedCommit {
+    inner: Arc<dyn CommitPort>,
+    barrier: tokio::sync::Barrier,
+    serial: tokio::sync::Mutex<()>,
+}
+
+#[async_trait]
+impl CommitPort for GatedCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.inner.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        self.barrier.wait().await;
+        let _turn = self.serial.lock().await;
+        self.inner.commit(batch).await
+    }
+}
+
+/// Remembers the last batch handed to the inner commit port, so a failed
+/// commit can be checked for leftovers.
+struct CapturingCommit {
+    inner: Arc<dyn CommitPort>,
+    last: parking_lot::Mutex<Option<CommitBatch>>,
+}
+
+#[async_trait]
+impl CommitPort for CapturingCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.inner.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        *self.last.lock() = Some(batch.clone());
+        self.inner.commit(batch).await
+    }
+}
+
+struct ExpertWorld {
+    p: PersistencePorts,
+    topic: Uuid,
+    session: Uuid,
+    turn: Uuid,
+    owner: Uuid,
+    expert: Uuid,
+    principal: crate::Principal,
+    ids: Arc<crate::testkit::determinism_fakes::FakeId>,
+    clock: Arc<crate::testkit::determinism_fakes::FakeClock>,
+}
+
+impl ExpertWorld {
+    /// A topic with the owner and one expert member (related only when asked),
+    /// plus an owner session (limit 4) that already answered one question.
+    async fn open(h: &impl PersistenceHarness, owner: Uuid, expert: Uuid, related: bool) -> Self {
+        use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+        use crate::{handle_membership, AiSessionEvent, MembershipAction, MembershipRequest};
+
+        let p = h.fresh().await;
+        let topic = Uuid::from_u128(0x44001);
+        let session = Uuid::from_u128(0x44002);
+        sharing_topic_fixture(&p, owner, topic).await;
+        let world_ids = Arc::new(FakeId::new(0x4_4000_0000, 0x4_4000_0000));
+        let world_clock = Arc::new(FakeClock::new(440));
+        let principal = crate::Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: owner.to_string(),
+            },
+        };
+        let mut membership = vec![(expert, MembershipAction::Admit)];
+        if related {
+            membership.push((
+                expert,
+                MembershipAction::Relate {
+                    reason: "knows the subject".into(),
+                },
+            ));
+        }
+        for (index, (member, action)) in membership.into_iter().enumerate() {
+            handle_membership(
+                p.commit.as_ref(),
+                p.access.clone(),
+                world_ids.as_ref(),
+                world_clock.as_ref(),
+                &principal,
+                MembershipRequest {
+                    command_id: fixture_uuid(0x44010 + index as u128),
+                    topic_id: topic,
+                    member_id: member,
+                    action,
+                },
+            )
+            .await
+            .expect("expert request: membership fixture");
+        }
+        let reference = |id: u128| ContentRef {
+            content_id: Uuid::from_u128(id),
+            version: 1,
+        };
+        let opening = reference(0x31502 + 10000);
+        let events = vec![
+            AiSessionEvent::SessionOpened {
+                session_id: session,
+                topic_id: topic,
+                owner_id: owner,
+                title: opening.clone(),
+                purpose: opening,
+                question_limit: 4,
+            },
+            AiSessionEvent::QuestionAnswered {
+                session_id: session,
+                owner_id: owner,
+                question: reference(0x44020),
+                answer: reference(0x44021),
+            },
+            AiSessionEvent::QuestionBudgetDebited {
+                session_id: session,
+                used: 1,
+            },
+        ];
+        let mut seed = batch(owner, 0x44030, &[(session, 0, events.len())]);
+        for (recorded, event) in seed.events.iter_mut().zip(events) {
+            let event = DomainEvent::AiSession(event);
+            recorded.header.payload = canonicalize(&event);
+            recorded.event = event;
+        }
+        let turn = seed.events[1].header.event_id;
+        seed.content_writes = [(0x44020, "seed question"), (0x44021, "seed answer")]
+            .into_iter()
+            .map(|(id, body)| ContentWrite {
+                reference: reference(id),
+                body: body.into(),
+            })
+            .collect();
+        p.commit
+            .commit(seed)
+            .await
+            .expect("expert request: session fixture");
+        Self {
+            p,
+            topic,
+            session,
+            turn,
+            owner,
+            expert,
+            principal,
+            ids: world_ids,
+            clock: world_clock,
+        }
+    }
+
+    async fn request_with(
+        &self,
+        commit: &dyn CommitPort,
+        principal: &crate::Principal,
+        command: u128,
+        recipient: Uuid,
+        turn: Uuid,
+        question: &str,
+    ) -> Result<crate::ExpertRequestSummary, crate::AiSessionCommandError> {
+        crate::request_expert_clarification(
+            commit,
+            self.p.sessions.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            principal,
+            self.session,
+            fixture_uuid(command),
+            recipient,
+            turn,
+            question.into(),
+            "reason".into(),
+        )
+        .await
+    }
+
+    async fn request(
+        &self,
+        command: u128,
+        question: &str,
+    ) -> Result<crate::ExpertRequestSummary, crate::AiSessionCommandError> {
+        self.request_with(
+            self.p.commit.as_ref(),
+            &self.principal,
+            command,
+            self.expert,
+            self.turn,
+            question,
+        )
+        .await
+    }
+
+    async fn dispatch(
+        &self,
+        command: u128,
+        request: Uuid,
+    ) -> Result<crate::ExpertRequestSummary, crate::AiSessionCommandError> {
+        crate::dispatch_expert_request(
+            self.p.commit.as_ref(),
+            self.p.sessions.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            &self.principal,
+            self.session,
+            fixture_uuid(command),
+            request,
+        )
+        .await
+    }
+
+    async fn events(&self) -> usize {
+        self.p.reader.load_events(self.session).await.unwrap().len()
+    }
+
+    async fn view(&self) -> crate::AiSessionView {
+        self.p
+            .sessions
+            .session_content(self.session)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn requests(&self) -> Vec<crate::ExpertRequestSummary> {
+        crate::expert_requests(self.p.sessions.as_ref(), &self.principal, self.session)
+            .await
+            .unwrap()
+    }
+}
+
+/// Expert requests spend the originating session's question budget atomically
+/// on every backend; blocked requests stay unresolved until an explicit send.
+async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    use crate::{
+        AiSessionCommandError as Error, AiSessionEvent, ExpertRequestBlock as Block,
+        ExpertRequestStatus as Status,
+    };
+
+    // Persistent backends seed a second fixture principal (foreign keys); the memory
+    // harness has none, so the expert falls back to a synthetic account there.
+    let expert = h
+        .fixture_principals()
+        .into_iter()
+        .find(|principal| *principal != owner)
+        .unwrap_or(Uuid::from_u128(999_999));
+    let ineligible = || Error::Invalid("Choose a related topic member other than yourself".into());
+
+    // Every commit stage leaves no request, debit, body or receipt, and the
+    // same command then succeeds exactly once.
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let w = ExpertWorld::open(h, owner, expert, true).await;
+        let capture = CapturingCommit {
+            inner: w.p.commit.clone(),
+            last: parking_lot::Mutex::new(None),
+        };
+        let before = w.events().await;
+        h.fail_next_commit_at(stage).await;
+        assert_eq!(
+            w.request_with(&capture, &w.principal, 1, w.expert, w.turn, "Q1")
+                .await,
+            Err(Error::Storage),
+            "expert_request fault_{stage:?}"
+        );
+        let failed = capture.last.lock().take().expect("failed batch");
+        assert_eq!(w.events().await, before, "fault_{stage:?}: events");
+        assert!(w.view().await.expert_requests.is_empty());
+        assert_eq!(w.view().await.state.questions_used, 1);
+        for write in &failed.content_writes {
+            assert!(
+                w.p.content.get(&write.reference).await.unwrap().is_none(),
+                "fault_{stage:?}: body"
+            );
+        }
+        assert!(
+            w.p.commit
+                .lookup_idempotent(&failed.idempotency.key, failed.idempotency.request_digest)
+                .await
+                .unwrap()
+                .is_none(),
+            "fault_{stage:?}: receipt"
+        );
+        let recovered = w.request(1, "Q1").await.expect("fault recovery");
+        assert_eq!(recovered.status, Status::Pending);
+        assert_eq!(w.events().await, before + 3);
+        assert_eq!(w.request(1, "Q1").await, Ok(recovered));
+        assert_eq!(w.events().await, before + 3, "replay adds nothing");
+    }
+
+    let w = ExpertWorld::open(h, owner, expert, false).await;
+    let seeded = w.events().await;
+    // A member who is not related, the requester and an unknown id are all
+    // rejected with the same message and no writes.
+    for recipient in [w.owner, w.expert, Uuid::from_u128(0x44099)] {
+        assert_eq!(
+            w.request_with(
+                w.p.commit.as_ref(),
+                &w.principal,
+                1,
+                recipient,
+                w.turn,
+                "Q1"
+            )
+            .await,
+            Err(ineligible())
+        );
+    }
+    assert_eq!(w.events().await, seeded);
+    crate::handle_membership(
+        w.p.commit.as_ref(),
+        w.p.access.clone(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &w.principal,
+        crate::MembershipRequest {
+            command_id: fixture_uuid(0x44050),
+            topic_id: w.topic,
+            member_id: w.expert,
+            action: crate::MembershipAction::Relate {
+                reason: "knows the subject".into(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    // A request with budget records, sends and debits in one commit; replay is
+    // current, not a second debit, and a different body under the same
+    // command is a conflict.
+    let first = w.request(1, "Q1").await.expect("first request");
+    assert_eq!(first.status, Status::Pending);
+    assert_eq!(first.blocked_by, None);
+    assert_eq!(
+        (first.remaining, first.context_topic_version > 0),
+        (2, true)
+    );
+    assert_eq!(first.source_turn_id, w.turn);
+    assert_eq!(
+        (first.question.as_str(), first.reason.as_str()),
+        ("Q1", "reason")
+    );
+    let sent = w.events().await;
+    assert_eq!(sent, seeded + 3);
+    assert_eq!(w.request(1, "Q1").await, Ok(first.clone()));
+    assert_eq!(w.request(1, "Another question").await, Err(Error::Conflict));
+    assert_eq!(w.events().await, sent);
+
+    // Ineligible recipients and bad inputs leave nothing behind.
+    assert_eq!(
+        w.request_with(w.p.commit.as_ref(), &w.principal, 2, w.owner, w.turn, "Q")
+            .await,
+        Err(ineligible())
+    );
+    assert_eq!(
+        w.request_with(
+            w.p.commit.as_ref(),
+            &w.principal,
+            2,
+            w.expert,
+            Uuid::from_u128(0x44098),
+            "Q"
+        )
+        .await,
+        Err(Error::NotFound)
+    );
+    assert!(matches!(
+        w.request(2, "  ").await,
+        Err(Error::Invalid(reason)) if reason == "Write the question and the reason"
+    ));
+    let expert_principal = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: w.expert.to_string(),
+        },
+    };
+    assert_eq!(
+        w.request_with(
+            w.p.commit.as_ref(),
+            &expert_principal,
+            2,
+            w.expert,
+            w.turn,
+            "Q"
+        )
+        .await,
+        Err(Error::NotFound),
+        "non-owner member learns nothing"
+    );
+    let agent = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Agent,
+            id: w.owner.to_string(),
+        },
+    };
+    assert_eq!(
+        w.request_with(w.p.commit.as_ref(), &agent, 2, w.expert, w.turn, "Q")
+            .await,
+        Err(Error::Denied)
+    );
+    assert_eq!(w.events().await, sent, "rejections write nothing");
+
+    // Four concurrent requests compete for two remaining questions. All read
+    // the same versions, so one commits and the rest conflict; retrying the
+    // losers with the same commands re-judges each against the new state.
+    let gate = Arc::new(GatedCommit {
+        inner: w.p.commit.clone(),
+        barrier: tokio::sync::Barrier::new(4),
+        serial: tokio::sync::Mutex::new(()),
+    });
+    let w = Arc::new(w);
+    let mut wave = Vec::new();
+    for command in 10..14u128 {
+        let (gate, w) = (gate.clone(), w.clone());
+        wave.push(tokio::spawn(async move {
+            w.request_with(
+                gate.as_ref(),
+                &w.principal,
+                command,
+                w.expert,
+                w.turn,
+                &format!("Q{command}"),
+            )
+            .await
+        }));
+    }
+    let mut winners = 0;
+    let mut losers = Vec::new();
+    for (index, handle) in wave.into_iter().enumerate() {
+        match handle.await.unwrap() {
+            Ok(_) => winners += 1,
+            Err(Error::Conflict) => losers.push(10 + index as u128),
+            other => panic!("expert_request concurrency: {other:?}"),
+        }
+    }
+    assert_eq!((winners, losers.len()), (1, 3));
+    for command in &losers {
+        w.request(*command, &format!("Q{command}"))
+            .await
+            .expect("expert_request: loser retry");
+    }
+    let w = Arc::into_inner(w).expect("wave finished");
+    let view = w.view().await;
+    let count = |status| {
+        view.expert_requests
+            .iter()
+            .filter(|request| request.status == status)
+            .count()
+    };
+    assert_eq!((count(Status::Pending), count(Status::Unresolved)), (3, 2));
+    assert_eq!(
+        view.state.questions_used as usize,
+        1 + count(Status::Pending),
+        "debits equal answered questions plus sent requests"
+    );
+    assert_eq!(view.state.questions_used, view.state.question_limit);
+    assert!(view.state.exhausted);
+
+    // Exhausted: a request is only recorded.
+    let blocked = w.request(20, "Q20").await.expect("exhausted request");
+    assert_eq!(
+        (blocked.status, blocked.blocked_by, blocked.remaining),
+        (Status::Unresolved, Some(Block::QuestionLimit), 0)
+    );
+    let recorded_only = w.events().await;
+    assert_eq!(
+        recorded_only,
+        sent + 9 + 1,
+        "wave events plus the unresolved record"
+    );
+    assert_eq!(w.request(20, "Q20").await, Ok(blocked.clone()));
+    assert_eq!(w.events().await, recorded_only);
+    let unresolved: Vec<_> = w
+        .requests()
+        .await
+        .into_iter()
+        .filter(|request| request.status == Status::Unresolved)
+        .collect();
+    assert_eq!(unresolved.len(), 3);
+    let pending = w
+        .requests()
+        .await
+        .into_iter()
+        .find(|request| request.status == Status::Pending)
+        .unwrap();
+    assert_eq!(
+        w.dispatch(30, unresolved[0].request_id).await,
+        Err(Error::BudgetExhausted)
+    );
+    assert!(matches!(
+        w.dispatch(30, pending.request_id).await,
+        Err(Error::Invalid(reason)) if reason == "This request was already sent"
+    ));
+    assert_eq!(w.events().await, recorded_only);
+
+    // A raise alone leaves the session paused; a resume alone sends nothing.
+    let admin = |command| (fixture_uuid(command), w.principal.clone());
+    let (raise_command, operator) = admin(40);
+    crate::raise_question_limit(
+        w.p.commit.as_ref(),
+        w.p.sessions.as_ref(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &operator,
+        w.session,
+        6,
+        raise_command,
+    )
+    .await
+    .unwrap();
+    let after_raise = w.requests().await;
+    assert!(after_raise
+        .iter()
+        .filter(|request| request.status == Status::Unresolved)
+        .all(|request| request.blocked_by == Some(Block::SessionPaused)));
+    assert_eq!(
+        w.dispatch(31, unresolved[0].request_id).await,
+        Err(Error::BudgetExhausted)
+    );
+    crate::resume_ai_session(
+        w.p.commit.as_ref(),
+        w.p.sessions.as_ref(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &w.principal,
+        w.session,
+        fixture_uuid(41),
+    )
+    .await
+    .unwrap();
+    let after_resume = w.requests().await;
+    assert!(after_resume
+        .iter()
+        .filter(|request| request.status == Status::Unresolved)
+        .all(|request| request.blocked_by.is_none()));
+    assert_eq!(
+        after_resume
+            .iter()
+            .filter(|request| request.status == Status::Pending)
+            .count(),
+        3,
+        "raise and resume never send by themselves"
+    );
+
+    // Only explicit sends spend the new questions.
+    let events_before_send = w.events().await;
+    let sent_one = w.dispatch(32, unresolved[0].request_id).await.unwrap();
+    assert_eq!((sent_one.status, sent_one.remaining), (Status::Pending, 1));
+    assert_eq!(w.events().await, events_before_send + 2);
+    assert_eq!(w.dispatch(32, unresolved[0].request_id).await, Ok(sent_one));
+    assert_eq!(
+        w.dispatch(32, unresolved[1].request_id).await,
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        w.events().await,
+        events_before_send + 2,
+        "replay adds nothing"
+    );
+    let sent_two = w.dispatch(33, unresolved[1].request_id).await.unwrap();
+    assert_eq!((sent_two.status, sent_two.remaining), (Status::Pending, 0));
+    assert_eq!(
+        w.events().await,
+        events_before_send + 2 + 3,
+        "last send exhausts"
+    );
+    assert_eq!(
+        w.dispatch(34, unresolved[2].request_id).await,
+        Err(Error::BudgetExhausted)
+    );
+    let view = w.view().await;
+    assert_eq!(view.state.questions_used, view.state.question_limit);
+    assert_eq!(
+        view.expert_requests
+            .iter()
+            .filter(|request| request.status == Status::Pending)
+            .count()
+            + 1,
+        view.state.questions_used as usize
+    );
+
+    // A recipient who left the topic outranks every budget reason.
+    crate::handle_membership(
+        w.p.commit.as_ref(),
+        w.p.access.clone(),
+        w.ids.as_ref(),
+        w.clock.as_ref(),
+        &w.principal,
+        crate::MembershipRequest {
+            command_id: fixture_uuid(42),
+            topic_id: w.topic,
+            member_id: w.expert,
+            action: crate::MembershipAction::Remove,
+        },
+    )
+    .await
+    .unwrap();
+    let left = w.requests().await;
+    assert_eq!(
+        left[left.len() - 1].blocked_by,
+        Some(Block::RecipientUnavailable)
+    );
+    assert!(left
+        .iter()
+        .filter(|request| request.status == Status::Pending)
+        .all(|request| request.blocked_by.is_none()));
+    assert_eq!(
+        w.dispatch(35, unresolved[2].request_id).await,
+        Err(ineligible())
+    );
+
+    // A topic change or a competing session write between the read and the
+    // commit loses with no events, and the same command then succeeds.
+    for scenario in ["topic_changed", "question_answered"] {
+        let w = Arc::new(ExpertWorld::open(h, owner, expert, true).await);
+        let before = w.events().await;
+        let paused = Arc::new(PausedSharingCommit {
+            inner: w.p.commit.clone(),
+            pending: parking_lot::Mutex::new(None),
+            reached: tokio::sync::Notify::new(),
+            released: tokio::sync::Notify::new(),
+        });
+        let in_flight = {
+            let (paused, w) = (paused.clone(), w.clone());
+            tokio::spawn(async move {
+                w.request_with(paused.as_ref(), &w.principal, 1, w.expert, w.turn, "Q1")
+                    .await
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused.reached.notified())
+            .await
+            .expect("expert request reaches commit");
+        if scenario == "topic_changed" {
+            crate::handle_membership(
+                w.p.commit.as_ref(),
+                w.p.access.clone(),
+                w.ids.as_ref(),
+                w.clock.as_ref(),
+                &w.principal,
+                crate::MembershipRequest {
+                    command_id: fixture_uuid(43),
+                    topic_id: w.topic,
+                    member_id: w.expert,
+                    action: crate::MembershipAction::Remove,
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            let version = w.view().await.version;
+            let mut answered = batch(owner, 0x44040, &[(w.session, version, 2)]);
+            let reference = |id: u128| ContentRef {
+                content_id: Uuid::from_u128(id),
+                version: 1,
+            };
+            let events = vec![
+                AiSessionEvent::QuestionAnswered {
+                    session_id: w.session,
+                    owner_id: owner,
+                    question: reference(0x44041),
+                    answer: reference(0x44042),
+                },
+                AiSessionEvent::QuestionBudgetDebited {
+                    session_id: w.session,
+                    used: 2,
+                },
+            ];
+            for (recorded, event) in answered.events.iter_mut().zip(events) {
+                let event = DomainEvent::AiSession(event);
+                recorded.header.payload = canonicalize(&event);
+                recorded.event = event;
+            }
+            answered.content_writes = [0x44041, 0x44042]
+                .into_iter()
+                .map(|id| ContentWrite {
+                    reference: reference(id),
+                    body: "competing answer".into(),
+                })
+                .collect();
+            w.p.commit.commit(answered).await.unwrap();
+        }
+        let after_competitor = w.events().await;
+        paused.released.notify_one();
+        assert_eq!(
+            in_flight.await.unwrap(),
+            Err(Error::Conflict),
+            "expert_request {scenario}"
+        );
+        assert_eq!(
+            w.events().await,
+            after_competitor,
+            "{scenario}: loser wrote"
+        );
+        assert!(w.view().await.expert_requests.is_empty());
+        assert!(after_competitor >= before);
+        if scenario == "topic_changed" {
+            assert_eq!(w.request(1, "Q1").await, Err(ineligible()));
+        } else {
+            let retried = w.request(1, "Q1").await.expect("retry after conflict");
+            assert_eq!(retried.status, Status::Pending);
+        }
+    }
+    transcript.push_str(
+        "expert_request_budget: fault_rollback atomic_debit replay_current digest_conflict ineligible_one_message owner_human_only concurrent_never_overdraw exhausted_unresolved raise_alone_paused resume_alone_unresolved explicit_send_debits recipient_left_blocked stale_topic_conflict stale_session_conflict\n",
+    );
 }
 
 async fn sharing_policy_conflicts(

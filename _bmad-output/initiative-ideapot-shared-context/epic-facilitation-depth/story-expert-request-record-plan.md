@@ -3,13 +3,13 @@ title: '전문가 요청 기록과 원 세션 질문 한도의 원자적 차감'
 type: 'feature'
 ticket: '4'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'f1084d881e6a7758d176ea34174472623dede10c'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -130,11 +130,24 @@ deferred: []
 
 ## Implementation Notes
 
+- 도메인: `AiSessionEvent::{ExpertRequestRecorded, ExpertRequestDispatched}`, `ExpertRequestScope::Recipient`, `ExpertRequestStatus`, `BudgetBlock`/`budget_block`, 공용 차감 helper(`decide_ask`는 이벤트 순서·바이트 불변), `expert_recipient_eligible`, `decide_request_expert`, `decide_dispatch_expert_request`. 새 golden 2개만 추가했고 기존 hex는 그대로다. 발송 결정의 검사 순서는 이미 발송됨 → 수신자 자격 → 한도다.
+- 응용: `services/expert_request.rs`(생성·발송·목록)와 `fold_expert_request`(memory·PG·Turso 공용). `AiSessionState`·migration·projection 열은 변경 없음. 발송·생성의 expected version은 topic stream(`session_decision.topic_version`)과 세션 stream(`view.version`)이며 `topic_guard`는 `None`. 읽기·replay 표시는 모두 `owned_view`(소유자 접근 확인 후 같은 view)를 거친다.
+- 오류 매핑(`AiSessionCommandError` 재사용): 비인간 주체 `Denied`(가장 먼저), 빈 입력·부적격 수신자·재발송은 `Invalid`, 비소유자·없는 출처 turn·없는 요청 `NotFound`, 막힌 발송 `BudgetExhausted`, 경합 `Conflict`.
+- 편차(웹 계약): 화면이 쓰는 turn 식별자는 기존 `AiSessionTurnWire.turn_id`(= 답변 content id)라서 서버 함수는 그 값을 받아 서버에서 해당 turn의 `event_id`로 바꿔 서비스에 넘기고, `ExpertRequestWire.source_turn_id`도 같은 `turn_id`로 되돌려 보낸다. 서비스·ledger의 `source_turn_id`는 계획대로 `QuestionAnswered` 이벤트 id다.
+- 편차(테스트 위치): 서버 함수 접근 테스트는 전역 `AppState`를 독립 프로세스에서 쓰려고 `crates/server/tests/expert_request_access.rs`에 두었다(`sharing_access.rs`에는 로컬 exhaustive fold만 새 변형을 추가). 서비스 테스트는 `crates/application/tests/expert_request.rs`, 알림은 `tests/notifications.rs`, codec은 `crates/adapters/tests/event_wire.rs`.
+- conformance 시나리오 `expert_request_budget`: 단계별 실패 rollback(본문·receipt 포함), 원자 차감, replay·digest Conflict, 부적격 수신자 한 문구, 소유자·사람 한정, 4개 동시 요청(모두 같은 버전을 읽게 한 뒤 직렬 commit; 승자 1, 패자 `Conflict`; 같은 command id 재시도) 불변식, 소진·중지·상향만·재개만·상향+재개+명시 발송, 수신자 이탈 우선순위, 확인 뒤 topic 변경·세션 쓰기 경합. PG는 계정 FK 때문에 구성원을 소유자 외 fixture 계정 하나(전문가)만 쓴다.
+
 ## Plan Change Log
 
 - 2026-10-31: Design Notes의 "사용자 결정 필요" 다섯 항목은 계획이 권한 기본값으로 진행하고, 사용자는 4.5 plan checkpoint(전달·미리보기)에서 뒤집을 수 있다. 4.4는 plan checkpoint가 아니다.
 
 ## Review Triage Log
+
+### 2026-10-31 - Review pass (haiku-5.5 reviewer)
+- verdicts: 3 findings - high 0, medium 0, low 3, false 0, maybe-false 0
+  - `[low]` `[defer]` commit 뒤 `present`가 `owned_view`를 다시 읽어 그 사이 소유자 권한이 회수되면 commit된 명령이 NotFound를 돌려주고 replay도 같다. 노출은 없고 오류 문구만 부정확하다. 문서화하고 받아들인다(commit된 이벤트로 요약 만들기는 후속).
+  - `[low]` `[patch]` 메모리 `hold_next_commit_at`이 `_stage`를 무시하는 점이 문서에 없었다. patch: 주석으로 밝혔다.
+  - `[low]` `[reject]` 새 conformance의 전문가 fallback id(`999_999`)가 도달할 수 없다는 지적은 틀렸다 — 메모리 harness는 보조 fixture 주체가 없어 fallback을 쓴다(`expect`로 바꾸자 gate의 메모리 conformance가 실패해 되돌렸다). 대신 이유를 주석으로 남겼다.
 
 ## Design Notes
 
@@ -164,3 +177,11 @@ deferred: []
 - RustFS가 있는 PG·Turso compose e2e -- expected: 전체 spec 통과(새 spec 없음)
 - 라이선스 deny와 NOTICE diff -- expected: exit 0
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일 2개만, 수정 없음
+
+## Auto Run Result
+
+- status: built (2026-10-31)
+- gate(`/tmp/ideapot-44-gates-run1`, conformance 수정 뒤 `run2`): fmt·workspace clippy(pg·s3·extract) 0, `cargo test --workspace`는 `run1`에서 91 passed / 1 failed(실패 1건은 리뷰 patch가 일으킨 메모리 conformance 하나 — 아래), 수정 뒤 `cargo test -p ideapot-application` 362 passed / 0 failed, extraction 0, local blob·RustFS s3 blob 0, PG 18.6 ignored suite 0, `cargo xtask conformance`(세 backend) 0, `cargo xtask verify` 0, wasm build 0, wasm32 clippy 0, 라이선스 deny·NOTICE diff 0, Turso compose e2e 55 passed, PG compose e2e 55 passed(`run2`). 기존 golden hex 무변경, 새 golden 2개만 추가. 4.4는 UI가 없어 새 browser 테스트가 없다(계획대로).
+- 리뷰는 haiku-5.5로 수행했고 지적 3건(low)을 닫았다. 그중 conformance fallback id를 `expect`로 바꾸라는 지적은 틀렸다 — 메모리 harness에는 보조 fixture 주체가 없어 fallback이 쓰인다. 바꾸자 gate가 실패해 되돌리고 이유를 주석으로 남겼다.
+- PG e2e 첫 실행에서 `objection.spec.ts`가 합의 진술 단계로 한 번 실패했고(같은 종류의 간헐 실패, deferred-work 가설 H1~H3) 재실행에서 통과했다. 최근 세 스토리에서 PG 첫 실행의 약 1/3이다.
+- 남은 위험: commit 뒤 `present`가 권한을 다시 읽어 그 사이 권한이 회수되면 commit된 명령이 NotFound를 돌려줄 수 있다(노출 없음, deferred). 요청은 4.5 전까지 소유자만 읽는다.

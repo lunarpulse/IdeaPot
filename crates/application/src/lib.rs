@@ -21,8 +21,9 @@ pub use ideapot_domain::{
         ReviseDecision, StatementAudience, StatementState,
     },
     ai_session::{
-        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, ComposeSummary, OpenAiSession,
-        RaiseQuestionLimit, RecordInsight, ResumeAiSession,
+        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, BudgetBlock, ComposeSummary,
+        DispatchExpertRequest, ExpertRequestFacts, ExpertRequestScope, ExpertRequestStatus,
+        OpenAiSession, RaiseQuestionLimit, RecordInsight, RequestExpert, ResumeAiSession,
     },
     alignment::{
         AlignmentError, AlignmentInvalidated, AlignmentOutcome, AlignmentRecorded, AlignmentState,
@@ -103,9 +104,10 @@ pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    AiSessionReadPort, AiSessionView, FollowUpQuestion, MissingPerspective, ModelAnswer,
-    ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
-    SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
+    fold_expert_request, AiSessionReadPort, AiSessionView, ExpertRequestRecord, FollowUpQuestion,
+    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
+    PerspectiveKind, PerspectiveTarget, SessionInsight, SessionProvenance, SessionSummary,
+    SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -142,6 +144,10 @@ pub use services::access::{
 pub use services::ai_session::{
     approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
     record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,
+};
+pub use services::expert_request::{
+    dispatch_expert_request, expert_requests, request_expert_clarification, ExpertRequestBlock,
+    ExpertRequestSummary,
 };
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{

@@ -544,6 +544,8 @@ async fn update_ai_session_projection(
         | AiSessionEvent::EvidenceUsed { .. }
         | AiSessionEvent::InsightRecorded { .. }
         | AiSessionEvent::SummaryComposed { .. }
+        | AiSessionEvent::ExpertRequestRecorded { .. }
+        | AiSessionEvent::ExpertRequestDispatched { .. }
         | AiSessionEvent::SessionOpened { .. } => {}
     }
     Ok(())
@@ -991,6 +993,7 @@ impl AiSessionReadPort for TursoTopicStore {
             let mut turns = Vec::new();
             let mut insights = Vec::new();
             let mut summaries = Vec::new();
+            let mut expert_requests = Vec::new();
             let mut provenance = BTreeMap::new();
             for row in &rows {
                 let recorded = super::ledger::decode(row)?;
@@ -1054,12 +1057,25 @@ impl AiSessionReadPort for TursoTopicStore {
                             },
                         );
                     }
+                    event @ (AiSessionEvent::ExpertRequestRecorded { .. }
+                    | AiSessionEvent::ExpertRequestDispatched { .. }) => {
+                        ideapot_application::fold_expert_request(
+                            &mut expert_requests,
+                            &event,
+                            event_id,
+                            command_id,
+                        )?;
+                    }
                     AiSessionEvent::SessionOpened { .. }
                     | AiSessionEvent::QuestionBudgetDebited { .. }
                     | AiSessionEvent::QuestionBudgetExhausted { .. }
                     | AiSessionEvent::QuestionLimitRaised { .. }
                     | AiSessionEvent::AiSessionResumed { .. } => {}
                 }
+            }
+            for request in &mut expert_requests {
+                request.question = snapshot_content(&read, &request.question_ref).await?;
+                request.reason = snapshot_content(&read, &request.reason_ref).await?;
             }
             for turn in &mut turns {
                 turn.provenance =
@@ -1077,6 +1093,7 @@ impl AiSessionReadPort for TursoTopicStore {
                 turns,
                 insights,
                 summaries,
+                expert_requests,
             }))
         }
         .await;

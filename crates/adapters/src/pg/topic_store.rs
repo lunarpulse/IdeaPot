@@ -655,6 +655,7 @@ impl AiSessionReadPort for PgTopicStore {
         let mut turns = Vec::new();
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
+        let mut expert_requests = Vec::new();
         let mut provenance = std::collections::BTreeMap::new();
         for row in events {
             let recorded = super::ledger::decode_recorded_row(&row)?;
@@ -721,12 +722,25 @@ impl AiSessionReadPort for PgTopicStore {
                         },
                     );
                 }
+                event @ (AiSessionEvent::ExpertRequestRecorded { .. }
+                | AiSessionEvent::ExpertRequestDispatched { .. }) => {
+                    ideapot_application::fold_expert_request(
+                        &mut expert_requests,
+                        &event,
+                        event_id,
+                        command_id,
+                    )?;
+                }
                 AiSessionEvent::SessionOpened { .. }
                 | AiSessionEvent::QuestionBudgetDebited { .. }
                 | AiSessionEvent::QuestionBudgetExhausted { .. }
                 | AiSessionEvent::QuestionLimitRaised { .. }
                 | AiSessionEvent::AiSessionResumed { .. } => {}
             }
+        }
+        for request in &mut expert_requests {
+            request.question = snapshot_content(&mut tx, &request.question_ref).await?;
+            request.reason = snapshot_content(&mut tx, &request.reason_ref).await?;
         }
         for turn in &mut turns {
             turn.provenance =
@@ -745,6 +759,7 @@ impl AiSessionReadPort for PgTopicStore {
             turns,
             insights,
             summaries,
+            expert_requests,
         }))
     }
 
@@ -926,6 +941,8 @@ async fn update_ai_session_projection(
         AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id.to_string()).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::QuestionAnswered { .. } | AiSessionEvent::EvidenceUsed { .. }
         | AiSessionEvent::InsightRecorded { .. } | AiSessionEvent::SummaryComposed { .. }
+        | AiSessionEvent::ExpertRequestRecorded { .. }
+        | AiSessionEvent::ExpertRequestDispatched { .. }
         | AiSessionEvent::SessionOpened { .. } => return Ok(()),
     };
     Ok(())

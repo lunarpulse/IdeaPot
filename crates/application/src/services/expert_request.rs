@@ -1,0 +1,420 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Expert clarification requests recorded on the originating private AI
+//! session stream, sharing that session's question budget.
+
+use ideapot_domain::ai_session::{
+    budget_block, expert_recipient_eligible, AiSessionError, BudgetBlock, DispatchExpertRequest,
+    ExpertRequestFacts, ExpertRequestScope, ExpertRequestStatus, RequestExpert,
+};
+use ideapot_kernel::{
+    hashchain::EventId,
+    sha2::{Digest, Sha256},
+    Uuid,
+};
+use serde::{Deserialize, Serialize};
+
+use super::ai_session::{hash, map_commit, principal_id, record, AiSessionCommandError};
+use crate::{
+    ports::{
+        AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentWrite,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
+    },
+    AiSessionView, ContentRef, DomainEvent, ExpertRequestRecord, IdPort, Principal,
+    TopicAccessFacts,
+};
+use ideapot_kernel::hashchain::ActorKind;
+
+/// One generic message for every ineligible recipient so the answer never
+/// reveals whether an id is an account, a member or a related member.
+const INELIGIBLE_RECIPIENT: &str = "Choose a related topic member other than yourself";
+
+/// Why an unresolved request cannot be sent right now, computed on read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpertRequestBlock {
+    RecipientUnavailable,
+    QuestionLimit,
+    SessionPaused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertRequestSummary {
+    pub request_id: Uuid,
+    pub session_id: Uuid,
+    pub topic_id: Uuid,
+    pub recipient_id: Uuid,
+    pub question: String,
+    pub reason: String,
+    pub scope: ExpertRequestScope,
+    pub context_topic_version: u64,
+    pub source_turn_id: EventId,
+    pub status: ExpertRequestStatus,
+    pub blocked_by: Option<ExpertRequestBlock>,
+    pub remaining: u32,
+}
+
+/// Immutable receipt payload; the current state is read again on every replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExpertRequestReceipt {
+    request_id: Uuid,
+    session_id: Uuid,
+    topic_id: Uuid,
+}
+
+fn require_human(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
+    let id = principal_id(principal)?;
+    if principal.actor.kind != ActorKind::Human {
+        return Err(AiSessionCommandError::Denied);
+    }
+    Ok(id)
+}
+
+fn map_decision(error: AiSessionError) -> AiSessionCommandError {
+    match error {
+        AiSessionError::RecipientIneligible => {
+            AiSessionCommandError::Invalid(INELIGIBLE_RECIPIENT.into())
+        }
+        AiSessionError::RequestAlreadyDispatched => {
+            AiSessionCommandError::Invalid("This request was already sent".into())
+        }
+        AiSessionError::BudgetExhausted => AiSessionCommandError::BudgetExhausted,
+        AiSessionError::OwnerMismatch | AiSessionError::SessionMissing => {
+            AiSessionCommandError::NotFound
+        }
+        AiSessionError::InvalidLimit | AiSessionError::InvalidIncrease => {
+            AiSessionCommandError::Denied
+        }
+    }
+}
+
+/// The owner's current session view plus the topic facts it was authorized
+/// against, or `NotFound` for anyone else.
+async fn owned_view(
+    reader: &dyn AiSessionReadPort,
+    owner: Uuid,
+    session_id: Uuid,
+) -> Result<(AiSessionView, crate::TopicAccessSnapshot, u64), AiSessionCommandError> {
+    let (state, _) = reader
+        .session_facts(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let snapshot = reader
+        .topic_access_snapshot(state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let access = super::access::AccessService::<dyn AccessReadPort>::session_decision(
+        owner,
+        &snapshot,
+        state.owner_id,
+    );
+    if !access.allowed {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let view = reader
+        .session_content(session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    Ok((view, snapshot, access.topic_version))
+}
+
+fn summarize(
+    view: &AiSessionView,
+    facts: &TopicAccessFacts,
+    viewer: Uuid,
+    request: &ExpertRequestRecord,
+) -> ExpertRequestSummary {
+    let blocked_by = if request.status == ExpertRequestStatus::Unresolved {
+        if !expert_recipient_eligible(facts, viewer, request.recipient_id) {
+            Some(ExpertRequestBlock::RecipientUnavailable)
+        } else {
+            budget_block(&view.state).map(|block| match block {
+                BudgetBlock::QuestionLimit => ExpertRequestBlock::QuestionLimit,
+                BudgetBlock::SessionPaused => ExpertRequestBlock::SessionPaused,
+            })
+        }
+    } else {
+        None
+    };
+    ExpertRequestSummary {
+        request_id: request.request_id,
+        session_id: view.state.session_id,
+        topic_id: view.state.topic_id,
+        recipient_id: request.recipient_id,
+        question: request.question.clone(),
+        reason: request.reason.clone(),
+        scope: request.scope,
+        context_topic_version: request.context_topic_version,
+        source_turn_id: request.source_turn_id,
+        status: request.status,
+        blocked_by,
+        remaining: view
+            .state
+            .question_limit
+            .saturating_sub(view.state.questions_used),
+    }
+}
+
+/// Receipts are immutable; ownership and request state are current.
+async fn present(
+    reader: &dyn AiSessionReadPort,
+    owner: Uuid,
+    receipt_bytes: &[u8],
+) -> Result<ExpertRequestSummary, AiSessionCommandError> {
+    let receipt: ExpertRequestReceipt =
+        serde_json::from_slice(receipt_bytes).map_err(|_| AiSessionCommandError::Storage)?;
+    let (view, snapshot, _) = owned_view(reader, owner, receipt.session_id).await?;
+    let request = view
+        .expert_requests
+        .iter()
+        .find(|request| request.request_id == receipt.request_id)
+        .ok_or(AiSessionCommandError::Storage)?;
+    Ok(summarize(&view, &snapshot.facts, owner, request))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn request_expert_clarification(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+    recipient_id: Uuid,
+    source_turn_id: EventId,
+    question: String,
+    reason: String,
+) -> Result<ExpertRequestSummary, AiSessionCommandError> {
+    let owner = require_human(principal)?;
+    if question.trim().is_empty() || reason.trim().is_empty() {
+        return Err(AiSessionCommandError::Invalid(
+            "Write the question and the reason".into(),
+        ));
+    }
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "RequestExpertClarification".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let mut digest = Sha256::new();
+    digest.update(b"expert-request-v1");
+    digest.update(session_id.as_bytes());
+    digest.update(recipient_id.as_bytes());
+    digest.update(source_turn_id.as_bytes());
+    digest.update((question.len() as u64).to_be_bytes());
+    digest.update(question.as_bytes());
+    digest.update((reason.len() as u64).to_be_bytes());
+    digest.update(reason.as_bytes());
+    let digest: [u8; 32] = digest.finalize().into();
+    let _guard = commit
+        .acquire_command_guard(&key)
+        .await
+        .map_err(map_commit)?;
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return present(reader, owner, &receipt.result_bytes).await;
+    }
+    let (view, snapshot, topic_version) = owned_view(reader, owner, session_id).await?;
+    if !view
+        .turns
+        .iter()
+        .any(|turn| turn.event_id == source_turn_id)
+    {
+        return Err(AiSessionCommandError::NotFound);
+    }
+    let request_id = ids.next_uuid();
+    let question_ref = ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let reason_ref = ContentRef {
+        content_id: ids.next_uuid(),
+        version: 1,
+    };
+    let events = ideapot_domain::ai_session::decide_request_expert(
+        &view.state,
+        &snapshot.facts,
+        RequestExpert {
+            session_id,
+            owner_id: owner,
+            request_id,
+            recipient_id,
+            question: question_ref.clone(),
+            reason: reason_ref.clone(),
+            scope: ExpertRequestScope::Recipient,
+            source_turn_id,
+        },
+    )
+    .map_err(map_decision)?;
+    let result_bytes = serde_json::to_vec(&ExpertRequestReceipt {
+        request_id,
+        session_id,
+        topic_id: view.state.topic_id,
+    })
+    .map_err(|_| AiSessionCommandError::Storage)?;
+    let receipt = commit
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: view.state.topic_id,
+                    version: topic_version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: view.version,
+                },
+            ],
+            events: events
+                .into_iter()
+                .map(|event| {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        command_id,
+                    )
+                })
+                .collect(),
+            content_writes: vec![
+                ContentWrite {
+                    reference: question_ref,
+                    body: question,
+                },
+                ContentWrite {
+                    reference: reason_ref,
+                    body: reason,
+                },
+            ],
+            attachment_writes: vec![],
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    present(reader, owner, &receipt.result_bytes).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_expert_request(
+    commit: &dyn CommitPort,
+    reader: &dyn AiSessionReadPort,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    session_id: Uuid,
+    command_id: Uuid,
+    request_id: Uuid,
+) -> Result<ExpertRequestSummary, AiSessionCommandError> {
+    let owner = require_human(principal)?;
+    let key = IdempotencyKey {
+        principal_id: owner,
+        command_type: "DispatchExpertRequest".into(),
+        scope_marker: session_id.to_string(),
+        key: command_id,
+    };
+    let digest = hash(&[&session_id.as_bytes()[..], &request_id.as_bytes()[..]].concat());
+    let _guard = commit
+        .acquire_command_guard(&key)
+        .await
+        .map_err(map_commit)?;
+    if let Some(receipt) = commit
+        .lookup_idempotent(&key, digest)
+        .await
+        .map_err(map_commit)?
+    {
+        return present(reader, owner, &receipt.result_bytes).await;
+    }
+    let (view, snapshot, topic_version) = owned_view(reader, owner, session_id).await?;
+    let request = view
+        .expert_requests
+        .iter()
+        .find(|request| request.request_id == request_id)
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let events = ideapot_domain::ai_session::decide_dispatch_expert_request(
+        &view.state,
+        &snapshot.facts,
+        &ExpertRequestFacts {
+            request_id,
+            recipient_id: request.recipient_id,
+            status: request.status,
+        },
+        DispatchExpertRequest {
+            session_id,
+            owner_id: owner,
+            request_id,
+        },
+    )
+    .map_err(map_decision)?;
+    let result_bytes = serde_json::to_vec(&ExpertRequestReceipt {
+        request_id,
+        session_id,
+        topic_id: view.state.topic_id,
+    })
+    .map_err(|_| AiSessionCommandError::Storage)?;
+    let receipt = commit
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: view.state.topic_id,
+                    version: topic_version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: view.version,
+                },
+            ],
+            events: events
+                .into_iter()
+                .map(|event| {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        command_id,
+                    )
+                })
+                .collect(),
+            content_writes: vec![],
+            attachment_writes: vec![],
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    present(reader, owner, &receipt.result_bytes).await
+}
+
+/// Owner-only list of the session's requests in ledger order.
+pub async fn expert_requests(
+    reader: &dyn AiSessionReadPort,
+    principal: &Principal,
+    session_id: Uuid,
+) -> Result<Vec<ExpertRequestSummary>, AiSessionCommandError> {
+    let owner = principal_id(principal)?;
+    let (view, snapshot, _) = owned_view(reader, owner, session_id).await?;
+    Ok(view
+        .expert_requests
+        .iter()
+        .map(|request| summarize(&view, &snapshot.facts, owner, request))
+        .collect())
+}

@@ -632,6 +632,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         turns: Vec::<SessionTurn>::new(),
         insights: Vec::new(),
         summaries: Vec::new(),
+        expert_requests: Vec::new(),
     }
 }
 fn approval(topic: Uuid) -> DataProcessingApproved {

@@ -5,8 +5,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AiSessionState, ContentRef, DataProcessingApproved, EventId, LedgerPosition, PortError, Uuid,
+    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId, LedgerPosition,
+    PortError, Uuid,
 };
+use ideapot_domain::ai_session::{ExpertRequestScope, ExpertRequestStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequest {
@@ -116,6 +118,88 @@ pub struct SessionSummary {
     pub output: ContentRef,
     pub provenance: Option<SessionProvenance>,
 }
+/// One expert clarification request folded from the session stream. The text
+/// is the stored body; the status is derived from the events seen so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertRequestRecord {
+    pub request_id: Uuid,
+    pub recipient_id: Uuid,
+    pub question_ref: ContentRef,
+    pub reason_ref: ContentRef,
+    pub question: String,
+    pub reason: String,
+    pub scope: ExpertRequestScope,
+    pub context_topic_version: u64,
+    pub source_turn_id: EventId,
+    pub status: ExpertRequestStatus,
+    pub recorded_event_id: EventId,
+    pub command_id: Uuid,
+    pub dispatched_event_id: Option<EventId>,
+}
+
+/// Shared by every backend so request lifecycle folding cannot drift. Bodies
+/// are left empty; each backend fills them from the same read snapshot.
+pub fn fold_expert_request(
+    requests: &mut Vec<ExpertRequestRecord>,
+    event: &AiSessionEvent,
+    event_id: EventId,
+    causation_id: Uuid,
+) -> Result<(), PortError> {
+    match event {
+        AiSessionEvent::ExpertRequestRecorded {
+            request_id,
+            recipient_id,
+            question,
+            reason,
+            scope,
+            context_topic_version,
+            source_turn_id,
+            ..
+        } => {
+            if requests
+                .iter()
+                .any(|request| request.request_id == *request_id)
+            {
+                return Err(PortError::Unavailable(
+                    "expert request recorded twice".into(),
+                ));
+            }
+            requests.push(ExpertRequestRecord {
+                request_id: *request_id,
+                recipient_id: *recipient_id,
+                question_ref: question.clone(),
+                reason_ref: reason.clone(),
+                question: String::new(),
+                reason: String::new(),
+                scope: *scope,
+                context_topic_version: *context_topic_version,
+                source_turn_id: *source_turn_id,
+                status: ExpertRequestStatus::Unresolved,
+                recorded_event_id: event_id,
+                command_id: causation_id,
+                dispatched_event_id: None,
+            });
+        }
+        AiSessionEvent::ExpertRequestDispatched { request_id, .. } => {
+            let request = requests
+                .iter_mut()
+                .find(|request| request.request_id == *request_id)
+                .ok_or_else(|| {
+                    PortError::Unavailable("expert request dispatched without a record".into())
+                })?;
+            if request.status != ExpertRequestStatus::Unresolved {
+                return Err(PortError::Unavailable(
+                    "expert request dispatched twice".into(),
+                ));
+            }
+            request.status = ExpertRequestStatus::Pending;
+            request.dispatched_event_id = Some(event_id);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSessionView {
     pub state: AiSessionState,
@@ -124,6 +208,7 @@ pub struct AiSessionView {
     pub turns: Vec<SessionTurn>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
+    pub expert_requests: Vec<ExpertRequestRecord>,
 }
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {

@@ -217,3 +217,88 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
     assert_eq!(revoked[8], Some((N::AccessRecheck, topic)));
     assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), 3);
 }
+
+#[tokio::test]
+async fn expert_request_events_notify_only_the_session_owner() {
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let other_member = Uuid::from_u128(3);
+    let topic = Uuid::from_u128(100);
+    let session = Uuid::from_u128(400);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let page = vec![
+        sequenced(
+            1,
+            session,
+            DomainEvent::AiSession(AiSessionEvent::ExpertRequestRecorded {
+                session_id: session,
+                owner_id: owner,
+                request_id: Uuid::from_u128(700),
+                topic_id: topic,
+                recipient_id: recipient,
+                question: reference.clone(),
+                reason: reference.clone(),
+                scope: ideapot_application::ExpertRequestScope::Recipient,
+                context_topic_version: 1,
+                source_turn_id: Uuid::from_u128(701),
+            }),
+        ),
+        sequenced(
+            2,
+            session,
+            DomainEvent::AiSession(AiSessionEvent::ExpertRequestDispatched {
+                session_id: session,
+                request_id: Uuid::from_u128(700),
+            }),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, recipient, other_member].into(),
+                    related: [recipient].into(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(2),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    reads.sessions.lock().insert(
+        session,
+        (
+            AiSessionState {
+                session_id: session,
+                topic_id: topic,
+                owner_id: owner,
+                title: reference.clone(),
+                purpose: reference,
+                question_limit: 4,
+                questions_used: 2,
+                exhausted: false,
+                resumed: false,
+            },
+            2,
+        ),
+    );
+    let access = AccessService::new(reads);
+    assert_eq!(
+        access.notifications(owner, &page).await.unwrap(),
+        vec![Some((N::AiSession, topic)), Some((N::AiSession, topic))]
+    );
+    for viewer in [recipient, other_member] {
+        assert_eq!(
+            access.notifications(viewer, &page).await.unwrap(),
+            vec![None, None]
+        );
+    }
+}

@@ -633,6 +633,52 @@ pub enum PerspectiveTargetWire {
     Objection { id: String },
 }
 
+/// Owner-confirmed expert clarification request. The question and reason are
+/// the human-confirmed text; the source turn is a private lineage reference.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertRequestCreateWire {
+    pub session_id: String,
+    pub command_id: String,
+    pub recipient_id: String,
+    pub source_turn_id: String,
+    pub question: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertRequestStatusWire {
+    Unresolved,
+    Pending,
+}
+
+/// Why an unresolved request cannot be sent now; computed on read.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertRequestBlockWire {
+    RecipientUnavailable,
+    QuestionLimit,
+    SessionPaused,
+}
+
+/// Owner-only view of one request. It is never sent to the recipient.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertRequestWire {
+    pub request_id: String,
+    pub session_id: String,
+    pub topic_id: String,
+    pub recipient_id: String,
+    pub question: String,
+    pub reason: String,
+    pub scope: String,
+    pub context_topic_version: u64,
+    pub source_turn_id: String,
+    pub status: ExpertRequestStatusWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<ExpertRequestBlockWire>,
+    pub remaining: u32,
+}
+
 /// Generic safe error code; user-supplied private content never enters an error envelope.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiSessionErrorWire {

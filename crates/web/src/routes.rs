@@ -712,6 +712,169 @@ pub async fn resume_topic_ai_session(
 }
 
 #[cfg(feature = "server")]
+fn expert_request_wire(
+    summary: ideapot_application::ExpertRequestSummary,
+    view: &ideapot_application::AiSessionView,
+) -> ideapot_wire::ExpertRequestWire {
+    use ideapot_application::{ExpertRequestBlock, ExpertRequestStatus};
+    use ideapot_wire::{ExpertRequestBlockWire, ExpertRequestStatusWire};
+    // The browser addresses a turn by its answer content id (`AiSessionTurnWire::turn_id`).
+    let source_turn_id = view
+        .turns
+        .iter()
+        .find(|turn| turn.event_id == summary.source_turn_id)
+        .map_or_else(
+            || summary.source_turn_id.to_string(),
+            |turn| turn.answer_ref.content_id.to_string(),
+        );
+    ideapot_wire::ExpertRequestWire {
+        request_id: summary.request_id.to_string(),
+        session_id: summary.session_id.to_string(),
+        topic_id: summary.topic_id.to_string(),
+        recipient_id: summary.recipient_id.to_string(),
+        question: summary.question,
+        reason: summary.reason,
+        scope: "recipient".into(),
+        context_topic_version: summary.context_topic_version,
+        source_turn_id,
+        status: match summary.status {
+            ExpertRequestStatus::Unresolved => ExpertRequestStatusWire::Unresolved,
+            ExpertRequestStatus::Pending => ExpertRequestStatusWire::Pending,
+        },
+        blocked_by: summary.blocked_by.map(|block| match block {
+            ExpertRequestBlock::RecipientUnavailable => {
+                ExpertRequestBlockWire::RecipientUnavailable
+            }
+            ExpertRequestBlock::QuestionLimit => ExpertRequestBlockWire::QuestionLimit,
+            ExpertRequestBlock::SessionPaused => ExpertRequestBlockWire::SessionPaused,
+        }),
+        remaining: summary.remaining,
+    }
+}
+
+/// Record a human-confirmed expert clarification request on the owner's
+/// session; it is sent (one question debited) only when the budget allows.
+#[server]
+pub async fn request_expert_clarification(
+    request: ideapot_wire::ExpertRequestCreateWire,
+) -> Result<ideapot_wire::ExpertRequestWire, ServerFnError> {
+    let (state, view) = owned_ai_session(&request.session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    if state.ai_question_limit.is_none() {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id =
+        Uuid::parse_str(&request.session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&request.command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let recipient_id = Uuid::parse_str(&request.recipient_id)
+        .map_err(|_| ServerFnError::new("Choose a related topic member other than yourself"))?;
+    let turn_id =
+        Uuid::parse_str(&request.source_turn_id).map_err(|_| ServerFnError::new("not found"))?;
+    let source_turn_id = view
+        .turns
+        .iter()
+        .find(|turn| turn.answer_ref.content_id == turn_id)
+        .map(|turn| turn.event_id)
+        .ok_or_else(|| ServerFnError::new("not found"))?;
+    let summary = ideapot_application::request_expert_clarification(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+        recipient_id,
+        source_turn_id,
+        request.question,
+        request.reason,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&request.session_id).await?;
+    Ok(expert_request_wire(summary, &view))
+}
+
+/// Owner's explicit send of an unresolved request, after a limit raise and resume.
+#[server]
+pub async fn send_expert_request(
+    session_id: String,
+    request_id: String,
+    command_id: String,
+) -> Result<ideapot_wire::ExpertRequestWire, ServerFnError> {
+    let (state, _) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    if state.ai_question_limit.is_none() {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let parsed_session =
+        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let request_id = Uuid::parse_str(&request_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let summary = ideapot_application::dispatch_expert_request(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        parsed_session,
+        command_id,
+        request_id,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id).await?;
+    Ok(expert_request_wire(summary, &view))
+}
+
+#[server]
+pub async fn list_expert_requests(
+    session_id: String,
+) -> Result<Vec<ideapot_wire::ExpertRequestWire>, ServerFnError> {
+    let (state, view) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    if state.ai_question_limit.is_none() {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let parsed_session =
+        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let summaries = ideapot_application::expert_requests(
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        &principal,
+        parsed_session,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    Ok(summaries
+        .into_iter()
+        .map(|summary| expert_request_wire(summary, &view))
+        .collect())
+}
+
+#[cfg(feature = "server")]
 pub(crate) async fn request_principal(
     identity: &dyn ideapot_application::ports::IdentityPort,
 ) -> Option<ideapot_application::Principal> {
