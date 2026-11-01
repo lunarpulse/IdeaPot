@@ -3,7 +3,7 @@ title: '개별화 질문을 이해 확인에 통합'
 type: 'feature'
 ticket: '9'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: '93f663f11bcb514d5e9127ca1e26405dba555f4d'
 route: 'full'
 route_source: 'auto'

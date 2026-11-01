@@ -3,7 +3,7 @@ title: '에픽 통합 e2e suite'
 type: 'feature'
 ticket: '11'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: 'ef6e7aa7374ed9512986f0eb86c470292828a287'
 route: 'full'
 route_source: 'auto'

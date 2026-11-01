@@ -3,7 +3,7 @@ title: 'attention list와 S-12 개인 알림 설정'
 type: 'feature'
 ticket: '7'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: 'c850283248ea7877282a8e90f9297aa78282d1a2'
 route: 'full'
 route_source: 'auto'

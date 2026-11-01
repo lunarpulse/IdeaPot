@@ -3,7 +3,7 @@ title: 'AI 폭·깊이 점검'
 type: 'feature'
 ticket: '8'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: '0ebb46361b8b2562facd46b53778120d7091744b'
 route: 'full'
 route_source: 'auto'

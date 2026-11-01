@@ -3,7 +3,7 @@ title: '퍼실리테이션 방식 tracer: 명료화 방식 선택'
 type: 'feature'
 ticket: '1'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: '796afb995966b64d1a2b864191ee1748920c5251'
 route: 'full'
 route_source: 'auto'

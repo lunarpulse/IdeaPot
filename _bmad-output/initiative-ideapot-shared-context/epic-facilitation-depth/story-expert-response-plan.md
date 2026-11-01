@@ -3,7 +3,7 @@ title: '전문가 응답과 범위 있는 재사용'
 type: 'feature'
 ticket: '6'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: '319b5e6bec1dfa28e28bda29d5800a85bb8c4e59'
 route: 'full'
 route_source: 'auto'

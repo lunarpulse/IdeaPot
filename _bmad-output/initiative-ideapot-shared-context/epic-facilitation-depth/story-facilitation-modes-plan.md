@@ -3,7 +3,7 @@ title: '나머지 퍼실리테이션 방식과 직접 기여 구분'
 type: 'feature'
 ticket: '2'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: '31f0335dd6a81a7a741e9cd045c3c0b6089f71f1'
 route: 'full'
 route_source: 'auto'

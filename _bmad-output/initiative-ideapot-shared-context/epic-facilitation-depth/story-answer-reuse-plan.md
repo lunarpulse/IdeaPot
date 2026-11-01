@@ -3,7 +3,7 @@ title: '접근 범위 안의 기존 답 먼저 보여 주기와 재질문 이유
 type: 'feature'
 ticket: '3'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: 'eb4d45ec0202269966f8aa84597255c5a37d15d2'
 route: 'full'
 route_source: 'auto'

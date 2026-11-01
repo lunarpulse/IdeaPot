@@ -3,7 +3,7 @@ title: '전문가 명료화 요청 미리보기와 수신자 전달'
 type: 'feature'
 ticket: '5'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: '60998114b53c75f9adb3ce7dd2921f04ca7d8e59'
 route: 'full'
 route_source: 'auto'

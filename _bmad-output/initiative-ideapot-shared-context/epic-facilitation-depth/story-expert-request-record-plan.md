@@ -3,7 +3,7 @@ title: '전문가 요청 기록과 원 세션 질문 한도의 원자적 차감'
 type: 'feature'
 ticket: '4'
 created: '2026-10-31'
-status: 'built'
+status: done
 baseline_revision: 'f1084d881e6a7758d176ea34174472623dede10c'
 route: 'full'
 route_source: 'auto'
