@@ -16,6 +16,13 @@ pub(crate) struct ContextCause {
     valid: bool,
 }
 
+impl ContextCause {
+    /// The event that made the context change; an identity, never shown.
+    pub(crate) fn event_id(&self) -> Uuid {
+        self.cause.event_id
+    }
+}
+
 /// Topic context advances cover changes after the first invalidation, whose
 /// alignment stream deliberately does not receive repeated invalidations.
 pub(crate) fn causes_since(

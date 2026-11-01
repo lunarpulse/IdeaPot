@@ -141,3 +141,11 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-expert-response-plan.md`
   summary: Wider sharing of an expert answer beyond the requester (decision 3 default). Story 4.6 has no path that widens an answer past the requester and the responder; the only future path is S-04, in a dedicated story.
   evidence: User approved the decision 3 default at the 4.6 plan checkpoint on 2026-10-31. Design constraints for the follow-up: only the responder may share, as the sharer; share the answer body only, never the requester's question or reason (D45: do not widen another owner's input); a new `SharedItem::ExpertAnswer { request_id, … }` needs its own canonical form and golden; `shared_visible` must consult the exchange state so a withdrawn answer (or a removed responder) hides the share; S-04 preview, rendering of a received shared answer and its place among reuse candidates must be designed; answers stay out of AI context, so no AI-derivative bypass exists today.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md`
+  summary: `dissent_items` maps an agreement member back to an id by comparing handles (`handle(read.s0, id) == member.handle`); handles are not guaranteed unique, and `handle` falls back to `id.to_string()`, so a collision could mis-key or skip an item.
+  evidence: Found by the 4.7 review on 2026-11-01 (`services/attention.rs` ~746-751). No leak. Fix: carry the member id through the agreement wire or assert handle uniqueness.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md`
+  summary: Attention reads expert exchanges live (not pinned to the topic snapshot), so a request answered or withdrawn between the topic read and the exchange read can show its previous state for one refresh. E1/E2 visibility is re-judged against the final snapshot, so nothing leaks.
+  evidence: Found by the 4.7 re-review on 2026-11-01 (`services/attention.rs` ~1788-1805). Fix if wanted: include the exchange stream versions in the attempt's consistency check.

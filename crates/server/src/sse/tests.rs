@@ -994,3 +994,74 @@ async fn removed_responder_answer_replay_gets_no_expert_request() {
         );
     }
 }
+
+/// A personal notification event (settings or read marks) on `person`'s own
+/// stream.
+fn personal_event(position: u64, person: u128, marks: bool) -> SequencedEvent {
+    use ideapot_application::{AttentionItemKey, NotificationDelivery, NotificationEvent};
+    let person_id = Uuid::from_u128(person);
+    let mut sequenced = material(position, false);
+    sequenced.recorded.header.stream_id =
+        ideapot_application::notification_preferences_stream_id(person_id);
+    sequenced.recorded.event = DomainEvent::Notification(if marks {
+        NotificationEvent::AttentionItemsMarkedRead {
+            person_id,
+            item_keys: vec![AttentionItemKey([7; 32])],
+        }
+    } else {
+        NotificationEvent::NotificationDeliverySet {
+            person_id,
+            expert_requests: NotificationDelivery::DailySummary,
+            changes_affecting_me: NotificationDelivery::Immediate,
+        }
+    });
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+#[tokio::test]
+async fn personal_notification_events_never_notify() {
+    // The two personal events belong to members 1 and 2 on their own streams;
+    // neither member hears of either, and the very next frame after the access recheck is the later material
+    // of another topic.
+    for viewer in [1, 2] {
+        let mut sentinel = material(3, false);
+        if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+            material.topic_id = Uuid::from_u128(101);
+        }
+        sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
+        let events = vec![
+            personal_event(1, 1, false),
+            personal_event(2, 2, true),
+            sentinel,
+        ];
+        let (state, _, reads) = fixture_as(events, 3, viewer);
+        {
+            let mut topics = reads.topics.lock();
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None)
+        );
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(3),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+}

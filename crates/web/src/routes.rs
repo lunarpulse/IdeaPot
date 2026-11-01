@@ -1528,6 +1528,7 @@ fn TopicHome() -> Element {
                         "Sign in"
                     }
                 }
+                crate::attention::AttentionList {}
                 div { class: "mt-6 rounded border border-rule bg-surface-card p-4",
                     h2 { class: "text-doc-h3 text-ink", "Open a topic" }
                     div { class: "mt-4 flex flex-col gap-3",
@@ -1801,6 +1802,7 @@ fn Topic(id: String) -> Element {
                                 "Retry topic refresh"
                             }
                         }
+                        crate::attention::AttentionList { key: "attention-{id}", topic_id: Some(id.clone()) }
                         crate::workbench::TopicWorkbench {
                             key: "{id}", topic_id: id.clone(), detail_request: perspective_target,
                             workbench_revision,

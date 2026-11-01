@@ -1100,6 +1100,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     expert_request_budget(h, owner, &mut transcript).await;
     expert_request_delivery_reads(h, owner, &mut transcript).await;
     expert_exchange_lifecycle(h, owner, &mut transcript).await;
+    notification_preferences_stream(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -5813,6 +5814,297 @@ async fn expert_request_delivery_reads(
     assert_eq!(incoming(expert).await.unwrap().0.len(), 3);
     transcript.push_str(
         "expert_request_delivery_reads: addressed_order_and_bodies unresolved_hidden topic_scoped recipient_scoped recipient_metadata_only service_two_snapshots revocation_and_relate\n",
+    );
+}
+
+/// One person's own stream of delivery settings and read marks: written only
+/// by that person's commands, ordered and guarded by its own version, and
+/// attributed to no topic.
+async fn notification_preferences_stream(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::notification::{
+        decide_mark_read, notification_preferences_stream_id, AttentionItemKey,
+        NotificationDelivery, NotificationEvent, NotificationPreferences,
+    };
+    use crate::services::attention::{
+        read_notification_settings, set_notification_settings, AttentionCommandPorts,
+        AttentionError,
+    };
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use ideapot_wire::{NotificationDeliveryWire as Wire, NotificationSettingsWire};
+
+    let principal = crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let stream = notification_preferences_stream_id(owner);
+    let settings = |expert_requests, changes_affecting_me| NotificationSettingsWire {
+        expert_requests,
+        changes_affecting_me,
+    };
+
+    // Every commit stage leaves nothing behind, and the same command then
+    // succeeds exactly once.
+    for stage in [
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = h.fresh().await;
+        // A prior event, so a fault "after the first event" also has one to follow.
+        sharing_topic_fixture(&p, owner, Uuid::from_u128(0x47101)).await;
+        let ids = FakeId::new(0x47000, 0x47000);
+        let clock = FakeClock::new(47);
+        let commands = || AttentionCommandPorts {
+            commit: p.commit.as_ref(),
+            ledger: p.reader.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        };
+        let command = fixture_uuid(0x47001);
+        h.fail_next_commit_at(stage).await;
+        assert_eq!(
+            set_notification_settings(
+                commands(),
+                &principal,
+                Wire::DailySummary,
+                Wire::Immediate,
+                command
+            )
+            .await,
+            Err(AttentionError::Storage),
+            "notification fault_{stage:?}"
+        );
+        assert!(
+            p.reader.load_events(stream).await.unwrap().is_empty(),
+            "notification fault_{stage:?}: events"
+        );
+        assert_eq!(
+            read_notification_settings(p.reader.as_ref(), &principal)
+                .await
+                .unwrap(),
+            settings(Wire::Immediate, Wire::Immediate),
+            "notification fault_{stage:?}: defaults"
+        );
+        let saved = set_notification_settings(
+            commands(),
+            &principal,
+            Wire::DailySummary,
+            Wire::Immediate,
+            command,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved, settings(Wire::DailySummary, Wire::Immediate));
+        assert_eq!(
+            set_notification_settings(
+                commands(),
+                &principal,
+                Wire::DailySummary,
+                Wire::Immediate,
+                command
+            )
+            .await,
+            Ok(saved),
+            "replay is the current settings"
+        );
+        assert_eq!(p.reader.load_events(stream).await.unwrap().len(), 1);
+    }
+
+    let p = h.fresh().await;
+    let topic = Uuid::from_u128(0x47100);
+    sharing_topic_fixture(&p, owner, topic).await;
+    let topic_events = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap()
+        .events
+        .len();
+    let ids = FakeId::new(0x47200, 0x47200);
+    let clock = FakeClock::new(47);
+    let commands = || AttentionCommandPorts {
+        commit: p.commit.as_ref(),
+        ledger: p.reader.as_ref(),
+        ids: &ids,
+        clock: &clock,
+    };
+    assert!(p.reader.load_events(stream).await.unwrap().is_empty());
+    let first = fixture_uuid(0x47010);
+    set_notification_settings(
+        commands(),
+        &principal,
+        Wire::DailySummary,
+        Wire::DailySummary,
+        first,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        set_notification_settings(
+            commands(),
+            &principal,
+            Wire::Immediate,
+            Wire::DailySummary,
+            first
+        )
+        .await,
+        Err(AttentionError::Conflict),
+        "the same command with other values is a conflict"
+    );
+    // Identical values under a new command record nothing.
+    set_notification_settings(
+        commands(),
+        &principal,
+        Wire::DailySummary,
+        Wire::DailySummary,
+        fixture_uuid(0x47011),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.reader.load_events(stream).await.unwrap().len(), 1);
+
+    // Read marks use the stream's own version; a stale writer conflicts.
+    let mark = |identity: u128, keys: &[u8], version: u64| {
+        let keys = keys
+            .iter()
+            .map(|byte| AttentionItemKey([*byte; 32]))
+            .collect();
+        let event = DomainEvent::Notification(
+            decide_mark_read(&NotificationPreferences::default(), owner, &keys)
+                .expect("keys to mark"),
+        );
+        CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: fixture_uuid(0x47300 + identity),
+                    causation_id: fixture_uuid(0x47400 + identity),
+                    correlation_id: fixture_uuid(0x47400 + identity),
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: owner.to_string(),
+                    },
+                    recorded_at: 47_000_000 + identity as i64,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: owner,
+                    command_type: "MarkAttentionRead".into(),
+                    scope_marker: "personal-notification-preferences".into(),
+                    key: fixture_uuid(0x47400 + identity),
+                },
+                request_digest: [identity as u8; 32],
+                result_bytes: Vec::new(),
+            },
+        }
+    };
+    p.commit.commit(mark(1, &[9, 3], 1)).await.unwrap();
+    assert_eq!(
+        p.commit.commit(mark(2, &[5], 1)).await,
+        Err(PortError::Conflict),
+        "a stale version never lands"
+    );
+    assert!(
+        p.commit
+            .lookup_idempotent(
+                &mark(2, &[5], 1).idempotency.key,
+                mark(2, &[5], 1).idempotency.request_digest
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the loser leaves no receipt"
+    );
+    p.commit.commit(mark(2, &[5], 2)).await.unwrap();
+
+    // Ledger order and decode are identical on every backend.
+    let recorded = p.reader.load_events(stream).await.unwrap();
+    let kinds: Vec<_> = recorded
+        .iter()
+        .map(|recorded| match &recorded.event {
+            DomainEvent::Notification(NotificationEvent::NotificationDeliverySet {
+                expert_requests,
+                changes_affecting_me,
+                ..
+            }) => format!("set:{expert_requests:?}:{changes_affecting_me:?}"),
+            DomainEvent::Notification(NotificationEvent::AttentionItemsMarkedRead {
+                item_keys,
+                ..
+            }) => format!(
+                "read:{}",
+                item_keys
+                    .iter()
+                    .map(|key| key.0[0].to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            other => panic!("unexpected event on the personal stream: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            format!(
+                "set:{:?}:{:?}",
+                NotificationDelivery::DailySummary,
+                NotificationDelivery::DailySummary
+            ),
+            "read:3,9".to_string(),
+            "read:5".to_string(),
+        ]
+    );
+    for entry in &recorded {
+        assert_eq!(entry.header.stream_id, stream);
+        assert_eq!(crate::ports::workbench_topic_of(&entry.event), None);
+    }
+    // Attributed to no topic: the topic read is exactly what it was.
+    assert_eq!(
+        p.workbench
+            .workbench_snapshot(topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        topic_events
+    );
+    // Only this person's stream holds them.
+    let other = h
+        .fixture_principals()
+        .into_iter()
+        .find(|principal| *principal != owner)
+        .unwrap_or(Uuid::from_u128(999_999));
+    assert!(p
+        .reader
+        .load_events(notification_preferences_stream_id(other))
+        .await
+        .unwrap()
+        .is_empty());
+    replay(&p, "notification stream")
+        .await
+        .validate_gap_free()
+        .unwrap();
+    transcript.push_str(
+        "notification_preferences_stream: fault_rollback replay_digest_conflict stale_version_conflict ordered_decode topic_unattributed\n",
     );
 }
 

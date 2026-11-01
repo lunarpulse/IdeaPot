@@ -41,7 +41,14 @@ pub use ideapot_domain::{
     constitution_version,
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
     expert_exchange::{ExpertExchangeError, ExpertExchangeEvent, ExpertExchangeStatus},
-    extract_policy_slice, open_round,
+    extract_policy_slice,
+    notification::{
+        self, decide_mark_read, decide_set_delivery, effective_delivery, importance,
+        notification_preferences_stream_id, AttentionCategory, AttentionItemKey, Importance,
+        NotificationDelivery, NotificationEvent, NotificationOrderViolation,
+        NotificationPreferences,
+    },
+    open_round,
     sharing::{
         DerivativeInput, ItemShared, ShareItems, ShareState, ShareStopped, SharedItem,
         SharingError as SharingDomainError, StopSharing,
@@ -146,6 +153,10 @@ pub use services::access::{
 pub use services::ai_session::{
     approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
     record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,
+};
+pub use services::attention::{
+    mark_attention_read, read_notification_settings, set_notification_settings,
+    AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
 };
 pub use services::expert_exchange::{
     answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,

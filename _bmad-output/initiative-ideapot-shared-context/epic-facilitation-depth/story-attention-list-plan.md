@@ -3,8 +3,8 @@ title: 'attention list와 S-12 개인 알림 설정'
 type: 'feature'
 ticket: '7'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'c850283248ea7877282a8e90f9297aa78282d1a2'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -199,9 +199,50 @@ deferred: []
 
 ## Implementation Notes
 
+**구현된 파일(층별):**
+- domain: `crates/domain/src/notification.rs`(새; 범주·중요도·전달·`AttentionItemKey`(hex serde/canonical)·`NotificationEvent`·`NotificationPreferences::evolve(person_id, event)`·`decide_*`·`notification_preferences_stream_id`), `lib.rs`(`DomainEvent::Notification`·canonical), `access.rs`(`notification_topic` None·`notification_decision` None·표 테스트), no-op 목록(`comment.rs`, `artifact/mod.rs`, `constitution/mod.rs`, `substrate/mod.rs`, `tests/round_opened_golden.rs`), 테스트 `tests/notification.rs`·`tests/notification_golden.rs`, 새 golden 2개(`notification_delivery_set`, `attention_items_marked_read`).
+- application: `services/attention.rs`(새; `AttentionService::read_reflected`, `set_notification_settings`, `mark_attention_read`, `read_notification_settings`, `AttentionError`), `lib.rs` re-export, `services/{context_reason,expert_request,expert_request_delivery}.rs`(원인 event id 접근자·`ExpertRequestSummary.recorded_at_micros`·`IncomingExpertRequest.requester_id`), no-op 목록(`ports/persistence.rs`, `projections/{artifact,comment,comment_thread}.rs`, `services/{anchoring,round_opening}.rs`), conformance `notification_preferences_stream`, 테스트 `tests/attention.rs`(25개)·`tests/notifications.rs`.
+- adapters: `event_wire.rs`·`ledger_codec.rs`·PG/Turso `topic_store.rs`(no-op 분기), `tests/event_wire.rs`(2종 round-trip). `legacy_identity.rs`는 이벤트 종류 분기가 없어 변경 없음.
+- wire: `attention.rs`(새 DTO), `workbench.rs`(`ClaimReviewNeedWire`, `claim_cited_evidence_changed`·`claim_evidence_unavailable`·`claim_private_material_revised`·`claim_review_need`).
+- web: `attention.rs`(서버 함수 4개·`AttentionList`·`NotificationSettings`·`announce`), `routes.rs`(S-01·S-02 배치), `sharing_policy.rs`(S-12 절), `understanding.rs`·`agreement.rs`(section id), `workbench.rs`(claim 판정을 wire helper로 교체, DOM 불변).
+- server: `src/sse/tests.rs`(`personal_notification_events_never_notify`), `tests/attention_access.rs`.
+- e2e·문서: `e2e/attention-list.spec.ts`, `playwright.config.ts`, `README.md`, 기존 `ai-stale`·`invariant-impact` spec의 `stableText`가 `Loading attention items…` 사라짐을 기다리도록 보강.
+
+**계획 밖 결정(보수적 선택):**
+- 서비스는 wire DTO(`AttentionListWire`·`NotificationSettingsWire`)를 직접 반환한다(application 전용 결과 타입을 따로 두지 않음). `read_reflected`는 `ClockPort`가 이미 ports에 있어 `now_micros` 인자를 받지 않는다. `AttentionReadPorts`는 하위 서비스가 `Arc`를 요구해 `Arc` 필드 + `&dyn LedgerReaderPort`(`AppState.ledger_reader`가 `Box`)로 구성한다.
+- 한 topic의 읽기 일관성(PG 비용 수정 뒤): topic마다 전체 `workbench_snapshot`은 시도당 1회(s0)만 읽고, `TopicWorkbenchService`·`TopicUnderstandingService`·`TopicAgreementService`·`ExpertRequestDelivery`의 모든 하위 읽기는 그 s0를 돌려주는 시도 한정 포트(`Pinned`·`PinnedSessions`; 전문가 교환 읽기는 참여자별 1회 캐시)로 서비스한다. 최종 인가는 새로 읽는 가벼운 `topic_access_snapshot`(s2)로 viewer 구성원·전문가 사실을 다시 판정하고(E1·E2는 s2 facts로 다시 판정), s2의 topic 버전이 s0와 다르면 `Conflict`로 다시 읽는다(읽기 1회 + 재읽기 최대 3회 = 시도 4회, 이후 전체 `Conflict`). 모든 항목과 event id 조회가 같은 s0에서 나오므로 못 찾아 조용히 빠지는 항목이 없다. 구성원이 s2 전에 제거되면 그 topic은 오류 없이 제외(S-02 scope는 `NotFound`). s0에 해당 사실이 없으면 그 읽기를 건너뛴다(claim 없음 → workbench 읽기 없음, viewer의 정렬 확인 없음 → S-07 읽기 없음, 결정 없음 → S-08 읽기 없음, topic에 세션 없음 → 전문가 읽기 없음).
+- 비용 수정 근거: PG `begin_topic_projection_read`는 모든 읽기에서 전역 배타 advisory lock(`pg_advisory_xact_lock`)을 잡아 읽기와 커밋을 직렬화한다. 처음 구현은 topic당 전체 snapshot을 7회(+ 하위 읽기마다 가벼운 읽기) 읽어, 구성원인 topic이 늘어난 S-01(로그인 직후 홈)과 모든 열린 화면의 reflected 재읽기가 같은 lock을 오래 잡아 e2e가 느려지고 흔들렸다. 지금은 topic당 전체 snapshot 1회 + 가벼운 읽기 1회다(application 테스트가 `last == 2`로 고정). 클라이언트는 변경 알림 뒤 읽기를 300ms 지연해 연속 알림이 마지막 하나로 합쳐지고(이전 future는 시작 전 취소), `ATTENTION_KINDS`에서 `Share`를 뺐다(공유는 항목을 만들거나 없애지 않는다; 접근 상실은 `AccessRecheck`가 처리).
+- D5 `conditions`: 현재 문구에 조건이 없으면 `Some("")`을 보내고 화면이 `Conditions: None`으로 그린다(`None`은 D5가 아님을 뜻함).
+- C2 판정이 여러 개 동시에 참이면 `claim_review_need`의 우선순위는 Private → CitedEvidenceChanged → EvidenceUnavailable(S-02 DOM은 세 조건을 각각 그대로 그림). C2 key의 revision은 인용 자료의 viewer 가시 `MaterialRevised/Withdrawn/AccessLost` 중 마지막, 없으면 그 claim의 `ClaimRecorded` event id.
+- D4: 리뷰가 condition을 비우면 이전 condition 유지(도메인·워크벤치 fold와 같음); condition 비교는 본문 텍스트로 한다.
+- E3 `unsent_request`는 소진되지 않은 흐름에서는 요청이 즉시 발송(Pending)되므로 생기지 않는다(한도 소진 뒤 미해결일 때만); 서버 함수 테스트는 E1·C3·D1을 사용하고 E3는 application 테스트가 고정.
+- S-12의 설정 불러오기 실패·재시도 문구(`Notification settings could not be loaded.`, `Retry notification settings`, `Loading notification settings…`)는 계획에 없어 추가했다.
+- conformance의 단계별 실패 주입은 Turso `AfterFirstEvent`(이벤트 수 ≥ 2에서 발동) 때문에 선행 topic 이벤트가 있는 fresh 저장소에서 수행한다.
+
+**검증한 명령:** `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso`; `cargo test -p ideapot-domain`(새 golden 2개 포함, 기존 golden 무변경); `-p ideapot-wire`; `-p ideapot-web --features server`; `-p ideapot-application --test attention --test notifications --test persistence_conformance`; `-p ideapot-adapters --test event_wire`; Turso conformance; PG conformance(`--ignored`, 55434); `-p ideapot-server --lib personal_notification`·`--test attention_access`; `cargo fmt --check`; workspace clippy `-D warnings`(pg+turso)·`ideapot-web --features server --all-targets`·wasm32 clippy.
+
+**검증하지 못한 것:** Playwright e2e 전체(새 spec 포함 27개, PG·Turso compose, `--repeat-each=2`)와 `cargo xtask`·전체 `cargo test --workspace`·라이선스 deny는 실행하지 않았다(오케스트레이터 몫). e2e spec은 구문 검사만 했고 실제 브라우저 흐름(특히 R 제거 뒤 소유자의 열린 S-02 E2 항목이 실시간으로 사라지는지, S-01 60초 로딩)은 미검증. 하루 요약의 실제 날짜 전환은 fake clock application 테스트로만 고정.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer)
+- verdicts: 8 findings - high 0, medium 0, low 8, false 0, maybe-false 0
+  - `[patch]` e2e `attentionRead` 15 s 기본 timeout → 60 s 명시. 반영.
+  - `[patch]` `stableText`가 로딩 문구 사라짐만 기다림 → 'Needs your attention' 제목 가시성 대기 추가. 반영.
+  - `[patch]` 공허한 `Aligned at Topic` 부재 단언 → 양성 대기 추가. 반영.
+  - `[defer→patch]` `claim_review_items` 폴백 키 `(claim_id,0)` → 항목 생략. 반영.
+  - `[defer→patch]` mark 오류 시 목록 재조회. 반영.
+  - `[defer→patch]` `item_keys` 불변식은 producer 쪽 문서화. 반영(동작 변경 없음).
+  - `[defer]` `dissent_items`의 handle→id 역조회(핸들 충돌 시 오키잉; 누출 없음) → deferred-work.
+  - `[bad_spec]` 라이브 안내가 이유 문장을 반복 → 향후 locator는 exact 사용; 코드 변경 없음.
+
+### 2026-11-01 - 재검토 (PG 성능 수정: 토픽당 snapshot 1회 공유, haiku-5.5 reviewer)
+- 배경: PG compose e2e에서 attention-list 뒤의 기존 spec(`invariant-impact`, `consensus`)이 반복 실패했다. 원인은 PG 투영 읽기마다 전역 advisory lock을 잡는 구조에서 attention 읽기가 토픽당 `workbench_snapshot` 7회를 해서 락을 오래 잡은 것이다. s0 1회 + 가벼운 s2 1회로 줄이고 클라이언트 재조회를 300 ms 합쳤다.
+- verdicts: 2 findings - high 0, medium 0, low 2
+  - `[low]` `[patch]` `expert_request_delivery.rs`의 '두 snapshot' 주석은 attention 경로에서 둘 다 s0라서 오해를 부른다(최종 판정은 attention의 s2에서 수행). 주석 정정.
+  - `[low]` `[defer]` 전문가 교환은 live로 읽혀 토픽 버전 검사 밖에 있다. 한 번의 새로고침 동안 직전 상태가 보일 수 있으나 s2에서 E1/E2 가시성을 다시 판정하므로 비수신자에게 새지 않는다.
 
 ## Design Notes
 
@@ -242,3 +283,11 @@ deferred: []
   3. S-12 개인 설정: `Sharing settings` → `Your notifications` 절, 두 fieldset의 현재 선택, 고정 줄 `Dissent and conditional premises: always shown immediately. This cannot be turned off.` → B가 `Changes that affect you`를 `Once a day, as a one-line summary`로 저장(payload `payload.request.{command_id, expert_requests, changes_affecting_me}`, 응답 키 정확히 `changes_affecting_me, expert_requests`) → `Notification settings saved.`, 다시 열어도 선택 유지, B의 S-01 설정 줄 갱신 → 저장 전후 `read_attention_reflected`의 `item_key` 집합 같음 → B가 구성원이 아닌 두 번째 seed topic의 S-12와 `read_attention_reflected(그 topic)`은 없는 topic과 같은 Topic unavailable/`not found`(개인 절 없음) → 값 되돌림.
 - 라이선스 deny와 NOTICE diff -- expected: exit 0(새 의존성 없음)
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일 2개만, 수정 없음
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1051 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 64 passed, e2e_turso 64 passed.
+- 첫 게이트에서 PG e2e가 attention-list 뒤의 기존 spec(`invariant-impact`, `consensus`)에서 반복 실패했다. 원인은 attention 읽기가 토픽당 snapshot을 7회 해서 PG의 전역 advisory lock을 오래 잡은 것이었고, 토픽당 full snapshot 1회 + 가벼운 접근 snapshot 1회로 줄이고 클라이언트 재조회를 300 ms로 합쳐 해결했다. 이후 전체 게이트에서 PG e2e 단계가 기준(약 600 s)보다 짧은 496 s로 통과했다.
+- 리뷰: haiku-5.5 reviewer 2회(초기 + 성능 수정 재검토), 결함 0건(low 패치 반영 + defer 2건은 deferred-work).
+- 새 이벤트 `Notification` 2종과 golden 2개(기존 golden 변경 없음), 마이그레이션·의존성 없음.

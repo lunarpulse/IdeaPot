@@ -8,6 +8,7 @@ pub mod ai_session;
 pub mod anchoring;
 pub mod artifact_handler;
 pub mod attachments;
+pub mod attention;
 pub mod authorization_filter;
 pub mod command_handler;
 pub mod comment_handler;

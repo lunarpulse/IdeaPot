@@ -686,6 +686,7 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         }
         DomainEvent::AiSession(_)
         | DomainEvent::ExpertExchange(_)
+        | DomainEvent::Notification(_)
         | DomainEvent::AlignmentRecorded(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)

@@ -337,6 +337,7 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::ObjectionResolved(event) => Some(event.topic_id),
         DomainEvent::AiSession(_)
         | DomainEvent::ExpertExchange(_)
+        | DomainEvent::Notification(_)
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)

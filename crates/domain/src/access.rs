@@ -336,6 +336,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
         },
         AiSession(_)
+        | Notification(_)
         | SharingAdminDesignated(_)
         | SharingAdminRevoked(_)
         | AnchorReceiptRecorded(_)
@@ -607,6 +608,7 @@ pub fn notification_decision(
             }
         }
         AnchorReceiptRecorded(_)
+        | Notification(_)
         | SharingAdminDesignated(_)
         | SharingAdminRevoked(_)
         | ArtifactImported(_)
@@ -1252,6 +1254,39 @@ mod tests {
             N::None
         );
         assert_eq!(decide(expert, &request_withdrawn, &requester_gone), N::None);
+    }
+
+    #[test]
+    fn personal_notification_events_never_notify_or_attach_to_a_topic() {
+        use crate::notification::{AttentionItemKey, NotificationDelivery, NotificationEvent};
+        let owner = Uuid::from_u128(1);
+        let topic_id = Uuid::from_u128(4);
+        let facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, Uuid::from_u128(2)].into_iter().collect(),
+            related: [Uuid::from_u128(2)].into_iter().collect(),
+            version: 1,
+        };
+        let events = [
+            crate::DomainEvent::Notification(NotificationEvent::NotificationDeliverySet {
+                person_id: owner,
+                expert_requests: NotificationDelivery::DailySummary,
+                changes_affecting_me: NotificationDelivery::Immediate,
+            }),
+            crate::DomainEvent::Notification(NotificationEvent::AttentionItemsMarkedRead {
+                person_id: owner,
+                item_keys: vec![AttentionItemKey([7; 32])],
+            }),
+        ];
+        for event in &events {
+            assert_eq!(notification_topic(event), None);
+            for principal in [owner, Uuid::from_u128(2), Uuid::from_u128(99)] {
+                assert_eq!(
+                    notification_decision(principal, event, &facts, &[], &[], None),
+                    NotificationDecision::None
+                );
+            }
+        }
     }
 
     #[test]

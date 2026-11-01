@@ -371,10 +371,10 @@ pub fn TopicWorkbench(
                                 for revision in &claim.private_material_revisions {
                                     p { "Cited material revised: v{revision.previous_version} → v{revision.current_version} (your Only-me material) — review needed" }
                                 }
-                                if claim.evidence.iter().any(|citation| data.materials.iter().any(|m| m.material_id == citation.material_id && m.version != citation.version) && !claim.private_material_revisions.iter().any(|revision| matches!(revision.cause.target, ideapot_wire::workbench::ChangeTargetWire::Material { id } if id == citation.material_id))) {
+                                if data.claim_cited_evidence_changed(claim) {
                                     p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
                                 }
-                                if claim.evidence_unavailable_count > 0 { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
+                                if data.claim_evidence_unavailable(claim) { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
                                 details { id: "claim-history-{claim.claim_id}",
                                     summary { "Review history" }

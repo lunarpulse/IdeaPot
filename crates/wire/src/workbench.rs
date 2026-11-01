@@ -179,6 +179,49 @@ pub struct TopicWorkbenchWire {
     #[serde(default)]
     pub inaccessible_evidence_count: u32,
 }
+/// Why S-02 marks a claim as needing review. The same single definition feeds
+/// the S-02 claim record and the attention list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimReviewNeedWire {
+    CitedEvidenceChanged,
+    EvidenceUnavailable,
+    PrivateMaterialRevised,
+}
+impl TopicWorkbenchWire {
+    /// A cited material moved past the cited version, except where the move is
+    /// already reported as a revision of the viewer's own Only-me material.
+    pub fn claim_cited_evidence_changed(&self, claim: &ClaimWire) -> bool {
+        claim.evidence.iter().any(|citation| {
+            self.materials.iter().any(|material| {
+                material.material_id == citation.material_id
+                    && material.version != citation.version
+            }) && !claim.private_material_revisions.iter().any(|revision| {
+                matches!(revision.cause.target, ChangeTargetWire::Material { id } if id == citation.material_id)
+            })
+        })
+    }
+    /// Some cited evidence was withdrawn or became unavailable.
+    pub fn claim_evidence_unavailable(&self, claim: &ClaimWire) -> bool {
+        claim.evidence_unavailable_count > 0
+    }
+    /// The viewer's own Only-me material cited by this claim was revised.
+    pub fn claim_private_material_revised(&self, claim: &ClaimWire) -> bool {
+        !claim.private_material_revisions.is_empty()
+    }
+    /// The first applicable reason, in the order private revision, cited
+    /// evidence change, unavailable evidence; `None` when the claim is current.
+    pub fn claim_review_need(&self, claim: &ClaimWire) -> Option<ClaimReviewNeedWire> {
+        if self.claim_private_material_revised(claim) {
+            Some(ClaimReviewNeedWire::PrivateMaterialRevised)
+        } else if self.claim_cited_evidence_changed(claim) {
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged)
+        } else if self.claim_evidence_unavailable(claim) {
+            Some(ClaimReviewNeedWire::EvidenceUnavailable)
+        } else {
+            None
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedMemberWire {
     pub handle: String,
@@ -397,4 +440,166 @@ pub enum ChangeTargetWire {
     Material { id: Uuid },
     Claim { id: Uuid },
     Invariant { id: Uuid },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn material(id: u128, version: u64) -> MaterialWire {
+        MaterialWire {
+            material_id: Uuid::from_u128(id),
+            title: "Material".into(),
+            contributor: "member".into(),
+            registered_at_micros: 0,
+            version,
+            audience: "Topic members".into(),
+            can_share: false,
+            can_revise: false,
+            versions: Vec::new(),
+            original_location: String::new(),
+            source_revision: String::new(),
+            authored_at_micros: None,
+            channel: "Markdown".into(),
+            digest: None,
+            size_bytes: None,
+            extraction: None,
+            extraction_reason: None,
+            has_original: false,
+            unconfirmed: false,
+            offline: None,
+            excluded: false,
+            can_withdraw: false,
+            can_report_access_lost: false,
+            withdrawal: None,
+            access_losses: Vec::new(),
+        }
+    }
+
+    fn claim(citations: &[(u128, u64)]) -> ClaimWire {
+        ClaimWire {
+            claim_id: Uuid::from_u128(100),
+            version: 1,
+            body: "Claim".into(),
+            form: "Statement".into(),
+            state: "Supported".into(),
+            contributor: "member".into(),
+            evidence: citations
+                .iter()
+                .map(|&(id, version)| MaterialCitationWire {
+                    material_id: Uuid::from_u128(id),
+                    version,
+                })
+                .collect(),
+            inaccessible_evidence_count: 0,
+            condition: None,
+            scope: None,
+            review_history: Vec::new(),
+            evidence_unavailable_count: 0,
+            private_material_revisions: Vec::new(),
+            objections: Vec::new(),
+        }
+    }
+
+    fn workbench(materials: Vec<MaterialWire>) -> TopicWorkbenchWire {
+        TopicWorkbenchWire {
+            schema_version: 1,
+            topic_id: Uuid::from_u128(1),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+            purpose_version: 1,
+            purpose_change: None,
+            topic_version: 1,
+            read_at_micros: 0,
+            related_members: Vec::new(),
+            invariants: Vec::new(),
+            materials,
+            claims: Vec::new(),
+            relations: Vec::new(),
+            summary: Vec::new(),
+            inaccessible_evidence_count: 0,
+        }
+    }
+
+    fn private_revision(material_id: u128) -> PrivateMaterialRevisionWire {
+        PrivateMaterialRevisionWire {
+            previous_version: 1,
+            current_version: 2,
+            cause: ChangeCauseWire {
+                kind: "MaterialRevised".into(),
+                target: ChangeTargetWire::Material {
+                    id: Uuid::from_u128(material_id),
+                },
+                event_id: Uuid::from_u128(900),
+            },
+        }
+    }
+
+    #[test]
+    fn current_citations_need_no_review() {
+        let data = workbench(vec![material(10, 1)]);
+        let claim = claim(&[(10, 1)]);
+        assert!(!data.claim_cited_evidence_changed(&claim));
+        assert!(!data.claim_evidence_unavailable(&claim));
+        assert!(!data.claim_private_material_revised(&claim));
+        assert_eq!(data.claim_review_need(&claim), None);
+    }
+
+    #[test]
+    fn moved_citation_is_cited_evidence_changed() {
+        let data = workbench(vec![material(10, 2), material(11, 1)]);
+        let claim = claim(&[(11, 1), (10, 1)]);
+        assert!(data.claim_cited_evidence_changed(&claim));
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged)
+        );
+        // A citation of a material the viewer cannot see is not a change.
+        let hidden = workbench(vec![material(11, 1)]);
+        assert!(!hidden.claim_cited_evidence_changed(&claim));
+    }
+
+    #[test]
+    fn unavailable_evidence_is_its_own_need() {
+        let data = workbench(vec![material(10, 1)]);
+        let mut claim = claim(&[(10, 1)]);
+        claim.evidence_unavailable_count = 2;
+        assert!(data.claim_evidence_unavailable(&claim));
+        assert!(!data.claim_cited_evidence_changed(&claim));
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::EvidenceUnavailable)
+        );
+    }
+
+    #[test]
+    fn private_revision_excludes_that_material_from_cited_change_and_wins() {
+        let data = workbench(vec![material(10, 2)]);
+        let mut claim = claim(&[(10, 1)]);
+        claim.private_material_revisions = vec![private_revision(10)];
+        assert!(data.claim_private_material_revised(&claim));
+        assert!(!data.claim_cited_evidence_changed(&claim));
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::PrivateMaterialRevised)
+        );
+    }
+
+    #[test]
+    fn need_priority_is_private_then_cited_then_unavailable() {
+        let data = workbench(vec![material(10, 2), material(11, 3)]);
+        let mut claim = claim(&[(10, 1), (11, 1)]);
+        claim.evidence_unavailable_count = 1;
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged)
+        );
+        claim.private_material_revisions = vec![private_revision(10)];
+        // Material 11 still moved without a private revision.
+        assert!(data.claim_cited_evidence_changed(&claim));
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::PrivateMaterialRevised)
+        );
+    }
 }

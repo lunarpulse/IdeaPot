@@ -244,6 +244,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         }
         crate::DomainEvent::AiSession(_)
         | crate::DomainEvent::ExpertExchange(_)
+        | crate::DomainEvent::Notification(_)
         | crate::DomainEvent::AlignmentRecorded(_)
         | crate::DomainEvent::StanceRecorded(_)
         | crate::DomainEvent::DecisionProposed(_)

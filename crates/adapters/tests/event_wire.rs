@@ -371,3 +371,70 @@ fn expert_exchange_events_roundtrip_the_ledger_codec_with_exact_payload_keys() {
             .expect("reconstructed metadata matches the stored canonical payload");
     }
 }
+
+#[test]
+fn notification_events_roundtrip_the_ledger_codec_with_exact_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{AttentionItemKey, NotificationDelivery, NotificationEvent};
+    let person = Uuid::from_u128(3);
+    let stream = ideapot_application::notification_preferences_stream_id(person);
+    let cases = [
+        (
+            NotificationEvent::NotificationDeliverySet {
+                person_id: person,
+                expert_requests: NotificationDelivery::DailySummary,
+                changes_affecting_me: NotificationDelivery::Immediate,
+            },
+            "NotificationDeliverySet",
+            vec!["changes_affecting_me", "expert_requests", "person_id"],
+        ),
+        (
+            NotificationEvent::AttentionItemsMarkedRead {
+                person_id: person,
+                item_keys: vec![AttentionItemKey([1; 32]), AttentionItemKey([0xab; 32])],
+            },
+            "AttentionItemsMarkedRead",
+            vec!["item_keys", "person_id"],
+        ),
+    ];
+    for (event, variant, expected) in cases {
+        let domain = DomainEvent::Notification(event);
+        let recorded = RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: Uuid::from_u128(73),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: person.to_string(),
+                },
+                recorded_at: 1,
+                stream_id: stream,
+                payload: canonicalize(&domain),
+            },
+            event: domain.clone(),
+        };
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, "Notification");
+        assert_eq!(wire.stream_id, stream);
+        let outer = wire.payload.as_object().expect("externally tagged");
+        assert_eq!(
+            outer.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec![variant]
+        );
+        let mut keys: Vec<&str> = outer[variant]
+            .as_object()
+            .expect("variant fields")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected, "{variant}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("Notification", &metadata).expect("ledger codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("Notification", &rebuilt, &recorded.header.payload)
+            .expect("reconstructed metadata matches the stored canonical payload");
+    }
+}

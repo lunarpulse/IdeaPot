@@ -119,6 +119,7 @@ pub fn SharingSettings(topic_id: String) -> Element {
                     PolicyContent { topic_id: *id, policy: data.clone(), revision: revision(), oncommitted: move |_| { saved.set(true); revision += 1; } }
                     button { r#type: "button", class: "mt-3 underline", onclick: move |_| { revision += 1; policy.restart(); }, "Reload sharing settings" }
                     if saved() { p { role: "status", "Sharing default saved." } }
+                    crate::attention::NotificationSettings {}
                 },
                 Some(Err(error)) => rsx! {
                     section { role: "alert",

@@ -245,7 +245,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     let failed = matches!(&*response, Some(Err(_)));
     let preview_invalidated = matches!(preview(), Some(Preview::Invalidated { .. }));
     rsx! {
-        section { "data-component": "consensus-panel", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
+        section { id: "decision", "data-component": "consensus-panel", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
             h2 { class: "text-doc-h3", "Decision and consensus" }
             if denied { p { role: "alert", "Topic unavailable" } }
             else if let Some((data, cursor)) = snapshot() {

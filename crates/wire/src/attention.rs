@@ -1,0 +1,185 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! The viewer's own attention list and personal notification settings.
+//!
+//! Items carry fixed sentences, handles, versions and counts only. They never
+//! carry a session, request, claim, event or person id, nor a question, answer,
+//! claim body, objection reason or material title; the body is read from the
+//! link target, after that target's own authorization. Item keys are digests.
+use ideapot_kernel::Uuid;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionCategoryWire {
+    ExpertRequests,
+    ChangesAffectingMe,
+    DissentAndPremises,
+}
+
+/// `High` exactly for `dissent_and_premises`. Display order only, never an
+/// input to understanding, stance, agreement, access or AI context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionImportanceWire {
+    High,
+    Normal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDeliveryWire {
+    Immediate,
+    DailySummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionListWire {
+    pub schema_version: u32,
+    pub scope_topic_id: Option<Uuid>,
+    pub read_at_micros: i64,
+    pub settings: NotificationSettingsWire,
+    pub summaries: Vec<AttentionSummaryWire>,
+    pub items: Vec<AttentionItemWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionItemWire {
+    /// Lowercase hex SHA-256; hides the ids of the record it is about.
+    pub item_key: String,
+    pub category: AttentionCategoryWire,
+    pub importance: AttentionImportanceWire,
+    pub topic_id: Uuid,
+    pub topic_title: String,
+    pub reason: String,
+    pub impact: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premise: Option<AttentionPremiseWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<String>,
+    pub links: Vec<AttentionLinkWire>,
+    pub since_micros: i64,
+    pub read: bool,
+    pub announce: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionPremiseWire {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_state: Option<String>,
+    pub condition: Option<String>,
+}
+
+/// `anchor` is an element id of the viewer's own topic screen (S-02).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionLinkWire {
+    pub label: String,
+    pub anchor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionSummaryWire {
+    pub category: AttentionCategoryWire,
+    /// UTC calendar day, `YYYY-MM-DD`.
+    pub day: String,
+    pub count: u32,
+}
+
+/// Only the two configurable categories exist: dissent and conditional
+/// premises have no setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSettingsWire {
+    pub expert_requests: NotificationDeliveryWire,
+    pub changes_affecting_me: NotificationDeliveryWire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetNotificationSettingsWire {
+    pub command_id: Uuid,
+    pub expert_requests: NotificationDeliveryWire,
+    pub changes_affecting_me: NotificationDeliveryWire,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkAttentionReadWire {
+    pub command_id: Uuid,
+    #[serde(default)]
+    pub topic_id: Option<Uuid>,
+    pub item_keys: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_have_no_dissent_field_and_reject_one() {
+        let json = r#"{"command_id":"00000000-0000-0000-0000-000000000001","expert_requests":"daily_summary","changes_affecting_me":"immediate"}"#;
+        let parsed: SetNotificationSettingsWire = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            parsed.expert_requests,
+            NotificationDeliveryWire::DailySummary
+        );
+        let with_dissent = json.replace('}', r#","dissent_and_premises":"daily_summary"}"#);
+        assert!(serde_json::from_str::<SetNotificationSettingsWire>(&with_dissent).is_err());
+        let value = serde_json::to_value(NotificationSettingsWire {
+            expert_requests: NotificationDeliveryWire::Immediate,
+            changes_affecting_me: NotificationDeliveryWire::Immediate,
+        })
+        .unwrap();
+        let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["changes_affecting_me", "expert_requests"]);
+    }
+
+    #[test]
+    fn item_omits_absent_premise_and_conditions_and_carries_no_ids() {
+        let item = AttentionItemWire {
+            item_key: "ab".repeat(32),
+            category: AttentionCategoryWire::DissentAndPremises,
+            importance: AttentionImportanceWire::High,
+            topic_id: Uuid::from_u128(1),
+            topic_title: "T".into(),
+            reason: "r".into(),
+            impact: "i".into(),
+            action: "a".into(),
+            premise: None,
+            conditions: None,
+            links: vec![AttentionLinkWire {
+                label: "Open".into(),
+                anchor: "decision".into(),
+            }],
+            since_micros: 1,
+            read: false,
+            announce: true,
+        };
+        let value = serde_json::to_value(&item).unwrap();
+        let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "action",
+                "announce",
+                "category",
+                "impact",
+                "importance",
+                "item_key",
+                "links",
+                "read",
+                "reason",
+                "since_micros",
+                "topic_id",
+                "topic_title"
+            ]
+        );
+        assert_eq!(value["category"], "dissent_and_premises");
+        assert_eq!(value["importance"], "high");
+        assert_eq!(
+            serde_json::from_value::<AttentionItemWire>(value).unwrap(),
+            item
+        );
+    }
+}

@@ -127,7 +127,7 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
     let failed = matches!(&*response, Some(Err(_)));
     let loaded = snapshot();
     rsx! {
-        section { "data-component": "alignment-record", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
+        section { id: "understanding", "data-component": "alignment-record", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
             h2 { class: "text-doc-h3", "Understanding and stance" }
             if denied { p { role: "alert", "Topic unavailable" } }
             else if let Some((data, cursor)) = loaded {

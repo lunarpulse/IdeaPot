@@ -84,6 +84,7 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         )])),
         DomainEvent::AiSession(_)
         | DomainEvent::ExpertExchange(_)
+        | DomainEvent::Notification(_)
         | DomainEvent::AlignmentRecorded(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)

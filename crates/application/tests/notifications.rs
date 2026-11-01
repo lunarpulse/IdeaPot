@@ -508,3 +508,135 @@ async fn expert_exchange_events_notify_only_the_two_parties() {
         .take(5)
         .all(Option::is_none));
 }
+
+#[tokio::test]
+async fn personal_notification_events_notify_nobody_and_read_nothing() {
+    use ideapot_application::{
+        notification_preferences_stream_id, AttentionItemKey, NotificationDelivery,
+        NotificationEvent as P,
+    };
+    let owner = Uuid::from_u128(1);
+    let member = Uuid::from_u128(2);
+    let related = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(9);
+    let topic = Uuid::from_u128(100);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let public = MaterialRegistered {
+        schema_version: 1,
+        material_id: Uuid::from_u128(202),
+        topic_id: topic,
+        title: reference.clone(),
+        body: reference,
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: owner,
+        attachment: None,
+        offline: None,
+    };
+    let admitted = |position| {
+        sequenced(
+            position,
+            topic,
+            DomainEvent::TopicMemberAdmitted(TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: topic,
+                member_id: member,
+            }),
+        )
+    };
+    let registered = |position| {
+        sequenced(
+            position,
+            public.material_id,
+            DomainEvent::MaterialRegistered(public.clone()),
+        )
+    };
+    let personal = |position, person: Uuid, event: P| {
+        sequenced(
+            position,
+            notification_preferences_stream_id(person),
+            DomainEvent::Notification(event),
+        )
+    };
+    let settings = |person_id| P::NotificationDeliverySet {
+        person_id,
+        expert_requests: NotificationDelivery::DailySummary,
+        changes_affecting_me: NotificationDelivery::Immediate,
+    };
+    let marked = |person_id| P::AttentionItemsMarkedRead {
+        person_id,
+        item_keys: vec![AttentionItemKey([7; 32])],
+    };
+    let others = vec![admitted(1), registered(4)];
+    let mixed = vec![
+        admitted(1),
+        personal(2, member, settings(member)),
+        personal(3, member, marked(member)),
+        registered(4),
+        personal(5, owner, settings(owner)),
+        personal(6, owner, marked(owner)),
+    ];
+    let only_personal: Vec<SequencedEvent> = mixed
+        .iter()
+        .filter(|event| matches!(event.recorded.event, DomainEvent::Notification(_)))
+        .cloned()
+        .collect();
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, member].into(),
+                    related: [related].into(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(6),
+            },
+            events: others.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let workbench_reads = || reads.workbench_reads.load(Ordering::Relaxed);
+    // Every principal, the stream's own person included.
+    for principal in [owner, member, related, outsider] {
+        let before = workbench_reads();
+        let plain = access.notifications(principal, &others).await.unwrap();
+        let plain_reads = workbench_reads() - before;
+
+        let before = workbench_reads();
+        let decided = access.notifications(principal, &mixed).await.unwrap();
+        assert_eq!(
+            workbench_reads() - before,
+            plain_reads,
+            "no additional read for {principal}"
+        );
+        assert_eq!(
+            decided,
+            vec![plain[0], None, None, plain[1], None, None],
+            "{principal}"
+        );
+
+        let before = workbench_reads();
+        assert!(access
+            .notifications(principal, &only_personal)
+            .await
+            .unwrap()
+            .iter()
+            .all(Option::is_none));
+        assert_eq!(workbench_reads(), before, "no read at all for {principal}");
+    }
+    // The ordinary facts still notify the members as before.
+    assert_eq!(
+        access.notifications(member, &others).await.unwrap(),
+        vec![Some((N::Topic, topic)), Some((N::Material, topic))]
+    );
+}

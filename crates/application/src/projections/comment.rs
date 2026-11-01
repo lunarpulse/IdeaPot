@@ -108,6 +108,7 @@ fn fold_inner(
             // Intentionally ignored by this projection.
             DomainEvent::AiSession(_)
             | DomainEvent::ExpertExchange(_)
+            | DomainEvent::Notification(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

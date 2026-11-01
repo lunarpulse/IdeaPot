@@ -629,6 +629,74 @@ The server functions are `request_expert_clarification`, `send_expert_request`,
 `decline_expert_request`, `withdraw_expert_answer`, `withdraw_expert_request`,
 `find_expert_answer_candidates` and `read_expert_answer_candidate`.
 
+### Attention list and personal notifications
+
+**Needs your attention** shows what you can act on now: on S-01 (Home) for every
+topic you are a member of, each item labelled `Topic: {title}`, and on S-02 for that
+topic only, between the topic links and the workbench. Only you can see your list.
+It is computed on every read from records you can already read (no stored list,
+projection or model call) and is re-checked against your current membership, so
+an item exists only while its next step is yours: it disappears when you answer,
+the objection is settled, the conclusion is reviewed or you lose access. Each item
+shows a reason, its impact, the needed action, `Since {UTC}`, `Read` or `Unread`, and
+links to the S-02 area to act in. Items never contain a question, answer, claim
+body, objection reason, material title or S-07 reason; only a changed conditional
+premise shows that premise's state and condition, and changed decision conditions
+show the current conditions.
+
+There are three fixed categories:
+
+- **Expert requests** (`Normal`): a request waiting for your answer, an answer or
+  "cannot answer" to your request while you can still read it, and your request
+  that was saved but not sent.
+- **Changes that affect you** (`Normal`): your understanding check or decision
+  statement is no longer current, evidence cited by your claim was revised,
+  withdrawn or became unavailable, and another member's objection to your claim
+  is under review.
+- **Dissent and conditional premises** (`Important`), for every current member:
+  an unresolved objection, a dispute between claims, another member's dissent
+  from the current decision wording, a changed conditional premise of a
+  conclusion that has not been reviewed since, and changed decision conditions.
+
+Importance is `Important` exactly for the third category. It only orders and
+labels the list; it is never an input to understanding, stance, agreement,
+access or AI context.
+
+Your notification settings choose, for the first two categories only, how a
+new item is announced. **Immediately**: an open S-01 or S-02 announces it in one
+polite live line, `New for you: {category} — {reason}` (the first load of a screen
+announces nothing). **Once a day, as a one-line summary**: no live line; during
+the next UTC day the list shows one line per category, `Daily summary for
+{YYYY-MM-DD} UTC — {category}: {n} item(s) from that day still need your attention.`,
+counting items from the previous UTC calendar day that are still listed. On the
+same day there is no summary and the items are simply listed. Dissent and
+conditional premises are always announced immediately and cannot be turned off
+or batched. Settings never change which items are listed, what you can see, or
+live-update notifications; there is no email, push or header badge.
+
+**Mark as read** and **Mark all as read** record the item keys in your own
+personal stream, so another browser or device shows them as `Read` on its next
+read. Reading never removes an item, and neither a read mark nor importance
+records or implies understanding, stance or agreement. A new fact about the same
+record is a new, unread item.
+
+Settings live under **Sharing settings** in the S-12 section **Your notifications**
+(`/topics/<topic-uuid>/sharing-settings#notification-settings-heading`, linked as
+**Notification settings** from the S-02 list). They are yours and apply to all
+your topics, whichever topic's S-12 you save them from.
+
+Nothing here discloses records you cannot see. Item keys are SHA-256 digests,
+and items carry no session, request, claim, event or person IDs beyond the S-02
+anchors you can already open. A topic you are not a member of and an unknown
+topic are the same `not found`; marking someone else's, an unknown or a
+no-longer-listed key is the same `not found` and records nothing. If any topic
+cannot be read consistently, the whole read fails instead of returning a partial
+list. S-01 without a session and S-02 without access show no section. Read marks
+and settings are never shown to other members and create no notifications.
+
+The server functions are `read_attention_reflected`, `read_notification_settings`,
+`set_notification_settings` and `mark_attention_read`.
+
 ### S-12 sharing defaults and CLI-designated administrators
 
 Sharing defaults have one **deployment-wide workspace scope**, not multiple
@@ -684,6 +752,15 @@ materials, stances, shares, AI conversations, summaries or session insights.
 Private AI content starts private even when the default is `Topic members`,
 and requires explicit S-04 sharing. No affected-item counts are displayed.
 
+The same page ends with **Your notifications**, the signed-in person's own
+settings for how new attention-list items are announced: **Immediately** or
+**Once a day, as a one-line summary** for **Expert requests** and for **Changes
+that affect you**; dissent and conditional premises are always shown
+immediately. These personal settings apply to all of that person's topics, are
+not sharing defaults and need no administrator designation; they never widen
+what anyone can see (see
+[Attention list and personal notifications](#attention-list-and-personal-notifications)).
+
 
 Artifact links are explicit, version-specific facts, not inferred from imported
 Markdown or metadata. Trusted CLI operators can import an artifact, link an
@@ -714,7 +791,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 26 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 27 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -727,6 +804,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `answer-reuse.spec.ts` (normalized own-answer candidates and mode/topic boundaries, read-only Use and ordinary re-ask debit, shared attribution and visible-change reasons, third-member privacy, revocation before Use, and stale own/shared-answer exclusion),
 `expert-request.spec.ts` (related-member candidates without preselection, browser-side validation, the full request preview and edit, recipient-only live delivery and content-free `expert_request` notification, no session/turn identifiers for the recipient, unrelated-member and other-topic isolation behind a public-material fence, recipient removal with `Last-Event-ID` replay, re-admission and re-relation, and limit-blocked unresolved requests sent only explicitly after a limit raise and resume),
 `expert-response.spec.ts` (answer preview and edit with browser-side validation, requester-only live delivery with attribution and an unchanged question limit and understanding, other-member isolation behind a public-material fence, normalized S-03 and composer reuse limited to the two parties with a read-only Use and a visible context-change reason, request withdrawal, decline with a note, answer withdrawal with a fresh Use read, and responder removal hiding the answer; requires `IDEAPOT_QUESTION_LIMIT` ≥ 6),
+`attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
@@ -737,7 +815,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 24 baseline specifications first;
+The `existing` Playwright project runs the 26 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

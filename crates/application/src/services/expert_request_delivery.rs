@@ -38,6 +38,8 @@ pub struct ExpertCandidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncomingExpertRequest {
     pub request_id: Uuid,
+    /// Kept for the attention list's final authorization; never on a wire.
+    pub requester_id: Uuid,
     pub requester_handle: String,
     pub question: String,
     pub reason: String,
@@ -210,7 +212,9 @@ impl ExpertRequestDelivery<'_> {
             .filter(|entry| visible(&first.access.facts, entry))
             .collect();
         // Membership or relatedness may have been revoked while the port read
-        // ran; decide again against a fresh snapshot before returning anything.
+        // ran; decide again against a second snapshot before returning anything.
+        // Inside the attention list both snapshots are the attempt's pinned one;
+        // its own final snapshot makes the last decision.
         let second = self
             .sessions
             .topic_access_snapshot(topic_id)
@@ -227,6 +231,7 @@ impl ExpertRequestDelivery<'_> {
         {
             incoming.push(IncomingExpertRequest {
                 request_id: entry.request.request_id,
+                requester_id: entry.requester_id,
                 requester_handle: handle(&first, entry.requester_id),
                 question: entry.request.question.clone(),
                 reason: entry.request.reason.clone(),

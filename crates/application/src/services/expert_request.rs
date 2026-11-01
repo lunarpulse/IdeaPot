@@ -54,6 +54,8 @@ pub struct ExpertRequestSummary {
     /// a related member while the requester is still a member.
     pub recipient_can_see: bool,
     pub dispatched_at_micros: Option<i64>,
+    /// Envelope time of the 4.4 recording event.
+    pub recorded_at_micros: i64,
 }
 
 /// Immutable receipt payload; the current state is read again on every replay.
@@ -165,6 +167,7 @@ pub(super) fn summarize(
                 request.recipient_id,
             ),
         dispatched_at_micros: request.dispatched_at_micros,
+        recorded_at_micros: request.recorded_at_micros,
     }
 }
 

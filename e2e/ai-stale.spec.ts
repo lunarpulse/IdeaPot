@@ -226,8 +226,10 @@ async function revise(record: Locator) {
   await expect(record).toContainText("Version 2");
 }
 async function stableText(page: Page) {
-  // The received-shares panel reads asynchronously after navigation; compare only the settled page.
+  // The received-shares panel and the attention list read asynchronously after navigation; compare only the settled page.
   await expect(page.locator("main")).not.toContainText("Reading shared content…");
+  await expect(page.locator("main")).not.toContainText("Loading attention items…");
+  await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
   return (await page.locator("main").innerText()).replace(
     /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]",
   );
