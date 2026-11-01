@@ -51,6 +51,15 @@ pub enum AccessTarget<'a> {
         requester: Uuid,
         recipient: Uuid,
     },
+    /// A recipient's response to a request: visible to the responder as their
+    /// own contribution and to the requester while the responder is still a
+    /// member (the S-04 sharer rule). Relatedness is not required: it is the
+    /// eligibility to receive a request, not to keep an answer already given.
+    ExpertResponse {
+        topic: &'a TopicAccessFacts,
+        requester: Uuid,
+        responder: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +125,20 @@ pub fn decide_access(principal: Uuid, target: AccessTarget<'_>) -> AccessDecisio
                     && crate::ai_session::expert_recipient_eligible(topic, requester, recipient));
             (member, if allowed { None } else { Some(requester) })
         }
+        AccessTarget::ExpertResponse {
+            topic,
+            requester,
+            responder,
+        } => {
+            let allowed = principal == responder
+                || (principal == requester && topic.members.contains(&responder));
+            // A denied principal is never the responder, so the responder is
+            // a valid "other owner" that cannot equal the principal.
+            (
+                topic.members.contains(&principal),
+                if allowed { None } else { Some(responder) },
+            )
+        }
     };
     if !member {
         AccessDecision::Deny(AccessDenial::TopicMembership)
@@ -140,6 +163,24 @@ pub fn expert_request_visible(
             topic,
             requester,
             recipient,
+        },
+    ) == AccessDecision::Allow
+}
+
+/// Whether `principal` may read the response `responder` gave `requester`
+/// under the current topic facts.
+pub fn expert_response_visible(
+    principal: Uuid,
+    topic: &TopicAccessFacts,
+    requester: Uuid,
+    responder: Uuid,
+) -> bool {
+    decide_access(
+        principal,
+        AccessTarget::ExpertResponse {
+            topic,
+            requester,
+            responder,
         },
     ) == AccessDecision::Allow
 }
@@ -289,6 +330,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ShareStopped(e) => Some(e.topic_id),
         ArtifactLinkedToTopic(e) => Some(e.topic_id),
         ArtifactImpactRecorded(e) => Some(e.topic_id),
+        ExpertExchange(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -520,6 +562,50 @@ pub fn notification_decision(
             }
             _ => N::None,
         },
+        ExpertExchange(event) => {
+            use crate::expert_exchange::ExpertExchangeEvent as X;
+            let (requester, other, response) = match event {
+                X::ExpertAnswerRecorded {
+                    requester_id,
+                    responder_id,
+                    ..
+                }
+                | X::ExpertRequestDeclined {
+                    requester_id,
+                    responder_id,
+                    ..
+                }
+                | X::ExpertAnswerWithdrawn {
+                    requester_id,
+                    responder_id,
+                    ..
+                } => (*requester_id, *responder_id, true),
+                X::ExpertRequestWithdrawn {
+                    requester_id,
+                    recipient_id,
+                    ..
+                } => (*requester_id, *recipient_id, false),
+            };
+            if event.topic_id() != topic.topic_id {
+                N::None
+            } else if response {
+                if (principal == other && member)
+                    || (principal == requester
+                        && expert_response_visible(principal, topic, requester, other))
+                {
+                    N::ExpertRequest
+                } else {
+                    N::None
+                }
+            } else if (principal == requester && member)
+                || (principal == other
+                    && expert_request_visible(principal, topic, requester, other))
+            {
+                N::ExpertRequest
+            } else {
+                N::None
+            }
+        }
         AnchorReceiptRecorded(_)
         | SharingAdminDesignated(_)
         | SharingAdminRevoked(_)
@@ -704,6 +790,16 @@ mod tests {
                         topic: &related_facts,
                         requester,
                         recipient,
+                    },
+                    // Visibility of a given response never depends on relatedness.
+                    AccessTarget::ExpertResponse {
+                        requester,
+                        responder,
+                        ..
+                    } => AccessTarget::ExpertResponse {
+                        topic: &related_facts,
+                        requester,
+                        responder,
                     },
                 };
                 assert_eq!(
@@ -1074,6 +1170,88 @@ mod tests {
             ),
             N::None
         );
+    }
+
+    #[test]
+    fn expert_exchange_notifications_reach_only_the_two_parties_by_current_facts() {
+        use crate::expert_exchange::ExpertExchangeEvent as X;
+        use NotificationDecision as N;
+        let (requester, expert, other, outsider) = (
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+        );
+        let (request_id, topic_id) = (Uuid::from_u128(500), Uuid::from_u128(900));
+        let content = crate::topic::ContentRef {
+            content_id: Uuid::from_u128(600),
+            version: 1,
+        };
+        let answered = DomainEvent::ExpertExchange(X::ExpertAnswerRecorded {
+            request_id,
+            topic_id,
+            requester_id: requester,
+            responder_id: expert,
+            answer: content.clone(),
+            context_topic_version: 4,
+        });
+        let declined = DomainEvent::ExpertExchange(X::ExpertRequestDeclined {
+            request_id,
+            topic_id,
+            requester_id: requester,
+            responder_id: expert,
+            note: None,
+            context_topic_version: 4,
+        });
+        let answer_withdrawn = DomainEvent::ExpertExchange(X::ExpertAnswerWithdrawn {
+            request_id,
+            topic_id,
+            requester_id: requester,
+            responder_id: expert,
+        });
+        let request_withdrawn = DomainEvent::ExpertExchange(X::ExpertRequestWithdrawn {
+            request_id,
+            topic_id,
+            requester_id: requester,
+            recipient_id: expert,
+        });
+        let decide = |principal, event: &DomainEvent, topic: &TopicAccessFacts| {
+            notification_decision(principal, event, topic, &[], &[], None)
+        };
+        let current = expert_facts(&[1, 2, 3], &[2]);
+        for event in [&answered, &declined, &answer_withdrawn, &request_withdrawn] {
+            assert_eq!(notification_topic(event), Some(topic_id));
+            assert_eq!(decide(requester, event, &current), N::ExpertRequest);
+            assert_eq!(decide(expert, event, &current), N::ExpertRequest);
+            assert_eq!(decide(other, event, &current), N::None);
+            assert_eq!(decide(outsider, event, &current), N::None);
+            let mut elsewhere = current.clone();
+            elsewhere.topic_id = Uuid::from_u128(901);
+            assert_eq!(decide(requester, event, &elsewhere), N::None);
+        }
+        // The responder was removed: the requester no longer hears of a response.
+        let removed = expert_facts(&[1, 3], &[]);
+        for event in [&answered, &declined, &answer_withdrawn] {
+            assert_eq!(decide(requester, event, &removed), N::None);
+            assert_eq!(decide(expert, event, &removed), N::None);
+        }
+        // The responder lost relatedness: a given response still reaches the requester.
+        let unrelated = expert_facts(&[1, 2, 3], &[]);
+        assert_eq!(decide(requester, &answered, &unrelated), N::ExpertRequest);
+        // A request withdrawal reaches only a recipient who can still read the request.
+        assert_eq!(decide(expert, &request_withdrawn, &unrelated), N::None);
+        assert_eq!(decide(expert, &request_withdrawn, &removed), N::None);
+        assert_eq!(
+            decide(requester, &request_withdrawn, &unrelated),
+            N::ExpertRequest
+        );
+        // The requester was removed: nobody hears of the withdrawal.
+        let requester_gone = expert_facts(&[2, 3], &[2]);
+        assert_eq!(
+            decide(requester, &request_withdrawn, &requester_gone),
+            N::None
+        );
+        assert_eq!(decide(expert, &request_withdrawn, &requester_gone), N::None);
     }
 
     #[test]

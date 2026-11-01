@@ -30,9 +30,9 @@ pub use workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use access::{AccessReadPort, TopicAccessSnapshot};
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{
-    AddressedExpertRequest, AddressedExpertRequests, AiSessionReadPort, AiSessionView,
-    FollowUpQuestion, MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    PartialPerspective, PerspectiveKind, PerspectiveTarget, SessionTurn, TopicAiContext,
+    AiSessionReadPort, AiSessionView, ExpertExchangeEntry, ExpertExchangeRecord, FollowUpQuestion,
+    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
+    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, SessionTurn, TopicAiContext,
 };
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};

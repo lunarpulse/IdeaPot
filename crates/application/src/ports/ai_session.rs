@@ -9,6 +9,10 @@ use crate::{
     PortError, Uuid,
 };
 use ideapot_domain::ai_session::{ExpertRequestScope, ExpertRequestStatus};
+use ideapot_domain::expert_exchange::{
+    evolve as evolve_expert_exchange, ExpertExchangeEvent, ExpertExchangeState,
+    ExpertExchangeStatus,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequest {
@@ -219,24 +223,138 @@ pub struct AiSessionView {
     pub expert_requests: Vec<ExpertRequestRecord>,
 }
 
-/// One dispatched request addressed to a recipient, with only its own bodies.
+/// One request's exchange folded from its exchange stream. Bodies are empty
+/// until the backend fills the answer (when `Answered`) or the note (when
+/// `Declined`) from the same read snapshot; a withdrawn answer never gets one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressedExpertRequest {
+pub struct ExpertExchangeRecord {
+    pub request_id: Uuid,
+    /// Number of exchange events folded; the stream's current version.
+    pub version: u64,
+    pub status: ExpertExchangeStatus,
+    pub responder_id: Option<Uuid>,
+    pub answer_ref: Option<ContentRef>,
+    pub answer: Option<String>,
+    pub note_ref: Option<ContentRef>,
+    pub note: Option<String>,
+    pub context_topic_version: Option<u64>,
+    pub responded_event_id: Option<EventId>,
+    pub responded_at_micros: Option<i64>,
+    /// Envelope time of a withdrawal event, if any.
+    pub closed_at_micros: Option<i64>,
+}
+
+impl ExpertExchangeRecord {
+    /// A request with no exchange event yet.
+    pub fn open(request_id: Uuid) -> Self {
+        Self {
+            request_id,
+            version: 0,
+            status: ExpertExchangeStatus::Open,
+            responder_id: None,
+            answer_ref: None,
+            answer: None,
+            note_ref: None,
+            note: None,
+            context_topic_version: None,
+            responded_event_id: None,
+            responded_at_micros: None,
+            closed_at_micros: None,
+        }
+    }
+}
+
+/// Shared by every backend so exchange folding cannot drift. Events must be
+/// applied in stream order; anything the lifecycle does not allow is a stored
+/// ordering violation.
+pub fn fold_expert_exchange(
+    record: &mut ExpertExchangeRecord,
+    event: &ExpertExchangeEvent,
+    event_id: EventId,
+    recorded_at_micros: i64,
+) -> Result<(), PortError> {
+    if event.request_id() != record.request_id {
+        return Err(PortError::Unavailable(
+            "expert exchange event for another request".into(),
+        ));
+    }
+    let mut state = ExpertExchangeState {
+        status: record.status,
+        responder_id: record.responder_id,
+    };
+    evolve_expert_exchange(&mut state, event)
+        .map_err(|_| PortError::Unavailable("expert exchange events out of order".into()))?;
+    record.status = state.status;
+    record.responder_id = state.responder_id;
+    record.version += 1;
+    match event {
+        ExpertExchangeEvent::ExpertAnswerRecorded {
+            answer,
+            context_topic_version,
+            ..
+        } => {
+            record.answer_ref = Some(answer.clone());
+            record.context_topic_version = Some(*context_topic_version);
+            record.responded_event_id = Some(event_id);
+            record.responded_at_micros = Some(recorded_at_micros);
+        }
+        ExpertExchangeEvent::ExpertRequestDeclined {
+            note,
+            context_topic_version,
+            ..
+        } => {
+            record.note_ref = note.clone();
+            record.context_topic_version = Some(*context_topic_version);
+            record.responded_event_id = Some(event_id);
+            record.responded_at_micros = Some(recorded_at_micros);
+        }
+        ExpertExchangeEvent::ExpertAnswerWithdrawn { .. }
+        | ExpertExchangeEvent::ExpertRequestWithdrawn { .. } => {
+            record.closed_at_micros = Some(recorded_at_micros);
+        }
+    }
+    Ok(())
+}
+
+impl ExpertExchangeRecord {
+    /// Body references the backend must read: the answer only while `Answered`,
+    /// the note only while `Declined`. A withdrawn answer is never read again.
+    pub fn body_refs(&self) -> (Option<&ContentRef>, Option<&ContentRef>) {
+        (
+            if self.status == ExpertExchangeStatus::Answered {
+                self.answer_ref.as_ref()
+            } else {
+                None
+            },
+            if self.status == ExpertExchangeStatus::Declined {
+                self.note_ref.as_ref()
+            } else {
+                None
+            },
+        )
+    }
+}
+
+/// A dispatched request one participant is a party to, with its exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertExchangeEntry {
     pub session_id: Uuid,
     /// The owner of the session the request was recorded on.
     pub requester_id: Uuid,
     pub topic_id: Uuid,
     pub request: ExpertRequestRecord,
+    pub exchange: ExpertExchangeRecord,
 }
 
-/// Pending requests addressed to one recipient, read from one snapshot.
+/// Dispatched requests a participant is a party to, read from one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressedExpertRequests {
+pub struct ParticipantExpertExchanges {
     /// Ordered by `(dispatched_at_micros desc, request_id desc)`.
-    pub requests: Vec<AddressedExpertRequest>,
+    pub entries: Vec<ExpertExchangeEntry>,
     /// The ledger head of the same read snapshot.
     pub position: LedgerPosition,
 }
+
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {
     async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError>;
@@ -260,13 +378,16 @@ pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync 
         session_id: Uuid,
         request_id: Uuid,
     ) -> Result<Option<Uuid>, PortError>;
-    /// Dispatched (`Pending`) requests addressed to `recipient` on any session
-    /// of the topic, with only those requests' question and reason bodies and
-    /// never any other session content. No authorization is decided here; the
-    /// caller MUST apply `expert_request_visible` before returning anything.
-    async fn expert_requests_addressed_to(
+    /// Dispatched (`Pending`) requests on any session of the topic whose
+    /// session owner or recorded recipient is `participant`, each with its
+    /// folded exchange. Bodies read are only those requests' question and
+    /// reason and, by exchange status, the answer (`Answered`) or note
+    /// (`Declined`), never other session content. No authorization is decided
+    /// here; the caller MUST apply `expert_request_visible` and, before any
+    /// response body leaves the service, `expert_response_visible`.
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
-        recipient: Uuid,
-    ) -> Result<AddressedExpertRequests, PortError>;
+        participant: Uuid,
+    ) -> Result<ParticipantExpertExchanges, PortError>;
 }

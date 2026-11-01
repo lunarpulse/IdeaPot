@@ -137,3 +137,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-expert-request-delivery-plan.md`
   summary: `AccessService::notifications()` looks up the recipient of every `ExpertRequestDispatched` event by decoding the whole session stream (PG/Turso), even for viewers who can never be the recipient; cost grows with replay page size and session length.
   evidence: Found by the 4.5 review on 2026-10-31 (`services/access.rs` ~76-96). Fix: read once per session per page, or only when the viewer is a current topic member.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-expert-response-plan.md`
+  summary: Wider sharing of an expert answer beyond the requester (decision 3 default). Story 4.6 has no path that widens an answer past the requester and the responder; the only future path is S-04, in a dedicated story.
+  evidence: User approved the decision 3 default at the 4.6 plan checkpoint on 2026-10-31. Design constraints for the follow-up: only the responder may share, as the sharer; share the answer body only, never the requester's question or reason (D45: do not widen another owner's input); a new `SharedItem::ExpertAnswer { request_id, … }` needs its own canonical form and golden; `shared_visible` must consult the exchange state so a withdrawn answer (or a removed responder) hides the share; S-04 preview, rendering of a received shared answer and its place among reuse candidates must be designed; answers stay out of AI context, so no AI-derivative bypass exists today.

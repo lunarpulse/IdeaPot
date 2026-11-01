@@ -2,8 +2,8 @@
 //! Explicit metadata snapshots for notification-policy and transport tests.
 use crate::{
     ports::{
-        AccessReadPort, AddressedExpertRequests, AiSessionReadPort, AiSessionView, TopicAiContext,
-        WorkbenchReadPort, WorkbenchSnapshot,
+        AccessReadPort, AiSessionReadPort, AiSessionView, ParticipantExpertExchanges,
+        TopicAiContext, WorkbenchReadPort, WorkbenchSnapshot,
     },
     AiSessionState, DataProcessingApproved, LedgerPosition, PortError, TopicAccessSnapshot, Uuid,
 };
@@ -95,11 +95,11 @@ impl AiSessionReadPort for NotificationReads {
             .get(&(session, request))
             .copied())
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         _: Uuid,
         _: Uuid,
-    ) -> Result<AddressedExpertRequests, PortError> {
+    ) -> Result<ParticipantExpertExchanges, PortError> {
         Err(PortError::Denied)
     }
 }

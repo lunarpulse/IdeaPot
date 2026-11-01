@@ -13,14 +13,16 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::{
-    approve_data_processing, ask_question, dispatch_expert_request, expert_requests,
-    handle_membership, handle_open_topic, open_ai_session, raise_question_limit,
-    request_expert_clarification, resume_ai_session, AccessReadPort, AddressedExpertRequests,
+    answer_expert_request, approve_data_processing, ask_question, decline_expert_request,
+    dispatch_expert_request, expert_requests, handle_membership, handle_open_topic,
+    open_ai_session, raise_question_limit, request_expert_clarification, resume_ai_session,
+    withdraw_expert_answer, withdraw_expert_request, AccessReadPort,
     AiSessionCommandError as Error, AiSessionReadPort, AiSessionState, ApproveDataProcessing,
-    ExpertRequestDelivery, ExpertRequestStatus as Status, ExpertRequestSummary, LedgerPosition,
-    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    OpenTopicRequest, PartialPerspective, PortError, Principal, TopicAccessSnapshot,
-    TopicAiContext,
+    ExpertExchangeStatus as Exchange, ExpertRequestDelivery, ExpertRequestStatus as Status,
+    ExpertRequestSummary, ExpertResponseSummary, LedgerPosition, MembershipAction,
+    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, OpenTopicRequest,
+    PartialPerspective, ParticipantExpertExchanges, PortError, Principal, SentExpertRequest,
+    TopicAccessSnapshot, TopicAiContext,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -704,17 +706,14 @@ impl AiSessionReadPort for Interleaved {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<AddressedExpertRequests, PortError> {
+    ) -> Result<ParticipantExpertExchanges, PortError> {
         let before = std::mem::take(&mut *self.before.lock());
         self.apply(before).await;
-        let read = self
-            .inner
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await?;
+        let read = self.inner.expert_exchanges_for(topic_id, recipient).await?;
         let after = std::mem::take(&mut *self.after.lock());
         self.apply(after).await;
         Ok(read)
@@ -802,4 +801,401 @@ async fn the_returned_position_is_the_earlier_of_the_two_snapshots() {
     assert_eq!(shown.len(), 1);
     assert_eq!(position, head_before);
     assert!(LedgerPosition(w.store.event_count() as u64) > position);
+}
+
+impl World {
+    async fn answer(
+        &self,
+        request: Uuid,
+        answer: &str,
+    ) -> ideapot_application::IncomingExpertRequest {
+        answer_expert_request(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &human(id(EXPERT)),
+            self.topic,
+            request,
+            self.command(),
+            answer.into(),
+        )
+        .await
+        .expect("answer")
+    }
+
+    async fn decline(&self, request: Uuid, note: Option<&str>) {
+        decline_expert_request(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &human(id(EXPERT)),
+            self.topic,
+            request,
+            self.command(),
+            note.map(str::to_owned),
+        )
+        .await
+        .expect("decline");
+    }
+
+    async fn withdraw_answer(&self, request: Uuid) {
+        withdraw_expert_answer(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &human(id(EXPERT)),
+            self.topic,
+            request,
+            self.command(),
+        )
+        .await
+        .expect("withdraw answer");
+    }
+
+    async fn withdraw_request(&self, request: Uuid) {
+        withdraw_expert_request(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &human(id(OWNER)),
+            self.session,
+            request,
+            self.command(),
+        )
+        .await
+        .expect("withdraw request");
+    }
+
+    async fn sent_reflected(
+        &self,
+        viewer: u128,
+    ) -> Result<(Vec<SentExpertRequest>, LedgerPosition), Error> {
+        self.delivery()
+            .sent_reflected(&human(id(viewer)), self.session)
+            .await
+    }
+
+    async fn sent_through(
+        &self,
+        sessions: &Interleaved,
+    ) -> Result<(Vec<SentExpertRequest>, LedgerPosition), Error> {
+        ExpertRequestDelivery {
+            sessions,
+            workbench: self.store.as_ref(),
+            content: self.store.as_ref(),
+        }
+        .sent_reflected(&human(id(OWNER)), self.session)
+        .await
+    }
+
+    /// The owner's view of one request's response.
+    async fn response_for(&self, request: Uuid) -> Option<ExpertResponseSummary> {
+        self.sent_reflected(OWNER)
+            .await
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|sent| sent.summary.request_id == request)
+            .expect("listed")
+            .response
+    }
+}
+
+fn response_of(
+    items: &[ideapot_application::IncomingExpertRequest],
+    request: Uuid,
+) -> Option<ExpertResponseSummary> {
+    items
+        .iter()
+        .find(|item| item.request_id == request)
+        .expect("listed")
+        .response
+        .clone()
+}
+
+#[tokio::test]
+async fn the_recipients_items_carry_their_own_response_and_withdrawn_requests_disappear() {
+    let w = World::new(8).await;
+    let open = w.request_to(EXPERT, "Still open?").await.request_id;
+    let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+    let declined = w.request_to(EXPERT, "Which cohort?").await.request_id;
+    let retracted = w.request_to(EXPERT, "Which site?").await.request_id;
+    let withdrawn = w.request_to(EXPERT, "Which week?").await.request_id;
+    let version = w
+        .store
+        .topic_access_snapshot(w.topic)
+        .await
+        .unwrap()
+        .unwrap()
+        .facts
+        .version;
+    w.clock.set_time(5_000);
+    w.answer(answered, "Use the 2024 cohort").await;
+    w.decline(declined, Some("Ask the survey team")).await;
+    w.answer(retracted, "The north site").await;
+    w.withdraw_answer(retracted).await;
+    w.withdraw_request(withdrawn).await;
+
+    let (shown, position) = w.incoming(EXPERT, w.topic).await.unwrap();
+    assert_eq!(position, LedgerPosition(w.store.event_count() as u64));
+    assert!(
+        shown.iter().all(|item| item.request_id != withdrawn),
+        "a withdrawn request is no longer the recipient's"
+    );
+    assert_eq!(shown.len(), 4);
+    assert_eq!(
+        response_of(&shown, open),
+        None,
+        "an open request has no response"
+    );
+    let answer = response_of(&shown, answered).unwrap();
+    assert_eq!(
+        (
+            answer.status,
+            answer.answer.as_deref(),
+            answer.note.as_deref(),
+            answer.context_topic_version,
+            answer.available
+        ),
+        (
+            Exchange::Answered,
+            Some("Use the 2024 cohort"),
+            None,
+            Some(version),
+            true
+        )
+    );
+    assert!(answer.responded_at_micros.is_some());
+    let decline = response_of(&shown, declined).unwrap();
+    assert_eq!(
+        (
+            decline.status,
+            decline.answer.as_deref(),
+            decline.note.as_deref()
+        ),
+        (Exchange::Declined, None, Some("Ask the survey team"))
+    );
+    let retraction = response_of(&shown, retracted).unwrap();
+    assert_eq!(
+        (
+            retraction.status,
+            retraction.answer.as_deref(),
+            retraction.note.as_deref()
+        ),
+        (Exchange::AnswerWithdrawn, None, None),
+        "a withdrawn answer is not served even to its author"
+    );
+
+    // Nobody else learns that any of it exists.
+    let nothing_for_related = w.incoming(COLLEAGUE, w.topic).await.unwrap();
+    assert!(nothing_for_related.0.is_empty());
+    assert_eq!(
+        nothing_for_related,
+        w.incoming(BYSTANDER, w.topic).await.unwrap()
+    );
+    assert!(w.incoming(OWNER, w.topic).await.unwrap().0.is_empty());
+}
+
+#[tokio::test]
+async fn the_owner_reads_each_response_on_their_sent_requests() {
+    let w = World::new(8).await;
+    let open = w.request_to(EXPERT, "Still open?").await.request_id;
+    let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+    let declined = w.request_to(EXPERT, "Which cohort?").await.request_id;
+    let retracted = w.request_to(COLLEAGUE, "Who ran it?").await.request_id;
+    let withdrawn = w.request_to(EXPERT, "Which week?").await.request_id;
+    w.answer(answered, "Use the 2024 cohort").await;
+    w.decline(declined, Some("Ask the survey team")).await;
+    // The colleague answers their request and takes the answer back.
+    answer_expert_request(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.store.as_ref(),
+        &w.ids,
+        &w.clock,
+        &human(id(COLLEAGUE)),
+        w.topic,
+        retracted,
+        w.command(),
+        "Ran it myself".into(),
+    )
+    .await
+    .unwrap();
+    withdraw_expert_answer(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.store.as_ref(),
+        &w.ids,
+        &w.clock,
+        &human(id(COLLEAGUE)),
+        w.topic,
+        retracted,
+        w.command(),
+    )
+    .await
+    .unwrap();
+    w.withdraw_request(withdrawn).await;
+    let used = w.session_questions_used().await;
+
+    let (sent, position) = w.sent_reflected(OWNER).await.unwrap();
+    assert_eq!(position, LedgerPosition(w.store.event_count() as u64));
+    // The summaries are the owner's 4.4 list, in its order.
+    assert_eq!(
+        sent.iter()
+            .map(|item| item.summary.clone())
+            .collect::<Vec<_>>(),
+        w.sent().await
+    );
+    let response = |request: Uuid| {
+        sent.iter()
+            .find(|item| item.summary.request_id == request)
+            .unwrap()
+            .response
+            .clone()
+    };
+    assert_eq!(response(open), None);
+    let answer = response(answered).unwrap();
+    assert_eq!(
+        (answer.status, answer.answer.as_deref(), answer.available),
+        (Exchange::Answered, Some("Use the 2024 cohort"), true)
+    );
+    let decline = response(declined).unwrap();
+    assert_eq!(
+        (decline.status, decline.note.as_deref(), decline.available),
+        (Exchange::Declined, Some("Ask the survey team"), true)
+    );
+    let retraction = response(retracted).unwrap();
+    assert_eq!(
+        (retraction.status, retraction.answer, retraction.note),
+        (Exchange::AnswerWithdrawn, None, None)
+    );
+    let withdrawal = response(withdrawn).unwrap();
+    assert_eq!(withdrawal.status, Exchange::RequestWithdrawn);
+    assert_eq!(w.session_questions_used().await, used);
+
+    for (label, viewer) in [
+        ("recipient", EXPERT),
+        ("other recipient", COLLEAGUE),
+        ("other member", BYSTANDER),
+        ("outsider", 99),
+    ] {
+        assert_eq!(
+            w.sent_reflected(viewer).await.map(|_| ()),
+            Err(Error::NotFound),
+            "{label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unrelated_responder_stays_readable_and_a_removed_one_does_not() {
+    let w = World::new(6).await;
+    let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+    let declined = w.request_to(EXPERT, "Which cohort?").await.request_id;
+    w.answer(answered, "Use the 2024 cohort").await;
+    w.decline(declined, Some("Ask the survey team")).await;
+
+    // No longer related, still a member: the answer is their contribution.
+    w.member(w.topic, id(EXPERT), MembershipAction::Remove)
+        .await;
+    w.member(w.topic, id(EXPERT), MembershipAction::Admit).await;
+    let answer = w.response_for(answered).await.unwrap();
+    assert_eq!(
+        (answer.answer.as_deref(), answer.available),
+        (Some("Use the 2024 cohort"), true)
+    );
+    let decline = w.response_for(declined).await.unwrap();
+    assert_eq!(
+        (decline.note.as_deref(), decline.available),
+        (Some("Ask the survey team"), true)
+    );
+
+    // Removed: the status stays, the bodies go.
+    w.member(w.topic, id(EXPERT), MembershipAction::Remove)
+        .await;
+    let answer = w.response_for(answered).await.unwrap();
+    assert_eq!(
+        (answer.status, answer.answer, answer.note, answer.available),
+        (Exchange::Answered, None, None, false)
+    );
+    let decline = w.response_for(declined).await.unwrap();
+    assert_eq!(
+        (
+            decline.status,
+            decline.answer,
+            decline.note,
+            decline.available
+        ),
+        (Exchange::Declined, None, None, false)
+    );
+
+    // Readability follows the current facts.
+    w.member(w.topic, id(EXPERT), MembershipAction::Admit).await;
+    assert!(w.response_for(answered).await.unwrap().available);
+}
+
+#[tokio::test]
+async fn a_responder_removed_around_the_exchange_read_is_caught_by_the_second_snapshot() {
+    for (label, before, after) in [
+        ("after the read", vec![], vec![Op::Remove(EXPERT)]),
+        ("before the read", vec![Op::Remove(EXPERT)], vec![]),
+    ] {
+        let w = World::new(4).await;
+        let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+        w.answer(answered, "Use the 2024 cohort").await;
+        let reader = w.interleaved(before, after);
+        let (sent, _) = w.sent_through(&reader).await.unwrap();
+        let response = sent[0].response.clone().unwrap();
+        assert_eq!(
+            (
+                response.status,
+                response.answer,
+                response.note,
+                response.available
+            ),
+            (Exchange::Answered, None, None, false),
+            "{label}"
+        );
+    }
+
+    // Without a concurrent removal the same reader returns the body.
+    let w = World::new(4).await;
+    let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+    w.answer(answered, "Use the 2024 cohort").await;
+    let reader = w.interleaved(vec![], vec![]);
+    let (sent, _) = w.sent_through(&reader).await.unwrap();
+    let response = sent[0].response.clone().unwrap();
+    assert_eq!(
+        (response.answer.as_deref(), response.available),
+        (Some("Use the 2024 cohort"), true)
+    );
+}
+
+#[tokio::test]
+async fn the_sent_position_is_the_earliest_of_the_three_reads() {
+    for (before, after) in [(vec![Op::Admit(99)], vec![]), (vec![], vec![Op::Admit(99)])] {
+        let w = World::new(4).await;
+        let answered = w.request_to(EXPERT, "Which sample?").await.request_id;
+        w.answer(answered, "Use the 2024 cohort").await;
+        let head_before = LedgerPosition(w.store.event_count() as u64);
+        let reader = w.interleaved(before, after);
+        let (sent, position) = w.sent_through(&reader).await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(position, head_before);
+        assert!(LedgerPosition(w.store.event_count() as u64) > position);
+    }
 }

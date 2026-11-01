@@ -79,13 +79,13 @@ impl AiSessionReadPort for ReadFixture {
     async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {
         Ok(None)
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         _: Uuid,
         _: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        Ok(ideapot_application::AddressedExpertRequests {
-            requests: Vec::new(),
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        Ok(ideapot_application::ParticipantExpertExchanges {
+            entries: Vec::new(),
             position: Default::default(),
         })
     }
@@ -181,14 +181,12 @@ impl AiSessionReadPort for RemovalAwareReader {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.inner
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.inner.expert_exchanges_for(topic_id, recipient).await
     }
 }
 #[async_trait]
@@ -265,14 +263,12 @@ impl AiSessionReadPort for WithdrawingApprovalReader {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.inner
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.inner.expert_exchanges_for(topic_id, recipient).await
     }
 }
 #[async_trait]
@@ -348,14 +344,12 @@ impl AiSessionReadPort for SnapshotWithdrawingApprovalReader {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.inner
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.inner.expert_exchanges_for(topic_id, recipient).await
     }
 }
 #[async_trait]
@@ -430,14 +424,12 @@ impl AiSessionReadPort for ClaimMutationReader {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.inner
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.inner.expert_exchanges_for(topic_id, recipient).await
     }
 }
 #[async_trait]

@@ -2,7 +2,11 @@
 //! Read-only, access-scoped reuse of existing AI turns. No command or model port.
 use std::collections::{BTreeMap, BTreeSet};
 
-use ideapot_wire::{ReuseCandidateWire, ReuseContextChangeWire, ReuseSourceWire};
+use ideapot_domain::expert_exchange::ExpertExchangeStatus;
+use ideapot_wire::{
+    ExpertAnswerCandidateWire, ExpertAnswerSourceWire, ReuseCandidateWire, ReuseContextChangeWire,
+    ReuseSourceWire,
+};
 
 use crate::{
     ports::realtime::EventScope, AccessReadPort, AccessService, AiSessionReadPort, AiSessionView,
@@ -128,7 +132,11 @@ impl<'a> ReuseCandidates<'a> {
         // Read the existing ledger solely to locate the answer boundary among
         // authorized context facts. Topic version and the global head never
         // participate in equivalence or in a public fingerprint.
-        let changed = self.changed_events(&common, &candidates).await?;
+        let boundaries: Vec<_> = candidates
+            .iter()
+            .map(|(session, turn)| (session.state.session_id, turn.event_id))
+            .collect();
+        let changed = self.changed_events(&common, &boundaries).await?;
         let Some(current) = self.reads.workbench_snapshot(topic).await? else {
             return Ok(Vec::new());
         };
@@ -155,32 +163,7 @@ impl<'a> ReuseCandidates<'a> {
             if !own {
                 super::sharing::filter_shared_answer(&mut answer, &common_current);
             }
-            let since = changed.get(&turn.event_id);
-            let mut changed_context = Vec::new();
-            for record in &common_current.events {
-                if !since.is_some_and(|ids| ids.contains(&record.header.event_id)) {
-                    continue;
-                }
-                let kind = match &record.event {
-                    DomainEvent::ClaimRecorded(_)
-                    | DomainEvent::ClaimReviewed(_)
-                    | DomainEvent::ClaimRelated(_) => Some(ReuseContextChangeWire::Claim),
-                    DomainEvent::TopicInvariantProposed(_)
-                    | DomainEvent::TopicInvariantRevised(_) => {
-                        Some(ReuseContextChangeWire::Invariant)
-                    }
-                    DomainEvent::MaterialRegistered(_)
-                    | DomainEvent::MaterialRevised(_)
-                    | DomainEvent::MaterialWithdrawn(_)
-                    | DomainEvent::MaterialAccessLost(_) => Some(ReuseContextChangeWire::Material),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    if !changed_context.contains(&kind) {
-                        changed_context.push(kind);
-                    }
-                }
-            }
+            let changed_context = changed_kinds(&common_current, changed.get(&turn.event_id));
             result.push(ReuseCandidateWire {
                 session_id: session.state.session_id.to_string(),
                 turn_id: turn.answer_ref.content_id.to_string(),
@@ -210,12 +193,161 @@ impl<'a> ReuseCandidates<'a> {
         Ok(result)
     }
 
+    /// Earlier expert answers the asker and every chosen recipient may read,
+    /// for the same normalized question. No command, charge or model call.
+    pub async fn find_expert_answers(
+        &self,
+        asker: Uuid,
+        recipients: &[Uuid],
+        topic: Uuid,
+        question: &str,
+    ) -> Result<Vec<ExpertAnswerCandidateWire>, PortError> {
+        let normalized = normalize_question(question);
+        if normalized.chars().count() < 3 {
+            return Ok(Vec::new());
+        }
+        self.collect_expert(asker, recipients, topic, Some(&normalized), None)
+            .await
+    }
+
+    /// Fresh read of one answer. Withdrawn, declined, missing and no-longer-
+    /// visible answers deliberately have the same unavailable result.
+    pub async fn read_expert_answer(
+        &self,
+        asker: Uuid,
+        recipients: &[Uuid],
+        topic: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<ExpertAnswerCandidateWire>, PortError> {
+        Ok(self
+            .collect_expert(asker, recipients, topic, None, Some(request_id))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn collect_expert(
+        &self,
+        asker: Uuid,
+        recipients: &[Uuid],
+        topic: Uuid,
+        query: Option<&str>,
+        selected: Option<Uuid>,
+    ) -> Result<Vec<ExpertAnswerCandidateWire>, PortError> {
+        let viewers: BTreeSet<_> = recipients.iter().copied().chain([asker]).collect();
+        let Some(snapshot) = self.reads.workbench_snapshot(topic).await? else {
+            return Ok(Vec::new());
+        };
+        if !members(&snapshot, &viewers) {
+            return Ok(Vec::new());
+        }
+        let exchanges = self.sessions.expert_exchanges_for(topic, asker).await?;
+        let readable = |facts: &ideapot_domain::access::TopicAccessFacts,
+                        entry: &crate::ExpertExchangeEntry| {
+            viewers.iter().all(|viewer| {
+                [entry.requester_id, entry.request.recipient_id].contains(viewer)
+                    && AccessService::<dyn AccessReadPort>::expert_request_visible(
+                        *viewer,
+                        facts,
+                        entry.requester_id,
+                        entry.request.recipient_id,
+                    )
+                    && AccessService::<dyn AccessReadPort>::expert_response_visible(
+                        *viewer,
+                        facts,
+                        entry.requester_id,
+                        entry.request.recipient_id,
+                    )
+            })
+        };
+        let candidates: Vec<_> = exchanges
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.topic_id == topic
+                    && entry.exchange.status == ExpertExchangeStatus::Answered
+                    && entry.exchange.responder_id == Some(entry.request.recipient_id)
+                    && entry.exchange.answer.is_some()
+                    && entry.exchange.responded_event_id.is_some()
+                    && selected.is_none_or(|id| id == entry.request.request_id)
+                    && query
+                        .is_none_or(|query| normalize_question(&entry.request.question) == query)
+                    && readable(&snapshot.access.facts, entry)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let common = common_snapshot(&snapshot, &viewers);
+        let boundaries: Vec<_> = candidates
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .exchange
+                    .responded_event_id
+                    .map(|boundary| (entry.request.request_id, boundary))
+            })
+            .collect();
+        let changed = self.changed_events(&common, &boundaries).await?;
+        // Grants or removals may have landed while the exchanges were read;
+        // decide again against a fresh snapshot before returning any body.
+        let Some(current) = self.reads.workbench_snapshot(topic).await? else {
+            return Ok(Vec::new());
+        };
+        if !members(&current, &viewers) {
+            return Ok(Vec::new());
+        }
+        let common_current = common_snapshot(&current, &viewers);
+        let name = |member: Uuid| {
+            if member == asker {
+                "You".to_owned()
+            } else {
+                current
+                    .handles
+                    .get(&member)
+                    .cloned()
+                    .unwrap_or_else(|| "Member".into())
+            }
+        };
+        let mut result = Vec::new();
+        for entry in candidates {
+            if !readable(&current.access.facts, entry) {
+                continue;
+            }
+            let (Some(answer), Some(version), Some(boundary)) = (
+                entry.exchange.answer.clone(),
+                entry.exchange.context_topic_version,
+                entry.exchange.responded_event_id,
+            ) else {
+                continue;
+            };
+            result.push(ExpertAnswerCandidateWire {
+                request_id: entry.request.request_id.to_string(),
+                source: if entry.requester_id == asker {
+                    ExpertAnswerSourceWire::AnswerToYou
+                } else {
+                    ExpertAnswerSourceWire::YourAnswer
+                },
+                author: name(entry.request.recipient_id),
+                requester: name(entry.requester_id),
+                question: entry.request.question.clone(),
+                answer,
+                context_topic_version: version,
+                changed_context: changed_kinds(&common_current, changed.get(&boundary)),
+            });
+        }
+        Ok(result)
+    }
+
+    /// For each `(stream, boundary event)`, the authorized context events
+    /// recorded after the boundary. The extra stream is loaded so the boundary
+    /// event itself can be located.
     async fn changed_events(
         &self,
         snapshot: &WorkbenchSnapshot,
-        candidates: &[(&AiSessionView, &SessionTurn)],
+        boundaries: &[(Uuid, Uuid)],
     ) -> Result<BTreeMap<Uuid, BTreeSet<Uuid>>, PortError> {
-        if candidates.is_empty() {
+        if boundaries.is_empty() {
             return Ok(BTreeMap::new());
         }
         let ids: BTreeSet<_> = snapshot
@@ -227,14 +359,10 @@ impl<'a> ReuseCandidates<'a> {
             .events
             .iter()
             .map(|record| record.header.stream_id)
-            .chain(
-                candidates
-                    .iter()
-                    .map(|(session, _)| session.state.session_id),
-            )
+            .chain(boundaries.iter().map(|(stream, _)| *stream))
             .collect();
         let scope = EventScope::Streams(streams);
-        let turns: BTreeSet<_> = candidates.iter().map(|(_, turn)| turn.event_id).collect();
+        let turns: BTreeSet<_> = boundaries.iter().map(|(_, boundary)| *boundary).collect();
         let mut result: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
         let mut cursor = LedgerPosition::ZERO;
         loop {
@@ -261,6 +389,39 @@ impl<'a> ReuseCandidates<'a> {
         }
         Ok(result)
     }
+}
+
+/// The visible change categories among the common facts recorded after a
+/// boundary; never identities or counts.
+fn changed_kinds(
+    common: &WorkbenchSnapshot,
+    since: Option<&BTreeSet<Uuid>>,
+) -> Vec<ReuseContextChangeWire> {
+    let mut changed_context = Vec::new();
+    for record in &common.events {
+        if !since.is_some_and(|ids| ids.contains(&record.header.event_id)) {
+            continue;
+        }
+        let kind = match &record.event {
+            DomainEvent::ClaimRecorded(_)
+            | DomainEvent::ClaimReviewed(_)
+            | DomainEvent::ClaimRelated(_) => Some(ReuseContextChangeWire::Claim),
+            DomainEvent::TopicInvariantProposed(_) | DomainEvent::TopicInvariantRevised(_) => {
+                Some(ReuseContextChangeWire::Invariant)
+            }
+            DomainEvent::MaterialRegistered(_)
+            | DomainEvent::MaterialRevised(_)
+            | DomainEvent::MaterialWithdrawn(_)
+            | DomainEvent::MaterialAccessLost(_) => Some(ReuseContextChangeWire::Material),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            if !changed_context.contains(&kind) {
+                changed_context.push(kind);
+            }
+        }
+    }
+    changed_context
 }
 
 fn members(snapshot: &WorkbenchSnapshot, viewers: &BTreeSet<Uuid>) -> bool {

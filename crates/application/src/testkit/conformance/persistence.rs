@@ -1099,6 +1099,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     sharing_policy_conflicts(h, owner, &mut transcript).await;
     expert_request_budget(h, owner, &mut transcript).await;
     expert_request_delivery_reads(h, owner, &mut transcript).await;
+    expert_exchange_lifecycle(h, owner, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -4716,6 +4717,153 @@ impl ExpertWorld {
         .await
     }
 
+    fn human(id: Uuid) -> crate::Principal {
+        crate::Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id.to_string(),
+            },
+        }
+    }
+
+    async fn exchange_events(&self, request: Uuid) -> usize {
+        self.p.reader.load_events(request).await.unwrap().len()
+    }
+
+    async fn answer(
+        &self,
+        commit: &dyn CommitPort,
+        responder: Uuid,
+        request: Uuid,
+        command: u128,
+        text: &str,
+    ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
+        crate::answer_expert_request(
+            commit,
+            self.p.sessions.as_ref(),
+            self.p.workbench.as_ref(),
+            self.p.content.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            &Self::human(responder),
+            self.topic,
+            request,
+            fixture_uuid(command),
+            text.into(),
+        )
+        .await
+    }
+
+    async fn decline(
+        &self,
+        responder: Uuid,
+        request: Uuid,
+        command: u128,
+        note: Option<&str>,
+    ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
+        crate::decline_expert_request(
+            self.p.commit.as_ref(),
+            self.p.sessions.as_ref(),
+            self.p.workbench.as_ref(),
+            self.p.content.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            &Self::human(responder),
+            self.topic,
+            request,
+            fixture_uuid(command),
+            note.map(str::to_owned),
+        )
+        .await
+    }
+
+    async fn withdraw_answer(
+        &self,
+        responder: Uuid,
+        request: Uuid,
+        command: u128,
+    ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
+        crate::withdraw_expert_answer(
+            self.p.commit.as_ref(),
+            self.p.sessions.as_ref(),
+            self.p.workbench.as_ref(),
+            self.p.content.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            &Self::human(responder),
+            self.topic,
+            request,
+            fixture_uuid(command),
+        )
+        .await
+    }
+
+    async fn withdraw_request(
+        &self,
+        commit: &dyn CommitPort,
+        requester: Uuid,
+        request: Uuid,
+        command: u128,
+    ) -> Result<crate::SentExpertRequest, crate::AiSessionCommandError> {
+        crate::withdraw_expert_request(
+            commit,
+            self.p.sessions.as_ref(),
+            self.p.workbench.as_ref(),
+            self.p.content.as_ref(),
+            self.ids.as_ref(),
+            self.clock.as_ref(),
+            &Self::human(requester),
+            self.session,
+            request,
+            fixture_uuid(command),
+        )
+        .await
+    }
+
+    /// Moves the topic stream: the expert leaves, is admitted again and is
+    /// related again, each a topic-guarded commit by the owner.
+    async fn relate_again(&self, command: u128, reason: &str) {
+        for (offset, action) in [
+            crate::MembershipAction::Remove,
+            crate::MembershipAction::Admit,
+            crate::MembershipAction::Relate {
+                reason: reason.into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crate::handle_membership(
+                self.p.commit.as_ref(),
+                self.p.access.clone(),
+                self.ids.as_ref(),
+                self.clock.as_ref(),
+                &self.principal,
+                crate::MembershipRequest {
+                    command_id: fixture_uuid(command + offset as u128),
+                    topic_id: self.topic,
+                    member_id: self.expert,
+                    action,
+                },
+            )
+            .await
+            .expect("topic change fixture");
+        }
+    }
+
+    async fn exchange_of(&self, participant: Uuid, request: Uuid) -> crate::ExpertExchangeRecord {
+        self.p
+            .sessions
+            .expert_exchanges_for(self.topic, participant)
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|entry| entry.request.request_id == request)
+            .expect("exchange entry")
+            .exchange
+    }
+
     async fn events(&self) -> usize {
         self.p.reader.load_events(self.session).await.unwrap().len()
     }
@@ -5423,15 +5571,16 @@ async fn expert_request_delivery_reads(
     .await
     .expect("other topic request");
 
-    // The expert's requests in the first topic: dispatched ones only, newest
-    // first, with their own bodies and the session owner as requester.
+    // The expert's exchanges in the first topic: the dispatched requests they
+    // received and the one they sent, newest first, with the requests' own
+    // bodies and no response yet.
     let addressed =
         w.p.sessions
-            .expert_requests_addressed_to(w.topic, expert)
+            .expert_exchanges_for(w.topic, expert)
             .await
-            .expect("addressed requests");
+            .expect("expert exchanges");
     let seen: Vec<_> = addressed
-        .requests
+        .entries
         .iter()
         .map(|item| {
             (
@@ -5445,24 +5594,49 @@ async fn expert_request_delivery_reads(
     assert_eq!(
         seen,
         vec![
+            (
+                expert_request.request_id,
+                "E1",
+                "expert reason",
+                Some(5_000_000)
+            ),
             (sent[2].request_id, "Q62", "reason", Some(3_000_000)),
             (sent[1].request_id, "Q61", "reason", Some(2_000_000)),
             (sent[0].request_id, "Q60", "reason", Some(1_000_000)),
         ],
-        "newest first; the unresolved, other-topic and other-recipient requests are absent"
+        "newest first; the unresolved and other-topic requests are absent"
     );
-    for item in &addressed.requests {
-        assert_eq!(
-            (item.session_id, item.requester_id, item.topic_id),
-            (w.session, owner, w.topic)
-        );
-        assert_eq!(item.request.recipient_id, expert);
+    for item in &addressed.entries {
+        assert_eq!(item.topic_id, w.topic);
         assert_eq!(item.request.status, Status::Pending);
         assert_eq!(item.request.scope, ExpertRequestScope::Recipient);
-        assert_eq!(item.request.source_turn_id, w.turn);
         assert!(item.request.context_topic_version > 0);
+        assert_eq!(
+            item.exchange,
+            crate::ExpertExchangeRecord::open(item.request.request_id),
+            "no exchange event yet: open, version 0, no bodies"
+        );
     }
-    assert_eq!(addressed.requests[0].request.command_id, fixture_uuid(62));
+    assert_eq!(
+        (
+            addressed.entries[0].session_id,
+            addressed.entries[0].requester_id,
+            addressed.entries[0].request.recipient_id,
+        ),
+        (expert_session, expert, owner)
+    );
+    for item in &addressed.entries[1..] {
+        assert_eq!(
+            (
+                item.session_id,
+                item.requester_id,
+                item.request.recipient_id
+            ),
+            (w.session, owner, expert)
+        );
+        assert_eq!(item.request.source_turn_id, w.turn);
+    }
+    assert_eq!(addressed.entries[1].request.command_id, fixture_uuid(62));
     let head =
         w.p.access
             .topic_access_snapshot(w.topic)
@@ -5472,42 +5646,40 @@ async fn expert_request_delivery_reads(
             .authorization_position;
     assert_eq!(addressed.position, head, "read position is the ledger head");
 
-    // The owner receives only the request the expert's session sent.
+    // The owner is a party to the three requests their session sent and to the
+    // one the expert's session sent them.
     let to_owner =
         w.p.sessions
-            .expert_requests_addressed_to(w.topic, owner)
+            .expert_exchanges_for(w.topic, owner)
             .await
             .unwrap();
-    assert_eq!(to_owner.requests.len(), 1);
-    let item = &to_owner.requests[0];
     assert_eq!(
-        (
-            item.session_id,
-            item.requester_id,
-            item.request.request_id,
-            item.request.question.as_str(),
-            item.request.reason.as_str(),
-            item.request.dispatched_at_micros,
-        ),
-        (
-            expert_session,
-            expert,
-            expert_request.request_id,
-            "E1",
-            "expert reason",
-            Some(5_000_000),
-        )
+        to_owner
+            .entries
+            .iter()
+            .map(|item| (
+                item.session_id,
+                item.request.request_id,
+                item.request.question.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (expert_session, expert_request.request_id, "E1"),
+            (w.session, sent[2].request_id, "Q62"),
+            (w.session, sent[1].request_id, "Q61"),
+            (w.session, sent[0].request_id, "Q60"),
+        ]
     );
 
     // The second topic's request belongs to that topic alone.
     let elsewhere =
         w.p.sessions
-            .expert_requests_addressed_to(other_topic, expert)
+            .expert_exchanges_for(other_topic, expert)
             .await
             .unwrap();
     assert_eq!(
         elsewhere
-            .requests
+            .entries
             .iter()
             .map(|item| (item.request.request_id, item.topic_id, item.session_id))
             .collect::<Vec<_>>(),
@@ -5517,10 +5689,10 @@ async fn expert_request_delivery_reads(
     assert!(w
         .p
         .sessions
-        .expert_requests_addressed_to(w.topic, Uuid::from_u128(0x44099))
+        .expert_exchanges_for(w.topic, Uuid::from_u128(0x44099))
         .await
         .unwrap()
-        .requests
+        .entries
         .is_empty());
 
     // Notification-side metadata: the recorded recipient, nothing else.
@@ -5641,6 +5813,477 @@ async fn expert_request_delivery_reads(
     assert_eq!(incoming(expert).await.unwrap().0.len(), 3);
     transcript.push_str(
         "expert_request_delivery_reads: addressed_order_and_bodies unresolved_hidden topic_scoped recipient_scoped recipient_metadata_only service_two_snapshots revocation_and_relate\n",
+    );
+}
+
+/// Responses and withdrawals live on one exchange stream per request; the
+/// reads fold them identically on every backend and the commits are atomic,
+/// serialized per request and never touch the requester's session stream.
+async fn expert_exchange_lifecycle(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{
+        AiSessionCommandError as Error, ExpertExchangeStatus as Exchange,
+        ExpertRequestStatus as Status,
+    };
+
+    let expert = h
+        .fixture_principals()
+        .into_iter()
+        .find(|principal| *principal != owner)
+        .unwrap_or(Uuid::from_u128(999_999));
+
+    // Every commit stage leaves no event, body or receipt, and the same
+    // command then succeeds exactly once.
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let w = ExpertWorld::open(h, owner, expert, true).await;
+        let request = w.request(1, "Q1").await.expect("sent").request_id;
+        let capture = CapturingCommit {
+            inner: w.p.commit.clone(),
+            last: parking_lot::Mutex::new(None),
+        };
+        h.fail_next_commit_at(stage).await;
+        assert_eq!(
+            w.answer(&capture, expert, request, 10, "A1").await,
+            Err(Error::Storage),
+            "expert_exchange fault_{stage:?}"
+        );
+        let failed = capture.last.lock().take().expect("failed batch");
+        assert_eq!(w.exchange_events(request).await, 0, "fault_{stage:?}");
+        assert_eq!(
+            w.exchange_of(expert, request).await,
+            crate::ExpertExchangeRecord::open(request)
+        );
+        for write in &failed.content_writes {
+            assert!(
+                w.p.content.get(&write.reference).await.unwrap().is_none(),
+                "fault_{stage:?}: body"
+            );
+        }
+        assert!(
+            w.p.commit
+                .lookup_idempotent(&failed.idempotency.key, failed.idempotency.request_digest)
+                .await
+                .unwrap()
+                .is_none(),
+            "fault_{stage:?}: receipt"
+        );
+        let recovered = w
+            .answer(w.p.commit.as_ref(), expert, request, 10, "A1")
+            .await
+            .expect("fault recovery");
+        assert_eq!(w.exchange_events(request).await, 1);
+        assert_eq!(
+            w.answer(w.p.commit.as_ref(), expert, request, 10, "A1")
+                .await,
+            Ok(recovered),
+            "replay is the current result"
+        );
+        assert_eq!(w.exchange_events(request).await, 1, "replay adds nothing");
+    }
+
+    // Three requests are sent; a fourth stays unresolved.
+    let w = ExpertWorld::open(h, owner, expert, true).await;
+    let mut sent = Vec::new();
+    for (command, millis) in [(60u128, 1_000i64), (61, 2_000), (62, 3_000)] {
+        w.clock.set_time(millis);
+        sent.push(
+            w.request(command, &format!("Q{command}"))
+                .await
+                .expect("sent request")
+                .request_id,
+        );
+    }
+    w.clock.set_time(4_000);
+    let blocked = w.request(63, "Q63").await.expect("blocked");
+    assert_eq!(blocked.status, Status::Unresolved);
+    let used = w.view().await.state.questions_used;
+    let session_events = w.events().await;
+    let topic_events =
+        w.p.workbench
+            .workbench_snapshot(w.topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+            .len();
+    let topic_version =
+        w.p.access
+            .topic_access_snapshot(w.topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .facts
+            .version;
+    let commit = w.p.commit.as_ref();
+
+    // Nobody but the recorded recipient of a dispatched request can respond,
+    // and every refusal looks the same and writes nothing.
+    for (who, request) in [
+        (owner, sent[0]),
+        (expert, blocked.request_id),
+        (expert, Uuid::from_u128(0x44097)),
+        (Uuid::from_u128(0x44099), sent[0]),
+    ] {
+        assert_eq!(
+            w.answer(commit, who, request, 20, "nope").await,
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            w.decline(who, request, 21, None).await,
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            w.withdraw_answer(who, request, 22).await,
+            Err(Error::NotFound)
+        );
+    }
+    assert_eq!(
+        w.withdraw_request(commit, expert, sent[0], 23)
+            .await
+            .map(|_| ()),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        w.withdraw_request(commit, owner, blocked.request_id, 24)
+            .await
+            .map(|_| ()),
+        Err(Error::NotFound),
+        "an unresolved request has no exchange"
+    );
+    assert!(matches!(
+        w.answer(commit, expert, sent[0], 25, "   ").await,
+        Err(Error::Invalid(reason)) if reason == "Write your answer"
+    ));
+    for request in sent.iter().chain([&blocked.request_id]) {
+        assert_eq!(w.exchange_events(*request).await, 0);
+    }
+
+    // Answer, decline and request withdrawal, each on its own request.
+    w.clock.set_time(10_000);
+    let answered = w
+        .answer(commit, expert, sent[0], 30, "A60")
+        .await
+        .expect("answer");
+    let response = answered.response.clone().expect("response");
+    assert_eq!(
+        (
+            response.status,
+            response.answer.as_deref(),
+            response.note.clone(),
+            response.available
+        ),
+        (Exchange::Answered, Some("A60"), None, true)
+    );
+    assert_eq!(response.responded_at_micros, Some(10_000_000));
+    assert!(response
+        .context_topic_version
+        .is_some_and(|version| version > 0));
+    assert_eq!(
+        w.answer(commit, expert, sent[0], 30, "A60").await,
+        Ok(answered.clone())
+    );
+    assert_eq!(
+        w.answer(commit, expert, sent[0], 30, "Another answer")
+            .await,
+        Err(Error::Conflict)
+    );
+    let no_longer_open = || Error::Invalid("This request is no longer open".into());
+    assert_eq!(
+        w.answer(commit, expert, sent[0], 31, "A60 again").await,
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.decline(expert, sent[0], 32, Some("late")).await,
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.withdraw_request(commit, owner, sent[0], 33)
+            .await
+            .map(|_| ()),
+        Err(no_longer_open()),
+        "a response ends the requester's withdrawal"
+    );
+    assert_eq!(w.exchange_events(sent[0]).await, 1);
+
+    w.clock.set_time(11_000);
+    let declined = w
+        .decline(expert, sent[1], 34, Some("Not my area"))
+        .await
+        .expect("decline");
+    let response = declined.response.expect("response");
+    assert_eq!(
+        (response.status, response.answer, response.note.as_deref()),
+        (Exchange::Declined, None, Some("Not my area"))
+    );
+    assert_eq!(
+        w.decline(expert, sent[1], 35, None).await,
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.withdraw_answer(expert, sent[1], 36).await,
+        Err(Error::Invalid("There is no answer to withdraw".into()))
+    );
+
+    w.clock.set_time(12_000);
+    let withdrawn = w
+        .withdraw_request(commit, owner, sent[2], 37)
+        .await
+        .expect("requester withdraws");
+    assert_eq!(withdrawn.summary.request_id, sent[2]);
+    assert_eq!(
+        withdrawn.response.as_ref().map(|response| response.status),
+        Some(Exchange::RequestWithdrawn)
+    );
+    assert_eq!(
+        w.answer(commit, expert, sent[2], 38, "too late").await,
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.decline(expert, sent[2], 39, None).await,
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.withdraw_answer(expert, sent[2], 40).await,
+        Err(Error::Invalid("There is no answer to withdraw".into()))
+    );
+    assert_eq!(
+        w.withdraw_request(commit, owner, sent[2], 41)
+            .await
+            .map(|_| ()),
+        Err(no_longer_open())
+    );
+    assert_eq!(
+        w.withdraw_request(commit, owner, sent[2], 37)
+            .await
+            .map(|sent| sent.summary.request_id),
+        Ok(sent[2]),
+        "replay"
+    );
+
+    // The reads fold the three exchanges, with bodies only where one is due.
+    let owner_view =
+        w.p.sessions
+            .expert_exchanges_for(w.topic, owner)
+            .await
+            .unwrap();
+    let expert_view =
+        w.p.sessions
+            .expert_exchanges_for(w.topic, expert)
+            .await
+            .unwrap();
+    assert_eq!(owner_view.entries, expert_view.entries);
+    assert_eq!(
+        owner_view
+            .entries
+            .iter()
+            .map(|entry| entry.request.request_id)
+            .collect::<Vec<_>>(),
+        vec![sent[2], sent[1], sent[0]]
+    );
+    let states: Vec<_> = owner_view
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.exchange.status,
+                entry.exchange.version,
+                entry.exchange.answer.as_deref(),
+                entry.exchange.note.as_deref(),
+                entry.exchange.responder_id,
+                entry.exchange.responded_at_micros,
+                entry.exchange.closed_at_micros,
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            (
+                Exchange::RequestWithdrawn,
+                1,
+                None,
+                None,
+                None,
+                None,
+                Some(12_000_000)
+            ),
+            (
+                Exchange::Declined,
+                1,
+                None,
+                Some("Not my area"),
+                Some(expert),
+                Some(11_000_000),
+                None
+            ),
+            (
+                Exchange::Answered,
+                1,
+                Some("A60"),
+                None,
+                Some(expert),
+                Some(10_000_000),
+                None
+            ),
+        ]
+    );
+
+    // The answer is taken back: the status stays, the body is never read again.
+    w.clock.set_time(13_000);
+    let taken = w
+        .withdraw_answer(expert, sent[0], 42)
+        .await
+        .expect("withdraw answer");
+    let response = taken.response.expect("response");
+    assert_eq!(
+        (response.status, response.answer, response.note),
+        (Exchange::AnswerWithdrawn, None, None)
+    );
+    let record = w.exchange_of(owner, sent[0]).await;
+    assert_eq!(
+        (
+            record.status,
+            record.version,
+            record.answer,
+            record.closed_at_micros
+        ),
+        (Exchange::AnswerWithdrawn, 2, None, Some(13_000_000))
+    );
+    assert!(
+        record.answer_ref.is_some(),
+        "the reference is kept as the record"
+    );
+    assert_eq!(
+        w.withdraw_answer(expert, sent[0], 43).await,
+        Err(Error::Invalid("There is no answer to withdraw".into()))
+    );
+    assert_eq!(
+        w.answer(commit, expert, sent[0], 44, "again").await,
+        Err(no_longer_open()),
+        "a withdrawn answer is final"
+    );
+
+    // Responses never touch the requester's session or the topic's workbench
+    // facts, the question limit, or other members' topic-guarded commits.
+    assert_eq!(w.view().await.state.questions_used, used);
+    assert_eq!(w.events().await, session_events, "session stream untouched");
+    assert_eq!(
+        w.p.workbench
+            .workbench_snapshot(w.topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        topic_events
+    );
+    assert_eq!(
+        w.p.access
+            .topic_access_snapshot(w.topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .facts
+            .version,
+        topic_version
+    );
+    for request in &sent {
+        for recorded in w.p.reader.load_events(*request).await.unwrap() {
+            assert_eq!(crate::ports::workbench_topic_of(&recorded.event), None);
+            assert!(matches!(recorded.event, DomainEvent::ExpertExchange(_)));
+            assert_eq!(recorded.header.stream_id, *request);
+        }
+    }
+    w.relate_again(0x44080, "still knows the subject").await;
+
+    // Serialization per request: a response decided before a competing commit
+    // never lands, and the retry judges the new state.
+    let w = ExpertWorld::open(h, owner, expert, true).await;
+    let race = w.request(1, "Q1").await.expect("sent").request_id;
+    let capture = CapturingCommit {
+        inner: w.p.commit.clone(),
+        last: parking_lot::Mutex::new(None),
+    };
+    h.fail_next_commit_at(CommitStage::TransactionCommit).await;
+    assert_eq!(
+        w.answer(&capture, expert, race, 50, "A").await,
+        Err(Error::Storage)
+    );
+    let stale_topic = capture.last.lock().take().expect("batch");
+    w.relate_again(0x44091, "topic changed after the check")
+        .await;
+    assert_eq!(
+        w.p.commit.commit(stale_topic).await,
+        Err(PortError::Conflict),
+        "a topic change after the decision is a conflict"
+    );
+    assert_eq!(w.exchange_events(race).await, 0);
+    h.fail_next_commit_at(CommitStage::TransactionCommit).await;
+    assert_eq!(
+        w.answer(&capture, expert, race, 51, "B").await,
+        Err(Error::Storage)
+    );
+    let stale_answer = capture.last.lock().take().expect("batch");
+    w.withdraw_request(w.p.commit.as_ref(), owner, race, 52)
+        .await
+        .expect("competing withdrawal");
+    let bodies: Vec<_> = stale_answer
+        .content_writes
+        .iter()
+        .map(|write| write.reference.clone())
+        .collect();
+    assert_eq!(
+        w.p.commit.commit(stale_answer).await,
+        Err(PortError::Conflict),
+        "the exchange stream version serializes answer against withdrawal"
+    );
+    assert_eq!(w.exchange_events(race).await, 1, "only the winner");
+    for reference in bodies {
+        assert!(
+            w.p.content.get(&reference).await.unwrap().is_none(),
+            "loser body"
+        );
+    }
+    assert_eq!(
+        w.answer(w.p.commit.as_ref(), expert, race, 51, "B").await,
+        Err(no_longer_open()),
+        "the same command retried judges the new state"
+    );
+
+    let w = ExpertWorld::open(h, owner, expert, true).await;
+    let race = w.request(1, "Q1").await.expect("sent").request_id;
+    let capture = CapturingCommit {
+        inner: w.p.commit.clone(),
+        last: parking_lot::Mutex::new(None),
+    };
+    h.fail_next_commit_at(CommitStage::TransactionCommit).await;
+    assert_eq!(
+        w.withdraw_request(&capture, owner, race, 53)
+            .await
+            .map(|_| ()),
+        Err(Error::Storage)
+    );
+    let stale_withdrawal = capture.last.lock().take().expect("batch");
+    w.answer(w.p.commit.as_ref(), expert, race, 54, "A")
+        .await
+        .expect("competing answer");
+    assert_eq!(
+        w.p.commit.commit(stale_withdrawal).await,
+        Err(PortError::Conflict)
+    );
+    assert_eq!(w.exchange_events(race).await, 1);
+    assert_eq!(w.exchange_of(owner, race).await.status, Exchange::Answered);
+
+    transcript.push_str(
+        "expert_exchange_lifecycle: fault_rollback replay_digest_conflict closed_to_non_recipient answer_decline_withdraw_states bodies_by_status exchange_stream_only topic_unattributed answer_vs_withdraw_serialized stale_topic_conflict\n",
     );
 }
 

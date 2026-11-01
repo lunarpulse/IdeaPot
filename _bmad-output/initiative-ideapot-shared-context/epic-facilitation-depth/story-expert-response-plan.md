@@ -3,13 +3,13 @@ title: '전문가 응답과 범위 있는 재사용'
 type: 'feature'
 ticket: '6'
 created: '2026-10-31'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '319b5e6bec1dfa28e28bda29d5800a85bb8c4e59'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -180,9 +180,34 @@ deferred: []
 
 ## Implementation Notes
 
+**구현 파일(계층별)**
+
+- domain: `expert_exchange.rs`(새; 이벤트 4종·상태·명령·`decide_*`·`evolve`·canonical), `lib.rs`(`DomainEvent::ExpertExchange`), `access.rs`(`AccessTarget::ExpertResponse`·`expert_response_visible`·`notification_topic`/`notification_decision` 분기·테스트), exhaustive no-op(`comment.rs`, `artifact/mod.rs`, `constitution/mod.rs`, `substrate/mod.rs`, `tests/round_opened_golden.rs`), 새 golden 4개(`expert_answer_recorded`·`expert_request_declined`·`expert_answer_withdrawn`·`expert_request_withdrawn`)와 `tests/expert_exchange.rs`·`tests/expert_exchange_golden.rs`. 기존 golden은 수정하지 않음.
+- application: `ports/ai_session.rs`(`ExpertExchangeRecord`/`Entry`·`ParticipantExpertExchanges`·`fold_expert_exchange`·`body_refs`, `expert_exchanges_for`가 4.5 `expert_requests_addressed_to`를 대체), `ports/persistence.rs`(`workbench_topic_of` → `None`), `services/expert_exchange.rs`(새; 명령 4개), `services/expert_request_delivery.rs`(`incoming_reflected` 교체·`sent_reflected`·`ExpertResponseSummary`·`SentExpertRequest`), `services/expert_request.rs`(`require_human`·`summarize` `pub(super)`), `services/access.rs`(`expert_response_visible`), `services/reuse_candidates.rs`(`find_expert_answers`·`read_expert_answer`, `changed_events`를 `(stream, boundary)` 경계로 일반화·`changed_kinds` 추출), no-op 목록(`projections/*`, `anchoring.rs`, `round_opening.rs`), `testkit/commit_memory.rs`·`notification_reads.rs`, conformance `expert_exchange_lifecycle`(4.5 `expert_request_delivery_reads`는 새 메서드로 이전).
+- adapters: `event_wire.rs`·`ledger_codec.rs`(`"ExpertExchange"`), PG/Turso `topic_store.rs`(`expert_exchanges_for`, 교환 이벤트 `stream_id = request_id AND event_type = 'ExpertExchange'`, 4.5 메서드 삭제, projection no-op).
+- wire/web: `ExpertAnswerWire`·`ExpertDeclineWire`·`ExpertExchangeCommandWire`·`ExpertResponse(State)Wire`·`ExpertAnswerCandidateWire`·`ExpertAnswerSourceWire`와 두 요청 DTO의 선택 `response`; 서버 함수 7개(`list_expert_requests`는 호출부가 없어져 삭제하고 반영 읽기로 이전), `IncomingExpertRequests`·`SentExpertRequests`·`ExpertRequestComposer`·새 `ExpertAnswerReuse`, `routes.rs`(S-03 질문 칸).
+- 테스트: `application/tests/{expert_exchange(새), expert_request_delivery, reuse_candidates, notifications}.rs`, `adapters/tests/event_wire.rs`, `server/src/sse/tests.rs`, `server/tests/expert_request_access.rs`, `wire/tests/envelope_round_trip.rs`, web 컴포넌트 렌더 테스트, `AiSessionReadPort` fake 이전.
+- e2e·문서: `e2e/expert-response.spec.ts`(새; 3 시나리오), `e2e/playwright.config.ts`(26개), `README.md`, `deferred-work.md`(결정 3 후속 항목).
+
+**계획 밖 결정(보수적 선택)**
+
+1. `ExpertExchangeError`는 계획대로 3종이며, `evolve`의 순서 위반도 `NotOpen`/`NotAnswered`로 표현하고 `fold_expert_exchange`가 `PortError::Unavailable`로 바꾼다(새 오류 변형 없음).
+2. 답 철회 명령은 응답자가 관련을 잃어도 commit되지만, 결과는 수신 목록에서 찾으므로 그때는 `NotFound`를 돌려준다(계획 "남는 위험"과 같은 표면 없음; 이벤트는 기록됨). 재사용·`read_expert_answer`는 `Answered` ∧ 응답자·요청자 현재 가시성만 보므로 응답자가 관련을 잃어도 요청자 단독 후보는 남고, 응답자·작성 폼 쌍은 사라진다.
+3. 재사용 후보 필터에 `exchange.responder_id == request.recipient_id`와 답 본문 존재를 추가로 요구한다.
+4. 웹: 새 서버 함수 7개는 미인증이면 `unauthenticated`(4.5 수신 목록의 `not found`와 다름), 후보 읽기는 4.3 `reuse_asker`를 따르며 파싱 불가 `recipient_id`는 빈 목록/`None`, 질문 한도 설정이 없으면 철회·반영 읽기는 4.5 소유자 함수처럼 `request denied`. "Cannot answer" 실패 문구는 계획에 없어 답 전송 실패 문구를 재사용한다. 계획에 없는 DOM id 추가: `incoming-expert-answer-{id}`·`-decline-{id}`·`-withdraw-{id}`, `sent-expert-withdraw-{id}`, `expert-answer-{id}`, `expert-decline-note-{id}`; 4.5 상태·질문 줄에 `restore_focus`용 id/`tabindex="-1"`. `crate::workbench::utc()`가 이미 ` UTC`로 끝나므로 시각 줄은 `Answered at topic version {v} · {utc}`로 한 번만 UTC를 표시한다. 핸들이 없을 때 대체어는 `the expert`/`The recipient`.
+5. e2e 시나리오 2는 시나리오 1의 상태가 아닌 자체 fixture를 쓴다(시나리오 1이 자료를 등록하면 `changed_context`가 비어 있지 않게 되어 "material" 검증이 무의미해짐).
+
+**검증(구현자가 실행한 것)**: `cargo test -p ideapot-domain`(새 golden·결정표·알림표), `-p ideapot-application`(memory conformance 포함), `-p ideapot-wire`, `-p ideapot-adapters`, `-p ideapot-server`, `-p ideapot-web --features server` 통과; PG conformance(`pg_persistence_conformance -- --ignored`)와 Turso conformance 통과; `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso`, `cargo fmt --check`, 변경 crate clippy(`-D warnings`)와 `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` 통과.
+
+**미검증**: Playwright/compose e2e(26 spec, 특히 새 `expert-response.spec.ts`와 기존 `expert-request.spec.ts`)는 실행하지 않았다(브라우저에서의 debounce·live 갱신·focus·서버 함수 요청 body·`recipient_id: None` 인코딩 미확인; spec은 `null`/생략 둘 다 허용). wasm 번들 빌드(clippy만), `cargo xtask conformance`, 라이선스 deny/NOTICE, 저장소 전체 테스트·clippy 게이트도 실행하지 않았다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer, 2 rounds)
+- verdicts: 0 findings - high 0, medium 0, low 0, false 0, maybe-false 0
+  - 도메인 이벤트·커밋 안전·가시성·알림 재확인·재사용·e2e 위치자를 모두 검토했고 결함이 없다. 리뷰어 미확인: `notifications.rs`/`envelope_round_trip.rs` 일부 줄은 전체를 읽지 못함(게이트 테스트가 실행으로 확인).
 
 ## Design Notes
 
@@ -222,3 +247,11 @@ deferred: []
   3. 거절·철회·회수(`test.setTimeout(240_000)`): 요청 R1·R2·R3·R4 발송 → 소유자가 R2 `Withdraw request` → `Confirm withdrawal` → `Request withdrawn.`·`Withdrawn — you withdrew this request. The question it used is not returned.`, 잔여 불변, 관찰자 목록에서 R2가 실시간으로 사라짐 → 관찰자가 R3 `Cannot answer` + 메모 → 소유자 `Not answered — tracer_observer could not answer this request.`·`Note from tracer_observer: …`, R3에 더는 버튼 없음 → R4 답 → `Withdraw answer` → `Confirm withdrawal` → 소유자 실시간 `Answer withdrawn by tracer_observer.`, `page.content()`에 R4 답 없음, R4 질문의 후보 응답 `[]` → R1 답 → CLI `topic-member remove`로 관찰자 제거 → 소유자 R1 `Answered — this answer is no longer available.`, R1 답 본문 없음, R1 질문 후보 `[]`, 관찰자 Topic unavailable.
 - 라이선스 deny와 NOTICE diff -- expected: exit 0(새 의존성 없음)
 - `git diff --stat <baseline> -- crates/domain/tests/golden/` -- expected: 새 파일 4개만, 수정 없음
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 996 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 61 passed, e2e_turso 61 passed.
+- e2e 첫 실행에서 `expert-response.spec.ts` 시나리오 1이 실패했다(PG·Turso 동일): 다른 구성원이 조회하려고 자기 입력창에 쓴 질문을 누출 검사가 자기 화면에서 발견한 스펙 결함이며 제품 결함이 아니다. 조회 뒤 입력창을 비우도록 고쳤고 두 스택 전체 e2e를 다시 실행해 통과했다.
+- 리뷰: haiku-5.5 reviewer 2회, 결함 0건.
+- 새 이벤트 `ExpertExchange` 4종과 golden 4개(기존 golden 변경 없음), 마이그레이션·의존성 없음.

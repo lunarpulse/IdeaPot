@@ -40,6 +40,7 @@ pub use ideapot_domain::{
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
     constitution_version,
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
+    expert_exchange::{ExpertExchangeError, ExpertExchangeEvent, ExpertExchangeStatus},
     extract_policy_slice, open_round,
     sharing::{
         DerivativeInput, ItemShared, ShareItems, ShareState, ShareStopped, SharedItem,
@@ -104,10 +105,11 @@ pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    fold_expert_request, AddressedExpertRequest, AddressedExpertRequests, AiSessionReadPort,
-    AiSessionView, ExpertRequestRecord, FollowUpQuestion, MissingPerspective, ModelAnswer,
-    ModelError, ModelPort, ModelRequest, PartialPerspective, PerspectiveKind, PerspectiveTarget,
-    SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
+    fold_expert_exchange, fold_expert_request, AiSessionReadPort, AiSessionView,
+    ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord, FollowUpQuestion,
+    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
+    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, SessionInsight,
+    SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -145,12 +147,16 @@ pub use services::ai_session::{
     approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
     record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,
 };
+pub use services::expert_exchange::{
+    answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,
+};
 pub use services::expert_request::{
     dispatch_expert_request, expert_requests, request_expert_clarification, ExpertRequestBlock,
     ExpertRequestSummary,
 };
 pub use services::expert_request_delivery::{
-    ExpertCandidate, ExpertRequestDelivery, IncomingExpertRequest,
+    ExpertCandidate, ExpertRequestDelivery, ExpertResponseSummary, IncomingExpertRequest,
+    SentExpertRequest,
 };
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{

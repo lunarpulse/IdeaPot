@@ -995,11 +995,11 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             }))
     }
 
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
-        recipient: Uuid,
-    ) -> Result<crate::AddressedExpertRequests, PortError> {
+        participant: Uuid,
+    ) -> Result<crate::ParticipantExpertExchanges, PortError> {
         let state = self.state.lock();
         let sessions: BTreeMap<Uuid, Uuid> = state
             .events
@@ -1015,49 +1015,74 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             })
             .collect();
         let mut folded: BTreeMap<Uuid, Vec<crate::ExpertRequestRecord>> = BTreeMap::new();
+        let mut exchanges: BTreeMap<Uuid, crate::ExpertExchangeRecord> = BTreeMap::new();
         for (_, recorded) in &state.events {
-            let crate::DomainEvent::AiSession(
-                event @ (crate::AiSessionEvent::ExpertRequestRecorded { .. }
-                | crate::AiSessionEvent::ExpertRequestDispatched { .. }),
-            ) = &recorded.event
-            else {
-                continue;
-            };
-            if !sessions.contains_key(&recorded.header.stream_id) {
-                continue;
+            match &recorded.event {
+                crate::DomainEvent::AiSession(
+                    event @ (crate::AiSessionEvent::ExpertRequestRecorded { .. }
+                    | crate::AiSessionEvent::ExpertRequestDispatched { .. }),
+                ) if sessions.contains_key(&recorded.header.stream_id) => {
+                    crate::fold_expert_request(
+                        folded.entry(recorded.header.stream_id).or_default(),
+                        event,
+                        recorded.header.event_id,
+                        recorded.header.causation_id,
+                        recorded.header.recorded_at,
+                    )?;
+                }
+                crate::DomainEvent::ExpertExchange(event) => {
+                    crate::fold_expert_exchange(
+                        exchanges
+                            .entry(recorded.header.stream_id)
+                            .or_insert_with(|| {
+                                crate::ExpertExchangeRecord::open(recorded.header.stream_id)
+                            }),
+                        event,
+                        recorded.header.event_id,
+                        recorded.header.recorded_at,
+                    )?;
+                }
+                _ => {}
             }
-            crate::fold_expert_request(
-                folded.entry(recorded.header.stream_id).or_default(),
-                event,
-                recorded.header.event_id,
-                recorded.header.causation_id,
-                recorded.header.recorded_at,
-            )?;
         }
-        let mut requests = Vec::new();
+        let mut entries = Vec::new();
         for (session_id, records) in folded {
+            let requester_id = sessions[&session_id];
             for mut request in records {
-                if request.recipient_id != recipient
-                    || request.status != ideapot_domain::ai_session::ExpertRequestStatus::Pending
+                if request.status != ideapot_domain::ai_session::ExpertRequestStatus::Pending
+                    || (requester_id != participant && request.recipient_id != participant)
                 {
                     continue;
                 }
                 request.question = memory_content(&state, &request.question_ref)?;
                 request.reason = memory_content(&state, &request.reason_ref)?;
-                requests.push(crate::AddressedExpertRequest {
+                let mut exchange = exchanges
+                    .get(&request.request_id)
+                    .cloned()
+                    .unwrap_or_else(|| crate::ExpertExchangeRecord::open(request.request_id));
+                let (answer_ref, note_ref) = exchange.body_refs();
+                let (answer_ref, note_ref) = (answer_ref.cloned(), note_ref.cloned());
+                if let Some(reference) = answer_ref {
+                    exchange.answer = Some(memory_content(&state, &reference)?);
+                }
+                if let Some(reference) = note_ref {
+                    exchange.note = Some(memory_content(&state, &reference)?);
+                }
+                entries.push(crate::ExpertExchangeEntry {
                     session_id,
-                    requester_id: sessions[&session_id],
+                    requester_id,
                     topic_id,
                     request,
+                    exchange,
                 });
             }
         }
-        requests.sort_by(|a, b| {
+        entries.sort_by(|a, b| {
             (b.request.dispatched_at_micros, b.request.request_id)
                 .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
         });
-        Ok(crate::AddressedExpertRequests {
-            requests,
+        Ok(crate::ParticipantExpertExchanges {
+            entries,
             position: state
                 .events
                 .last()

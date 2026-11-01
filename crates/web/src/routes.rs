@@ -111,7 +111,10 @@ pub(crate) fn ai_session_failure(
 }
 
 #[cfg(feature = "server")]
-fn persistence_failure(error: ideapot_application::PortError, operation: &str) -> ServerFnError {
+pub(crate) fn persistence_failure(
+    error: ideapot_application::PortError,
+    operation: &str,
+) -> ServerFnError {
     use ideapot_application::PortError;
     match error {
         PortError::Conflict => {
@@ -494,7 +497,8 @@ pub async fn load_topic_ai_reflected(
 }
 
 #[cfg(feature = "server")]
-fn reuse_service() -> Result<ideapot_application::ReuseCandidates<'static>, ServerFnError> {
+pub(crate) fn reuse_service() -> Result<ideapot_application::ReuseCandidates<'static>, ServerFnError>
+{
     let state = app_state();
     Ok(ideapot_application::ReuseCandidates::new(
         state
@@ -510,7 +514,7 @@ fn reuse_service() -> Result<ideapot_application::ReuseCandidates<'static>, Serv
 }
 
 #[cfg(feature = "server")]
-async fn reuse_asker() -> Result<Uuid, ServerFnError> {
+pub(crate) async fn reuse_asker() -> Result<Uuid, ServerFnError> {
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
@@ -712,8 +716,9 @@ pub async fn resume_topic_ai_session(
 }
 
 #[cfg(feature = "server")]
-fn expert_request_wire(
+pub(crate) fn expert_request_wire(
     summary: ideapot_application::ExpertRequestSummary,
+    response: Option<ideapot_application::ExpertResponseSummary>,
     view: &ideapot_application::AiSessionView,
     handles: &std::collections::BTreeMap<Uuid, String>,
 ) -> ideapot_wire::ExpertRequestWire {
@@ -754,6 +759,7 @@ fn expert_request_wire(
         recipient_handle,
         recipient_can_see: summary.recipient_can_see,
         sent_at_micros: summary.dispatched_at_micros,
+        response: response.and_then(crate::expert_request::expert_response_wire),
     }
 }
 
@@ -807,7 +813,7 @@ pub async fn request_expert_clarification(
     .map_err(ai_session_failure)?;
     let (state, view) = owned_ai_session(&request.session_id).await?;
     let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
-    Ok(expert_request_wire(summary, &view, &handles))
+    Ok(expert_request_wire(summary, None, &view, &handles))
 }
 
 /// Owner's explicit send of an unresolved request, after a limit raise and resume.
@@ -849,37 +855,7 @@ pub async fn send_expert_request(
     .map_err(ai_session_failure)?;
     let (state, view) = owned_ai_session(&session_id).await?;
     let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
-    Ok(expert_request_wire(summary, &view, &handles))
-}
-
-#[server]
-pub async fn list_expert_requests(
-    session_id: String,
-) -> Result<Vec<ideapot_wire::ExpertRequestWire>, ServerFnError> {
-    let (state, view) = owned_ai_session(&session_id).await?;
-    let principal = request_principal(state.identity.as_ref())
-        .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
-    }
-    let parsed_session =
-        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let summaries = ideapot_application::expert_requests(
-        state
-            .ai_session_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-        &principal,
-        parsed_session,
-    )
-    .await
-    .map_err(ai_session_failure)?;
-    let handles = crate::expert_request::member_handles(&state, view.state.topic_id).await?;
-    Ok(summaries
-        .into_iter()
-        .map(|summary| expert_request_wire(summary, &view, &handles))
-        .collect())
+    Ok(expert_request_wire(summary, None, &view, &handles))
 }
 
 #[cfg(feature = "server")]
@@ -2072,6 +2048,15 @@ fn Topic(id: String) -> Element {
                                                 (!mode.is_empty()).then_some(mode)
                                             },
                                             onfollow: move |target| perspective_target.set(Some(target)),
+                                        }
+                                    }
+                                    if !question().trim().is_empty() {
+                                        crate::expert_request::ExpertAnswerReuse {
+                                            key: "expert-{reuse_key}",
+                                            id_prefix: "private",
+                                            topic_id: id.clone(),
+                                            question: question(),
+                                            recipient_id: None,
                                         }
                                     }
                                     button {

@@ -408,6 +408,7 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::SharingAdminDesignated(_)
         | DomainEvent::SharingAdminRevoked(_)
         | DomainEvent::SharingDefaultSet(_)
+        | DomainEvent::ExpertExchange(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(
@@ -1256,11 +1257,11 @@ impl AiSessionReadPort for TursoTopicStore {
         finish_read(read, outcome).await
     }
 
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
-        recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        participant: Uuid,
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
         self.catch_up_topic_projections().await?;
         let mut connection = super::connect(&self.commit.database)?;
         let read = connection
@@ -1275,7 +1276,7 @@ impl AiSessionReadPort for TursoTopicStore {
                 vec![T(topic_id.to_string())],
             )
             .await?;
-            let mut requests = Vec::new();
+            let mut entries = Vec::new();
             for session in &sessions {
                 let session_id = canonical_uuid("session_id", &session.text(0)?)?;
                 let requester_id = canonical_uuid("owner_id", &session.text(1)?)?;
@@ -1297,28 +1298,50 @@ impl AiSessionReadPort for TursoTopicStore {
                     }
                 }
                 for mut request in folded {
-                    if request.recipient_id != recipient
-                        || request.status != ideapot_application::ExpertRequestStatus::Pending
+                    if request.status != ideapot_application::ExpertRequestStatus::Pending
+                        || (requester_id != participant && request.recipient_id != participant)
                     {
                         continue;
                     }
                     request.question = snapshot_content(&read, &request.question_ref).await?;
                     request.reason = snapshot_content(&read, &request.reason_ref).await?;
-                    requests.push(ideapot_application::AddressedExpertRequest {
+                    let mut exchange =
+                        ideapot_application::ExpertExchangeRecord::open(request.request_id);
+                    for row in &exchange_event_rows(&read, request.request_id).await? {
+                        let recorded = super::ledger::decode(row)?;
+                        if let DomainEvent::ExpertExchange(event) = &recorded.event {
+                            ideapot_application::fold_expert_exchange(
+                                &mut exchange,
+                                event,
+                                recorded.header.event_id,
+                                recorded.header.recorded_at,
+                            )?;
+                        }
+                    }
+                    let (answer_ref, note_ref) = exchange.body_refs();
+                    let (answer_ref, note_ref) = (answer_ref.cloned(), note_ref.cloned());
+                    if let Some(reference) = answer_ref {
+                        exchange.answer = Some(snapshot_content(&read, &reference).await?);
+                    }
+                    if let Some(reference) = note_ref {
+                        exchange.note = Some(snapshot_content(&read, &reference).await?);
+                    }
+                    entries.push(ideapot_application::ExpertExchangeEntry {
                         session_id,
                         requester_id,
                         topic_id,
                         request,
+                        exchange,
                     });
                 }
             }
-            requests.sort_by(|a, b| {
+            entries.sort_by(|a, b| {
                 (b.request.dispatched_at_micros, b.request.request_id)
                     .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
             });
             let position = ledger_head(&read).await?;
-            Ok(ideapot_application::AddressedExpertRequests {
-                requests,
+            Ok(ideapot_application::ParticipantExpertExchanges {
+                entries,
                 position: LedgerPosition::try_from(position).map_err(storage_error)?,
             })
         }
@@ -1353,6 +1376,21 @@ async fn session_event_rows(
          FROM events WHERE stream_id = ? AND event_type = 'AiSession' \
          ORDER BY stream_version",
         vec![T(session_id.to_string())],
+    )
+    .await
+}
+
+async fn exchange_event_rows(
+    read: &::turso::Connection,
+    request_id: Uuid,
+) -> Result<Vec<Row>, PortError> {
+    query(
+        read,
+        "SELECT sequence_number,stream_id,stream_version,schema_version,event_type, \
+         actor_kind,actor_id,payload,metadata,recorded_at \
+         FROM events WHERE stream_id = ? AND event_type = 'ExpertExchange' \
+         ORDER BY stream_version",
+        vec![T(request_id.to_string())],
     )
     .await
 }

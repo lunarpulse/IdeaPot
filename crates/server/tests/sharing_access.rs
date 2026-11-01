@@ -209,14 +209,12 @@ impl AiSessionReadPort for Reader {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.store
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.store.expert_exchanges_for(topic_id, recipient).await
     }
 }
 struct Model;

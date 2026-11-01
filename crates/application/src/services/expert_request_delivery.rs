@@ -8,12 +8,15 @@
 
 use std::collections::BTreeMap;
 
-use ideapot_domain::ai_session::{expert_recipient_eligible, ExpertRequestStatus};
+use ideapot_domain::{
+    access::TopicAccessFacts, ai_session::expert_recipient_eligible,
+    expert_exchange::ExpertExchangeStatus,
+};
 use ideapot_kernel::{LedgerPosition, Uuid};
 
 use super::access::AccessService;
 use super::ai_session::{map_commit, principal_id, AiSessionCommandError};
-use super::expert_request::owned_view;
+use super::expert_request::{owned_view, summarize, ExpertRequestSummary};
 use super::workbench::{handle, Fold};
 use crate::{
     ports::{AccessReadPort, AiSessionReadPort, ContentStorePort, WorkbenchReadPort},
@@ -40,6 +43,46 @@ pub struct IncomingExpertRequest {
     pub reason: String,
     pub context_topic_version: u64,
     pub dispatched_at_micros: i64,
+    /// The recipient's own response; `None` while the request is open.
+    pub response: Option<ExpertResponseSummary>,
+}
+
+/// One response as a party may read it. Bodies are present only for an
+/// `Answered` response (answer) or a `Declined` one (note) the viewer may read
+/// now; a withdrawn answer never carries a body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertResponseSummary {
+    pub status: ExpertExchangeStatus,
+    pub answer: Option<String>,
+    pub note: Option<String>,
+    pub responded_at_micros: Option<i64>,
+    pub context_topic_version: Option<u64>,
+    /// Whether the viewer may read the response under the current topic facts.
+    pub available: bool,
+}
+
+/// A request the viewer sent, with the recipient's response when there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentExpertRequest {
+    pub summary: ExpertRequestSummary,
+    pub response: Option<ExpertResponseSummary>,
+}
+
+fn response_summary(
+    exchange: &crate::ExpertExchangeRecord,
+    available: bool,
+) -> Option<ExpertResponseSummary> {
+    if exchange.status == ExpertExchangeStatus::Open {
+        return None;
+    }
+    Some(ExpertResponseSummary {
+        status: exchange.status,
+        answer: exchange.answer.clone().filter(|_| available),
+        note: exchange.note.clone().filter(|_| available),
+        responded_at_micros: exchange.responded_at_micros,
+        context_topic_version: exchange.context_topic_version,
+        available,
+    })
 }
 
 pub struct ExpertRequestDelivery<'a> {
@@ -127,7 +170,8 @@ impl ExpertRequestDelivery<'_> {
     /// Pending requests addressed to `viewer` in the topic. A bystander, a
     /// member with nothing addressed to them and a recipient who lost
     /// eligibility all get the same empty list; only a non-member (or an
-    /// unknown topic) gets `NotFound`.
+    /// unknown topic) gets `NotFound`. A request the requester withdrew is no
+    /// longer listed.
     pub async fn incoming_reflected(
         &self,
         viewer: &Principal,
@@ -145,25 +189,25 @@ impl ExpertRequestDelivery<'_> {
         }
         let read = self
             .sessions
-            .expert_requests_addressed_to(topic_id, viewer)
+            .expert_exchanges_for(topic_id, viewer)
             .await
             .map_err(map_commit)?;
-        let visible = |facts: &ideapot_domain::access::TopicAccessFacts,
-                       request: &crate::AddressedExpertRequest| {
-            request.topic_id == topic_id
-                && request.request.recipient_id == viewer
-                && request.request.status == ExpertRequestStatus::Pending
+        let visible = |facts: &TopicAccessFacts, entry: &crate::ExpertExchangeEntry| {
+            entry.topic_id == topic_id
+                && entry.request.recipient_id == viewer
+                && entry.request.status == ideapot_domain::ai_session::ExpertRequestStatus::Pending
+                && entry.exchange.status != ExpertExchangeStatus::RequestWithdrawn
                 && AccessService::<dyn AccessReadPort>::expert_request_visible(
                     viewer,
                     facts,
-                    request.requester_id,
+                    entry.requester_id,
                     viewer,
                 )
         };
         let candidates: Vec<_> = read
-            .requests
+            .entries
             .iter()
-            .filter(|request| visible(&first.access.facts, request))
+            .filter(|entry| visible(&first.access.facts, entry))
             .collect();
         // Membership or relatedness may have been revoked while the port read
         // ran; decide again against a fresh snapshot before returning anything.
@@ -177,25 +221,84 @@ impl ExpertRequestDelivery<'_> {
             return Err(AiSessionCommandError::NotFound);
         }
         let mut incoming = Vec::new();
-        for request in candidates
+        for entry in candidates
             .into_iter()
-            .filter(|request| visible(&second.facts, request))
+            .filter(|entry| visible(&second.facts, entry))
         {
             incoming.push(IncomingExpertRequest {
-                request_id: request.request.request_id,
-                requester_handle: handle(&first, request.requester_id),
-                question: request.request.question.clone(),
-                reason: request.request.reason.clone(),
-                context_topic_version: request.request.context_topic_version,
-                dispatched_at_micros: request
+                request_id: entry.request.request_id,
+                requester_handle: handle(&first, entry.requester_id),
+                question: entry.request.question.clone(),
+                reason: entry.request.reason.clone(),
+                context_topic_version: entry.request.context_topic_version,
+                dispatched_at_micros: entry
                     .request
                     .dispatched_at_micros
                     .ok_or(AiSessionCommandError::Storage)?,
+                // The viewer is the responder: their own contribution.
+                response: response_summary(&entry.exchange, true),
             });
         }
         Ok((
             incoming,
             first.access.authorization_position.min(read.position),
+        ))
+    }
+
+    /// The owner's requests on one session with each recipient's response.
+    /// Response bodies are decided against two topic snapshots, one before and
+    /// one after the exchange read, so a responder removed in between never
+    /// leaks a body. Anyone but the session owner gets `NotFound`.
+    pub async fn sent_reflected(
+        &self,
+        owner: &Principal,
+        session_id: Uuid,
+    ) -> Result<(Vec<SentExpertRequest>, LedgerPosition), AiSessionCommandError> {
+        let owner = principal_id(owner)?;
+        let (view, first, _) = owned_view(self.sessions, owner, session_id).await?;
+        let topic_id = view.state.topic_id;
+        let read = self
+            .sessions
+            .expert_exchanges_for(topic_id, owner)
+            .await
+            .map_err(map_commit)?;
+        let second = self
+            .sessions
+            .topic_access_snapshot(topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        if !second.facts.members.contains(&owner) {
+            return Err(AiSessionCommandError::NotFound);
+        }
+        let mut sent = Vec::new();
+        for request in &view.expert_requests {
+            let summary = summarize(&view, &first.facts, owner, request);
+            let exchange = read
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry.session_id == session_id && entry.request.request_id == request.request_id
+                })
+                .map(|entry| &entry.exchange);
+            let response = exchange.and_then(|exchange| {
+                let available = [&first.facts, &second.facts].into_iter().all(|facts| {
+                    AccessService::<dyn AccessReadPort>::expert_response_visible(
+                        owner,
+                        facts,
+                        owner,
+                        request.recipient_id,
+                    )
+                });
+                response_summary(exchange, available)
+            });
+            sent.push(SentExpertRequest { summary, response });
+        }
+        Ok((
+            sent,
+            view.authorization_position
+                .min(read.position)
+                .min(second.authorization_position),
         ))
     }
 }

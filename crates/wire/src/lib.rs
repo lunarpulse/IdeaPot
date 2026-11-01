@@ -686,6 +686,87 @@ pub struct ExpertRequestWire {
     pub recipient_can_see: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at_micros: Option<i64>,
+    /// The recipient's response; omitted while the request is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ExpertResponseWire>,
+}
+
+/// Where a request's exchange stands once the recipient has acted on it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertResponseStateWire {
+    Answered,
+    Declined,
+    AnswerWithdrawn,
+    RequestWithdrawn,
+}
+
+/// One response as its reader may see it. Bodies are present only while the
+/// reader may read them now (`available`); a withdrawn answer never has one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertResponseWire {
+    pub state: ExpertResponseStateWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responded_at_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub available: bool,
+}
+
+/// The recipient's explicit "Send answer".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertAnswerWire {
+    pub topic_id: String,
+    pub request_id: String,
+    pub command_id: String,
+    pub answer: String,
+}
+
+/// The recipient's "Cannot answer", with an optional note.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertDeclineWire {
+    pub topic_id: String,
+    pub request_id: String,
+    pub command_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A command about one request that carries no body (withdraw an answer).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertExchangeCommandWire {
+    pub topic_id: String,
+    pub request_id: String,
+    pub command_id: String,
+}
+
+/// Which side of an earlier expert answer the viewer is on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertAnswerSourceWire {
+    /// An expert answered a request the viewer sent.
+    AnswerToYou,
+    /// The viewer answered someone's request.
+    YourAnswer,
+}
+
+/// An earlier expert answer readable by the asker and every chosen recipient.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertAnswerCandidateWire {
+    pub request_id: String,
+    pub source: ExpertAnswerSourceWire,
+    /// Who wrote the answer ("You" when it is the viewer).
+    pub author: String,
+    /// Who asked ("You" when it is the viewer).
+    pub requester: String,
+    pub question: String,
+    pub answer: String,
+    pub context_topic_version: u64,
+    pub changed_context: Vec<ReuseContextChangeWire>,
 }
 
 /// A related topic member the owner may choose as a request recipient, with
@@ -707,6 +788,9 @@ pub struct IncomingExpertRequestWire {
     pub reason: String,
     pub context_topic_version: u64,
     pub sent_at_micros: i64,
+    /// The recipient's own response; omitted while the request is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ExpertResponseWire>,
 }
 
 /// Generic safe error code; user-supplied private content never enters an error envelope.

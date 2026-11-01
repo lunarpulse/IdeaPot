@@ -419,6 +419,17 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         ideapot_domain::access::expert_request_visible(principal, facts, requester, recipient)
     }
 
+    /// The single policy for who may read a recipient's response; every read,
+    /// notification and requester-facing flag calls this with current facts.
+    pub fn expert_response_visible(
+        principal: Uuid,
+        facts: &ideapot_domain::access::TopicAccessFacts,
+        requester: Uuid,
+        responder: Uuid,
+    ) -> bool {
+        ideapot_domain::access::expert_response_visible(principal, facts, requester, responder)
+    }
+
     pub fn summary_inputs_visible(
         principal: Uuid,
         snapshot: &crate::WorkbenchSnapshot,

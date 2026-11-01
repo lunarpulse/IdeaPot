@@ -71,6 +71,7 @@ impl ProjectionFold for ArtifactSummary {
                 // delivery events) is a compile error here, forcing a deliberate
                 // track-or-ignore decision rather than being silently swallowed.
                 DomainEvent::AiSession(_)
+                | DomainEvent::ExpertExchange(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::SharingAdminDesignated(_)
                 | DomainEvent::SharingAdminRevoked(_)

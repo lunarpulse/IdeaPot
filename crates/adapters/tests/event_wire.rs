@@ -254,3 +254,120 @@ fn expert_request_events_roundtrip_the_ledger_codec_and_keep_their_ledger_payloa
             .expect("reconstructed metadata matches the stored canonical payload");
     }
 }
+
+#[test]
+fn expert_exchange_events_roundtrip_the_ledger_codec_with_exact_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{ContentRef, ExpertExchangeEvent as X};
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let (request, topic, requester, responder) = (
+        Uuid::from_u128(21),
+        Uuid::from_u128(2),
+        Uuid::from_u128(3),
+        Uuid::from_u128(22),
+    );
+    let common = ["request_id", "requester_id", "topic_id"];
+    let cases = [
+        (
+            X::ExpertAnswerRecorded {
+                request_id: request,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+                answer: reference(6),
+                context_topic_version: 9,
+            },
+            "ExpertAnswerRecorded",
+            vec!["answer", "context_topic_version", "responder_id"],
+        ),
+        (
+            X::ExpertRequestDeclined {
+                request_id: request,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+                note: Some(reference(7)),
+                context_topic_version: 9,
+            },
+            "ExpertRequestDeclined",
+            vec!["context_topic_version", "note", "responder_id"],
+        ),
+        (
+            X::ExpertRequestDeclined {
+                request_id: request,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+                note: None,
+                context_topic_version: 9,
+            },
+            "ExpertRequestDeclined",
+            vec!["context_topic_version", "note", "responder_id"],
+        ),
+        (
+            X::ExpertAnswerWithdrawn {
+                request_id: request,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+            },
+            "ExpertAnswerWithdrawn",
+            vec!["responder_id"],
+        ),
+        (
+            X::ExpertRequestWithdrawn {
+                request_id: request,
+                topic_id: topic,
+                requester_id: requester,
+                recipient_id: responder,
+            },
+            "ExpertRequestWithdrawn",
+            vec!["recipient_id"],
+        ),
+    ];
+    for (event, variant, own) in cases {
+        let mut expected: Vec<&str> = common.iter().copied().chain(own).collect();
+        expected.sort_unstable();
+        let domain = DomainEvent::ExpertExchange(event);
+        let recorded = RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: Uuid::from_u128(73),
+                causation_id: Uuid::from_u128(0xdead),
+                correlation_id: Uuid::from_u128(0xdead),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: responder.to_string(),
+                },
+                recorded_at: 1,
+                stream_id: request,
+                payload: canonicalize(&domain),
+            },
+            event: domain.clone(),
+        };
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, "ExpertExchange");
+        assert_eq!(wire.stream_id, request);
+        let outer = wire.payload.as_object().expect("externally tagged");
+        assert_eq!(
+            outer.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec![variant]
+        );
+        let fields = outer[variant].as_object().expect("variant fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected, "{variant}");
+        let text = wire.payload.to_string();
+        for absent in ["session_id", "source_turn_id", "question", "reason"] {
+            assert!(!text.contains(absent), "{variant} carries no {absent}");
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("ExpertExchange", &metadata).expect("ledger codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("ExpertExchange", &rebuilt, &recorded.header.payload)
+            .expect("reconstructed metadata matches the stored canonical payload");
+    }
+}

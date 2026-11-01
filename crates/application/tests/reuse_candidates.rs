@@ -29,7 +29,8 @@ use ideapot_wire::{
     workbench::{
         MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire,
     },
-    ReuseCandidateWire, ReuseContextChangeWire, ReuseSourceWire,
+    ExpertAnswerCandidateWire, ExpertAnswerSourceWire, ReuseCandidateWire, ReuseContextChangeWire,
+    ReuseSourceWire,
 };
 
 const QUESTION: &str = "What should we review?";
@@ -567,14 +568,12 @@ impl AiSessionReadPort for SessionFixture {
             .expert_request_recipient(session_id, request_id)
             .await
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
         recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        self.store
-            .expert_requests_addressed_to(topic_id, recipient)
-            .await
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.store.expert_exchanges_for(topic_id, recipient).await
     }
 }
 
@@ -1410,4 +1409,468 @@ async fn unshared_prior_turn_is_unknown_lineage_before_and_after_a_source_change
             .is_empty(),
         "the author can read the prior turn and therefore sees the transitive stale dependency"
     );
+}
+
+const EXPERT_ANSWER: &str = "Review the sampling plan before the results";
+
+impl Fixture {
+    async fn member(&self, member_id: Uuid, action: MembershipAction) {
+        handle_membership(
+            self.store.as_ref(),
+            self.store.clone(),
+            &self.ids,
+            &self.clock,
+            &principal(self.author),
+            MembershipRequest {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                member_id,
+                action,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The author asks `recipient` about `turn`; the request is sent at once.
+    async fn expert_request(&self, turn: &SessionTurn, recipient: Uuid, question: &str) -> Uuid {
+        let summary = request_expert_clarification(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &principal(self.author),
+            self.session,
+            self.ids.next_uuid(),
+            recipient,
+            turn.event_id,
+            question.into(),
+            "They ran the review".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.status, ExpertRequestStatus::Pending);
+        summary.request_id
+    }
+
+    async fn expert_answer(&self, responder: Uuid, request: Uuid) {
+        answer_expert_request(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &principal(responder),
+            self.topic,
+            request,
+            self.ids.next_uuid(),
+            EXPERT_ANSWER.into(),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The asker's request to the related `asker` member, answered.
+    async fn answered_expert_request(&self) -> Uuid {
+        let turn = self.ask(QUESTION, Some("clarification")).await;
+        let request = self.expert_request(&turn, self.asker, QUESTION).await;
+        self.expert_answer(self.asker, request).await;
+        request
+    }
+
+    async fn expert_find(
+        &self,
+        asker: Uuid,
+        recipients: &[Uuid],
+    ) -> Vec<ExpertAnswerCandidateWire> {
+        self.service()
+            .find_expert_answers(asker, recipients, self.topic, QUESTION)
+            .await
+            .unwrap()
+    }
+
+    async fn expert_read(
+        &self,
+        asker: Uuid,
+        recipients: &[Uuid],
+        request: Uuid,
+    ) -> Option<ExpertAnswerCandidateWire> {
+        self.service()
+            .read_expert_answer(asker, recipients, self.topic, request)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_expert_answer_is_offered_to_both_parties_for_the_same_normalized_question() {
+    let f = Fixture::new().await;
+    // The requester's turn was asked in a facilitation mode; the request has
+    // none and matching never compares modes.
+    let turn = f.ask(QUESTION, Some("clarification")).await;
+    let turns_before = f
+        .service()
+        .find(
+            f.author,
+            &[f.author],
+            f.topic,
+            QUESTION,
+            Some("clarification"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turns_before.len(), 1);
+    let request = f.expert_request(&turn, f.asker, QUESTION).await;
+    assert!(
+        f.expert_find(f.author, &[f.author]).await.is_empty(),
+        "an open request has no answer to offer"
+    );
+    let version = f.snapshot().await.access.facts.version;
+    f.expert_answer(f.asker, request).await;
+
+    let events = f.store.events();
+    let model_calls = f.model.0.load(Ordering::SeqCst);
+    let found = f
+        .service()
+        .find_expert_answers(
+            f.author,
+            &[f.author],
+            f.topic,
+            " ｗｈａｔ  SHOULD we review ?! ",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        vec![ExpertAnswerCandidateWire {
+            request_id: request.to_string(),
+            source: ExpertAnswerSourceWire::AnswerToYou,
+            author: "asker".into(),
+            requester: "You".into(),
+            question: QUESTION.into(),
+            answer: EXPERT_ANSWER.into(),
+            context_topic_version: version,
+            changed_context: Vec::new(),
+        }]
+    );
+    // The responder sees their own answer to the author's request.
+    let own = f.expert_find(f.asker, &[f.asker]).await;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].source, ExpertAnswerSourceWire::YourAnswer);
+    assert_eq!(
+        (own[0].author.as_str(), own[0].requester.as_str()),
+        ("You", "author")
+    );
+    assert_eq!(own[0].answer, EXPERT_ANSWER);
+    // The composer pair (requester and the same expert) sees it too.
+    assert_eq!(f.expert_find(f.author, &[f.author, f.asker]).await, found);
+    assert_eq!(f.expert_find(f.asker, &[f.author]).await, own);
+    assert_eq!(
+        f.expert_read(f.author, &[f.author], request).await,
+        Some(found[0].clone())
+    );
+    assert_eq!(
+        f.expert_read(f.author, &[f.author, f.asker], request).await,
+        Some(found[0].clone())
+    );
+
+    // A related third member never read it: no pair with them, and nothing
+    // for them alone.
+    for (asker, recipients) in [
+        (f.author, vec![f.author, f.third]),
+        (f.author, vec![f.third]),
+        (f.asker, vec![f.third]),
+        (f.third, vec![f.third]),
+    ] {
+        assert!(f.expert_find(asker, &recipients).await.is_empty());
+        assert!(f.expert_read(asker, &recipients, request).await.is_none());
+    }
+    // Paraphrases and too-short questions are not the same question.
+    for question in ["Which issues need our review?", "ab?"] {
+        assert!(f
+            .service()
+            .find_expert_answers(f.author, &[f.author], f.topic, question)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    assert_eq!(f.store.events(), events, "reads append nothing");
+    assert_eq!(f.model.0.load(Ordering::SeqCst), model_calls);
+    // The turn path is unaffected by the expert answer.
+    assert_eq!(
+        f.service()
+            .find(
+                f.author,
+                &[f.author],
+                f.topic,
+                QUESTION,
+                Some("clarification")
+            )
+            .await
+            .unwrap(),
+        turns_before
+    );
+    assert!(f.find(f.asker, &[f.asker]).await.is_empty());
+}
+
+#[tokio::test]
+async fn withdrawn_declined_and_unreadable_answers_are_not_offered() {
+    for case in [
+        "withdrawn",
+        "declined",
+        "responder removed",
+        "responder unrelated",
+    ] {
+        let f = Fixture::new().await;
+        let turn = f.ask(QUESTION, None).await;
+        let request = f.expert_request(&turn, f.asker, QUESTION).await;
+        if case == "declined" {
+            decline_expert_request(
+                f.store.as_ref(),
+                f.store.as_ref(),
+                f.store.as_ref(),
+                f.store.as_ref(),
+                &f.ids,
+                &f.clock,
+                &principal(f.asker),
+                f.topic,
+                request,
+                f.ids.next_uuid(),
+                Some("Not my area".into()),
+            )
+            .await
+            .unwrap();
+        } else {
+            f.expert_answer(f.asker, request).await;
+            assert_eq!(
+                f.expert_find(f.author, &[f.author]).await.len(),
+                1,
+                "{case}"
+            );
+            match case {
+                "withdrawn" => {
+                    withdraw_expert_answer(
+                        f.store.as_ref(),
+                        f.store.as_ref(),
+                        f.store.as_ref(),
+                        f.store.as_ref(),
+                        &f.ids,
+                        &f.clock,
+                        &principal(f.asker),
+                        f.topic,
+                        request,
+                        f.ids.next_uuid(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                "responder removed" => f.member(f.asker, MembershipAction::Remove).await,
+                _ => {
+                    f.member(f.asker, MembershipAction::Remove).await;
+                    f.member(f.asker, MembershipAction::Admit).await;
+                }
+            }
+        }
+        for (asker, recipients) in [
+            (f.author, vec![f.author]),
+            (f.author, vec![f.author, f.asker]),
+            (f.asker, vec![f.asker]),
+        ] {
+            // A responder who is no longer related stays a member, so the
+            // requester alone still reads the answer (as on the sent list);
+            // the responder can no longer read the request itself.
+            let offered = case == "responder unrelated" && recipients == [f.author];
+            assert_eq!(
+                f.expert_find(asker, &recipients).await.len(),
+                usize::from(offered),
+                "{case}"
+            );
+            assert_eq!(
+                f.expert_read(asker, &recipients, request).await.is_some(),
+                offered,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn expert_answer_reasons_are_common_visible_changes_after_the_answer() {
+    let f = Fixture::new().await;
+    // Context recorded before the answer is not a reason.
+    let prior = f.material("Topic members").await;
+    f.claim(prior).await;
+    f.invariant().await;
+    let request = f.answered_expert_request().await;
+    for (asker, recipients) in [
+        (f.author, vec![f.author]),
+        (f.asker, vec![f.asker]),
+        (f.author, vec![f.author, f.asker]),
+    ] {
+        assert!(f.expert_find(asker, &recipients).await[0]
+            .changed_context
+            .is_empty());
+    }
+    let later = f.material("Topic members").await;
+    f.claim(later).await;
+    f.invariant().await;
+    for (asker, recipients) in [
+        (f.author, vec![f.author]),
+        (f.asker, vec![f.asker]),
+        (f.author, vec![f.author, f.asker]),
+    ] {
+        let candidates = f.expert_find(asker, &recipients).await;
+        assert_eq!(
+            candidates.len(),
+            1,
+            "a change is a reason, not an exclusion"
+        );
+        let reasons = &candidates[0].changed_context;
+        assert_eq!(reasons.len(), 3);
+        for kind in [
+            ReuseContextChangeWire::Claim,
+            ReuseContextChangeWire::Invariant,
+            ReuseContextChangeWire::Material,
+        ] {
+            assert!(reasons.contains(&kind));
+        }
+        assert_eq!(
+            f.expert_read(asker, &recipients, request).await,
+            Some(candidates[0].clone())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_material_change_does_not_leak_into_expert_answer_reasons() {
+    let f = Fixture::new().await;
+    let request = f.answered_expert_request().await;
+    let responder_before = f.expert_find(f.asker, &[f.asker]).await;
+    let pair_before = f.expert_find(f.author, &[f.author, f.asker]).await;
+    let read_before = f.expert_read(f.asker, &[f.asker], request).await;
+    assert_eq!(responder_before.len(), 1);
+    assert!(responder_before[0].changed_context.is_empty());
+    assert_eq!(pair_before.len(), 1);
+    assert!(pair_before[0].changed_context.is_empty());
+
+    // Only the author can see this material and its revision.
+    let hidden = f.material("Only me").await;
+    f.revise(hidden).await;
+    assert_eq!(f.expert_find(f.asker, &[f.asker]).await, responder_before);
+    assert_eq!(
+        f.expert_find(f.author, &[f.author, f.asker]).await,
+        pair_before
+    );
+    assert_eq!(
+        f.expert_read(f.asker, &[f.asker], request).await,
+        read_before
+    );
+    assert_eq!(
+        f.expert_find(f.author, &[f.author]).await[0].changed_context,
+        vec![ReuseContextChangeWire::Material],
+        "the author's own view really changed"
+    );
+}
+
+#[tokio::test]
+async fn an_expert_answer_does_not_cross_topics() {
+    let f = Fixture::new().await;
+    let request = f.answered_expert_request().await;
+    let other_topic = handle_open_topic(
+        f.store.as_ref(),
+        &f.ids,
+        &f.clock,
+        &principal(f.author),
+        OpenTopicRequest {
+            command_id: f.ids.next_uuid(),
+            title: "Isolated topic".into(),
+            purpose: "Same wording does not bridge topics".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    assert!(f
+        .service()
+        .find_expert_answers(f.author, &[f.author], other_topic, QUESTION)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(f
+        .service()
+        .read_expert_answer(f.author, &[f.author], other_topic, request)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(f.expert_find(f.author, &[f.author]).await.len(), 1);
+}
+
+/// Removes the responder after the first workbench snapshot was captured.
+struct RemoveAfterSnapshot<'a> {
+    fixture: &'a Fixture,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl AccessReadPort for RemoveAfterSnapshot<'_> {
+    async fn topic_access_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<TopicAccessSnapshot>, PortError> {
+        self.fixture.store.topic_access_snapshot(topic).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        who: Uuid,
+    ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
+        self.fixture.store.topic_access_snapshots(who).await
+    }
+}
+
+#[async_trait]
+impl WorkbenchReadPort for RemoveAfterSnapshot<'_> {
+    async fn workbench_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        let snapshot = self.fixture.store.workbench_snapshot(topic).await?;
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.fixture
+                .member(self.fixture.asker, MembershipAction::Remove)
+                .await;
+        }
+        Ok(snapshot)
+    }
+}
+
+#[tokio::test]
+async fn a_responder_removed_after_the_first_snapshot_drops_the_expert_answer() {
+    for use_answer in [false, true] {
+        let f = Fixture::new().await;
+        let request = f.answered_expert_request().await;
+        assert_eq!(f.expert_find(f.author, &[f.author]).await.len(), 1);
+        let reads = RemoveAfterSnapshot {
+            fixture: &f,
+            calls: AtomicUsize::new(0),
+        };
+        let service = ReuseCandidates::new(f.store.as_ref(), &reads, f.store.as_ref());
+        if use_answer {
+            assert_eq!(
+                service
+                    .read_expert_answer(f.author, &[f.author], f.topic, request)
+                    .await
+                    .unwrap(),
+                None
+            );
+        } else {
+            assert!(service
+                .find_expert_answers(f.author, &[f.author], f.topic, QUESTION)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        assert!(reads.calls.load(Ordering::SeqCst) >= 2);
+    }
 }

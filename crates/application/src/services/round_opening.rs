@@ -149,6 +149,7 @@ pub async fn handle_open_round(
         match &recorded[0].event {
             DomainEvent::RoundOpened(round) => debug_assert!(round.round_id == input.round_id),
             DomainEvent::AiSession(_)
+            | DomainEvent::ExpertExchange(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)
@@ -251,6 +252,7 @@ fn constitution_facts(
             }
             DomainEvent::ConstitutionAmended(event) => amendments.push(event.clone()),
             DomainEvent::AiSession(_)
+            | DomainEvent::ExpertExchange(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

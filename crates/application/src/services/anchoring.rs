@@ -34,6 +34,7 @@ where
         .filter_map(|event| match event {
             DomainEvent::AnchorReceiptRecorded(recorded) => Some(recorded.clone()),
             DomainEvent::AiSession(_)
+            | DomainEvent::ExpertExchange(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

@@ -53,6 +53,7 @@ impl ProjectionFold for CommentThreadSummary {
                 }
                 // Intentionally ignored by this projection.
                 DomainEvent::AiSession(_)
+                | DomainEvent::ExpertExchange(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::SharingAdminDesignated(_)
                 | DomainEvent::SharingAdminRevoked(_)

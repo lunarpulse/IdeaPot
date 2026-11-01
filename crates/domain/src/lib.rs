@@ -21,6 +21,7 @@ pub mod comment;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
+pub mod expert_exchange;
 pub mod sharing;
 pub mod sharing_policy;
 pub mod source;
@@ -171,6 +172,7 @@ pub enum DomainEvent {
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
     DataProcessingApproved(data_processing::DataProcessingApproved),
+    ExpertExchange(expert_exchange::ExpertExchangeEvent),
     DecisionProposed(agreement::DecisionProposed),
     DecisionRevised(agreement::DecisionRevised),
     DecisionStatementRecorded(agreement::DecisionStatementRecorded),
@@ -258,6 +260,7 @@ impl CanonicalEncode for DomainEvent {
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
             Self::DataProcessingApproved(event) => enc.field("DataProcessingApproved", event),
+            Self::ExpertExchange(event) => enc.field("ExpertExchange", event),
             Self::DecisionProposed(event) => enc.field("DecisionProposed", event),
             Self::DecisionRevised(event) => enc.field("DecisionRevised", event),
             Self::DecisionStatementRecorded(event) => enc.field("DecisionStatementRecorded", event),

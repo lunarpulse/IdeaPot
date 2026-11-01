@@ -260,6 +260,12 @@ pub fn reconstruct_event(
                     .map_err(|e| format!("AiSession deserialize: {e}"))?;
             Ok(DomainEvent::AiSession(event))
         }
+        "ExpertExchange" => {
+            let event: ideapot_application::ExpertExchangeEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("ExpertExchange deserialize: {e}"))?;
+            Ok(DomainEvent::ExpertExchange(event))
+        }
         "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
             anchor_receipt_recorded_from_json(event_json)?,
         )),

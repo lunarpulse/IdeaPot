@@ -416,3 +416,201 @@ fn change_notification_contract_and_unknown_kind() {
     assert_eq!(pending, serde_json::json!({"status": "pending"}));
     assert!(serde_json::from_str::<ChangeNotificationWire>("{}").is_err());
 }
+
+fn keys<T: serde::Serialize>(value: &T) -> Vec<String> {
+    let mut keys: Vec<String> = serde_json::to_value(value)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn open_expert_requests_keep_the_4_5_key_sets() {
+    use ideapot_wire::{ExpertRequestWire, IncomingExpertRequestWire};
+    let incoming: IncomingExpertRequestWire = serde_json::from_value(serde_json::json!({
+        "request_id": "r", "requester": "junho", "question": "Q", "reason": "R",
+        "context_topic_version": 3, "sent_at_micros": 7
+    }))
+    .unwrap();
+    assert_eq!(incoming.response, None);
+    assert_eq!(
+        keys(&incoming),
+        [
+            "context_topic_version",
+            "question",
+            "reason",
+            "request_id",
+            "requester",
+            "sent_at_micros"
+        ]
+    );
+    let sent: ExpertRequestWire = serde_json::from_value(serde_json::json!({
+        "request_id": "r", "session_id": "s", "topic_id": "t", "recipient_id": "p",
+        "question": "Q", "reason": "R", "scope": "recipient", "context_topic_version": 3,
+        "source_turn_id": "u", "status": "pending", "remaining": 1,
+        "recipient_can_see": true
+    }))
+    .unwrap();
+    assert_eq!(sent.response, None);
+    assert!(!keys(&sent).contains(&"response".to_owned()));
+}
+
+#[test]
+fn expert_response_dtos_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ExpertAnswerCandidateWire, ExpertAnswerSourceWire, ExpertAnswerWire, ExpertDeclineWire,
+        ExpertExchangeCommandWire, ExpertResponseStateWire, ExpertResponseWire,
+        IncomingExpertRequestWire, ReuseContextChangeWire,
+    };
+    let answered = ExpertResponseWire {
+        state: ExpertResponseStateWire::Answered,
+        answer: Some("A".into()),
+        note: None,
+        responded_at_micros: Some(9),
+        context_topic_version: Some(4),
+        available: true,
+    };
+    assert_eq!(
+        keys(&answered),
+        [
+            "answer",
+            "available",
+            "context_topic_version",
+            "responded_at_micros",
+            "state"
+        ]
+    );
+    let text = serde_json::to_string(&answered).unwrap();
+    assert!(text.contains("\"state\":\"answered\""), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ExpertResponseWire>(&text).unwrap(),
+        answered
+    );
+    for (state, name) in [
+        (ExpertResponseStateWire::Declined, "declined"),
+        (ExpertResponseStateWire::AnswerWithdrawn, "answer_withdrawn"),
+        (
+            ExpertResponseStateWire::RequestWithdrawn,
+            "request_withdrawn",
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!(name)
+        );
+    }
+    let bare = ExpertResponseWire {
+        state: ExpertResponseStateWire::AnswerWithdrawn,
+        answer: None,
+        note: None,
+        responded_at_micros: None,
+        context_topic_version: None,
+        available: false,
+    };
+    assert_eq!(keys(&bare), ["available", "state"]);
+
+    let incoming = IncomingExpertRequestWire {
+        request_id: "r".into(),
+        requester: "junho".into(),
+        question: "Q".into(),
+        reason: "R".into(),
+        context_topic_version: 3,
+        sent_at_micros: 7,
+        response: Some(answered),
+    };
+    assert!(keys(&incoming).contains(&"response".to_owned()));
+    let text = serde_json::to_string(&incoming).unwrap();
+    assert_eq!(
+        serde_json::from_str::<IncomingExpertRequestWire>(&text).unwrap(),
+        incoming
+    );
+
+    let answer = ExpertAnswerWire {
+        topic_id: "t".into(),
+        request_id: "r".into(),
+        command_id: "c".into(),
+        answer: "A".into(),
+    };
+    assert_eq!(
+        keys(&answer),
+        ["answer", "command_id", "request_id", "topic_id"]
+    );
+    let text = serde_json::to_string(&answer).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ExpertAnswerWire>(&text).unwrap(),
+        answer
+    );
+
+    let decline = ExpertDeclineWire {
+        topic_id: "t".into(),
+        request_id: "r".into(),
+        command_id: "c".into(),
+        note: None,
+    };
+    assert_eq!(keys(&decline), ["command_id", "request_id", "topic_id"]);
+    let missing_note: ExpertDeclineWire = serde_json::from_value(serde_json::json!({
+        "topic_id": "t", "request_id": "r", "command_id": "c"
+    }))
+    .unwrap();
+    assert_eq!(missing_note, decline);
+    let noted = ExpertDeclineWire {
+        note: Some("N".into()),
+        ..decline
+    };
+    let text = serde_json::to_string(&noted).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ExpertDeclineWire>(&text).unwrap(),
+        noted
+    );
+
+    let command = ExpertExchangeCommandWire {
+        topic_id: "t".into(),
+        request_id: "r".into(),
+        command_id: "c".into(),
+    };
+    assert_eq!(keys(&command), ["command_id", "request_id", "topic_id"]);
+    let text = serde_json::to_string(&command).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ExpertExchangeCommandWire>(&text).unwrap(),
+        command
+    );
+
+    let candidate = ExpertAnswerCandidateWire {
+        request_id: "r".into(),
+        source: ExpertAnswerSourceWire::AnswerToYou,
+        author: "jimin".into(),
+        requester: "You".into(),
+        question: "Q".into(),
+        answer: "A".into(),
+        context_topic_version: 4,
+        changed_context: vec![ReuseContextChangeWire::Material],
+    };
+    assert_eq!(
+        keys(&candidate),
+        [
+            "answer",
+            "author",
+            "changed_context",
+            "context_topic_version",
+            "question",
+            "request_id",
+            "requester",
+            "source"
+        ]
+    );
+    let text = serde_json::to_string(&candidate).unwrap();
+    assert!(text.contains("\"source\":\"answer_to_you\""), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ExpertAnswerCandidateWire>(&text).unwrap(),
+        candidate
+    );
+    assert_eq!(
+        serde_json::to_value(ExpertAnswerSourceWire::YourAnswer).unwrap(),
+        serde_json::json!("your_answer")
+    );
+}

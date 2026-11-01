@@ -29,6 +29,14 @@ const SESSION_EVENTS_QUERY: &str = "SELECT stream_id, stream_version, schema_ver
      FROM events WHERE stream_id = $1 AND event_type = 'AiSession' \
      ORDER BY stream_version";
 
+const EXCHANGE_EVENTS_QUERY: &str = "SELECT stream_id, stream_version, schema_version, \
+     event_type, actor_kind, actor_id, payload, metadata, event_hash, prev_hash, \
+     event_id, causation_id, correlation_id, \
+     (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+     (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+     FROM events WHERE stream_id = $1 AND event_type = 'ExpertExchange' \
+     ORDER BY stream_version";
+
 #[derive(Clone)]
 pub struct PgTopicStore {
     pool: PgPool,
@@ -907,11 +915,11 @@ impl AiSessionReadPort for PgTopicStore {
         Ok(None)
     }
 
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         topic_id: Uuid,
-        recipient: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
+        participant: Uuid,
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
         let mut tx = self.begin_topic_projection_read().await?;
         let sessions = sqlx::query_as::<_, (String, String)>(
             "SELECT session_id, owner_id FROM ai_session_projection WHERE topic_id = $1 \
@@ -921,7 +929,7 @@ impl AiSessionReadPort for PgTopicStore {
         .fetch_all(&mut *tx)
         .await
         .map_err(database_error)?;
-        let mut requests = Vec::new();
+        let mut entries = Vec::new();
         for (session, owner) in sessions {
             let session_id = super::ledger::parse_canonical_uuid("session_id", &session)?;
             let requester_id = super::ledger::parse_canonical_uuid("owner_id", &owner)?;
@@ -948,22 +956,50 @@ impl AiSessionReadPort for PgTopicStore {
                 }
             }
             for mut request in folded {
-                if request.recipient_id != recipient
-                    || request.status != ideapot_application::ExpertRequestStatus::Pending
+                if request.status != ideapot_application::ExpertRequestStatus::Pending
+                    || (requester_id != participant && request.recipient_id != participant)
                 {
                     continue;
                 }
                 request.question = snapshot_content(&mut tx, &request.question_ref).await?;
                 request.reason = snapshot_content(&mut tx, &request.reason_ref).await?;
-                requests.push(ideapot_application::AddressedExpertRequest {
+                let mut exchange =
+                    ideapot_application::ExpertExchangeRecord::open(request.request_id);
+                let exchange_rows = sqlx::query(EXCHANGE_EVENTS_QUERY)
+                    .bind(request.request_id.to_string())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                for row in exchange_rows {
+                    let recorded = super::ledger::decode_recorded_row(&row)?;
+                    if let ideapot_application::DomainEvent::ExpertExchange(event) = &recorded.event
+                    {
+                        ideapot_application::fold_expert_exchange(
+                            &mut exchange,
+                            event,
+                            recorded.header.event_id,
+                            recorded.header.recorded_at,
+                        )?;
+                    }
+                }
+                let (answer_ref, note_ref) = exchange.body_refs();
+                let (answer_ref, note_ref) = (answer_ref.cloned(), note_ref.cloned());
+                if let Some(reference) = answer_ref {
+                    exchange.answer = Some(snapshot_content(&mut tx, &reference).await?);
+                }
+                if let Some(reference) = note_ref {
+                    exchange.note = Some(snapshot_content(&mut tx, &reference).await?);
+                }
+                entries.push(ideapot_application::ExpertExchangeEntry {
                     session_id,
                     requester_id,
                     topic_id,
                     request,
+                    exchange,
                 });
             }
         }
-        requests.sort_by(|a, b| {
+        entries.sort_by(|a, b| {
             (b.request.dispatched_at_micros, b.request.request_id)
                 .cmp(&(a.request.dispatched_at_micros, a.request.request_id))
         });
@@ -973,8 +1009,8 @@ impl AiSessionReadPort for PgTopicStore {
                 .await
                 .map_err(database_error)?;
         tx.commit().await.map_err(database_error)?;
-        Ok(ideapot_application::AddressedExpertRequests {
-            requests,
+        Ok(ideapot_application::ParticipantExpertExchanges {
+            entries,
             position: LedgerPosition::try_from(position).map_err(storage_error)?,
         })
     }
@@ -1245,6 +1281,7 @@ async fn apply_topic_projection(
         | DomainEvent::SharingAdminDesignated(_)
         | DomainEvent::SharingAdminRevoked(_)
         | DomainEvent::SharingDefaultSet(_)
+        | DomainEvent::ExpertExchange(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

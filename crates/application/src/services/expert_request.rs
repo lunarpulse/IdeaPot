@@ -64,7 +64,7 @@ struct ExpertRequestReceipt {
     topic_id: Uuid,
 }
 
-fn require_human(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
+pub(super) fn require_human(principal: &Principal) -> Result<Uuid, AiSessionCommandError> {
     let id = principal_id(principal)?;
     if principal.actor.kind != ActorKind::Human {
         return Err(AiSessionCommandError::Denied);
@@ -123,7 +123,7 @@ pub(super) async fn owned_view(
     Ok((view, snapshot, access.topic_version))
 }
 
-fn summarize(
+pub(super) fn summarize(
     view: &AiSessionView,
     facts: &TopicAccessFacts,
     viewer: Uuid,

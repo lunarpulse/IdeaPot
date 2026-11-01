@@ -685,6 +685,7 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
             state.impacts.push(evt.clone());
         }
         DomainEvent::AiSession(_)
+        | DomainEvent::ExpertExchange(_)
         | DomainEvent::AlignmentRecorded(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)

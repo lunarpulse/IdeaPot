@@ -103,13 +103,13 @@ impl AiSessionReadPort for PausedDetailReader {
     async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {
         Ok(None)
     }
-    async fn expert_requests_addressed_to(
+    async fn expert_exchanges_for(
         &self,
         _: Uuid,
         _: Uuid,
-    ) -> Result<ideapot_application::AddressedExpertRequests, PortError> {
-        Ok(ideapot_application::AddressedExpertRequests {
-            requests: Vec::new(),
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        Ok(ideapot_application::ParticipantExpertExchanges {
+            entries: Vec::new(),
             position: Default::default(),
         })
     }

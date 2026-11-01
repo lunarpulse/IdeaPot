@@ -590,10 +590,44 @@ for it and get the same empty list as a recipient with nothing addressed to
 them. Unresolved requests are never shown or notified to the recipient.
 Removing the recipient hides the request from their list, live notifications and
 `Last-Event-ID` replay; admitting them again does not restore it, but relating
-them again (`ideapot-cli admin topic-member relate`) does. The server functions
-are `request_expert_clarification`, `send_expert_request`,
-`list_expert_requests`, `list_expert_candidates` and
-`read_incoming_expert_requests_reflected`.
+them again (`ideapot-cli admin topic-member relate`) does.
+
+#### Expert responses and scoped reuse
+
+On each pending request, the recipient chooses **Answer** or **Cannot answer**
+once. **Preview answer** shows the recipient, question, answer and that only the
+two of them can see it; nothing is stored until **Send answer**, which is the
+explicit release to the requester. **Cannot answer** records an optional note.
+A response is recorded on its own per-request exchange stream, never in the
+requester's private session; it is the expert's own contribution and records no
+understanding, stance or agreement for anyone, and it never enters AI context
+assembly. Only the requester and the responder can read it, and the requester
+only while the responder is a current topic member: removing the responder shows
+**Answered — this answer is no longer available.** with no body. The responder
+can **Withdraw answer**; afterwards the body is no longer served anywhere,
+although a copy already read is not recalled. The requester can **Withdraw
+request** only while it has no response; the question it used is not returned.
+Answers, declines and withdrawals are final: there is no editing or re-answering.
+**Expert requests you sent** updates live with each state, attributing an answer
+as **Expert answer by {handle} · not your understanding check**. Both parties
+receive the content-free `expert_request` notification; other members receive
+nothing.
+
+When the requester types the same question (normalized as in answer reuse) in
+the S-03 question box, **Earlier expert answers you can see** lists answers the
+requester and that expert can both still read, with author, source and visible
+context changes since the answer; the expert sees their own answer the same way.
+In the request composer the list (**Earlier expert answers you and {handle} can
+see**) contains only answers between the requester and the chosen recipient.
+**Use this answer** re-reads the answer before showing it; neither choice debits
+a question or submits anything. Wider sharing of an expert answer is not
+available yet (see deferred work).
+
+The server functions are `request_expert_clarification`, `send_expert_request`,
+`list_expert_candidates`, `read_sent_expert_requests_reflected`,
+`read_incoming_expert_requests_reflected`, `answer_expert_request`,
+`decline_expert_request`, `withdraw_expert_answer`, `withdraw_expert_request`,
+`find_expert_answer_candidates` and `read_expert_answer_candidate`.
 
 ### S-12 sharing defaults and CLI-designated administrators
 
@@ -680,7 +714,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 25 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 26 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -692,6 +726,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `facilitation-mode.spec.ts` (unselected questions, all five explicit facilitation modes and generated-content notices, persisted private modes, per-question reset, AI insights without automatic claims and direct contribution, recipient/nonowner privacy, and unchanged budget/processing-approval guards),
 `answer-reuse.spec.ts` (normalized own-answer candidates and mode/topic boundaries, read-only Use and ordinary re-ask debit, shared attribution and visible-change reasons, third-member privacy, revocation before Use, and stale own/shared-answer exclusion),
 `expert-request.spec.ts` (related-member candidates without preselection, browser-side validation, the full request preview and edit, recipient-only live delivery and content-free `expert_request` notification, no session/turn identifiers for the recipient, unrelated-member and other-topic isolation behind a public-material fence, recipient removal with `Last-Event-ID` replay, re-admission and re-relation, and limit-blocked unresolved requests sent only explicitly after a limit raise and resume),
+`expert-response.spec.ts` (answer preview and edit with browser-side validation, requester-only live delivery with attribution and an unchanged question limit and understanding, other-member isolation behind a public-material fence, normalized S-03 and composer reuse limited to the two parties with a read-only Use and a visible context-change reason, request withdrawal, decline with a note, answer withdrawal with a fresh Use read, and responder removal hiding the answer; requires `IDEAPOT_QUESTION_LIMIT` ≥ 6),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
@@ -1357,7 +1392,8 @@ Authenticated screens share one `EventSource` at `/api/events` per browser tab.
 The server emits only named `change` notifications with
 `{ "schema_version": 1, "kind": "material", "topic_id": "<UUID>", "cursor": "<opaque token>" }`.
 Kinds are `resync`, `access_recheck`, `topic`, `material`, `claim`, `share`,
-`ai_session`, and `expert_request` (only to a request's current recipient).
+`ai_session`, and `expert_request` (only to a request's current recipient, and
+to its two parties when a response or withdrawal is recorded).
 Notifications contain no record identifiers, content, actor,
 timestamp, denial reason, or numeric ledger position. The SSE `id` is exactly
 the notification's cursor: an authenticated, randomized ChaCha20Poly1305 token
@@ -1369,7 +1405,7 @@ commits after its cursor in ledger order. Invalid, damaged, wrong-key, and
 future cursors receive the same recheck at the head, without historical replay.
 Both starting signals, and all access rechecks, have `topic_id: null`.
 Delivery applies current AD-8 membership, private-material, sharing, session
-ownership and expert-request recipient policy. It reserves bounded queue capacity before rechecking each
+ownership and expert-request recipient and response policy. It reserves bounded queue capacity before rechecking each
 candidate, then enqueues without another capacity wait. Revocation while the
 queue is full cannot release a stale authorization grant. Removed members and
 affected share recipients receive only an identifier-free access recheck;

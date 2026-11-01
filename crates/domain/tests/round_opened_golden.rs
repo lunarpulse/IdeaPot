@@ -83,6 +83,7 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
             mutant_round_opened_bytes(round),
         )])),
         DomainEvent::AiSession(_)
+        | DomainEvent::ExpertExchange(_)
         | DomainEvent::AlignmentRecorded(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)

@@ -328,3 +328,183 @@ async fn expert_request_dispatch_notifies_owner_and_current_recipient_only() {
         vec![Some((N::AiSession, topic)), Some((N::AiSession, topic))]
     );
 }
+
+#[tokio::test]
+async fn expert_exchange_events_notify_only_the_two_parties() {
+    use ideapot_application::ExpertExchangeEvent as X;
+    let requester = Uuid::from_u128(1);
+    let responder = Uuid::from_u128(2);
+    let other_related = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(9);
+    let topic = Uuid::from_u128(100);
+    let elsewhere = Uuid::from_u128(101);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let (answered, declined, withdrawn) = (
+        Uuid::from_u128(700),
+        Uuid::from_u128(701),
+        Uuid::from_u128(702),
+    );
+    let exchange = |position: u64, event: X| {
+        sequenced(
+            position,
+            event.request_id(),
+            DomainEvent::ExpertExchange(event),
+        )
+    };
+    let mut page = vec![
+        exchange(
+            1,
+            X::ExpertAnswerRecorded {
+                request_id: answered,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+                answer: reference.clone(),
+                context_topic_version: 1,
+            },
+        ),
+        exchange(
+            2,
+            X::ExpertRequestDeclined {
+                request_id: declined,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+                note: Some(reference),
+                context_topic_version: 1,
+            },
+        ),
+        exchange(
+            3,
+            X::ExpertAnswerWithdrawn {
+                request_id: answered,
+                topic_id: topic,
+                requester_id: requester,
+                responder_id: responder,
+            },
+        ),
+        exchange(
+            4,
+            X::ExpertRequestWithdrawn {
+                request_id: withdrawn,
+                topic_id: topic,
+                requester_id: requester,
+                recipient_id: responder,
+            },
+        ),
+        // The same parties in a topic without a snapshot hear nothing.
+        exchange(
+            5,
+            X::ExpertAnswerWithdrawn {
+                request_id: Uuid::from_u128(703),
+                topic_id: elsewhere,
+                requester_id: requester,
+                responder_id: responder,
+            },
+        ),
+    ];
+    // Session reads and exchange reads are `Denied`, and no session facts or
+    // recipients are registered: only the event fields and the topic snapshot
+    // can decide.
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [requester, responder, other_related].into(),
+                    related: [responder, other_related].into(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(5),
+            },
+            events: Vec::new(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let request = Some((N::ExpertRequest, topic));
+    for party in [requester, responder] {
+        assert_eq!(
+            access.notifications(party, &page).await.unwrap(),
+            vec![request, request, request, request, None]
+        );
+    }
+    for bystander in [other_related, outsider] {
+        assert!(access
+            .notifications(bystander, &page)
+            .await
+            .unwrap()
+            .iter()
+            .all(Option::is_none));
+    }
+
+    // The responder is no longer related but still a member: their own
+    // responses still reach them and the requester, the withdrawn request no
+    // longer reaches them.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .related
+        .remove(&responder);
+    assert_eq!(
+        access.notifications(responder, &page).await.unwrap(),
+        vec![request, request, request, None, None]
+    );
+    assert_eq!(
+        access.notifications(requester, &page).await.unwrap(),
+        vec![request, request, request, request, None]
+    );
+
+    // The responder is removed: the requester hears nothing about the
+    // responses, only the ordinary topic change for the removal.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&responder);
+    page.push(sequenced(
+        6,
+        topic,
+        DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+            schema_version: 1,
+            topic_id: topic,
+            member_id: responder,
+        }),
+    ));
+    assert_eq!(
+        access.notifications(requester, &page).await.unwrap(),
+        vec![None, None, None, request, None, Some((N::Topic, topic))]
+    );
+    assert_eq!(
+        access.notifications(responder, &page).await.unwrap(),
+        vec![
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((N::AccessRecheck, topic))
+        ]
+    );
+    assert!(access
+        .notifications(other_related, &page)
+        .await
+        .unwrap()
+        .iter()
+        .take(5)
+        .all(Option::is_none));
+}

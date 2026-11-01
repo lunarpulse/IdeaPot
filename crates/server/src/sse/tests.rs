@@ -67,6 +67,19 @@ fn fixture(
     Arc<ScriptedRealtimeEventReader>,
     Arc<NotificationReads>,
 ) {
+    fixture_as(events, head, 1)
+}
+
+/// Topic 100 with members 1 and 2, subscribed as principal `viewer`.
+fn fixture_as(
+    events: Vec<SequencedEvent>,
+    head: u64,
+    viewer: u128,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    Arc<NotificationReads>,
+) {
     let reads = Arc::new(NotificationReads::default());
     reads.topics.lock().insert(
         Uuid::from_u128(100),
@@ -90,7 +103,7 @@ fn fixture(
         SseState::new(
             Arc::new(SseHub::new(1)),
             reader.clone(),
-            Arc::new(DevStubIdentity::new(&Uuid::from_u128(1).to_string())),
+            Arc::new(DevStubIdentity::new(&Uuid::from_u128(viewer).to_string())),
             reads.clone(),
             Arc::new(ChaChaCursorToken::new([7; 32])),
         )
@@ -842,5 +855,142 @@ async fn revoked_recipient_replay_gets_no_expert_request() {
         let next = next_exact_notification(&mut body).await;
         assert_eq!(next.kind, ChangeKind::Material, "{revocation}");
         assert_eq!(decoded(&next), LedgerPosition(5), "{revocation}");
+    }
+}
+
+const RESPONDER: u128 = 3;
+
+/// The responder (principal 3) answered principal 2's request in topic 100.
+fn answer_event(position: u64) -> SequencedEvent {
+    let mut sequenced = material(position, false);
+    sequenced.recorded.header.stream_id = Uuid::from_u128(REQUEST);
+    sequenced.recorded.event = DomainEvent::ExpertExchange(
+        ideapot_application::ExpertExchangeEvent::ExpertAnswerRecorded {
+            request_id: Uuid::from_u128(REQUEST),
+            topic_id: Uuid::from_u128(100),
+            requester_id: Uuid::from_u128(2),
+            responder_id: Uuid::from_u128(RESPONDER),
+            answer: ContentRef {
+                content_id: Uuid::from_u128(903),
+                version: 1,
+            },
+            context_topic_version: 1,
+        },
+    );
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+/// Members 1, 2 and the related responder 3, subscribed as `viewer`.
+fn exchange_fixture(
+    events: Vec<SequencedEvent>,
+    head: u64,
+    viewer: u128,
+) -> (Arc<SseState>, Arc<NotificationReads>) {
+    let (state, _, reads) = fixture_as(events, head, viewer);
+    {
+        let mut topics = reads.topics.lock();
+        let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+        facts.members.insert(Uuid::from_u128(RESPONDER));
+        facts.related.insert(Uuid::from_u128(RESPONDER));
+    }
+    (state, reads)
+}
+
+#[tokio::test]
+async fn expert_answer_replays_only_to_requester_and_responder() {
+    for viewer in [2, RESPONDER, 1] {
+        let (state, _) = exchange_fixture(vec![answer_event(1), material(2, false)], 2, viewer);
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None)
+        );
+        if viewer != 1 {
+            // A party hears one content-free change naming only the topic.
+            let answer = next_exact_notification(&mut body).await;
+            assert_eq!(answer.kind, ChangeKind::ExpertRequest, "{viewer}");
+            assert_eq!(answer.topic_id, Some(Uuid::from_u128(100)), "{viewer}");
+            assert_eq!(answer.schema_version, 1);
+            assert_eq!(decoded(&answer), LedgerPosition(1));
+        }
+        // The other member's very next frame is the later public material.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(fence.kind, ChangeKind::Material, "{viewer}");
+        assert_eq!(decoded(&fence), LedgerPosition(2), "{viewer}");
+    }
+}
+
+#[tokio::test]
+async fn removed_responder_answer_replay_gets_no_expert_request() {
+    for removed in [false, true] {
+        let mut removal = material(2, false);
+        removal.recorded.event =
+            DomainEvent::TopicMemberRemoved(ideapot_application::TopicMemberRemoved {
+                schema_version: 1,
+                topic_id: Uuid::from_u128(100),
+                member_id: Uuid::from_u128(RESPONDER),
+            });
+        removal.recorded.header.payload = canonicalize(&removal.recorded.event);
+        let mut sentinel = material(3, false);
+        if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+            material.topic_id = Uuid::from_u128(101);
+        }
+        sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
+        let (state, reads) = exchange_fixture(vec![answer_event(1), removal, sentinel], 3, 2);
+        {
+            let mut topics = reads.topics.lock();
+            if removed {
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.remove(&Uuid::from_u128(RESPONDER));
+                facts.related.remove(&Uuid::from_u128(RESPONDER));
+            }
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        assert_eq!(
+            next_exact_notification(&mut body).await.kind,
+            ChangeKind::AccessRecheck
+        );
+        if !removed {
+            let answer = next_exact_notification(&mut body).await;
+            assert_eq!(answer.kind, ChangeKind::ExpertRequest);
+            assert_eq!(decoded(&answer), LedgerPosition(1));
+        }
+        // Judged on current facts: after the removal the answer is skipped and
+        // the requester hears only the ordinary topic change.
+        let topic = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&topic), topic.kind, topic.topic_id),
+            (
+                LedgerPosition(2),
+                ChangeKind::Topic,
+                Some(Uuid::from_u128(100))
+            ),
+            "removed: {removed}"
+        );
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(3),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "removed: {removed}"
+        );
     }
 }
