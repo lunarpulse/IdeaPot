@@ -165,6 +165,7 @@ impl Fixture {
             self.store.clone(),
             self.store.clone(),
             Arc::new(Clock),
+            None,
         )
     }
     async fn understand(
@@ -212,6 +213,7 @@ impl Fixture {
                 meaning_unclear: false,
             }],
             reason: "PRIVATE_UNDERSTANDING_REASON".into(),
+            personal: None,
         }
     }
     async fn share(&self, material_id: Uuid) -> Uuid {

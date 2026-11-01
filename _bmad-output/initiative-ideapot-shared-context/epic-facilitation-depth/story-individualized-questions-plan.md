@@ -3,8 +3,8 @@ title: '개별화 질문을 이해 확인에 통합'
 type: 'feature'
 ticket: '9'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '93f663f11bcb514d5e9127ca1e26405dba555f4d'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -166,9 +166,24 @@ deferred: []
 
 ## Implementation Notes
 
+- **계층별 구현:** domain — `AiSessionEvent::KeyQuestionsAdopted`·`AdoptedKeyQuestion`·`decide_adopt_key_questions`·`AiSessionError::InvalidKeyQuestions`(`ai_session.rs`), `MisunderstandingMark`·`Personal*` 타입·`AlignmentRecorded.personal`(None이면 canonical 키 생략)·`decide_record_alignment(questions, personal_set, state, command)`·`AlignmentError::{PersonalSetMismatch, InvalidMarks}`(`alignment.rs`). application — 포트 `ModelAnswer.key_questions`·`ProposedKeyQuestion`·`KeyQuestionSetRecord`·`fold_key_question_set`·`AiSessionView.key_question_sets`, 새 `services/key_questions.rs`(`adopt_key_questions`, `ProposalSource`, `SetStatus`, `key_question_set_status`, `proposal_sources`, `present_proposals`, `own_session_view`), `breadth_depth.rs`(제안 검증 `normalize_proposals`, 요청자 참여 이유·공통 핵심 질문 근거 후보, `BreadthDepthCheckView.proposals`), `context_assembler.rs`(`breadth-depth-v2`), `understanding.rs`(`TopicUnderstandingService::new(.., sessions)`, `handle_understanding(.., sessions, ..)`, `my_key_questions`·`personal_answers`). backend — memory·PG·Turso `session_content`가 같은 fold 함수로 집합을 채우고 projection match에 no-op arm만 더했다(migration·새 port 메서드 없음). adapters — `llm.rs`가 점검 purpose에만 `key_questions` strict schema를 더한다. wire·web·server — DTO, 서버 함수 `adopt_key_questions`, `crates/web/src/key_questions.rs`(S-03), S-07 `PrivateKeyQuestions`·폼·`CheckRecord`, 가짜 모델 P1/P2.
+- **계획 대비 결정:** (1) 제안 문장·항목의 줄바꿈·탭은 검증에서 공백으로 바꾸고(다른 제어문자는 `InvalidModelResponse`), 사용자가 입력한 채택 질문의 제어문자는 `Invalid("Keep each question on one line")`로 거부한다(4.8 리뷰 교훈). (2) `replaces_current`는 계획대로 다른 점검에서 온 Current 집합이 있을 때만 참이다(같은 점검의 재검토 폼에는 대체 안내가 없다). (3) 채택 명령은 4.8 리뷰 교훈대로 판단 읽기(세션·topic·owner 판정)를 끝낸 **뒤** 멱등 replay를 돌려준다(권한 판정 전에는 receipt를 돌려주지 않음). (4) 4.7 attention 목록의 `TopicUnderstandingService::new`에는 `sessions`를 넘기지 않고 `None`을 둔다: attention 판정은 개인 질문을 쓰지 않고, 넘기면 topic마다 세션 stream 읽기가 늘어 PG 전역 advisory lock 경합이 커진다(4.7 성능 교훈). (5) 이견 표시는 `CheckRecord`의 held 줄 수에서 빠지고, Revoked 집합의 과거 확인은 `marks`를 비워 "You marked" 줄도 없다(질문·항목 본문이 어디에도 없어야 하므로). (6) 4.8 테스트 두 개(`a_check_records_existing_question_events…`, `the_prompt_names_areas…`)는 v2에서 요청자 본인의 참여 이유·관련 event가 근거에 들어가므로 그 기대값만 갱신했다(숨은 기여 불변·handle/id 부재 단정은 그대로).
+- **존재 비노출 확인:** S-07 읽기·확인 명령은 `session_facts_for_topic`로 소유자 id를 거른 뒤 본인 세션만 `session_content`로 읽는다. B의 읽기가 호출하는 port 열과 결과(`read_at_micros` 제외)가 A의 채택 전후로 같고(`individualized_questions.rs`), 채택 batch는 `topic_guard: None`이며 A의 채택이 B의 저장을 `Conflict`로 만들지 않는다. 비소유자·없는 세션·다른 세션 check id는 서버 함수에서 무작위 UUID와 같은 `not found`다(`individualized_questions_access.rs`).
+- **검증(실행한 것):** `cargo test -p ideapot-domain`(새 alignment 결정 표 7개·채택 결정 4개·golden 2개), `-p ideapot-application`(새 `tests/individualized_questions.rs` 27개 + conformance `key_question_set_fold` + 기존 전체), `-p ideapot-wire`, `-p ideapot-web --features server`(렌더 테스트), `-p ideapot-server --features test-kit`(`individualized_questions_access`, `sse key_questions_adopted_replays_only_to_owner`, 가짜 모델), `-p ideapot-adapters --features llm,turso`(`llm_mock`, `event_wire`, Turso conformance), PG ignored conformance(`key_question_set_fold` 세 backend 통과), `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings`, `-p ideapot-adapters --features llm`·`-p ideapot-server --features test-kit` clippy, `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings`. 기존 golden 무변경, 새 golden 2개(`ai_key_questions_adopted`, `understanding_alignment_recorded_personal`).
+- **미검증·남는 위험:** 실제 모델이 "가능한 오해"를 사람 판정이 아닌 "기록이 말하는 것"으로 쓰는지는 가짜 모델로 보증되지 않는다(deferred-work에 기록). PG compose e2e(`individualized-questions`·`breadth-depth`·`alignment-stance`·`consensus`·`stale`·`s07-reasons`)는 통과했다. Turso compose e2e는 이 세션에서 돌리지 않았다.
+
 ## Plan Change Log
 
+- 채택 batch는 topic stream을 expected versions에 선언하지 않는다(세션 stream과 점검이 의존한 보이는 자료 stream만). frozen 계약의 "topic stream을 `s1.access.facts.version`으로 덮어 넣음" 문구는 결정 9(채택은 topic 전역 충돌 검사 없음)와 모순이라 결정 9를 따른다: 집합은 `topic_version`을 이벤트에 담아 읽기 때 Superseded로 판정되므로, 다른 구성원의 숨은 topic 쓰기가 채택을 `Conflict`로 만들지도 드러내지도 않는다. 판단 읽기 사이의 topic 전진(topic snapshot ≠ workbench snapshot 버전)만 `Conflict`다. 테스트 `another_members_topic_write_before_the_commit_does_not_conflict`. `adopt_key_questions`·`handle_understanding_with_sessions`의 인자는 `#[allow]` 없이 작은 구조체(`AdoptKeyQuestionsPorts`/`Request`, `UnderstandingReads`)로 묶었다.
+
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer)
+- verdicts: 4 findings - high 0, medium 1, low 3, false 0, maybe-false 0
+  - `[medium]` `[patch]` 채택 commit이 토픽 stream 기대 버전을 선언해, 다른 구성원의 토픽 쓰기가 채택자의 commit을 Conflict로 만들 수 있었다(승인된 결정 9와 코드 주석에 반함). 토픽 stream 선언 제거, 본인 세션 stream과 의존한 자료 stream만 선언. 다른 구성원의 토픽 쓰기가 채택을 막지 않는 테스트 추가. 반영.
+  - `[low]` `[patch]` 새 `#[allow(clippy::too_many_arguments)]` 3곳(저장소 규칙 위반). 매개변수 구조체로 묶어 제거. 반영.
+  - `[low]` `[patch]` 요청자 reason ref를 프롬프트 포함 여부(`allowed_ref`)와 무관하게 evidence-used에 넣던 불일치. 필터링 + 테스트. 반영.
+  - `[low]` `[patch]` `decide_adopt_key_questions`가 `proposal == 0`을 도메인에서 거부하지 않음. 거부 + 테스트. 반영.
 
 ## Design Notes
 
@@ -217,3 +232,11 @@ deferred: []
 **Manual checks (if no CLI):**
 - `cargo test -p ideapot-application context_assembler`의 기존 질문 prompt 단정이 바이트 그대로이고 점검 prompt만 v2로 바뀌었는지 diff로 확인한다.
 - 집합이 없는 계정으로 S-07을 열어 기존 문구 외 새 문구가 없는지 확인한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1172 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 70 passed, e2e_turso 70 passed.
+- 첫 PG e2e에서 기존 `consensus.spec.ts:15`가 `page.on("response")` 처리기 안의 `response.json()`이 페이지 종료와 겹쳐 reject되는 테스트 결함으로 실패했다(4.7 부분 실행에서도 한 번 관찰). 세 spec(`consensus`, `alignment-stance`, `individualized-questions`)의 같은 처리기를 `.catch(() => null)`로 보강했고 PG e2e 전체와 세 spec 재실행이 통과했다. 제품 결함 아님.
+- 리뷰: haiku-5.5 reviewer 1회, 4건(medium 1, low 3) 모두 패치. 핵심은 채택 commit이 토픽 stream 버전을 선언해 다른 구성원의 쓰기와 충돌하던 것을 제거한 것.
+- 새 이벤트 `KeyQuestionsAdopted`와 golden 2개(기존 golden·기존 구성원의 alignment 바이트 변경 없음), 마이그레이션 없음. 의존성 없음.

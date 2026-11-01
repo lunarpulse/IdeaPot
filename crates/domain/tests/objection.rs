@@ -412,6 +412,7 @@ fn correction_reactions_are_decided_by_topic_and_alignment_owners() {
             answers: vec![],
             reason: reference(12),
             outcome: alignment::AlignmentOutcome::Aligned,
+            personal: None,
         }),
         invalidated: None,
     };

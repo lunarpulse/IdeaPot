@@ -400,6 +400,31 @@ pub(crate) async fn session_payload(
                         materials: check.records_used.materials,
                         related_reasons: check.records_used.related_reasons,
                     },
+                    proposals: check.proposals.map(|proposals| {
+                        use ideapot_application::ProposalSource;
+                        ideapot_wire::KeyQuestionProposalsWire {
+                            status: match proposals.status {
+                                ProposalSource::Current => {
+                                    ideapot_wire::ProposalStatusWire::Current
+                                }
+                                ProposalSource::Stale => ideapot_wire::ProposalStatusWire::Stale,
+                                ProposalSource::Revoked => {
+                                    ideapot_wire::ProposalStatusWire::Revoked
+                                }
+                            },
+                            questions: proposals
+                                .questions
+                                .into_iter()
+                                .map(|question| ideapot_wire::ProposedKeyQuestionWire {
+                                    proposal: question.proposal,
+                                    question: question.question,
+                                    misunderstandings: question.misunderstandings,
+                                })
+                                .collect(),
+                            adopted_for_topic_version: proposals.adopted_for_topic_version,
+                            replaces_current: proposals.replaces_current,
+                        }
+                    }),
                 }
             })
             .collect();
@@ -790,6 +815,65 @@ pub async fn check_topic_breadth_depth(
         areas,
         model_id,
         state.ai_context_input_budget,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
+    session_payload(view).await
+}
+
+/// Adopts the owner's reviewed selection of one check's proposals as their
+/// private key questions. A non-owner, an unknown session and another
+/// session's check id all get the same "not found".
+#[server]
+pub async fn adopt_key_questions(
+    request: ideapot_wire::AdoptKeyQuestionsWire,
+) -> Result<AiSessionWire, ServerFnError> {
+    let ideapot_wire::AdoptKeyQuestionsWire {
+        session_id,
+        command_id,
+        check_id,
+        questions,
+    } = request;
+    let (state, _) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let check_id = Uuid::parse_str(&check_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let selections = questions
+        .into_iter()
+        .map(|question| ideapot_application::KeyQuestionSelection {
+            proposal: question.proposal,
+            question: question.question,
+        })
+        .collect();
+    ideapot_application::adopt_key_questions(
+        &ideapot_application::services::key_questions::AdoptKeyQuestionsPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            reader: state
+                .ai_session_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            workbench: state
+                .workbench_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
+        &principal,
+        ideapot_application::services::key_questions::AdoptKeyQuestionsRequest {
+            session_id,
+            command_id,
+            check_id,
+            selections,
+        },
     )
     .await
     .map_err(ai_session_failure)?;

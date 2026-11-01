@@ -452,6 +452,7 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
                         meaning_unclear: false,
                     }],
                     reason: reason.into(),
+                    personal: None,
                 },
             )
             .await

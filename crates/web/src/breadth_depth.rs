@@ -118,6 +118,17 @@ pub(crate) fn BreadthDepthChecks(
                 key: "{check.check_id}",
                 number: index + 1,
                 check: check.clone(),
+                session_id: current.session_id.clone(),
+                onadopted: move |updated: AiSessionWire| {
+                    // A late answer for another topic's session is dropped.
+                    if session.peek().as_ref().map(|s| s.session_id.as_str())
+                        != Some(updated.session_id.as_str())
+                    {
+                        return;
+                    }
+                    session.set(Some(updated));
+                    onchanged.call(());
+                },
                 onfollow,
             }
         }
@@ -356,6 +367,8 @@ fn AreaFields(
 pub(crate) fn BreadthDepthResult(
     number: usize,
     check: BreadthDepthCheckWire,
+    session_id: String,
+    onadopted: EventHandler<AiSessionWire>,
     onfollow: EventHandler<String>,
 ) -> Element {
     let missing_areas = check
@@ -429,6 +442,13 @@ pub(crate) fn BreadthDepthResult(
             }
             p { class: "mt-2 text-ui text-ink-soft",
                 "Records used — perspective records: {check.records_used.perspective_records}, materials: {check.records_used.materials}, related-member reasons: {check.records_used.related_reasons}."
+            }
+            crate::key_questions::KeyQuestionProposals {
+                number,
+                session_id,
+                check_id: check.check_id.clone(),
+                proposals: check.proposals.clone(),
+                onadopted,
             }
         }
     }
@@ -513,6 +533,7 @@ mod tests {
                 materials: 1,
                 related_reasons: reasons,
             },
+            proposals: None,
         }
     }
 
@@ -523,7 +544,7 @@ mod tests {
 
     #[component]
     fn ResultHarness(props: ResultHarnessProps) -> Element {
-        rsx! { BreadthDepthResult { number: 1, check: props.check, onfollow: move |_| {} } }
+        rsx! { BreadthDepthResult { number: 1, check: props.check, session_id: "session", onadopted: move |_| {}, onfollow: move |_| {} } }
     }
 
     fn render_result(check: BreadthDepthCheckWire) -> String {

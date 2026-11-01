@@ -122,7 +122,8 @@ impl AiSessionReadPort for Reader {
                     | AiSessionEvent::InsightRecorded { .. }
                     | AiSessionEvent::SummaryComposed { .. }
                     | AiSessionEvent::ExpertRequestRecorded { .. }
-                    | AiSessionEvent::ExpertRequestDispatched { .. } => {}
+                    | AiSessionEvent::ExpertRequestDispatched { .. }
+                    | AiSessionEvent::KeyQuestionsAdopted { .. } => {}
                 }
             }
         }
@@ -235,6 +236,7 @@ impl ModelPort for Model {
             partial_perspective: Default::default(),
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }

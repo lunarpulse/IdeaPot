@@ -671,6 +671,7 @@ fn breadth_depth_check() -> ideapot_wire::BreadthDepthCheckWire {
             materials: 1,
             related_reasons: 2,
         },
+        proposals: None,
     }
 }
 
@@ -901,5 +902,397 @@ fn related_member_exposes_only_handle_and_reason_and_anchors_by_handle() {
     assert_eq!(
         related_member_anchor("jimin kim!", std::slice::from_ref(&first)),
         "related-member-jimin-kim--2"
+    );
+}
+
+// ============================================================================
+// Story 4.9 — private key questions DTOs
+// ============================================================================
+
+fn record_alignment(
+    personal: Option<ideapot_wire::understanding::PersonalAnswersInputWire>,
+) -> ideapot_wire::understanding::UnderstandingCommandWire {
+    use ideapot_wire::understanding::{
+        KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
+    };
+    UnderstandingCommandWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        action: UnderstandingActionWire::RecordAlignment {
+            topic_version: 7,
+            answers: vec![KeyQuestionAnswerInputWire {
+                question_id: Uuid::from_u128(3),
+                answer: "A".into(),
+                meaning_unclear: false,
+            }],
+            reason: "R".into(),
+            personal,
+        },
+    }
+}
+
+/// The exact request bytes a check without a private set sent before 4.9.
+const LEGACY_RECORD_ALIGNMENT: &str = r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","action":{"RecordAlignment":{"topic_version":7,"answers":[{"question_id":"00000000-0000-0000-0000-000000000003","answer":"A","meaning_unclear":false}],"reason":"R"}}}"#;
+
+#[test]
+fn record_alignment_without_private_answers_keeps_its_legacy_bytes() {
+    use ideapot_wire::understanding::UnderstandingCommandWire;
+    let without = record_alignment(None);
+    assert_eq!(
+        serde_json::to_string(&without).unwrap(),
+        LEGACY_RECORD_ALIGNMENT
+    );
+    // A request written before private sets existed decodes as no set.
+    assert_eq!(
+        serde_json::from_str::<UnderstandingCommandWire>(LEGACY_RECORD_ALIGNMENT).unwrap(),
+        without
+    );
+}
+
+#[test]
+fn record_alignment_with_private_answers_round_trips_every_mark() {
+    use ideapot_wire::understanding::{
+        MisunderstandingMarkWire, PersonalAnswerInputWire, PersonalAnswersInputWire,
+        UnderstandingCommandWire,
+    };
+    let personal = PersonalAnswersInputWire {
+        set_id: Uuid::from_u128(4),
+        answers: vec![PersonalAnswerInputWire {
+            question_id: Uuid::from_u128(5),
+            answer: String::new(),
+            marks: vec![
+                MisunderstandingMarkWire::Unmarked,
+                MisunderstandingMarkWire::Understood,
+                MisunderstandingMarkWire::Disagree,
+            ],
+        }],
+    };
+    assert_eq!(keys(&personal), ["answers", "set_id"]);
+    assert_eq!(
+        keys(&personal.answers[0]),
+        ["answer", "marks", "question_id"]
+    );
+    let with = record_alignment(Some(personal));
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(
+        text,
+        LEGACY_RECORD_ALIGNMENT.replace(
+            r#""reason":"R"}"#,
+            r#""reason":"R","personal":{"set_id":"00000000-0000-0000-0000-000000000004","answers":[{"question_id":"00000000-0000-0000-0000-000000000005","answer":"","marks":["unmarked","understood","disagree"]}]}}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<UnderstandingCommandWire>(&text).unwrap(),
+        with
+    );
+}
+
+#[test]
+fn private_key_question_enums_are_snake_case() {
+    use ideapot_wire::understanding::{MisunderstandingMarkWire, PersonalSetStatusWire};
+    use ideapot_wire::ProposalStatusWire;
+    for (mark, name) in [
+        (MisunderstandingMarkWire::Unmarked, r#""unmarked""#),
+        (MisunderstandingMarkWire::Understood, r#""understood""#),
+        (MisunderstandingMarkWire::Disagree, r#""disagree""#),
+    ] {
+        assert_eq!(serde_json::to_string(&mark).unwrap(), name);
+        assert_eq!(
+            serde_json::from_str::<MisunderstandingMarkWire>(name).unwrap(),
+            mark
+        );
+    }
+    for (status, name) in [
+        (PersonalSetStatusWire::Current, r#""current""#),
+        (PersonalSetStatusWire::Superseded, r#""superseded""#),
+        (PersonalSetStatusWire::Stale, r#""stale""#),
+        (PersonalSetStatusWire::Revoked, r#""revoked""#),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), name);
+        assert_eq!(
+            serde_json::from_str::<PersonalSetStatusWire>(name).unwrap(),
+            status
+        );
+    }
+    for (status, name) in [
+        (ProposalStatusWire::Current, r#""current""#),
+        (ProposalStatusWire::Stale, r#""stale""#),
+        (ProposalStatusWire::Revoked, r#""revoked""#),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), name);
+        assert_eq!(
+            serde_json::from_str::<ProposalStatusWire>(name).unwrap(),
+            status
+        );
+    }
+    assert!(serde_json::from_str::<MisunderstandingMarkWire>(r#""Understood""#).is_err());
+    assert!(serde_json::from_str::<PersonalSetStatusWire>(r#""Current""#).is_err());
+    assert!(serde_json::from_str::<ProposalStatusWire>(r#""Revoked""#).is_err());
+    assert!(
+        serde_json::from_str::<ProposalStatusWire>(r#""superseded""#).is_err(),
+        "a proposal is never superseded; only a set is"
+    );
+}
+
+fn understanding(
+    my_key_questions: Option<ideapot_wire::understanding::PersonalKeyQuestionSetWire>,
+) -> ideapot_wire::understanding::TopicUnderstandingWire {
+    ideapot_wire::understanding::TopicUnderstandingWire {
+        schema_version: 1,
+        topic_id: Uuid::from_u128(2),
+        topic_version: 7,
+        read_at_micros: 9,
+        key_questions: Vec::new(),
+        my_checks: Vec::new(),
+        my_stances: Vec::new(),
+        shared_stances: Vec::new(),
+        my_key_questions,
+    }
+}
+
+#[test]
+fn topic_understanding_omits_an_absent_private_set_and_keeps_its_key_set() {
+    use ideapot_wire::understanding::{
+        PersonalKeyQuestionSetWire, PersonalKeyQuestionWire, PersonalSetStatusWire,
+        TopicUnderstandingWire,
+    };
+    let legacy_keys = [
+        "key_questions",
+        "my_checks",
+        "my_stances",
+        "read_at_micros",
+        "schema_version",
+        "shared_stances",
+        "topic_id",
+        "topic_version",
+    ];
+    let without = understanding(None);
+    assert_eq!(keys(&without), legacy_keys);
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("my_key_questions"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<TopicUnderstandingWire>(&text).unwrap(),
+        without
+    );
+
+    let set = PersonalKeyQuestionSetWire {
+        set_id: Uuid::from_u128(4),
+        topic_version: 7,
+        status: PersonalSetStatusWire::Current,
+        source_check: 1,
+        adopted_at_micros: 8,
+        included_in_latest_check: false,
+        questions: vec![PersonalKeyQuestionWire {
+            question_id: Uuid::from_u128(5),
+            question: "Q".into(),
+            edited: true,
+            misunderstandings: vec!["M".into()],
+        }],
+    };
+    assert_eq!(
+        keys(&set),
+        [
+            "adopted_at_micros",
+            "included_in_latest_check",
+            "questions",
+            "set_id",
+            "source_check",
+            "status",
+            "topic_version"
+        ]
+    );
+    assert_eq!(
+        keys(&set.questions[0]),
+        ["edited", "misunderstandings", "question", "question_id"]
+    );
+    let with = understanding(Some(set));
+    let mut expected = legacy_keys.to_vec();
+    expected.push("my_key_questions");
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(text.contains(r#""status":"current""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<TopicUnderstandingWire>(&text).unwrap(),
+        with
+    );
+}
+
+#[test]
+fn alignment_check_omits_empty_private_answers_and_decodes_legacy_records() {
+    use ideapot_wire::understanding::{
+        AlignmentCheckWire, MisunderstandingMarkWire, PersonalKeyQuestionAnswerWire,
+        PersonalMarkWire,
+    };
+    let legacy = r#"{"alignment_id":"00000000-0000-0000-0000-000000000001","topic_version":7,"answers":[],"reason":"R","outcome":"Held","recorded_at_micros":9,"invalidation":null}"#;
+    let decoded: AlignmentCheckWire = serde_json::from_str(legacy).unwrap();
+    assert!(decoded.personal_answers.is_empty());
+    assert!(decoded.invalidation_reasons.is_empty());
+    assert!(!decoded.context_changed);
+    let legacy_keys = [
+        "alignment_id",
+        "answers",
+        "context_changed",
+        "invalidation",
+        "outcome",
+        "reason",
+        "recorded_at_micros",
+        "topic_version",
+    ];
+    assert_eq!(keys(&decoded), legacy_keys);
+    assert!(!serde_json::to_string(&decoded)
+        .unwrap()
+        .contains("personal_answers"));
+
+    let with = AlignmentCheckWire {
+        personal_answers: vec![
+            PersonalKeyQuestionAnswerWire {
+                question: Some("Q".into()),
+                answer: Some("A".into()),
+                marks: vec![PersonalMarkWire {
+                    misunderstanding: "M".into(),
+                    mark: MisunderstandingMarkWire::Disagree,
+                }],
+            },
+            PersonalKeyQuestionAnswerWire {
+                question: None,
+                answer: None,
+                marks: Vec::new(),
+            },
+        ],
+        ..decoded
+    };
+    let mut expected = legacy_keys.to_vec();
+    expected.push("personal_answers");
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    assert_eq!(
+        keys(&with.personal_answers[0]),
+        ["answer", "marks", "question"]
+    );
+    assert_eq!(
+        keys(&with.personal_answers[0].marks[0]),
+        ["mark", "misunderstanding"]
+    );
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(
+        text.contains(r#"{"question":null,"answer":null,"marks":[]}"#),
+        "a revoked question keeps the member's own answer slot: {text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AlignmentCheckWire>(&text).unwrap(),
+        with
+    );
+}
+
+#[test]
+fn breadth_depth_check_proposals_are_optional_with_exact_keys() {
+    use ideapot_wire::{
+        BreadthDepthCheckWire, KeyQuestionProposalsWire, ProposalStatusWire,
+        ProposedKeyQuestionWire,
+    };
+    // A 4.8 check without proposals omits the key and decodes back as none.
+    let without = breadth_depth_check();
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("proposals"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<BreadthDepthCheckWire>(&text)
+            .unwrap()
+            .proposals,
+        None
+    );
+
+    let proposals = KeyQuestionProposalsWire {
+        status: ProposalStatusWire::Current,
+        questions: vec![ProposedKeyQuestionWire {
+            proposal: 1,
+            question: "Q".into(),
+            misunderstandings: vec!["M".into()],
+        }],
+        adopted_for_topic_version: None,
+        replaces_current: false,
+    };
+    assert_eq!(
+        keys(&proposals),
+        ["questions", "replaces_current", "status"]
+    );
+    assert_eq!(
+        keys(&proposals.questions[0]),
+        ["misunderstandings", "proposal", "question"]
+    );
+    let adopted = KeyQuestionProposalsWire {
+        adopted_for_topic_version: Some(7),
+        replaces_current: true,
+        ..proposals.clone()
+    };
+    assert_eq!(
+        keys(&adopted),
+        [
+            "adopted_for_topic_version",
+            "questions",
+            "replaces_current",
+            "status"
+        ]
+    );
+    let revoked = KeyQuestionProposalsWire {
+        status: ProposalStatusWire::Revoked,
+        questions: Vec::new(),
+        adopted_for_topic_version: None,
+        replaces_current: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&revoked).unwrap(),
+        r#"{"status":"revoked","questions":[],"replaces_current":false}"#
+    );
+    for proposals in [proposals, adopted, revoked] {
+        let with = BreadthDepthCheckWire {
+            proposals: Some(proposals),
+            ..breadth_depth_check()
+        };
+        assert_eq!(
+            keys(&with),
+            [
+                "answer",
+                "areas",
+                "check_id",
+                "members_changed",
+                "missing_members",
+                "proposals",
+                "records_used"
+            ]
+        );
+        let text = serde_json::to_string(&with).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BreadthDepthCheckWire>(&text).unwrap(),
+            with
+        );
+    }
+}
+
+#[test]
+fn adopt_key_questions_request_round_trips_with_exact_keys() {
+    use ideapot_wire::{AdoptKeyQuestionInputWire, AdoptKeyQuestionsWire};
+    let request = AdoptKeyQuestionsWire {
+        session_id: "s".into(),
+        command_id: "c".into(),
+        check_id: "k".into(),
+        questions: vec![AdoptKeyQuestionInputWire {
+            proposal: 2,
+            question: "Edited".into(),
+        }],
+    };
+    assert_eq!(
+        keys(&request),
+        ["check_id", "command_id", "questions", "session_id"]
+    );
+    assert_eq!(keys(&request.questions[0]), ["proposal", "question"]);
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        text,
+        r#"{"session_id":"s","command_id":"c","check_id":"k","questions":[{"proposal":2,"question":"Edited"}]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<AdoptKeyQuestionsWire>(&text).unwrap(),
+        request
     );
 }

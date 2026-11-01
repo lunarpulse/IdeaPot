@@ -1092,6 +1092,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     material_attachment(h, owner, &mut transcript).await;
     ai_session_provenance(h, owner, &mut transcript).await;
     breadth_depth_check_partition(h, owner, &mut transcript).await;
+    key_question_set_fold(h, owner, second_principal, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
@@ -1650,6 +1651,299 @@ async fn breadth_depth_check_partition(
     );
     transcript.push_str(
         "breadth_depth_check_partition: checks_split_from_turns order_and_bodies purpose_in_provenance legacy_stays_turn repeated_read\n",
+    );
+}
+
+/// Private key-question sets fold identically on every backend: ledger
+/// order, set identity, bound topic version, `edited`, bodies and misunderstanding
+/// bodies, leaving the Q&A turns and checks untouched and never appearing in
+/// another member's session. A recorded understanding check with private
+/// answers decodes with the same values.
+async fn key_question_set_fold(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{
+        AdoptedKeyQuestion, AiSessionEvent, AlignmentRecorded, KeyQuestionAnswer,
+        MarkedMisunderstanding, MisunderstandingMark, PersonalKeyQuestionAnswer,
+        PersonalKeyQuestions, BREADTH_DEPTH_CHECK_PURPOSE,
+    };
+
+    let p = h.fresh().await;
+    let owner_session = Uuid::from_u128(510);
+    let member_session = Uuid::from_u128(511);
+    let topic_id = Uuid::from_u128(512);
+    let reference = |id: u128| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version: 1,
+    };
+    let check_request = reference(513);
+    let check_output = reference(514);
+    let legacy_question = reference(515);
+    let legacy_answer = reference(516);
+    let adopted =
+        |question_id: u128, proposal: u32, question: u128, edited: bool, points: &[u128]| {
+            AdoptedKeyQuestion {
+                question_id: Uuid::from_u128(question_id),
+                proposal,
+                question: reference(question),
+                edited,
+                misunderstandings: points.iter().map(|point| reference(*point)).collect(),
+            }
+        };
+    let first_set = Uuid::from_u128(520);
+    let second_set = Uuid::from_u128(521);
+    let member_set = Uuid::from_u128(522);
+    let owner_events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id: owner_session,
+            topic_id,
+            owner_id: owner,
+            title: legacy_question.clone(),
+            purpose: legacy_question.clone(),
+            question_limit: 10,
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id: owner_session,
+            owner_id: owner,
+            question: check_request.clone(),
+            answer: check_output.clone(),
+        },
+        AiSessionEvent::EvidenceUsed {
+            output_id: check_output.clone(),
+            purpose: BREADTH_DEPTH_CHECK_PURPOSE.into(),
+            facilitation_mode: None,
+            recipient_id: owner,
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            used_content: vec![],
+            used_event_ids: vec![],
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        },
+        AiSessionEvent::KeyQuestionsAdopted {
+            session_id: owner_session,
+            owner_id: owner,
+            set_id: first_set,
+            source: check_output.clone(),
+            topic_version: 3,
+            questions: vec![
+                adopted(530, 1, 531, true, &[532, 533]),
+                adopted(534, 2, 535, false, &[]),
+            ],
+        },
+        AiSessionEvent::KeyQuestionsAdopted {
+            session_id: owner_session,
+            owner_id: owner,
+            set_id: second_set,
+            source: check_output.clone(),
+            topic_version: 4,
+            questions: vec![adopted(536, 2, 537, false, &[538])],
+        },
+        AiSessionEvent::QuestionAnswered {
+            session_id: owner_session,
+            owner_id: owner,
+            question: legacy_question.clone(),
+            answer: legacy_answer.clone(),
+        },
+    ];
+    let mut candidate = batch(owner, 523, &[(owner_session, 0, owner_events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(owner_events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let set_event_ids = [
+        candidate.events[3].header.event_id,
+        candidate.events[4].header.event_id,
+    ];
+    let body = |id: u128, text: &str| ContentWrite {
+        reference: reference(id),
+        body: text.into(),
+    };
+    candidate.content_writes = vec![
+        body(513, "check request"),
+        body(514, "check output"),
+        body(515, "legacy question"),
+        body(516, "legacy answer"),
+        body(531, "Edited first question"),
+        body(532, "First point"),
+        body(533, "Second point"),
+        body(535, "Second question"),
+        body(537, "Replacing question"),
+        body(538, "Replacing point"),
+    ];
+    p.commit.commit(candidate).await.expect("owner sets commit");
+
+    let member_events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id: member_session,
+            topic_id,
+            owner_id: member,
+            title: legacy_question.clone(),
+            purpose: legacy_question.clone(),
+            question_limit: 10,
+        },
+        AiSessionEvent::KeyQuestionsAdopted {
+            session_id: member_session,
+            owner_id: member,
+            set_id: member_set,
+            source: check_output.clone(),
+            topic_version: 3,
+            questions: vec![adopted(540, 1, 541, false, &[])],
+        },
+    ];
+    let mut candidate = batch(member, 524, &[(member_session, 0, member_events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(member_events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    candidate.content_writes = vec![body(541, "Member question")];
+    p.commit.commit(candidate).await.expect("member set commit");
+
+    let view = p
+        .sessions
+        .session_content(owner_session)
+        .await
+        .expect("owner view read")
+        .expect("owner session");
+    assert_eq!(
+        view.key_question_sets
+            .iter()
+            .map(|set| (set.set_id, set.topic_version, set.source.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (first_set, 3, check_output.clone()),
+            (second_set, 4, check_output.clone())
+        ],
+        "sets keep ledger order, identity, source and bound topic version"
+    );
+    assert_eq!(
+        view.key_question_sets
+            .iter()
+            .map(|set| set.event_id)
+            .collect::<Vec<_>>(),
+        set_event_ids
+    );
+    let first = &view.key_question_sets[0];
+    assert_eq!(first.questions.len(), 2);
+    assert_eq!(first.questions[0].question_id, Uuid::from_u128(530));
+    assert_eq!(first.questions[0].proposal, 1);
+    assert!(first.questions[0].edited);
+    assert_eq!(first.questions[0].question, "Edited first question");
+    assert_eq!(first.questions[0].question_ref, reference(531));
+    assert_eq!(
+        first.questions[0].misunderstandings,
+        vec![
+            (reference(532), "First point".to_owned()),
+            (reference(533), "Second point".to_owned())
+        ]
+    );
+    assert!(!first.questions[1].edited);
+    assert_eq!(first.questions[1].question, "Second question");
+    assert!(first.questions[1].misunderstandings.is_empty());
+    let second = &view.key_question_sets[1];
+    assert_eq!(second.questions.len(), 1);
+    assert_eq!(second.questions[0].question, "Replacing question");
+    assert_eq!(
+        second.questions[0].misunderstandings,
+        vec![(reference(538), "Replacing point".to_owned())]
+    );
+    assert_eq!(
+        view.breadth_depth_checks.len(),
+        1,
+        "check partition is unchanged"
+    );
+    assert_eq!(view.breadth_depth_checks[0].answer, "check output");
+    assert_eq!(
+        view.turns
+            .iter()
+            .map(|turn| turn.question.as_str())
+            .collect::<Vec<_>>(),
+        vec!["legacy question"],
+        "sets never become turns"
+    );
+    assert_eq!(view.version, 6);
+
+    let member_view = p
+        .sessions
+        .session_content(member_session)
+        .await
+        .expect("member view read")
+        .expect("member session");
+    assert_eq!(member_view.key_question_sets.len(), 1);
+    assert_eq!(member_view.key_question_sets[0].set_id, member_set);
+    assert_eq!(
+        member_view.key_question_sets[0].questions[0].question,
+        "Member question"
+    );
+    assert!(
+        member_view
+            .key_question_sets
+            .iter()
+            .all(|set| set.set_id != first_set && set.set_id != second_set),
+        "a member's session never holds the owner's sets"
+    );
+    assert_eq!(
+        p.sessions.session_content(owner_session).await.unwrap(),
+        Some(view),
+        "repeated reads retain identical facts"
+    );
+
+    // An understanding check with private answers decodes with the same values.
+    let alignment_stream = Uuid::from_u128(525);
+    let personal = PersonalKeyQuestions {
+        session_id: owner_session,
+        set_id: second_set,
+        answers: vec![PersonalKeyQuestionAnswer {
+            question_id: Uuid::from_u128(536),
+            question: reference(537),
+            answer: Some(reference(539)),
+            misunderstandings: vec![MarkedMisunderstanding {
+                misunderstanding: reference(538),
+                mark: MisunderstandingMark::Disagree,
+            }],
+        }],
+    };
+    let recorded = DomainEvent::AlignmentRecorded(AlignmentRecorded {
+        schema_version: 1,
+        alignment_id: alignment_stream,
+        topic_id,
+        member: owner,
+        topic_version: 4,
+        answers: vec![KeyQuestionAnswer {
+            question_id: Uuid::from_u128(526),
+            answer: None,
+            meaning_unclear: true,
+        }],
+        reason: reference(527),
+        outcome: crate::AlignmentOutcome::Held,
+        personal: Some(personal.clone()),
+    });
+    let mut candidate = batch(owner, 528, &[(alignment_stream, 0, 1)]);
+    candidate.events[0].header.payload = canonicalize(&recorded);
+    candidate.events[0].event = recorded;
+    candidate.content_writes = vec![body(527, "reason"), body(539, "private answer")];
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("personal alignment commit");
+    let events = p
+        .reader
+        .load_events(alignment_stream)
+        .await
+        .expect("alignment read");
+    assert_eq!(events.len(), 1);
+    let DomainEvent::AlignmentRecorded(read) = &events[0].event else {
+        panic!("an AlignmentRecorded event");
+    };
+    assert_eq!(read.personal.as_ref(), Some(&personal));
+    transcript.push_str(
+        "key_question_set_fold: ledger_order set_identity bound_topic_version edited_and_bodies turns_and_checks_unchanged no_cross_member_sets personal_answers_decode repeated_read\n",
     );
 }
 
@@ -2727,6 +3021,7 @@ async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcri
                     answers: vec![],
                     reason: reference,
                     outcome: crate::AlignmentOutcome::Aligned,
+                    personal: None,
                 }),
             ],
         );
@@ -4076,6 +4371,7 @@ async fn artifact_links(
                     version: 1,
                 },
                 outcome: crate::AlignmentOutcome::Held,
+                personal: None,
             }),
         ))
         .await

@@ -82,6 +82,45 @@ impl CanonicalEncode for ExpertRequestScope {
     }
 }
 
+/// One question the owner adopted into a private set: the human-confirmed
+/// sentence and the AI's possible-misunderstanding sentences copied as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedKeyQuestion {
+    pub question_id: Uuid,
+    /// 1-based position of the proposal in the check output.
+    pub proposal: u32,
+    pub question: ContentRef,
+    pub edited: bool,
+    pub misunderstandings: Vec<ContentRef>,
+}
+
+impl CanonicalEncode for AdoptedKeyQuestion {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("edited", &self.edited);
+        enc.field("misunderstandings", &self.misunderstandings);
+        enc.field("proposal", &self.proposal);
+        enc.field("question", &self.question);
+        enc.field("question_id", &self.question_id);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptKeyQuestions {
+    pub session_id: Uuid,
+    pub owner_id: Uuid,
+    pub set_id: Uuid,
+    pub source: ContentRef,
+    pub topic_version: u64,
+    pub questions: Vec<AdoptedKeyQuestion>,
+}
+
+/// Most questions one private set may hold.
+pub const MAX_ADOPTED_KEY_QUESTIONS: usize = 5;
+/// Most possible misunderstandings one adopted question may carry.
+pub const MAX_KEY_QUESTION_MISUNDERSTANDINGS: usize = 3;
+
 /// Request lifecycle created by this story: recorded only, or sent once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExpertRequestStatus {
@@ -198,6 +237,16 @@ pub enum AiSessionEvent {
         session_id: Uuid,
         request_id: Uuid,
     },
+    KeyQuestionsAdopted {
+        session_id: Uuid,
+        owner_id: Uuid,
+        set_id: Uuid,
+        /// The breadth and depth check output the proposals came from.
+        source: ContentRef,
+        /// The topic version the set is bound to; a later version supersedes it.
+        topic_version: u64,
+        questions: Vec<AdoptedKeyQuestion>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +271,7 @@ pub enum AiSessionError {
     SessionMissing,
     RecipientIneligible,
     RequestAlreadyDispatched,
+    InvalidKeyQuestions,
 }
 
 pub fn initial_state() -> Option<AiSessionState> {
@@ -449,6 +499,43 @@ pub fn decide_breadth_depth_check(
     Ok(events)
 }
 
+/// Record the owner's private key-question set. Only the owner may adopt; the
+/// question limit and a paused session are not consulted because no model call
+/// is made.
+pub fn decide_adopt_key_questions(
+    state: &AiSessionState,
+    command: AdoptKeyQuestions,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if command.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if command.owner_id != state.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    let mut proposals = std::collections::BTreeSet::new();
+    let valid = !command.questions.is_empty()
+        && command.questions.len() <= MAX_ADOPTED_KEY_QUESTIONS
+        && command.source.version != 0
+        && command.questions.iter().all(|question| {
+            question.proposal != 0
+                && proposals.insert(question.proposal)
+                && question.question.version != 0
+                && question.misunderstandings.len() <= MAX_KEY_QUESTION_MISUNDERSTANDINGS
+                && question.misunderstandings.iter().all(|m| m.version != 0)
+        });
+    if !valid {
+        return Err(AiSessionError::InvalidKeyQuestions);
+    }
+    Ok(vec![AiSessionEvent::KeyQuestionsAdopted {
+        session_id: state.session_id,
+        owner_id: state.owner_id,
+        set_id: command.set_id,
+        source: command.source,
+        topic_version: command.topic_version,
+        questions: command.questions,
+    }])
+}
+
 pub fn decide_raise_limit(
     state: &AiSessionState,
     command: RaiseQuestionLimit,
@@ -531,7 +618,8 @@ pub fn evolve(state: &mut Option<AiSessionState>, event: &AiSessionEvent) {
         | AiSessionEvent::SummaryComposed { .. }
         | AiSessionEvent::EvidenceUsed { .. }
         | AiSessionEvent::ExpertRequestRecorded { .. }
-        | AiSessionEvent::ExpertRequestDispatched { .. } => {}
+        | AiSessionEvent::ExpertRequestDispatched { .. }
+        | AiSessionEvent::KeyQuestionsAdopted { .. } => {}
     }
 }
 
@@ -697,6 +785,24 @@ impl CanonicalEncode for AiSessionEvent {
                 enc.field("event_type", "ExpertRequestDispatched");
                 enc.field("request_id", request_id);
                 enc.field("session_id", session_id);
+                enc.finish_map();
+            }
+            Self::KeyQuestionsAdopted {
+                session_id,
+                owner_id,
+                set_id,
+                source,
+                topic_version,
+                questions,
+            } => {
+                enc.begin_map();
+                enc.field("event_type", "KeyQuestionsAdopted");
+                enc.field("owner_id", owner_id);
+                enc.field("questions", questions);
+                enc.field("session_id", session_id);
+                enc.field("set_id", set_id);
+                enc.field("source", source);
+                enc.field("topic_version", topic_version);
                 enc.finish_map();
             }
         }

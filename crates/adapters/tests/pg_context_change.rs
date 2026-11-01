@@ -169,6 +169,7 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
                     meaning_unclear: false,
                 }],
                 reason: "Scope understood".into(),
+                personal: None,
             },
         },
     )
@@ -299,8 +300,13 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     );
     let workbench =
         TopicWorkbenchService::new(store.clone(), store.clone(), store.clone(), clock.clone());
-    let understanding =
-        TopicUnderstandingService::new(store.clone(), store.clone(), store.clone(), clock.clone());
+    let understanding = TopicUnderstandingService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        clock.clone(),
+        None,
+    );
     for lost in [true, false] {
         let request = command(if lost {
             WorkbenchActionWire::ReportMaterialAccessLost {

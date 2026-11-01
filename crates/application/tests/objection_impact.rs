@@ -54,6 +54,7 @@ impl ModelPort for Model {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -700,6 +701,7 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
                     meaning_unclear: false,
                 }],
                 reason: "I understand this version".into(),
+                personal: None,
             },
         )
         .await;
@@ -732,6 +734,7 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
         f.store.clone(),
         f.store.clone(),
         Arc::new(FakeClock::new(1)),
+        None,
     );
     let agreement = TopicAgreementService::new(
         f.store.clone(),
@@ -1125,6 +1128,7 @@ impl ModelPort for FollowUpOnlyModel {
                 reason: "The recorded reasons do not settle the uncertainty.".into(),
             }),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -1986,6 +1990,7 @@ impl Fixture {
                         meaning_unclear: false,
                     }],
                     reason: "I understand this version".into(),
+                    personal: None,
                 },
             )
             .await;
@@ -2056,6 +2061,7 @@ async fn invariant_cause_marks_private_understanding_and_consensus_history_only_
         f.store.clone(),
         f.store.clone(),
         Arc::new(FakeClock::new(1)),
+        None,
     );
     let agreement = TopicAgreementService::new(
         f.store.clone(),
@@ -2193,6 +2199,7 @@ async fn invariant_understanding_context_marker_validates_the_exact_revision_cau
             f.store.clone(),
             f.store.clone(),
             Arc::new(FakeClock::new(1)),
+            None,
         );
         let view = understanding.read(f.owner, f.topic).await.unwrap();
         assert!(
@@ -2250,6 +2257,7 @@ async fn mixed_context_causes_use_the_same_ordered_deduplicated_reasons_on_both_
         f.store.clone(),
         f.store.clone(),
         Arc::new(FakeClock::new(1)),
+        None,
     );
     let agreement = TopicAgreementService::new(
         f.store.clone(),
@@ -2315,6 +2323,7 @@ async fn agreement_unverifiable_and_hidden_material_causes_use_the_same_safe_fal
             f.store.clone(),
             f.store.clone(),
             Arc::new(FakeClock::new(1)),
+            None,
         )
         .read(f.member, f.topic)
         .await
@@ -2394,6 +2403,7 @@ async fn malformed_topic_causes_and_inconsistent_material_fields_fall_back_witho
             f.store.clone(),
             f.store.clone(),
             Arc::new(FakeClock::new(1)),
+            None,
         )
         .read(f.member, f.topic)
         .await
@@ -2468,6 +2478,7 @@ async fn legacy_and_caused_material_changes_are_merged_in_topic_order_without_lo
             f.store.clone(),
             f.store.clone(),
             Arc::new(FakeClock::new(1)),
+            None,
         )
         .read(f.member, f.topic)
         .await

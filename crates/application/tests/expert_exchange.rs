@@ -60,6 +60,7 @@ impl ModelPort for Model {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -1257,6 +1258,7 @@ async fn responses_create_no_understanding_stance_or_agreement_records() {
                     meaning_unclear: false,
                 }],
                 reason: "My own reading".into(),
+                personal: None,
             },
         )
         .await;
@@ -1299,6 +1301,7 @@ async fn responses_create_no_understanding_stance_or_agreement_records() {
         w.store.clone(),
         w.store.clone(),
         read_clock.clone(),
+        None,
     );
     let agreement_reads = TopicAgreementService::new(
         w.store.clone(),

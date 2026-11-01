@@ -674,6 +674,7 @@ impl AiSessionReadPort for PgTopicStore {
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
         let mut expert_requests = Vec::new();
+        let mut key_question_sets = Vec::new();
         let mut provenance = std::collections::BTreeMap::new();
         for row in events {
             let recorded = super::ledger::decode_recorded_row(&row)?;
@@ -753,6 +754,14 @@ impl AiSessionReadPort for PgTopicStore {
                         recorded_at,
                     )?;
                 }
+                event @ AiSessionEvent::KeyQuestionsAdopted { .. } => {
+                    ideapot_application::fold_key_question_set(
+                        &mut key_question_sets,
+                        &event,
+                        event_id,
+                        recorded_at,
+                    )?;
+                }
                 AiSessionEvent::SessionOpened { .. }
                 | AiSessionEvent::QuestionBudgetDebited { .. }
                 | AiSessionEvent::QuestionBudgetExhausted { .. }
@@ -763,6 +772,14 @@ impl AiSessionReadPort for PgTopicStore {
         for request in &mut expert_requests {
             request.question = snapshot_content(&mut tx, &request.question_ref).await?;
             request.reason = snapshot_content(&mut tx, &request.reason_ref).await?;
+        }
+        for set in &mut key_question_sets {
+            for question in &mut set.questions {
+                question.question = snapshot_content(&mut tx, &question.question_ref).await?;
+                for (reference, text) in &mut question.misunderstandings {
+                    *text = snapshot_content(&mut tx, reference).await?;
+                }
+            }
         }
         for turn in &mut turns {
             turn.provenance =
@@ -783,6 +800,7 @@ impl AiSessionReadPort for PgTopicStore {
             breadth_depth_checks,
             insights,
             summaries,
+            key_question_sets,
             expert_requests,
         }))
     }
@@ -1095,6 +1113,7 @@ async fn update_ai_session_projection(
         | AiSessionEvent::InsightRecorded { .. } | AiSessionEvent::SummaryComposed { .. }
         | AiSessionEvent::ExpertRequestRecorded { .. }
         | AiSessionEvent::ExpertRequestDispatched { .. }
+        | AiSessionEvent::KeyQuestionsAdopted { .. }
         | AiSessionEvent::SessionOpened { .. } => return Ok(()),
     };
     Ok(())

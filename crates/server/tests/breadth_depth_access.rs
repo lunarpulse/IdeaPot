@@ -101,6 +101,7 @@ impl ModelPort for CheckModel {
             partial_perspective: Default::default(),
             stale: Vec::new(),
             coverage,
+            key_questions: Vec::new(),
         })
     }
 }

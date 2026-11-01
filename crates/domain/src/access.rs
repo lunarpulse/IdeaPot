@@ -1327,6 +1327,7 @@ mod tests {
             answers: vec![],
             reason: reason.clone(),
             outcome: AlignmentOutcome::Held,
+            personal: None,
         });
         for (principal, private, shared) in [
             (owner, AccessDecision::Allow, AccessDecision::Allow),

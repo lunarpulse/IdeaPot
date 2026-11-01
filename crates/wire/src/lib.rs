@@ -590,6 +590,56 @@ pub struct BreadthDepthCheckWire {
     pub missing_members: Vec<MissingMemberPerspectiveWire>,
     pub members_changed: bool,
     pub records_used: RecordsUsedWire,
+    /// Present only when the check proposed at least one key question. Visible
+    /// to the check's owner alone, like the rest of the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposals: Option<KeyQuestionProposalsWire>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatusWire {
+    Current,
+    Stale,
+    Revoked,
+}
+
+/// The key questions a check proposed to its owner, judged now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyQuestionProposalsWire {
+    pub status: ProposalStatusWire,
+    /// Empty once the sources the check used were revoked.
+    pub questions: Vec<ProposedKeyQuestionWire>,
+    /// Set when the owner's latest private set came from this check and is
+    /// still current; the topic version it is bound to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_for_topic_version: Option<u64>,
+    /// Adopting would replace another current private set.
+    pub replaces_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProposedKeyQuestionWire {
+    /// 1-based position in the check's proposals.
+    pub proposal: u32,
+    pub question: String,
+    pub misunderstandings: Vec<String>,
+}
+
+/// The owner's human decision to add proposed questions to their own
+/// understanding check.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdoptKeyQuestionsWire {
+    pub session_id: String,
+    pub command_id: String,
+    pub check_id: String,
+    pub questions: Vec<AdoptKeyQuestionInputWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdoptKeyQuestionInputWire {
+    pub proposal: u32,
+    pub question: String,
 }
 
 /// Conservative question equivalence shared by the browser lookup guard and

@@ -295,8 +295,9 @@ async function reloadUnderstanding(page: Page, surface: Locator): Promise<Unders
   const snapshots = new Map<string, UnderstandingSnapshot>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes("read_topic_understanding_reflected")) return;
-    const dto = await response.json();
-    if (dto.status === "ready") snapshots.set(dto.cursor, dto.value);
+    // A read still in flight when the page closes rejects; that must not fail the test.
+    const dto = await response.json().catch(() => null);
+    if (dto?.status === "ready") snapshots.set(dto.cursor, dto.value);
   };
   page.on("response", remember);
   try {

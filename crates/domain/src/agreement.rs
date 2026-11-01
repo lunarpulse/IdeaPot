@@ -584,6 +584,7 @@ mod tests {
             answers: vec![],
             reason: content(),
             outcome: AlignmentOutcome::Aligned,
+            personal: None,
         }
     }
     fn proposed() -> Result<DecisionState, AgreementError> {

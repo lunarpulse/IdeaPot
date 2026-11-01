@@ -438,3 +438,293 @@ fn notification_events_roundtrip_the_ledger_codec_with_exact_payload_keys() {
             .expect("reconstructed metadata matches the stored canonical payload");
     }
 }
+
+fn record_of(domain: &DomainEvent, stream: Uuid) -> RecordedDomainEvent {
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: Uuid::from_u128(73),
+            causation_id: Uuid::from_u128(0xdead),
+            correlation_id: Uuid::from_u128(0xdead),
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: Uuid::from_u128(3).to_string(),
+            },
+            recorded_at: 1,
+            stream_id: stream,
+            payload: canonicalize(domain),
+        },
+        event: domain.clone(),
+    }
+}
+
+fn golden_bytes(hex: &str) -> ideapot_kernel::canonical::CanonicalBytes {
+    let hex = hex.trim();
+    ideapot_kernel::canonical::CanonicalBytes::from_storage(
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("golden hex"))
+            .collect(),
+    )
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[test]
+fn key_questions_adopted_roundtrips_the_ledger_codec_as_an_ai_session_event() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{AdoptedKeyQuestion, AiSessionEvent, ContentRef};
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let session = Uuid::from_u128(1);
+    let domain = DomainEvent::AiSession(AiSessionEvent::KeyQuestionsAdopted {
+        session_id: session,
+        owner_id: Uuid::from_u128(3),
+        set_id: Uuid::from_u128(40),
+        source: reference(41),
+        topic_version: 9,
+        questions: vec![
+            AdoptedKeyQuestion {
+                question_id: Uuid::from_u128(42),
+                proposal: 1,
+                question: reference(43),
+                edited: true,
+                misunderstandings: vec![reference(44), reference(45)],
+            },
+            AdoptedKeyQuestion {
+                question_id: Uuid::from_u128(46),
+                proposal: 2,
+                question: reference(47),
+                edited: false,
+                misunderstandings: vec![],
+            },
+        ],
+    });
+    let recorded = record_of(&domain, session);
+    // The stored canonical payload names the variant by its `event_type`.
+    let stored = recorded.header.payload.as_bytes();
+    assert!(contains(stored, b"event_type"));
+    assert!(contains(stored, b"KeyQuestionsAdopted"));
+    let wire = recorded_event_to_wire(&recorded).expect("translates");
+    assert_eq!(wire.kind, "AiSession");
+    assert_eq!(wire.stream_id, session);
+    let outer = wire.payload.as_object().expect("externally tagged");
+    assert_eq!(
+        outer.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["KeyQuestionsAdopted"]
+    );
+    let fields = outer["KeyQuestionsAdopted"]
+        .as_object()
+        .expect("variant fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "owner_id",
+            "questions",
+            "session_id",
+            "set_id",
+            "source",
+            "topic_version"
+        ]
+    );
+    let mut question_keys: Vec<&str> = fields["questions"][0]
+        .as_object()
+        .expect("question fields")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    question_keys.sort_unstable();
+    assert_eq!(
+        question_keys,
+        [
+            "edited",
+            "misunderstandings",
+            "proposal",
+            "question",
+            "question_id"
+        ]
+    );
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event("AiSession", &metadata).expect("ledger codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload("AiSession", &rebuilt, &recorded.header.payload)
+        .expect("reconstructed metadata matches the stored canonical payload");
+}
+
+#[test]
+fn alignment_recorded_roundtrips_with_and_without_private_answers() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        AlignmentOutcome, AlignmentRecorded, ContentRef, KeyQuestionAnswer, MarkedMisunderstanding,
+        MisunderstandingMark, PersonalKeyQuestionAnswer, PersonalKeyQuestions,
+    };
+    let id = Uuid::from_u128;
+    let r = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    // The same records the domain goldens pin, so the stored bytes are known.
+    let legacy = AlignmentRecorded {
+        schema_version: 1,
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(2),
+        topic_version: 7,
+        answers: vec![
+            KeyQuestionAnswer {
+                question_id: id(5),
+                answer: Some(r(9)),
+                meaning_unclear: false,
+            },
+            KeyQuestionAnswer {
+                question_id: id(10),
+                answer: None,
+                meaning_unclear: true,
+            },
+        ],
+        reason: r(11),
+        outcome: AlignmentOutcome::Held,
+        personal: None,
+    };
+    let personal = AlignmentRecorded {
+        answers: vec![KeyQuestionAnswer {
+            question_id: id(5),
+            answer: Some(r(9)),
+            meaning_unclear: false,
+        }],
+        outcome: AlignmentOutcome::Aligned,
+        personal: Some(PersonalKeyQuestions {
+            session_id: id(20),
+            set_id: id(21),
+            answers: vec![
+                PersonalKeyQuestionAnswer {
+                    question_id: id(22),
+                    question: r(23),
+                    answer: Some(r(24)),
+                    misunderstandings: vec![
+                        MarkedMisunderstanding {
+                            misunderstanding: r(25),
+                            mark: MisunderstandingMark::Understood,
+                        },
+                        MarkedMisunderstanding {
+                            misunderstanding: r(26),
+                            mark: MisunderstandingMark::Disagree,
+                        },
+                    ],
+                },
+                PersonalKeyQuestionAnswer {
+                    question_id: id(27),
+                    question: r(28),
+                    answer: None,
+                    misunderstandings: vec![MarkedMisunderstanding {
+                        misunderstanding: r(29),
+                        mark: MisunderstandingMark::Unmarked,
+                    }],
+                },
+            ],
+        }),
+        ..legacy.clone()
+    };
+    let base_keys = [
+        "alignment_id",
+        "answers",
+        "member",
+        "outcome",
+        "reason",
+        "schema_version",
+        "topic_id",
+        "topic_version",
+    ];
+    for (event, golden, has_personal) in [
+        (
+            legacy,
+            include_str!(
+                "../../domain/tests/golden/understanding_alignment_recorded.canonical.hex"
+            ),
+            false,
+        ),
+        (
+            personal,
+            include_str!(
+                "../../domain/tests/golden/understanding_alignment_recorded_personal.canonical.hex"
+            ),
+            true,
+        ),
+    ] {
+        let domain = DomainEvent::AlignmentRecorded(event);
+        let recorded = record_of(&domain, id(1));
+        assert_eq!(recorded.header.payload, golden_bytes(golden));
+        assert_eq!(
+            contains(recorded.header.payload.as_bytes(), b"personal"),
+            has_personal
+        );
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, "AlignmentRecorded");
+        let mut keys: Vec<&str> = wire
+            .payload
+            .as_object()
+            .expect("record fields")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        let mut expected = base_keys.to_vec();
+        if has_personal {
+            expected.push("personal");
+            expected.sort_unstable();
+        }
+        assert_eq!(keys, expected);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt =
+            reconstruct_event("AlignmentRecorded", &metadata).expect("ledger codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("AlignmentRecorded", &rebuilt, &recorded.header.payload)
+            .expect("reconstructed metadata matches the stored canonical payload");
+    }
+}
+
+#[test]
+fn legacy_alignment_recorded_metadata_decodes_without_private_answers() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    let id = Uuid::from_u128;
+    // Metadata stored before private key questions existed has no `personal` key.
+    let event = reconstruct_event(
+        "AlignmentRecorded",
+        &serde_json::json!({
+            "event": {
+                "schema_version": 1,
+                "alignment_id": id(8),
+                "topic_id": id(1),
+                "member": id(2),
+                "topic_version": 7,
+                "answers": [
+                    {"question_id": id(5), "answer": {"content_id": id(9), "version": 1}, "meaning_unclear": false},
+                    {"question_id": id(10), "answer": null, "meaning_unclear": true}
+                ],
+                "reason": {"content_id": id(11), "version": 1},
+                "outcome": "Held"
+            }
+        }),
+    )
+    .expect("old alignment metadata");
+    let DomainEvent::AlignmentRecorded(record) = &event else {
+        panic!("an alignment record: {event:?}");
+    };
+    assert_eq!(record.personal, None);
+    verify_reconstructed_event_payload(
+        "AlignmentRecorded",
+        &event,
+        &golden_bytes(include_str!(
+            "../../domain/tests/golden/understanding_alignment_recorded.canonical.hex"
+        )),
+    )
+    .expect("old canonical bytes remain unchanged");
+}

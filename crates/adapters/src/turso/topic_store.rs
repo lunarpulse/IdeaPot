@@ -548,6 +548,7 @@ async fn update_ai_session_projection(
         | AiSessionEvent::SummaryComposed { .. }
         | AiSessionEvent::ExpertRequestRecorded { .. }
         | AiSessionEvent::ExpertRequestDispatched { .. }
+        | AiSessionEvent::KeyQuestionsAdopted { .. }
         | AiSessionEvent::SessionOpened { .. } => {}
     }
     Ok(())
@@ -997,6 +998,7 @@ impl AiSessionReadPort for TursoTopicStore {
             let mut summaries = Vec::new();
             let mut expert_requests = Vec::new();
             let mut provenance = BTreeMap::new();
+            let mut key_question_sets = Vec::new();
             for row in &rows {
                 let recorded = super::ledger::decode(row)?;
                 let ideapot_application::DomainEvent::AiSession(event) = recorded.event else {
@@ -1072,6 +1074,14 @@ impl AiSessionReadPort for TursoTopicStore {
                             recorded_at,
                         )?;
                     }
+                    event @ AiSessionEvent::KeyQuestionsAdopted { .. } => {
+                        ideapot_application::fold_key_question_set(
+                            &mut key_question_sets,
+                            &event,
+                            event_id,
+                            recorded_at,
+                        )?;
+                    }
                     AiSessionEvent::SessionOpened { .. }
                     | AiSessionEvent::QuestionBudgetDebited { .. }
                     | AiSessionEvent::QuestionBudgetExhausted { .. }
@@ -1082,6 +1092,14 @@ impl AiSessionReadPort for TursoTopicStore {
             for request in &mut expert_requests {
                 request.question = snapshot_content(&read, &request.question_ref).await?;
                 request.reason = snapshot_content(&read, &request.reason_ref).await?;
+            }
+            for set in &mut key_question_sets {
+                for question in &mut set.questions {
+                    question.question = snapshot_content(&read, &question.question_ref).await?;
+                    for (reference, text) in &mut question.misunderstandings {
+                        *text = snapshot_content(&read, reference).await?;
+                    }
+                }
             }
             for turn in &mut turns {
                 turn.provenance =
@@ -1101,6 +1119,7 @@ impl AiSessionReadPort for TursoTopicStore {
                 breadth_depth_checks,
                 insights,
                 summaries,
+                key_question_sets,
                 expert_requests,
             }))
         }

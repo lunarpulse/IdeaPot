@@ -217,6 +217,7 @@ impl Fixture {
                     meaning_unclear: held,
                 }],
                 reason: "SECRET_ALIGNMENT_REASON".into(),
+                personal: None,
             },
         )
         .await;
@@ -506,6 +507,7 @@ async fn agreeing_requires_current_aligned_understanding_but_dissent_and_hold_do
             f.store.clone(),
             f.store.clone(),
             Arc::new(Clock),
+            None,
         )
         .read(f.owner, f.topic)
         .await

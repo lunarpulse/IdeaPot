@@ -298,6 +298,7 @@ fn alignment() -> AlignmentRecorded {
         answers: vec![],
         reason: r(9),
         outcome: AlignmentOutcome::Aligned,
+        personal: None,
     }
 }
 fn invalidation() -> InvalidateAlignment {

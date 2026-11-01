@@ -281,6 +281,7 @@ impl Fixture {
                         meaning_unclear: false,
                     }],
                     reason: "Reviewed current context".into(),
+                    personal: None,
                 },
             },
         )

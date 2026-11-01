@@ -171,3 +171,113 @@ async fn only_the_breadth_depth_check_asks_for_and_parses_coverage() {
         assert!(answer.coverage.is_empty());
     }
 }
+
+/// The shared instructions, read back from a request body.
+#[derive(serde::Deserialize)]
+struct Instructions {
+    instructions: String,
+}
+
+/// The exact request body for `prompt`, with the given extra schema
+/// properties and required list. Built with the same JSON map ordering as the
+/// adapter, so equal content means equal bytes.
+fn expected_body(body: &str, check: bool) -> String {
+    let instructions = serde_json::from_str::<Instructions>(body)
+        .expect("request body has instructions")
+        .instructions;
+    let mut properties = serde_json::json!({
+        "evidence": {"type":"array", "items":{"type":"string"}},
+        "hypotheses": {"type":"array", "items":{"type":"string"}},
+        "unknowns": {"type":"array", "items":{"type":"string"}},
+        "follow_up": {"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"properties":{"question":{"type":"string"},"reason":{"type":"string"}},"required":["question","reason"]}]}
+    });
+    let mut required = serde_json::json!(["evidence", "hypotheses", "unknowns", "follow_up"]);
+    if check {
+        properties["coverage"] = serde_json::json!({
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "requested_area": {"type": ["integer", "null"]},
+                    "label": {"type": "string"},
+                    "level": {"type": "string", "enum": ["covered", "shallow", "missing"]},
+                    "note": {"type": "string"}
+                },
+                "required": ["requested_area", "label", "level", "note"]
+            }
+        });
+        properties["key_questions"] = serde_json::json!({
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "question": {"type": "string"},
+                    "misunderstandings": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["question", "misunderstandings"]
+            }
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "coverage",
+            "key_questions"
+        ]);
+    }
+    serde_json::to_string(&serde_json::json!({
+        "model": "gpt-6-luna",
+        "store": false,
+        "tools": [],
+        "instructions": instructions,
+        "input": [{"role":"user","content":[{"type":"input_text","text":"prompt"}]}],
+        "text": {"format":{"type":"json_schema","name":"private_facilitation_answer","strict":true,"schema":{
+            "type": "object", "additionalProperties": false,
+            "properties": properties,
+            "required": required
+        }}}
+    }))
+    .expect("encode expected body")
+}
+
+#[tokio::test]
+async fn only_the_breadth_depth_check_asks_for_and_parses_key_questions() {
+    use ideapot_application::{ProposedKeyQuestion, BREADTH_DEPTH_CHECK_PURPOSE};
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let checked = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"coverage":[],"key_questions":[{"question":"Q1","misunderstandings":["M1","M2"]},{"question":"Q2","misunderstandings":[]}]}"#;
+
+    // The check's strict schema adds key questions — an array of objects with a
+    // required question string and a required array of misunderstanding
+    // strings — and requires the field at the top level.
+    let (endpoint, server) = serve_once(checked).await;
+    let answer = ask(endpoint, BREADTH_DEPTH_CHECK_PURPOSE).await;
+    let check_body = server.await.expect("mock server");
+    assert_eq!(check_body, expected_body(&check_body, true));
+    assert_eq!(
+        answer.key_questions,
+        vec![
+            ProposedKeyQuestion {
+                question: "Q1".into(),
+                misunderstandings: vec!["M1".into(), "M2".into()],
+            },
+            ProposedKeyQuestion {
+                question: "Q2".into(),
+                misunderstandings: Vec::new(),
+            },
+        ]
+    );
+
+    // Every other purpose sends exactly the body it sent before checks and
+    // proposals existed, byte for byte.
+    for purpose in ["private-question", "share-summary", "expert-request"] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, false), "{purpose}");
+        assert!(!body.contains("key_questions"), "{purpose}");
+        assert!(!body.contains("misunderstandings"), "{purpose}");
+        assert!(answer.key_questions.is_empty());
+    }
+}

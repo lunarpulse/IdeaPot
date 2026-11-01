@@ -76,6 +76,7 @@ impl ModelPort for Model {
             stale: Vec::new(),
             follow_up: None,
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }

@@ -639,3 +639,121 @@ fn expert_request_events_roundtrip_through_serde() -> Result<(), serde_json::Err
     );
     Ok(())
 }
+
+fn adopted(proposal: u32, misunderstandings: usize) -> ai_session::AdoptedKeyQuestion {
+    ai_session::AdoptedKeyQuestion {
+        question_id: Uuid::from_u128(100 + u128::from(proposal)),
+        proposal,
+        question: content(200 + u128::from(proposal)),
+        edited: proposal.is_multiple_of(2),
+        misunderstandings: (0..misunderstandings)
+            .map(|index| content(300 + u128::from(proposal) * 10 + index as u128))
+            .collect(),
+    }
+}
+
+fn adoption(questions: Vec<ai_session::AdoptedKeyQuestion>) -> ai_session::AdoptKeyQuestions {
+    ai_session::AdoptKeyQuestions {
+        session_id: Uuid::from_u128(1),
+        owner_id: Uuid::from_u128(3),
+        set_id: Uuid::from_u128(40),
+        source: content(41),
+        topic_version: 9,
+        questions,
+    }
+}
+
+#[test]
+fn adoption_records_one_event_and_is_not_a_budget_event() {
+    let initial = state();
+    let events = ai_session::decide_adopt_key_questions(
+        &initial,
+        adoption(vec![adopted(1, 2), adopted(3, 0)]),
+    )
+    .expect("adopted");
+    assert_eq!(events.len(), 1);
+    let AiSessionEvent::KeyQuestionsAdopted {
+        session_id,
+        owner_id,
+        set_id,
+        topic_version,
+        questions,
+        ..
+    } = &events[0]
+    else {
+        panic!("one KeyQuestionsAdopted event");
+    };
+    assert_eq!(*session_id, initial.session_id);
+    assert_eq!(*owner_id, initial.owner_id);
+    assert_eq!(*set_id, Uuid::from_u128(40));
+    assert_eq!(*topic_version, 9);
+    assert_eq!(questions.len(), 2);
+    // The fold never moves the budget or the session.
+    assert_eq!(fold(&initial, &events), initial);
+}
+
+#[test]
+fn adoption_ignores_the_limit_and_a_paused_session() {
+    let mut spent = state();
+    spent.questions_used = spent.question_limit;
+    spent.exhausted = true;
+    assert!(ai_session::budget_block(&spent).is_some());
+    assert!(ai_session::decide_adopt_key_questions(&spent, adoption(vec![adopted(1, 1)])).is_ok());
+}
+
+#[test]
+fn adoption_rejects_other_owner_other_session_and_invalid_sets() {
+    let initial = state();
+    let mut other_owner = adoption(vec![adopted(1, 0)]);
+    other_owner.owner_id = Uuid::from_u128(99);
+    assert_eq!(
+        ai_session::decide_adopt_key_questions(&initial, other_owner),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    let mut other_session = adoption(vec![adopted(1, 0)]);
+    other_session.session_id = Uuid::from_u128(98);
+    assert_eq!(
+        ai_session::decide_adopt_key_questions(&initial, other_session),
+        Err(AiSessionError::SessionMissing)
+    );
+    let mut zero_version = adopted(1, 1);
+    zero_version.question.version = 0;
+    let mut zero_point = adopted(1, 1);
+    zero_point.misunderstandings[0].version = 0;
+    let mut zero_source = adoption(vec![adopted(1, 0)]);
+    zero_source.source.version = 0;
+    for invalid in [
+        adoption(vec![]),
+        adoption((1..=6).map(|n| adopted(n, 0)).collect()),
+        adoption(vec![adopted(1, 0), adopted(1, 0)]),
+        adoption(vec![adopted(1, 4)]),
+        adoption(vec![adopted(0, 0)]),
+        adoption(vec![zero_version]),
+        adoption(vec![zero_point]),
+        zero_source,
+    ] {
+        assert_eq!(
+            ai_session::decide_adopt_key_questions(&initial, invalid),
+            Err(AiSessionError::InvalidKeyQuestions)
+        );
+    }
+    // Five questions with three points each is the largest valid set.
+    assert!(ai_session::decide_adopt_key_questions(
+        &initial,
+        adoption((1..=5).map(|n| adopted(n, 3)).collect())
+    )
+    .is_ok());
+}
+
+#[test]
+fn key_questions_adopted_roundtrips_through_serde() -> Result<(), serde_json::Error> {
+    let events = ai_session::decide_adopt_key_questions(
+        &state(),
+        adoption(vec![adopted(1, 2), adopted(2, 0)]),
+    )
+    .expect("adopted");
+    let encoded = serde_json::to_string(&events[0])?;
+    assert!(encoded.starts_with(r#"{"KeyQuestionsAdopted""#));
+    assert_eq!(serde_json::from_str::<AiSessionEvent>(&encoded)?, events[0]);
+    Ok(())
+}

@@ -165,12 +165,24 @@ impl OpenAiModel {
                     "required": ["requested_area", "label", "level", "note"]
                 }
             });
+            schema["properties"]["key_questions"] = serde_json::json!({
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "properties": {
+                        "question": {"type": "string"},
+                        "misunderstandings": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["question", "misunderstandings"]
+                }
+            });
             schema["required"] = serde_json::json!([
                 "evidence",
                 "hypotheses",
                 "unknowns",
                 "follow_up",
-                "coverage"
+                "coverage",
+                "key_questions"
             ]);
         }
         let body = serde_json::json!({

@@ -801,6 +801,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         let mut insights = Vec::new();
         let mut summaries = Vec::new();
         let mut expert_requests = Vec::new();
+        let mut key_question_sets = Vec::new();
         let mut provenance = BTreeMap::new();
         for (_, recorded) in &state.events {
             if recorded.header.stream_id != session_id {
@@ -815,6 +816,14 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                     event,
                     recorded.header.event_id,
                     recorded.header.causation_id,
+                    recorded.header.recorded_at,
+                )?,
+                crate::DomainEvent::AiSession(
+                    event @ crate::AiSessionEvent::KeyQuestionsAdopted { .. },
+                ) => crate::fold_key_question_set(
+                    &mut key_question_sets,
+                    event,
+                    recorded.header.event_id,
                     recorded.header.recorded_at,
                 )?,
                 crate::DomainEvent::AiSession(crate::AiSessionEvent::QuestionAnswered {
@@ -885,6 +894,14 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             request.question = memory_content(&state, &request.question_ref)?;
             request.reason = memory_content(&state, &request.reason_ref)?;
         }
+        for set in &mut key_question_sets {
+            for question in &mut set.questions {
+                question.question = memory_content(&state, &question.question_ref)?;
+                for (reference, text) in &mut question.misunderstandings {
+                    *text = memory_content(&state, reference)?;
+                }
+            }
+        }
         let breadth_depth_checks = crate::split_breadth_depth_checks(&mut turns);
         Ok(Some(crate::AiSessionView {
             state: session,
@@ -897,6 +914,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             breadth_depth_checks,
             insights,
             summaries,
+            key_question_sets,
             expert_requests,
         }))
     }

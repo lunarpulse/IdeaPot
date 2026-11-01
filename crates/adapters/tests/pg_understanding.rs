@@ -55,6 +55,7 @@ impl ModelPort for Model {
             stale: Vec::new(),
             follow_up: None,
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -194,6 +195,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
                 meaning_unclear: false,
             }],
             reason: "Private held reason".into(),
+            personal: None,
         }),
     )
     .await
@@ -210,6 +212,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
             })
             .collect(),
         reason: "Private aligned reason".into(),
+        personal: None,
     });
     let aligned = handle_understanding(
         store.as_ref(),
@@ -230,7 +233,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
             &ids,
             clock.as_ref(),
             &principal,
-            aligned_command,
+            aligned_command
         )
         .await
         .unwrap(),
@@ -259,8 +262,13 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
         .unwrap();
         stance_ids.push(result.target_id);
     }
-    let service =
-        TopicUnderstandingService::new(store.clone(), store.clone(), store.clone(), clock.clone());
+    let service = TopicUnderstandingService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        clock.clone(),
+        None,
+    );
     let owner_before = service.read(owner, topic.topic_id).await.unwrap();
     let member_before = service.read(member, topic.topic_id).await.unwrap();
     assert_eq!(owner_before.key_questions.len(), 2);

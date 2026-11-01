@@ -57,6 +57,7 @@ fn understanding_events_replay_static_canonical_goldens() {
                 ],
                 reason: r(11, 1),
                 outcome: AlignmentOutcome::Held,
+                personal: None,
             }),
             include_str!("golden/understanding_alignment_recorded.canonical.hex"),
         ),
@@ -119,4 +120,97 @@ fn understanding_enum_tags_are_frozen() {
     ] {
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn alignment_recorded_with_private_key_questions_replays_static_canonical_golden() {
+    let event = DomainEvent::AlignmentRecorded(AlignmentRecorded {
+        schema_version: 1,
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(2),
+        topic_version: 7,
+        answers: vec![KeyQuestionAnswer {
+            question_id: id(5),
+            answer: Some(r(9, 1)),
+            meaning_unclear: false,
+        }],
+        reason: r(11, 1),
+        outcome: AlignmentOutcome::Aligned,
+        personal: Some(PersonalKeyQuestions {
+            session_id: id(20),
+            set_id: id(21),
+            answers: vec![
+                PersonalKeyQuestionAnswer {
+                    question_id: id(22),
+                    question: r(23, 1),
+                    answer: Some(r(24, 1)),
+                    misunderstandings: vec![
+                        MarkedMisunderstanding {
+                            misunderstanding: r(25, 1),
+                            mark: MisunderstandingMark::Understood,
+                        },
+                        MarkedMisunderstanding {
+                            misunderstanding: r(26, 1),
+                            mark: MisunderstandingMark::Disagree,
+                        },
+                    ],
+                },
+                PersonalKeyQuestionAnswer {
+                    question_id: id(27),
+                    question: r(28, 1),
+                    answer: None,
+                    misunderstandings: vec![MarkedMisunderstanding {
+                        misunderstanding: r(29, 1),
+                        mark: MisunderstandingMark::Unmarked,
+                    }],
+                },
+            ],
+        }),
+    });
+    assert_eq!(
+        encode_hex(&event),
+        include_str!("golden/understanding_alignment_recorded_personal.canonical.hex").trim(),
+        "canonical golden mismatch for understanding_alignment_recorded_personal"
+    );
+}
+
+#[test]
+fn misunderstanding_mark_tags_are_frozen_and_absent_personal_changes_nothing() {
+    for (mark, tag) in [
+        (MisunderstandingMark::Unmarked, "Unmarked"),
+        (MisunderstandingMark::Understood, "Understood"),
+        (MisunderstandingMark::Disagree, "Disagree"),
+    ] {
+        let mut expected = String::from("0165");
+        expected.push_str(&format!("{:016x}", tag.len()));
+        expected.extend(tag.bytes().map(|b| format!("{b:02x}")));
+        assert_eq!(encode_hex(&mark), expected);
+    }
+    // A record without a private set encodes exactly as it did before 4.9:
+    // `None` omits the key, so the ledger bytes and hashes cannot move.
+    let mut with_none = AlignmentRecorded {
+        schema_version: 1,
+        alignment_id: id(8),
+        topic_id: id(1),
+        member: id(2),
+        topic_version: 7,
+        answers: vec![],
+        reason: r(11, 1),
+        outcome: AlignmentOutcome::Held,
+        personal: None,
+    };
+    let without = encode_hex(&with_none);
+    assert!(!without.contains(
+        &"personal"
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ));
+    with_none.personal = Some(PersonalKeyQuestions {
+        session_id: id(20),
+        set_id: id(21),
+        answers: vec![],
+    });
+    assert_ne!(encode_hex(&with_none), without);
 }

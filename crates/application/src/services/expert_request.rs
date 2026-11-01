@@ -86,9 +86,9 @@ fn map_decision(error: AiSessionError) -> AiSessionCommandError {
         AiSessionError::OwnerMismatch | AiSessionError::SessionMissing => {
             AiSessionCommandError::NotFound
         }
-        AiSessionError::InvalidLimit | AiSessionError::InvalidIncrease => {
-            AiSessionCommandError::Denied
-        }
+        AiSessionError::InvalidLimit
+        | AiSessionError::InvalidIncrease
+        | AiSessionError::InvalidKeyQuestions => AiSessionCommandError::Denied,
     }
 }
 

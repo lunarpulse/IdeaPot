@@ -239,6 +239,7 @@ impl ModelPort for Recorder {
             stale: vec![AiStaleReasonWire::EvidenceRevised],
             follow_up: None,
             coverage: findings,
+            key_questions: Vec::new(),
         })
     }
 }
@@ -779,12 +780,11 @@ async fn a_check_records_existing_question_events_and_is_split_from_the_turns() 
         used_event_ids.contains(&appended[0].header.event_id),
         "the request is evidence under the answer's own event id"
     );
-    for member in [OBSERVER, CONSULTANT] {
+    // The requester's own participation reason is evidence too (4.9).
+    for member in [OWNER, OBSERVER, CONSULTANT] {
         assert!(used_event_ids.contains(&w.related_event(member)));
     }
-    for member in [OWNER, FORMER] {
-        assert!(!used_event_ids.contains(&w.related_event(member)));
-    }
+    assert!(!used_event_ids.contains(&w.related_event(FORMER)));
     assert!(matches!(
         &appended[2].event,
         DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 2, .. })
@@ -918,8 +918,11 @@ async fn the_prompt_names_areas_and_visible_related_members_but_no_people_ids_or
     assert!(prompt.contains("[불확실성] The pilot evidence is tentative\n"));
     assert!(prompt.contains("[불확실성] Bystander doubts the schedule\n"));
 
+    // The requester's own reason has its own fixed part and is never listed
+    // as a considered member.
+    assert!(prompt.contains(&format!("\n요청자 참여 이유: {OWNER_REASON}\n")));
+    assert_eq!(prompt.matches(OWNER_REASON).count(), 1);
     for absent in [
-        OWNER_REASON,
         FORMER_REASON,
         MATERIAL_BODY,
         "member-handle-",
@@ -1975,6 +1978,7 @@ async fn understanding_and_agreement(
         w.store.clone(),
         w.store.clone(),
         w.clock.clone(),
+        None,
     );
     let agreement = TopicAgreementService::new(
         w.store.clone(),

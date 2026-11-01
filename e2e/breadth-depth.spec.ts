@@ -34,7 +34,7 @@ declare global {
 }
 
 const requestKeys = ["areas", "command_id", "session_id"];
-const checkKeys = ["answer", "areas", "check_id", "members_changed", "missing_members", "records_used"];
+const checkKeys = ["answer", "areas", "check_id", "members_changed", "missing_members", "proposals", "records_used"];
 const privateLine = "Private to you. Not shared, and not anyone's understanding check.";
 const limitation = "This check uses only records you can access. It is not a complete analysis.";
 const changedLine = "Related members changed since this check. Run a new check for a current view.";

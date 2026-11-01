@@ -662,6 +662,27 @@ output when the claim evidence it used changes. Sharing a check with other
 members is not available yet (see deferred work). The server function is
 `check_topic_breadth_depth`.
 
+Each check also proposes up to five key questions for you alone, each with up
+to three possible misunderstandings that the records you can access contradict
+or qualify (assembly `breadth-depth-v2`; the prompt adds your participation
+reason and the topic's shared key questions, never a handle or id). They come
+from the same model call and the check's one question; no other question is
+spent. **Proposed key questions for you** lists them with
+`생성된 내용(검증 아님)`. **Review proposed questions** lets you leave out or edit
+questions (one to five, 300 characters each); possible misunderstandings follow
+their question and cannot be edited or removed one by one. **Add to my
+understanding check** adds the result to your own S-07 check (see [Private key
+questions](#s-07-understanding-and-stance)), bound to the current topic version.
+Adding is a human command (`adopt_key_questions`) on your private session stream:
+it calls no model, spends no question, needs no processing approval and works when
+the question limit is exhausted or the session is paused. Adding again from any
+check replaces your earlier set; after a topic version change the same proposals
+can be added again for free. Proposals whose evidence changed are shown as out of
+date without the button; proposals whose source you can no longer access are no
+longer shown. Another member using your session or check id gets the same
+`not found` as an unknown session, and only you receive the `ai_session`
+notification.
+
 ### Attention list and personal notifications
 
 **Needs your attention** shows what you can act on now: on S-01 (Home) for every
@@ -824,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 28 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 29 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -838,6 +859,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `expert-request.spec.ts` (related-member candidates without preselection, browser-side validation, the full request preview and edit, recipient-only live delivery and content-free `expert_request` notification, no session/turn identifiers for the recipient, unrelated-member and other-topic isolation behind a public-material fence, recipient removal with `Last-Event-ID` replay, re-admission and re-relation, and limit-blocked unresolved requests sent only explicitly after a limit raise and resume),
 `expert-response.spec.ts` (answer preview and edit with browser-side validation, requester-only live delivery with attribution and an unchanged question limit and understanding, other-member isolation behind a public-material fence, normalized S-03 and composer reuse limited to the two parties with a read-only Use and a visible context-change reason, request withdrawal, decline with a note, answer withdrawal with a fresh Use read, and responder removal hiding the answer; requires `IDEAPOT_QUESTION_LIMIT` ≥ 6),
 `breadth-depth.spec.ts` (a private check with requested and AI-designated areas, the requester's High/Normal choices, the computed missing related-member perspective with its S-02 link, no leaks to other members, SSE or the Q&A list, no alignment records, live changed-members display and a fresh check, and the last question pausing the session; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
+`individualized-questions.spec.ts` (two members' different reviewed and edited private key-question sets added from their own checks without spending a question, no set, count, text or `ai_session` notification for the other member behind a public-material fence and the same `not found` for a foreign adoption, alignment held by a blank private answer or an unmarked point but not by a marked disagreement, an earlier Aligned check kept with a re-check prompt, supersession by a new topic version with a free re-adoption, and a withdrawn source removing every question text including earlier checks; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
 `attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
@@ -849,7 +871,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 27 baseline specifications first;
+The `existing` Playwright project runs the 28 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1305,7 +1327,8 @@ required. Understanding checks record the displayed **Topic vN** with answers
 and a required reason. The domain records **Aligned** only when every question
 has a non-empty answer and no answer is marked **Meaning still unclear**.
 Otherwise it records **Alignment held**, with unresolved questions shown.
-No check can be recorded before a key question exists.
+No check can be recorded before a shared key question or a current private key
+question exists.
 
 Checks, answers, reasons, identifiers, and even their existence are visible only
 to their author while that author remains a topic member. An understanding
@@ -1335,6 +1358,32 @@ transition, revision reason and instruction to re-check at the current topic
 version. Other topics and stances are unchanged.
 Topic and permission-filtered understanding notifications refresh S-07 through
 the reflected-read cursor contract, without exposing private record activity.
+
+**Private key questions.** Questions you add from your own breadth and depth
+check (see [Breadth and depth check](#breadth-and-depth-check)) appear as **Your
+private key questions** right after the note that an understanding check is not
+agreement. Only you can see them, your answers and marks, and that you have them:
+other members' S-07 reads, pages, notifications and server-function answers are
+the same as if you had none. The set is bound to the topic version it was added
+for and shows each question (marked **Edited by you from an AI proposal** or
+`생성된 내용(검증 아님)`) with the AI's possible misunderstandings. While it is
+current, **Check understanding** adds a **Your private key questions (only you
+can see these)** group: an answer for each question and, for each possible
+misunderstanding, an explicit **I understand** or **I disagree or have an
+objection** with no default choice. **Aligned** then also requires every private
+question answered and every point marked. Disagreeing never holds alignment and
+stays in your private check; it raises no objection and records no stance. The
+AI never answers, marks or records anything here, and factual uncertainty is never
+a point to mark. A check with only private questions is allowed. A new topic
+version supersedes the set (add it again from the same check without spending a
+question); a source check whose evidence changed makes it out of date; a source
+you can no longer access (withdrawn, access lost, sharing stopped) removes the
+question and point text everywhere, including earlier checks, which show
+**Question no longer available** and keep your answers. None of these sets are
+required. Adding a set never holds an existing **Aligned** check, which still
+authorizes **Agree** at its version; S-07 asks you to check again. There is no
+command to delete a set or to add your own questions yet (see deferred work).
+Members without a set record exactly what they did before.
 
 `alignment-stance.spec.ts` is the eighth configured Playwright specification.
 It uses isolated CLI-seeded topics and two browser contexts to cover held and

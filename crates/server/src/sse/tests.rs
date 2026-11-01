@@ -1202,3 +1202,119 @@ async fn breadth_depth_check_replays_only_to_owner() {
         );
     }
 }
+
+/// Principal 2 adopts proposals of its check as private key questions on its
+/// private session in topic 100, then a public material of topic 101 is the
+/// ordering fence.
+fn key_questions_adopted_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{AdoptedKeyQuestion, AiSessionEvent as E};
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let mut sentinel = material(2, false);
+    if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+        material.topic_id = Uuid::from_u128(101);
+    }
+    sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
+    vec![
+        session_event(
+            1,
+            E::KeyQuestionsAdopted {
+                session_id: Uuid::from_u128(SESSION),
+                owner_id: Uuid::from_u128(2),
+                set_id: Uuid::from_u128(910),
+                source: reference(905),
+                topic_version: 1,
+                questions: vec![AdoptedKeyQuestion {
+                    question_id: Uuid::from_u128(911),
+                    proposal: 1,
+                    question: reference(912),
+                    edited: true,
+                    misunderstandings: vec![reference(913)],
+                }],
+            },
+        ),
+        sentinel,
+    ]
+}
+
+#[tokio::test]
+async fn key_questions_adopted_replays_only_to_owner() {
+    // Principal 1 is a related member of topic 100 and still hears nothing:
+    // neither that a set exists nor when it was adopted.
+    for viewer in [2, 1] {
+        let (state, _, reads) = fixture_as(key_questions_adopted_page(), 2, viewer);
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(906),
+            version: 1,
+        };
+        {
+            let mut topics = reads.topics.lock();
+            topics
+                .get_mut(&Uuid::from_u128(100))
+                .unwrap()
+                .access
+                .facts
+                .related
+                .insert(Uuid::from_u128(1));
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        reads.sessions.lock().insert(
+            Uuid::from_u128(SESSION),
+            (
+                ideapot_application::AiSessionState {
+                    session_id: Uuid::from_u128(SESSION),
+                    topic_id: Uuid::from_u128(100),
+                    owner_id: Uuid::from_u128(2),
+                    title: reference.clone(),
+                    purpose: reference,
+                    question_limit: 4,
+                    questions_used: 4,
+                    exhausted: true,
+                    resumed: false,
+                },
+                1,
+            ),
+        );
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None),
+            "viewer {viewer}"
+        );
+        if viewer == 2 {
+            // The owner hears the adoption as a content-free `ai_session`
+            // change naming only the topic, even with the question limit spent.
+            let change = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&change), change.kind, change.topic_id),
+                (
+                    LedgerPosition(1),
+                    ChangeKind::AiSession,
+                    Some(Uuid::from_u128(100))
+                )
+            );
+            assert_eq!(change.schema_version, 1);
+        }
+        // The other member's very next frame is the other topic's material.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(2),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+}

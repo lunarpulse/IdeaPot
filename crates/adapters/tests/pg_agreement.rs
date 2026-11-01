@@ -284,6 +284,7 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
                         meaning_unclear: false,
                     }],
                     reason: "Scope understood".into(),
+                    personal: None,
                 },
             },
         )

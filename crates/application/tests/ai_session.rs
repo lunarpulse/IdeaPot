@@ -657,6 +657,7 @@ impl ModelPort for Model {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -684,6 +685,7 @@ impl ModelPort for BlockingFirstModel {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -713,6 +715,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         insights: Vec::new(),
         summaries: Vec::new(),
         expert_requests: Vec::new(),
+        key_question_sets: Vec::new(),
     }
 }
 fn approval(topic: Uuid) -> DataProcessingApproved {
@@ -1040,6 +1043,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
                 partial_perspective: Default::default(),
                 stale: Vec::new(),
                 coverage: Vec::new(),
+                key_questions: Vec::new(),
             })
             .unwrap(),
             question_ref: content_ref(id),

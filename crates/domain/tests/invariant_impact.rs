@@ -124,6 +124,7 @@ fn invariant_invalidation_uses_exactly_the_revision_topic_version() -> Result<()
                 version: 1,
             },
             outcome: AlignmentOutcome::Aligned,
+            personal: None,
         }),
     );
     let command = InvalidateAlignment {

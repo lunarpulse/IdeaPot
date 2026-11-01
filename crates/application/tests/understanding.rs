@@ -120,6 +120,7 @@ impl Fixture {
             self.store.clone(),
             self.store.clone(),
             Arc::new(Clock),
+            None,
         )
     }
     fn request(&self, action: UnderstandingActionWire) -> UnderstandingCommandWire {
@@ -237,6 +238,7 @@ fn check(
         topic_version: version,
         answers,
         reason: reason.into(),
+        personal: None,
     }
 }
 fn stance(version: u64, position: &str, reason: &str, audience: &str) -> UnderstandingActionWire {
@@ -793,6 +795,7 @@ async fn private_checks_and_stances_are_filtered_before_content_reads_or_metadat
             f.store.clone(),
             spy.clone(),
             Arc::new(Clock),
+            None,
         )
         .read(reader, f.topic)
         .await
@@ -851,6 +854,7 @@ async fn missing_denied_and_removed_topics_have_identical_errors_without_content
         f.store.clone(),
         spy.clone(),
         Arc::new(Clock),
+        None,
     );
     let before = f.store.event_count();
     for request in requests {
@@ -1315,6 +1319,7 @@ async fn invalidation_causes_are_private_even_when_the_material_is_shared() {
         f.store.clone(),
         spy.clone(),
         Arc::new(Clock),
+        None,
     );
     let owner = service.read(f.owner, f.topic).await.unwrap();
     assert!(owner.my_checks.is_empty());
@@ -1414,6 +1419,7 @@ async fn invisible_material_causes_are_filtered_before_title_and_reason_reads() 
         f.store.clone(),
         spy.clone(),
         Arc::new(Clock),
+        None,
     )
     .read(f.member, f.topic)
     .await
@@ -1509,6 +1515,7 @@ async fn invalidation_reads_reauthorize_membership_and_topic_version_before_retu
         f.store.clone(),
         f.store.clone(),
         Arc::new(Clock),
+        None,
     );
     f.revise(material, 2, "Even newer evidence").await;
     assert_eq!(
@@ -1562,6 +1569,7 @@ async fn causeless_legacy_reactions_keep_the_original_material_details_without_n
         f.store.clone(),
         f.store.clone(),
         Arc::new(Clock),
+        None,
     )
     .read(f.member, f.topic)
     .await
@@ -1615,6 +1623,7 @@ async fn unverifiable_material_sources_fall_back_without_exposing_material_metad
             f.store.clone(),
             f.store.clone(),
             Arc::new(Clock),
+            None,
         )
         .read(f.member, f.topic)
         .await

@@ -149,6 +149,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         partial_perspective: Default::default(),
         stale: Vec::new(),
         coverage: Vec::new(),
+        key_questions: Vec::new(),
     };
     let reader = Arc::new(PausedDetailReader {
         access: access.clone(),
@@ -186,6 +187,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
             insights: Vec::new(),
             summaries: Vec::new(),
             expert_requests: Vec::new(),
+            key_question_sets: Vec::new(),
         },
         pause_next_read: AtomicBool::new(false),
         entered: Notify::new(),

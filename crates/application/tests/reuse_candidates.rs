@@ -60,6 +60,7 @@ impl ModelPort for Model {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -1003,6 +1004,7 @@ async fn real_alignment_stance_and_agreement_records_do_not_influence_reuse_outp
                     meaning_unclear: false,
                 }],
                 reason: "My own explanation".into(),
+                personal: None,
             },
             UnderstandingActionWire::RecordStance {
                 topic_version,

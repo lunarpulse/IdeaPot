@@ -135,6 +135,7 @@ impl Fixture {
             self.store.clone(),
             self.store.clone(),
             Arc::new(FakeClock::new(1)),
+            None,
         )
     }
     async fn material(

@@ -9,10 +9,10 @@ use crate::{
 
 pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v7";
 pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v3";
-pub const BREADTH_DEPTH_ASSEMBLY_VERSION: &str = "breadth-depth-v1";
+pub const BREADTH_DEPTH_ASSEMBLY_VERSION: &str = "breadth-depth-v2";
 pub const BREADTH_DEPTH_PROMPT_PREFIX: &str = "IdeaPot breadth and depth check: ";
 /// Assembler-owned; the requester's importance choice is input, never output.
-pub const BREADTH_DEPTH_INSTRUCTIONS: &str = "Using only the records provided below, report for each numbered requested area, and for each other area the records do not cover, whether it is covered in depth, covered only shallowly, or missing. Importance is the requester's own choice, so do not rate it. Do not name, count, or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position, or agreement. Distinguish recorded evidence, hypotheses, and unknowns, and do not treat recorded statements as established facts.\n";
+pub const BREADTH_DEPTH_INSTRUCTIONS: &str = "Using only the records provided below, report for each numbered requested area, and for each other area the records do not cover, whether it is covered in depth, covered only shallowly, or missing. Importance is the requester's own choice, so do not rate it. Do not name, count, or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position, or agreement. Distinguish recorded evidence, hypotheses, and unknowns, and do not treat recorded statements as established facts. Also propose up to 5 key questions that help the requester check their own understanding of this topic, aimed at areas that are missing or shallow and at the requester's reason for taking part. For each question list up to 3 common misunderstandings that the provided records contradict or qualify, written as what the records say and never as a judgment of a person. Do not write factual uncertainty or open disagreement as a misunderstanding. Do not repeat the common key questions listed below. Do not infer or record anyone's understanding, position, or agreement.\n";
 /// The leading byte-length frame is assembler-owned; field text cannot open or
 /// close it. The test-kit reads this frame rather than searching user content.
 pub const OBJECTION_PROMPT_FRAME_PREFIX: &str = "IdeaPot objection frame: ";
@@ -929,7 +929,9 @@ impl ContextAssembler {
         title: &str,
         purpose: &str,
         areas: &[CheckArea],
+        requester_reason: Option<&str>,
         members: &[(String, bool)],
+        common_questions: &[String],
         materials: &[(ContentRef, String)],
         evidence: EvidenceFilterResult,
         fixed: &[ContentRef],
@@ -965,6 +967,10 @@ impl ContextAssembler {
                 ));
             }
         }
+        match requester_reason {
+            Some(reason) => prompt.push_str(&format!("\n요청자 참여 이유: {reason}\n")),
+            None => prompt.push_str("\n요청자 참여 이유: 없음\n"),
+        }
         if members.is_empty() {
             prompt.push_str("\n관련 구성원 관점: 없음\n");
         } else {
@@ -975,6 +981,14 @@ impl ContextAssembler {
                     "[관련 구성원 {}] 참여 이유: {reason} / 접근 가능한 기록에 이 구성원의 기여: {contribution}\n",
                     index + 1
                 ));
+            }
+        }
+        if common_questions.is_empty() {
+            prompt.push_str("\n공통 핵심 질문: 없음\n");
+        } else {
+            prompt.push_str("\n공통 핵심 질문:\n");
+            for (index, question) in common_questions.iter().enumerate() {
+                prompt.push_str(&format!("[핵심 질문 {}] {question}\n", index + 1));
             }
         }
         if materials.is_empty() {
@@ -1050,6 +1064,7 @@ mod tests {
             insights: Vec::new(),
             summaries: Vec::new(),
             expert_requests: Vec::new(),
+            key_question_sets: Vec::new(),
         }
     }
     fn approval() -> DataProcessingApproved {
@@ -1598,11 +1613,44 @@ mod tests {
         records: Vec<(PerspectiveRecord, Vec<String>)>,
         budget: u32,
     ) -> (AssembledContext, usize) {
+        assemble_check_with(
+            title,
+            areas,
+            members,
+            materials,
+            records,
+            budget,
+            CheckExtras::default(),
+        )
+    }
+
+    /// The 4.9 fixed parts of a check prompt.
+    #[derive(Default)]
+    struct CheckExtras<'a> {
+        requester_reason: Option<&'a str>,
+        common_questions: &'a [String],
+    }
+
+    fn assemble_check_with(
+        title: &str,
+        areas: &[CheckArea],
+        members: &[(String, bool)],
+        materials: &[(ContentRef, String)],
+        records: Vec<(PerspectiveRecord, Vec<String>)>,
+        budget: u32,
+        extras: CheckExtras<'_>,
+    ) -> (AssembledContext, usize) {
+        let CheckExtras {
+            requester_reason,
+            common_questions,
+        } = extras;
         ContextAssembler::breadth_depth_check(
             title,
             "purpose",
             areas,
+            requester_reason,
             members,
+            common_questions,
             materials,
             check_evidence(),
             &[reference(1), reference(2), reference(3)],
@@ -1616,7 +1664,7 @@ mod tests {
 
     #[test]
     fn breadth_depth_prompt_orders_owned_header_fixed_parts_then_budgeted_perspectives() {
-        let (context, included) = assemble_check(
+        let (context, included) = assemble_check_with(
             "title",
             &[
                 check_area("Cost", AreaImportance::High),
@@ -1632,14 +1680,23 @@ mod tests {
             ],
             vec![record(4, PerspectiveKind::Uncertainty, "visible record")],
             1000,
+            CheckExtras {
+                requester_reason: Some("Owns the pilot scope"),
+                common_questions: &[
+                    "First shared question".to_owned(),
+                    "Second shared question".to_owned(),
+                ],
+            },
         );
         let expected = format!(
             "{BREADTH_DEPTH_PROMPT_PREFIX}2 requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n\
              사안 제목: title\n사안 목적: purpose\n\n\
              요청 영역:\n[요청 영역 1] 중요도: 높음 / Cost\n[요청 영역 2] 중요도: 보통 / Timeline\n\n\
+             요청자 참여 이유: Owns the pilot scope\n\n\
              관련 구성원 관점:\n\
              [관련 구성원 1] 참여 이유: Reviews evidence / 접근 가능한 기록에 이 구성원의 기여: 있음\n\
              [관련 구성원 2] 참여 이유: Reviews costs / 접근 가능한 기록에 이 구성원의 기여: 없음\n\n\
+             공통 핵심 질문:\n[핵심 질문 1] First shared question\n[핵심 질문 2] Second shared question\n\n\
              자료:\n[자료] Pilot memo\n[자료] Field notes\n\n\
              관점 기록:\n[불확실성] visible record\n"
         );
@@ -1687,7 +1744,7 @@ mod tests {
             format!(
                 "{BREADTH_DEPTH_PROMPT_PREFIX}0 requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n\
                  사안 제목: title\n사안 목적: purpose\n\n\
-                 요청 영역: 없음\n\n관련 구성원 관점: 없음\n\n자료: 없음\n\n관점 기록:\n"
+                 요청 영역: 없음\n\n요청자 참여 이유: 없음\n\n관련 구성원 관점: 없음\n\n공통 핵심 질문: 없음\n\n자료: 없음\n\n관점 기록:\n"
             )
         );
         assert_eq!(included, 0);
@@ -1776,12 +1833,38 @@ mod tests {
     }
 
     #[test]
+    fn breadth_depth_evidence_used_lists_only_allowed_fixed_parts() {
+        // Reference 99 is not an allowed candidate, so it is never listed as
+        // used even when the caller names it as a fixed part.
+        let result = ContextAssembler::breadth_depth_check(
+            "title",
+            "purpose",
+            &[],
+            Some("Reason"),
+            &[],
+            &["Shared".to_owned()],
+            &[],
+            check_evidence(),
+            &[reference(1), reference(99), reference(2)],
+            Vec::new(),
+            100,
+            &approval(),
+            "model",
+        )
+        .unwrap()
+        .0;
+        assert_eq!(result.used_content, vec![reference(1), reference(2)]);
+    }
+
+    #[test]
     fn breadth_depth_unknown_processing_scope_fails_closed() {
         let mut foreign = candidate(5);
         foreign.topic_id = Uuid::from_u128(999);
         let result = ContextAssembler::breadth_depth_check(
             "title",
             "purpose",
+            &[],
+            None,
             &[],
             &[],
             &[],

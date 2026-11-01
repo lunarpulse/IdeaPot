@@ -18,6 +18,7 @@ mod context_reason;
 pub mod expert_exchange;
 pub mod expert_request;
 pub mod expert_request_delivery;
+pub mod key_questions;
 mod observe;
 pub mod presence;
 pub mod reuse_candidates;

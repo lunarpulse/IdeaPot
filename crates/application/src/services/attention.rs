@@ -1506,7 +1506,7 @@ impl AttentionService<'_> {
         let understanding_view = if has_alignment {
             let (workbench, access, content, clock) = services();
             let (view, read_position) =
-                TopicUnderstandingService::new(workbench, access, content, clock)
+                TopicUnderstandingService::new(workbench, access, content, clock, None)
                     .read_reflected(person, topic_id)
                     .await?;
             position = position.min(read_position);
@@ -1521,6 +1521,7 @@ impl AttentionService<'_> {
                 my_checks: Vec::new(),
                 my_stances: Vec::new(),
                 shared_stances: Vec::new(),
+                my_key_questions: None,
             }
         };
         let has_decision = s0

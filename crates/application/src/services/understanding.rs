@@ -14,11 +14,75 @@ use ideapot_kernel::{
 use ideapot_wire::{understanding::*, workbench::WorkbenchResultWire};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// The viewer's own session read alongside an understanding read, with the
+/// judgements the private key-question set needs.
+struct OwnSession {
+    view: crate::AiSessionView,
+    sources: Vec<super::key_questions::ProposalSource>,
+    latest: Option<(
+        crate::KeyQuestionSetRecord,
+        super::key_questions::SetStatus,
+        u32,
+    )>,
+}
+
+fn session_error(error: super::ai_session::AiSessionCommandError) -> WorkbenchError {
+    match error {
+        super::ai_session::AiSessionCommandError::NotFound => WorkbenchError::NotFound,
+        _ => WorkbenchError::Unavailable,
+    }
+}
+
+fn mark_wire(mark: alignment::MisunderstandingMark) -> MisunderstandingMarkWire {
+    match mark {
+        alignment::MisunderstandingMark::Unmarked => MisunderstandingMarkWire::Unmarked,
+        alignment::MisunderstandingMark::Understood => MisunderstandingMarkWire::Understood,
+        alignment::MisunderstandingMark::Disagree => MisunderstandingMarkWire::Disagree,
+    }
+}
+
+/// The viewer's own session of the topic, judged against `snapshot`. Other
+/// members' sessions are never read, so the calls made are the same whether or
+/// not anyone else has a private key-question set.
+async fn own_session(
+    sessions: Option<&dyn crate::AiSessionReadPort>,
+    principal: Uuid,
+    snapshot: &crate::WorkbenchSnapshot,
+) -> Result<Option<OwnSession>, WorkbenchError> {
+    let Some(sessions) = sessions else {
+        return Ok(None);
+    };
+    let Some(view) = super::key_questions::own_session_view(
+        principal,
+        snapshot.access.facts.topic_id,
+        &snapshot.access,
+        sessions,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let impact = super::ai_impact::AiImpact::evaluate(principal, snapshot, &view);
+    let latest = super::key_questions::key_question_set_status(principal, snapshot, &view, &impact)
+        .map_err(session_error)?;
+    let sources = if view.key_question_sets.is_empty() {
+        Vec::new()
+    } else {
+        super::key_questions::proposal_sources(principal, snapshot, &view, &impact)
+    };
+    Ok(Some(OwnSession {
+        view,
+        sources,
+        latest,
+    }))
+}
+
 pub struct TopicUnderstandingService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
     content: Arc<dyn ContentStorePort>,
     clock: Arc<dyn ClockPort>,
+    sessions: Option<Arc<dyn crate::AiSessionReadPort>>,
 }
 impl TopicUnderstandingService {
     pub fn new(
@@ -26,13 +90,66 @@ impl TopicUnderstandingService {
         access: Arc<dyn AccessReadPort>,
         content: Arc<dyn ContentStorePort>,
         clock: Arc<dyn ClockPort>,
+        sessions: Option<Arc<dyn crate::AiSessionReadPort>>,
     ) -> Self {
         Self {
             reads,
             access,
             content,
             clock,
+            sessions,
         }
+    }
+    /// The viewer's private answers of one check. A set whose source was
+    /// revoked keeps the viewer's answers but no question or point text.
+    async fn personal_answers(
+        &self,
+        personal: &alignment::PersonalKeyQuestions,
+        own: Option<&OwnSession>,
+    ) -> Result<Vec<PersonalKeyQuestionAnswerWire>, WorkbenchError> {
+        let set = own.and_then(|own| {
+            let set = own
+                .view
+                .key_question_sets
+                .iter()
+                .find(|set| set.set_id == personal.set_id)?;
+            let index = own
+                .view
+                .breadth_depth_checks
+                .iter()
+                .position(|check| check.answer_ref == set.source)?;
+            (own.sources.get(index) != Some(&super::key_questions::ProposalSource::Revoked))
+                .then_some(set)
+        });
+        let mut answers = Vec::with_capacity(personal.answers.len());
+        for answer in &personal.answers {
+            let record = set.and_then(|set| {
+                set.questions
+                    .iter()
+                    .find(|question| question.question_id == answer.question_id)
+            });
+            let marks = match record {
+                Some(record) => answer
+                    .misunderstandings
+                    .iter()
+                    .zip(&record.misunderstandings)
+                    .map(|(marked, (_, text))| PersonalMarkWire {
+                        misunderstanding: text.clone(),
+                        mark: mark_wire(marked.mark),
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            answers.push(PersonalKeyQuestionAnswerWire {
+                question: record.map(|record| record.question.clone()),
+                answer: match &answer.answer {
+                    Some(reference) => Some(self.body(reference).await?),
+                    None => None,
+                },
+                marks,
+            });
+        }
+        Ok(answers)
     }
     async fn body(&self, reference: &ContentRef) -> Result<String, WorkbenchError> {
         self.content
@@ -63,6 +180,8 @@ impl TopicUnderstandingService {
         {
             return Err(WorkbenchError::NotFound);
         }
+        let own = own_session(self.sessions.as_deref(), principal, &snapshot).await?;
+        let mut latest_check: Option<(u64, Option<Uuid>)> = None;
         let mut view = TopicUnderstandingWire {
             schema_version: 1,
             topic_id,
@@ -72,6 +191,7 @@ impl TopicUnderstandingService {
             my_checks: Vec::new(),
             my_stances: Vec::new(),
             shared_stances: Vec::new(),
+            my_key_questions: None,
         };
         let mut questions = BTreeMap::new();
         let mut materials = BTreeMap::new();
@@ -194,6 +314,16 @@ impl TopicUnderstandingService {
                     )
                     .await?;
                     let context_changed = !invalidation_reasons.is_empty();
+                    let personal_answers = match &event.personal {
+                        Some(personal) => self.personal_answers(personal, own.as_ref()).await?,
+                        None => Vec::new(),
+                    };
+                    if latest_check.is_none() {
+                        latest_check = Some((
+                            event.topic_version,
+                            event.personal.as_ref().map(|personal| personal.set_id),
+                        ));
+                    }
                     view.my_checks.push(AlignmentCheckWire {
                         alignment_id: event.alignment_id,
                         topic_version: event.topic_version,
@@ -208,6 +338,7 @@ impl TopicUnderstandingService {
                         invalidation,
                         context_changed,
                         invalidation_reasons,
+                        personal_answers,
                     });
                 }
                 DomainEvent::StanceRecorded(event)
@@ -246,6 +377,47 @@ impl TopicUnderstandingService {
                 _ => {}
             }
         }
+        let mut position = snapshot.access.authorization_position;
+        if let Some(own) = &own {
+            position = position.min(own.view.authorization_position);
+            if let Some((set, status, source_check)) = &own.latest {
+                let current = *status == super::key_questions::SetStatus::Current;
+                view.my_key_questions = Some(PersonalKeyQuestionSetWire {
+                    set_id: set.set_id,
+                    topic_version: set.topic_version,
+                    status: match status {
+                        super::key_questions::SetStatus::Current => PersonalSetStatusWire::Current,
+                        super::key_questions::SetStatus::Superseded => {
+                            PersonalSetStatusWire::Superseded
+                        }
+                        super::key_questions::SetStatus::Stale => PersonalSetStatusWire::Stale,
+                        super::key_questions::SetStatus::Revoked => PersonalSetStatusWire::Revoked,
+                    },
+                    source_check: *source_check,
+                    adopted_at_micros: set.adopted_at_micros,
+                    included_in_latest_check: latest_check.is_some_and(|(version, set_id)| {
+                        version == snapshot.access.facts.version && set_id == Some(set.set_id)
+                    }),
+                    questions: if current {
+                        set.questions
+                            .iter()
+                            .map(|question| PersonalKeyQuestionWire {
+                                question_id: question.question_id,
+                                question: question.question.clone(),
+                                edited: question.edited,
+                                misunderstandings: question
+                                    .misunderstandings
+                                    .iter()
+                                    .map(|(_, text)| text.clone())
+                                    .collect(),
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        }
         let decision = AccessService::new(self.access.clone())
             .topic_access(principal, topic_id)
             .await?
@@ -256,14 +428,38 @@ impl TopicUnderstandingService {
         if decision.topic_version != snapshot.access.facts.version {
             return Err(WorkbenchError::Conflict);
         }
-        Ok((view, snapshot.access.authorization_position))
+        Ok((view, position))
     }
+}
+
+/// The reads a command judges against: the topic workbench, access, and (when
+/// the member may have a private key-question set) the session reader.
+pub struct UnderstandingReads<'a> {
+    pub reads: Arc<dyn WorkbenchReadPort>,
+    pub access: Arc<dyn AccessReadPort>,
+    pub sessions: Option<&'a dyn crate::AiSessionReadPort>,
 }
 
 pub async fn handle_understanding(
     commit: &dyn CommitPort,
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
+    ids: &dyn IdPort,
+    clock: &dyn ClockPort,
+    principal: &Principal,
+    request: UnderstandingCommandWire,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    let reads = UnderstandingReads {
+        reads,
+        access,
+        sessions: None,
+    };
+    handle_understanding_with_sessions(commit, reads, ids, clock, principal, request).await
+}
+
+pub async fn handle_understanding_with_sessions(
+    commit: &dyn CommitPort,
+    reads: UnderstandingReads<'_>,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
@@ -279,31 +475,25 @@ pub async fn handle_understanding(
         "understanding",
         command_type,
         topic_id,
-        handle_understanding_inner(
-            commit,
-            reads,
-            access,
-            ids,
-            clock,
-            principal,
-            request,
-            command_type,
-        ),
+        handle_understanding_inner(commit, reads, ids, clock, principal, request, command_type),
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_understanding_inner(
     commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    access: Arc<dyn AccessReadPort>,
+    reads: UnderstandingReads<'_>,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,
     principal: &Principal,
     request: UnderstandingCommandWire,
     command_type: &'static str,
 ) -> Result<(WorkbenchResultWire, bool), WorkbenchError> {
+    let UnderstandingReads {
+        reads,
+        access,
+        sessions,
+    } = reads;
     let principal_id = principal
         .actor
         .id
@@ -381,11 +571,40 @@ async fn handle_understanding_inner(
             topic_version,
             answers,
             reason,
+            personal,
         } => {
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
             required(&reason, "Reason is required")?;
+            // Only the member's own session is read, and its stream version is
+            // declared so a concurrent adoption conflicts with this check.
+            let mut personal_set = None;
+            if let Some(own) = own_session(sessions, principal_id, &snapshot).await? {
+                expected.push(ExpectedStreamVersion {
+                    stream_id: own.view.state.session_id,
+                    version: own.view.version,
+                });
+                if let Some((set, super::key_questions::SetStatus::Current, _)) = own.latest {
+                    personal_set = Some(alignment::PersonalKeyQuestionSet {
+                        session_id: own.view.state.session_id,
+                        set_id: set.set_id,
+                        questions: set
+                            .questions
+                            .iter()
+                            .map(|question| alignment::PersonalKeyQuestionFacts {
+                                question_id: question.question_id,
+                                question: question.question_ref.clone(),
+                                misunderstandings: question
+                                    .misunderstandings
+                                    .iter()
+                                    .map(|(reference, _)| reference.clone())
+                                    .collect(),
+                            })
+                            .collect(),
+                    });
+                }
+            }
             let answers = answers
                 .into_iter()
                 .map(|answer| alignment::KeyQuestionAnswer {
@@ -398,9 +617,40 @@ async fn handle_understanding_inner(
                     meaning_unclear: answer.meaning_unclear,
                 })
                 .collect();
+            let personal = personal.map(|personal| alignment::PersonalAnswers {
+                set_id: personal.set_id,
+                answers: personal
+                    .answers
+                    .into_iter()
+                    .map(|answer| alignment::PersonalAnswer {
+                        question_id: answer.question_id,
+                        answer: if answer.answer.trim().is_empty() {
+                            None
+                        } else {
+                            Some(content(&mut writes, ids, answer.answer))
+                        },
+                        marks: answer
+                            .marks
+                            .into_iter()
+                            .map(|mark| match mark {
+                                MisunderstandingMarkWire::Unmarked => {
+                                    alignment::MisunderstandingMark::Unmarked
+                                }
+                                MisunderstandingMarkWire::Understood => {
+                                    alignment::MisunderstandingMark::Understood
+                                }
+                                MisunderstandingMarkWire::Disagree => {
+                                    alignment::MisunderstandingMark::Disagree
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            });
             let alignment_id = ids.next_uuid();
             let event = alignment::decide_record_alignment(
                 &state.key_questions,
+                personal_set.as_ref(),
                 &alignment::AlignmentState::default(),
                 alignment::RecordAlignment {
                     alignment_id,
@@ -409,13 +659,16 @@ async fn handle_understanding_inner(
                     topic_version,
                     answers,
                     reason: content(&mut writes, ids, reason),
+                    personal,
                 },
             )
             .map_err(|error| match error {
                 alignment::AlignmentError::UnknownQuestion
-                | alignment::AlignmentError::DuplicateAnswer => {
+                | alignment::AlignmentError::DuplicateAnswer
+                | alignment::AlignmentError::InvalidMarks => {
                     WorkbenchError::Invalid("Invalid key question answers".into())
                 }
+                alignment::AlignmentError::PersonalSetMismatch => WorkbenchError::Conflict,
                 other => domain_error(other),
             })?;
             expected.push(ExpectedStreamVersion {

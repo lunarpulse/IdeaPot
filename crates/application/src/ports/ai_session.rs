@@ -39,6 +39,20 @@ pub struct ModelAnswer {
     /// keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage: Vec<CoverageFinding>,
+    /// Only a breadth and depth check fills this: key questions proposed for
+    /// the requester only. Cleared on the question and summary paths; empty
+    /// values are not serialized, so existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_questions: Vec<ProposedKeyQuestion>,
+}
+
+/// One key question the AI proposed to the requester, with the common
+/// misunderstandings the provided records contradict or qualify.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedKeyQuestion {
+    pub question: String,
+    #[serde(default)]
+    pub misunderstandings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +290,79 @@ pub fn fold_expert_request(
     }
     Ok(())
 }
+/// One adopted question of a private key-question set, bodies filled from the
+/// same read snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptedKeyQuestionRecord {
+    pub question_id: Uuid,
+    pub proposal: u32,
+    pub question_ref: ContentRef,
+    pub question: String,
+    pub edited: bool,
+    pub misunderstandings: Vec<(ContentRef, String)>,
+}
+
+/// One private set the owner adopted, folded from the session stream in
+/// ledger order. Bodies are left empty by the fold; each backend fills them
+/// from the same read snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyQuestionSetRecord {
+    pub set_id: Uuid,
+    /// The check output the proposals came from.
+    pub source: ContentRef,
+    pub topic_version: u64,
+    pub event_id: EventId,
+    pub adopted_at_micros: i64,
+    pub questions: Vec<AdoptedKeyQuestionRecord>,
+}
+
+/// Shared by every backend so set folding cannot drift.
+pub fn fold_key_question_set(
+    sets: &mut Vec<KeyQuestionSetRecord>,
+    event: &AiSessionEvent,
+    event_id: EventId,
+    recorded_at_micros: i64,
+) -> Result<(), PortError> {
+    let AiSessionEvent::KeyQuestionsAdopted {
+        set_id,
+        source,
+        topic_version,
+        questions,
+        ..
+    } = event
+    else {
+        return Ok(());
+    };
+    if sets.iter().any(|set| set.set_id == *set_id) {
+        return Err(PortError::Unavailable(
+            "key question set adopted twice".into(),
+        ));
+    }
+    sets.push(KeyQuestionSetRecord {
+        set_id: *set_id,
+        source: source.clone(),
+        topic_version: *topic_version,
+        event_id,
+        adopted_at_micros: recorded_at_micros,
+        questions: questions
+            .iter()
+            .map(|question| AdoptedKeyQuestionRecord {
+                question_id: question.question_id,
+                proposal: question.proposal,
+                question_ref: question.question.clone(),
+                question: String::new(),
+                edited: question.edited,
+                misunderstandings: question
+                    .misunderstandings
+                    .iter()
+                    .map(|reference| (reference.clone(), String::new()))
+                    .collect(),
+            })
+            .collect(),
+    });
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSessionView {
     pub state: AiSessionState,
@@ -287,6 +374,8 @@ pub struct AiSessionView {
     pub breadth_depth_checks: Vec<SessionTurn>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
+    /// Private key-question sets the owner adopted, in ledger order.
+    pub key_question_sets: Vec<KeyQuestionSetRecord>,
     pub expert_requests: Vec<ExpertRequestRecord>,
 }
 

@@ -356,6 +356,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
                     topic_version: version,
                     answers: vec![],
                     reason: "SECRET_ALIGNMENT_REASON".into(),
+                    personal: None,
                 },
             },
         ),

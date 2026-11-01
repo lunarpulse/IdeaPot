@@ -21,13 +21,16 @@ pub use ideapot_domain::{
         ReviseDecision, StatementAudience, StatementState,
     },
     ai_session::{
-        AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, BudgetBlock, ComposeSummary,
-        DispatchExpertRequest, ExpertRequestFacts, ExpertRequestScope, ExpertRequestStatus,
-        OpenAiSession, RaiseQuestionLimit, RecordInsight, RequestExpert, ResumeAiSession,
+        AdoptKeyQuestions, AdoptedKeyQuestion, AiSessionError, AiSessionEvent, AiSessionState,
+        AskQuestion, BudgetBlock, ComposeSummary, DispatchExpertRequest, ExpertRequestFacts,
+        ExpertRequestScope, ExpertRequestStatus, OpenAiSession, RaiseQuestionLimit, RecordInsight,
+        RequestExpert, ResumeAiSession,
     },
     alignment::{
         AlignmentError, AlignmentInvalidated, AlignmentOutcome, AlignmentRecorded, AlignmentState,
-        InvalidateAlignment, KeyQuestionAnswer, RecordAlignment,
+        InvalidateAlignment, KeyQuestionAnswer, MarkedMisunderstanding, MisunderstandingMark,
+        PersonalAnswer, PersonalAnswers, PersonalKeyQuestionAnswer, PersonalKeyQuestionFacts,
+        PersonalKeyQuestionSet, PersonalKeyQuestions, RecordAlignment,
     },
     artifact::{
         compute_span_anchors, decide_import, decide_link_to_topic, decide_record_impact,
@@ -113,12 +116,14 @@ pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    fold_expert_exchange, fold_expert_request, split_breadth_depth_checks, AiSessionReadPort,
-    AiSessionView, AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea,
-    CoverageFinding, CoverageLevel, ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord,
-    FollowUpQuestion, MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    fold_expert_exchange, fold_expert_request, fold_key_question_set, split_breadth_depth_checks,
+    AdoptedKeyQuestionRecord, AiSessionReadPort, AiSessionView, AreaImportance,
+    BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, CoverageFinding, CoverageLevel,
+    ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord, FollowUpQuestion,
+    KeyQuestionSetRecord, MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest,
     PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget,
-    RecordsUsed, SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
+    ProposedKeyQuestion, RecordsUsed, SessionInsight, SessionProvenance, SessionSummary,
+    SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -177,6 +182,10 @@ pub use services::expert_request::{
 pub use services::expert_request_delivery::{
     ExpertCandidate, ExpertRequestDelivery, ExpertResponseSummary, IncomingExpertRequest,
     SentExpertRequest,
+};
+pub use services::key_questions::{
+    adopt_key_questions, AdoptKeyQuestionsPorts, AdoptKeyQuestionsRequest, KeyQuestionAdoption,
+    KeyQuestionSelection, ProposalSource, SetStatus,
 };
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{

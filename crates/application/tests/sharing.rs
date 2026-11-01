@@ -574,6 +574,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         partial_perspective: Default::default(),
         stale: Vec::new(),
         coverage: Vec::new(),
+        key_questions: Vec::new(),
     };
     let output = reference(51);
     append(
@@ -618,6 +619,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
                 provenance: None,
             }],
             expert_requests: vec![],
+            key_question_sets: Vec::new(),
         }),
     ));
     let service = SharingService::new(store.clone(), sessions.clone(), store.clone());
@@ -1084,6 +1086,7 @@ async fn share_summary_of_pdf(
                 partial_perspective: Default::default(),
                 stale: Vec::new(),
                 coverage: Vec::new(),
+                key_questions: Vec::new(),
             })
             .unwrap(),
         }],
@@ -1106,6 +1109,7 @@ async fn share_summary_of_pdf(
                 provenance: None,
             }],
             expert_requests: vec![],
+            key_question_sets: Vec::new(),
         }),
     ));
     if let Some(lost) = availability_loss {
@@ -1487,6 +1491,7 @@ impl StaleSharingFixture {
             partial_perspective: Default::default(),
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
         .unwrap();
         let evidence = |output_id, used_content, used_event_ids| {

@@ -38,6 +38,107 @@ impl CanonicalEncode for KeyQuestionAnswer {
     }
 }
 
+/// The member's own mark on one AI-proposed possible misunderstanding. There
+/// is no default: only an explicit mark resolves the point, and disagreement
+/// resolves it exactly as understanding does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MisunderstandingMark {
+    Unmarked,
+    Understood,
+    Disagree,
+}
+
+impl CanonicalEncode for MisunderstandingMark {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Unmarked => "Unmarked",
+            Self::Understood => "Understood",
+            Self::Disagree => "Disagree",
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkedMisunderstanding {
+    pub misunderstanding: ContentRef,
+    pub mark: MisunderstandingMark,
+}
+
+impl CanonicalEncode for MarkedMisunderstanding {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("mark", &self.mark);
+        enc.field("misunderstanding", &self.misunderstanding);
+        enc.finish_map();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalKeyQuestionAnswer {
+    pub question_id: Uuid,
+    pub question: ContentRef,
+    pub answer: Option<ContentRef>,
+    pub misunderstandings: Vec<MarkedMisunderstanding>,
+}
+
+impl CanonicalEncode for PersonalKeyQuestionAnswer {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("answer", &self.answer);
+        enc.field("misunderstandings", &self.misunderstandings);
+        enc.field("question", &self.question);
+        enc.field("question_id", &self.question_id);
+        enc.finish_map();
+    }
+}
+
+/// The member's private answers inside their own understanding check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalKeyQuestions {
+    pub session_id: Uuid,
+    pub set_id: Uuid,
+    pub answers: Vec<PersonalKeyQuestionAnswer>,
+}
+
+impl CanonicalEncode for PersonalKeyQuestions {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("answers", &self.answers);
+        enc.field("session_id", &self.session_id);
+        enc.field("set_id", &self.set_id);
+        enc.finish_map();
+    }
+}
+
+/// One required question of the member's current private set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalKeyQuestionFacts {
+    pub question_id: Uuid,
+    pub question: ContentRef,
+    pub misunderstandings: Vec<ContentRef>,
+}
+
+/// The member's current private set, as the alignment decision needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalKeyQuestionSet {
+    pub session_id: Uuid,
+    pub set_id: Uuid,
+    pub questions: Vec<PersonalKeyQuestionFacts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalAnswer {
+    pub question_id: Uuid,
+    pub answer: Option<ContentRef>,
+    pub marks: Vec<MisunderstandingMark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalAnswers {
+    pub set_id: Uuid,
+    pub answers: Vec<PersonalAnswer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordAlignment {
     pub alignment_id: Uuid,
@@ -46,6 +147,7 @@ pub struct RecordAlignment {
     pub topic_version: u64,
     pub answers: Vec<KeyQuestionAnswer>,
     pub reason: ContentRef,
+    pub personal: Option<PersonalAnswers>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +160,11 @@ pub struct AlignmentRecorded {
     pub answers: Vec<KeyQuestionAnswer>,
     pub reason: ContentRef,
     pub outcome: AlignmentOutcome,
+    /// Present only when the member had a current private key-question set;
+    /// omitted from canonical and stored JSON otherwise so existing bytes are
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalKeyQuestions>,
 }
 
 impl CanonicalEncode for AlignmentRecorded {
@@ -67,6 +174,7 @@ impl CanonicalEncode for AlignmentRecorded {
         enc.field("answers", &self.answers);
         enc.field("member", &self.member);
         enc.field("outcome", &self.outcome);
+        enc.field("personal", &self.personal);
         enc.field("reason", &self.reason);
         enc.field("schema_version", &self.schema_version);
         enc.field("topic_id", &self.topic_id);
@@ -92,6 +200,8 @@ pub enum AlignmentError {
     TargetMismatch,
     AlreadyInvalidated,
     InvalidVersion,
+    PersonalSetMismatch,
+    InvalidMarks,
 }
 
 impl core::fmt::Display for AlignmentError {
@@ -110,6 +220,8 @@ impl core::fmt::Display for AlignmentError {
             Self::InvalidContentReference => {
                 "answer and reason references require a positive version"
             }
+            Self::PersonalSetMismatch => "private key question set does not match",
+            Self::InvalidMarks => "marks do not match the possible misunderstandings",
         })
     }
 }
@@ -117,15 +229,24 @@ impl std::error::Error for AlignmentError {}
 
 /// Every posed question is required. Missing answers remain explicit, in posed
 /// order; neither another record nor a stance participates in the outcome.
+/// A member's current private set adds its own required questions: each must
+/// be answered and each possible misunderstanding explicitly marked, where a
+/// disagreement mark resolves the point like an understood mark does.
 pub fn decide_record_alignment(
     questions_in_posed_order: &[Uuid],
+    personal_set: Option<&PersonalKeyQuestionSet>,
     state: &AlignmentState,
     command: RecordAlignment,
 ) -> Result<AlignmentRecorded, AlignmentError> {
     if state.alignment.is_some() {
         return Err(AlignmentError::AlreadyRecorded);
     }
-    if questions_in_posed_order.is_empty() {
+    match (personal_set, &command.personal) {
+        (None, None) => {}
+        (Some(set), Some(personal)) if set.set_id == personal.set_id => {}
+        _ => return Err(AlignmentError::PersonalSetMismatch),
+    }
+    if questions_in_posed_order.is_empty() && personal_set.is_none() {
         return Err(AlignmentError::NoKeyQuestions);
     }
     if command.reason.version == 0
@@ -133,6 +254,12 @@ pub fn decide_record_alignment(
             .answers
             .iter()
             .any(|answer| answer.answer.as_ref().is_some_and(|r| r.version == 0))
+        || command.personal.as_ref().is_some_and(|personal| {
+            personal
+                .answers
+                .iter()
+                .any(|answer| answer.answer.as_ref().is_some_and(|r| r.version == 0))
+        })
     {
         return Err(AlignmentError::InvalidContentReference);
     }
@@ -145,6 +272,10 @@ pub fn decide_record_alignment(
             return Err(AlignmentError::DuplicateAnswer);
         }
     }
+    let personal = match (personal_set, command.personal) {
+        (Some(set), Some(personal)) => Some(decide_personal(set, personal)?),
+        _ => None,
+    };
     let answers: Vec<_> = questions_in_posed_order
         .iter()
         .map(|question_id| {
@@ -155,9 +286,19 @@ pub fn decide_record_alignment(
             })
         })
         .collect();
-    let outcome = if answers
-        .iter()
-        .all(|answer| answer.answer.is_some() && !answer.meaning_unclear)
+    let personal_resolved = personal.as_ref().is_none_or(|personal| {
+        personal.answers.iter().all(|answer| {
+            answer.answer.is_some()
+                && answer
+                    .misunderstandings
+                    .iter()
+                    .all(|marked| marked.mark != MisunderstandingMark::Unmarked)
+        })
+    });
+    let outcome = if personal_resolved
+        && answers
+            .iter()
+            .all(|answer| answer.answer.is_some() && !answer.meaning_unclear)
     {
         AlignmentOutcome::Aligned
     } else {
@@ -172,6 +313,63 @@ pub fn decide_record_alignment(
         answers,
         reason: command.reason,
         outcome,
+        personal,
+    })
+}
+
+/// Normalize the submitted private answers to the set's order; unanswered
+/// questions stay explicit with every point unmarked.
+fn decide_personal(
+    set: &PersonalKeyQuestionSet,
+    personal: PersonalAnswers,
+) -> Result<PersonalKeyQuestions, AlignmentError> {
+    let mut submitted = BTreeMap::new();
+    for answer in personal.answers {
+        let Some(facts) = set
+            .questions
+            .iter()
+            .find(|facts| facts.question_id == answer.question_id)
+        else {
+            return Err(AlignmentError::UnknownQuestion);
+        };
+        if answer.marks.len() != facts.misunderstandings.len() {
+            return Err(AlignmentError::InvalidMarks);
+        }
+        if submitted.insert(answer.question_id, answer).is_some() {
+            return Err(AlignmentError::DuplicateAnswer);
+        }
+    }
+    let answers = set
+        .questions
+        .iter()
+        .map(|facts| {
+            let (answer, marks) = match submitted.remove(&facts.question_id) {
+                Some(submitted) => (submitted.answer, submitted.marks),
+                None => (
+                    None,
+                    vec![MisunderstandingMark::Unmarked; facts.misunderstandings.len()],
+                ),
+            };
+            PersonalKeyQuestionAnswer {
+                question_id: facts.question_id,
+                question: facts.question.clone(),
+                answer,
+                misunderstandings: facts
+                    .misunderstandings
+                    .iter()
+                    .zip(marks)
+                    .map(|(misunderstanding, mark)| MarkedMisunderstanding {
+                        misunderstanding: misunderstanding.clone(),
+                        mark,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Ok(PersonalKeyQuestions {
+        session_id: set.session_id,
+        set_id: set.set_id,
+        answers,
     })
 }
 
@@ -285,6 +483,7 @@ mod tests {
                 content_id: Uuid::from_u128(4),
                 version: 1,
             },
+            personal: None,
         }
     }
 
@@ -301,8 +500,12 @@ mod tests {
         let questions = [Uuid::from_u128(8), Uuid::from_u128(6)];
         let mut command = command();
         command.answers = vec![answer(questions[1], false), answer(questions[0], false)];
-        let event =
-            decide_record_alignment(&questions, &AlignmentState::default(), command.clone())?;
+        let event = decide_record_alignment(
+            &questions,
+            None,
+            &AlignmentState::default(),
+            command.clone(),
+        )?;
         assert_eq!(event.outcome, AlignmentOutcome::Aligned);
         assert_eq!(event.answers[0].question_id, questions[0]);
         assert_eq!(event.answers[1].question_id, questions[1]);
@@ -332,13 +535,15 @@ mod tests {
         ] {
             let mut command = command();
             command.answers = submitted;
-            let event = decide_record_alignment(&questions, &AlignmentState::default(), command)?;
+            let event =
+                decide_record_alignment(&questions, None, &AlignmentState::default(), command)?;
             assert_eq!(event.outcome, AlignmentOutcome::Held);
             assert_eq!(event.answers.len(), 2);
             assert_eq!(event.answers[0].question_id, questions[0]);
             assert_eq!(event.answers[1].question_id, questions[1]);
         }
-        let event = decide_record_alignment(&questions, &AlignmentState::default(), command())?;
+        let event =
+            decide_record_alignment(&questions, None, &AlignmentState::default(), command())?;
         assert!(event.answers.iter().all(|a| a.answer.is_none()));
         Ok(())
     }
@@ -348,25 +553,25 @@ mod tests {
         let question = Uuid::from_u128(8);
         let state = AlignmentState::default();
         assert_eq!(
-            decide_record_alignment(&[], &state, command()),
+            decide_record_alignment(&[], None, &state, command()),
             Err(AlignmentError::NoKeyQuestions)
         );
         let mut invalid = command();
         invalid.answers = vec![answer(Uuid::from_u128(9), false)];
         assert_eq!(
-            decide_record_alignment(&[question], &state, invalid),
+            decide_record_alignment(&[question], None, &state, invalid),
             Err(AlignmentError::UnknownQuestion)
         );
         let mut invalid = command();
         invalid.answers = vec![answer(question, false), answer(question, true)];
         assert_eq!(
-            decide_record_alignment(&[question], &state, invalid),
+            decide_record_alignment(&[question], None, &state, invalid),
             Err(AlignmentError::DuplicateAnswer)
         );
         let mut invalid = command();
         invalid.reason.version = 0;
         assert_eq!(
-            decide_record_alignment(&[question], &state, invalid),
+            decide_record_alignment(&[question], None, &state, invalid),
             Err(AlignmentError::InvalidContentReference)
         );
         let mut invalid = command();
@@ -377,7 +582,7 @@ mod tests {
         });
         invalid.answers = vec![invalid_answer];
         assert_eq!(
-            decide_record_alignment(&[question], &state, invalid),
+            decide_record_alignment(&[question], None, &state, invalid),
             Err(AlignmentError::InvalidContentReference)
         );
     }
@@ -385,7 +590,8 @@ mod tests {
     #[test]
     fn fold_retains_pinned_record_and_rejects_second_record() -> Result<(), AlignmentError> {
         let question = Uuid::from_u128(8);
-        let event = decide_record_alignment(&[question], &AlignmentState::default(), command())?;
+        let event =
+            decide_record_alignment(&[question], None, &AlignmentState::default(), command())?;
         let mut state = AlignmentState::default();
         evolve(
             &mut state,
@@ -393,7 +599,7 @@ mod tests {
         );
         assert_eq!(state.alignment, Some(event));
         assert_eq!(
-            decide_record_alignment(&[question], &state, command()),
+            decide_record_alignment(&[question], None, &state, command()),
             Err(AlignmentError::AlreadyRecorded)
         );
         Ok(())
@@ -412,8 +618,12 @@ mod tests {
         let question = Uuid::from_u128(8);
         let mut command = command();
         command.answers = vec![answer(question, false)];
-        let aligned =
-            decide_record_alignment(&[question], &AlignmentState::default(), command.clone())?;
+        let aligned = decide_record_alignment(
+            &[question],
+            None,
+            &AlignmentState::default(),
+            command.clone(),
+        )?;
         let alignment_event = DomainEvent::AlignmentRecorded(aligned.clone());
         let mut alignment = AlignmentState::default();
         let mut stance = StanceState::default();
@@ -459,10 +669,275 @@ mod tests {
         assert_eq!(topic.key_questions.len(), 2);
         command.alignment_id = Uuid::from_u128(11);
         command.topic_version += 1;
-        let fresh =
-            decide_record_alignment(&topic.key_questions, &AlignmentState::default(), command)?;
+        let fresh = decide_record_alignment(
+            &topic.key_questions,
+            None,
+            &AlignmentState::default(),
+            command,
+        )?;
         assert_eq!(fresh.outcome, AlignmentOutcome::Held);
         assert_eq!(fresh.topic_version, 6);
+        Ok(())
+    }
+    fn rf(id: u128) -> ContentRef {
+        ContentRef {
+            content_id: Uuid::from_u128(id),
+            version: 1,
+        }
+    }
+
+    /// Q1 has two possible misunderstandings, Q2 has one.
+    fn personal_set() -> PersonalKeyQuestionSet {
+        PersonalKeyQuestionSet {
+            session_id: Uuid::from_u128(50),
+            set_id: Uuid::from_u128(51),
+            questions: vec![
+                PersonalKeyQuestionFacts {
+                    question_id: Uuid::from_u128(60),
+                    question: rf(61),
+                    misunderstandings: vec![rf(62), rf(63)],
+                },
+                PersonalKeyQuestionFacts {
+                    question_id: Uuid::from_u128(70),
+                    question: rf(71),
+                    misunderstandings: vec![rf(72)],
+                },
+            ],
+        }
+    }
+
+    fn personal_answer(
+        question: u128,
+        answered: bool,
+        marks: Vec<MisunderstandingMark>,
+    ) -> PersonalAnswer {
+        PersonalAnswer {
+            question_id: Uuid::from_u128(question),
+            answer: answered.then(|| rf(question + 1000)),
+            marks,
+        }
+    }
+
+    fn with_personal(answers: Vec<PersonalAnswer>) -> RecordAlignment {
+        let mut command = command();
+        command.personal = Some(PersonalAnswers {
+            set_id: Uuid::from_u128(51),
+            answers,
+        });
+        command
+    }
+
+    fn decide_personal_case(
+        topic_questions: &[Uuid],
+        topic_answers: Vec<KeyQuestionAnswer>,
+        answers: Vec<PersonalAnswer>,
+    ) -> Result<AlignmentRecorded, AlignmentError> {
+        let mut command = with_personal(answers);
+        command.answers = topic_answers;
+        decide_record_alignment(
+            topic_questions,
+            Some(&personal_set()),
+            &AlignmentState::default(),
+            command,
+        )
+    }
+
+    use MisunderstandingMark::{Disagree, Understood, Unmarked};
+
+    #[test]
+    fn every_personal_question_answered_and_every_point_marked_aligns() -> Result<(), AlignmentError>
+    {
+        let event = decide_personal_case(
+            &[],
+            vec![],
+            vec![
+                personal_answer(70, true, vec![Understood]),
+                personal_answer(60, true, vec![Understood, Understood]),
+            ],
+        )?;
+        assert_eq!(event.outcome, AlignmentOutcome::Aligned);
+        let personal = event.personal.ok_or(AlignmentError::NotRecorded)?;
+        assert_eq!(personal.session_id, Uuid::from_u128(50));
+        assert_eq!(personal.set_id, Uuid::from_u128(51));
+        // Normalized to the set's order with the set's own references.
+        assert_eq!(personal.answers[0].question_id, Uuid::from_u128(60));
+        assert_eq!(personal.answers[0].question, rf(61));
+        assert_eq!(
+            personal.answers[0].misunderstandings[1].misunderstanding,
+            rf(63)
+        );
+        assert_eq!(personal.answers[1].question_id, Uuid::from_u128(70));
+        Ok(())
+    }
+
+    #[test]
+    fn disagreement_resolves_a_point_like_understanding() -> Result<(), AlignmentError> {
+        let event = decide_personal_case(
+            &[],
+            vec![],
+            vec![
+                personal_answer(60, true, vec![Disagree, Understood]),
+                personal_answer(70, true, vec![Disagree]),
+            ],
+        )?;
+        assert_eq!(event.outcome, AlignmentOutcome::Aligned);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unanswered_or_unmarked_personal_question_holds() -> Result<(), AlignmentError> {
+        for answers in [
+            vec![],
+            vec![personal_answer(60, true, vec![Understood, Understood])],
+            vec![
+                personal_answer(60, false, vec![Understood, Understood]),
+                personal_answer(70, true, vec![Understood]),
+            ],
+            vec![
+                personal_answer(60, true, vec![Understood, Unmarked]),
+                personal_answer(70, true, vec![Understood]),
+            ],
+            vec![
+                personal_answer(60, true, vec![Understood, Understood]),
+                personal_answer(70, true, vec![Unmarked]),
+            ],
+        ] {
+            let event = decide_personal_case(&[], vec![], answers)?;
+            assert_eq!(event.outcome, AlignmentOutcome::Held);
+            let personal = event.personal.ok_or(AlignmentError::NotRecorded)?;
+            assert_eq!(personal.answers.len(), 2);
+        }
+        // Questions the member never touched stay explicit and unmarked.
+        let untouched = decide_personal_case(&[], vec![], vec![])?
+            .personal
+            .ok_or(AlignmentError::NotRecorded)?;
+        assert!(untouched
+            .answers
+            .iter()
+            .all(|answer| answer.answer.is_none()
+                && answer
+                    .misunderstandings
+                    .iter()
+                    .all(|marked| marked.mark == Unmarked)));
+        Ok(())
+    }
+
+    #[test]
+    fn topic_questions_still_hold_regardless_of_personal_answers() -> Result<(), AlignmentError> {
+        let topic_question = Uuid::from_u128(8);
+        let personal = vec![
+            personal_answer(60, true, vec![Understood, Understood]),
+            personal_answer(70, true, vec![Understood]),
+        ];
+        let held = decide_personal_case(&[topic_question], vec![], personal.clone())?;
+        assert_eq!(held.outcome, AlignmentOutcome::Held);
+        let unclear = decide_personal_case(
+            &[topic_question],
+            vec![answer(topic_question, true)],
+            personal.clone(),
+        )?;
+        assert_eq!(unclear.outcome, AlignmentOutcome::Held);
+        let aligned = decide_personal_case(
+            &[topic_question],
+            vec![answer(topic_question, false)],
+            personal,
+        )?;
+        assert_eq!(aligned.outcome, AlignmentOutcome::Aligned);
+        Ok(())
+    }
+
+    #[test]
+    fn a_private_set_alone_is_enough_questions_but_nothing_at_all_is_not() {
+        assert!(decide_personal_case(
+            &[],
+            vec![],
+            vec![
+                personal_answer(60, true, vec![Understood, Understood]),
+                personal_answer(70, true, vec![Understood]),
+            ]
+        )
+        .is_ok());
+        assert_eq!(
+            decide_record_alignment(&[], None, &AlignmentState::default(), command()),
+            Err(AlignmentError::NoKeyQuestions)
+        );
+    }
+
+    #[test]
+    fn a_set_mismatch_is_rejected_three_ways() {
+        let state = AlignmentState::default();
+        let set = personal_set();
+        let topic = [Uuid::from_u128(8)];
+        // A current set but no personal answers.
+        assert_eq!(
+            decide_record_alignment(&topic, Some(&set), &state, command()),
+            Err(AlignmentError::PersonalSetMismatch)
+        );
+        // Personal answers for another set.
+        let mut other = with_personal(vec![]);
+        if let Some(personal) = other.personal.as_mut() {
+            personal.set_id = Uuid::from_u128(99);
+        }
+        assert_eq!(
+            decide_record_alignment(&topic, Some(&set), &state, other.clone()),
+            Err(AlignmentError::PersonalSetMismatch)
+        );
+        // Personal answers without any current set.
+        assert_eq!(
+            decide_record_alignment(&topic, None, &state, other),
+            Err(AlignmentError::PersonalSetMismatch)
+        );
+    }
+
+    #[test]
+    fn invalid_personal_answers_are_rejected() {
+        for (answers, expected) in [
+            (
+                vec![personal_answer(999, true, vec![])],
+                AlignmentError::UnknownQuestion,
+            ),
+            (
+                vec![
+                    personal_answer(70, true, vec![Understood]),
+                    personal_answer(70, true, vec![Understood]),
+                ],
+                AlignmentError::DuplicateAnswer,
+            ),
+            (
+                vec![personal_answer(60, true, vec![Understood])],
+                AlignmentError::InvalidMarks,
+            ),
+            (
+                vec![personal_answer(70, true, vec![Understood, Understood])],
+                AlignmentError::InvalidMarks,
+            ),
+        ] {
+            assert_eq!(decide_personal_case(&[], vec![], answers), Err(expected));
+        }
+        let mut zero = PersonalAnswer {
+            question_id: Uuid::from_u128(70),
+            answer: Some(ContentRef {
+                content_id: Uuid::from_u128(1),
+                version: 0,
+            }),
+            marks: vec![Understood],
+        };
+        assert_eq!(
+            decide_personal_case(&[], vec![], vec![zero.clone()]),
+            Err(AlignmentError::InvalidContentReference)
+        );
+        zero.answer = None;
+        assert!(decide_personal_case(&[], vec![], vec![zero]).is_ok());
+    }
+
+    #[test]
+    fn a_record_without_a_private_set_is_unchanged_by_the_new_rule() -> Result<(), AlignmentError> {
+        let questions = [Uuid::from_u128(8)];
+        let mut aligned = command();
+        aligned.answers = vec![answer(questions[0], false)];
+        let event = decide_record_alignment(&questions, None, &AlignmentState::default(), aligned)?;
+        assert_eq!(event.outcome, AlignmentOutcome::Aligned);
+        assert_eq!(event.personal, None);
         Ok(())
     }
 }

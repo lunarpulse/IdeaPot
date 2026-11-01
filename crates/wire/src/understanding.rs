@@ -18,6 +18,10 @@ pub enum UnderstandingActionWire {
         topic_version: u64,
         answers: Vec<KeyQuestionAnswerInputWire>,
         reason: String,
+        /// Present only when the member has a current private key-question
+        /// set; absent keeps the request and its digest as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        personal: Option<PersonalAnswersInputWire>,
     },
     RecordStance {
         topic_version: u64,
@@ -33,6 +37,25 @@ pub struct KeyQuestionAnswerInputWire {
     pub meaning_unclear: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalAnswersInputWire {
+    pub set_id: Uuid,
+    pub answers: Vec<PersonalAnswerInputWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalAnswerInputWire {
+    pub question_id: Uuid,
+    /// An empty string means no answer.
+    pub answer: String,
+    pub marks: Vec<MisunderstandingMarkWire>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MisunderstandingMarkWire {
+    Unmarked,
+    Understood,
+    Disagree,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicUnderstandingWire {
     pub schema_version: u32,
     pub topic_id: Uuid,
@@ -42,6 +65,10 @@ pub struct TopicUnderstandingWire {
     pub my_checks: Vec<AlignmentCheckWire>,
     pub my_stances: Vec<StanceWire>,
     pub shared_stances: Vec<StanceWire>,
+    /// The viewer's own most recent private key-question set; absent when the
+    /// viewer has none, so other members' sets leave no trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_key_questions: Option<PersonalKeyQuestionSetWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyQuestionWire {
@@ -49,6 +76,47 @@ pub struct KeyQuestionWire {
     pub question: String,
     pub posed_by: String,
     pub posed_at_micros: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalKeyQuestionSetWire {
+    pub set_id: Uuid,
+    pub topic_version: u64,
+    pub status: PersonalSetStatusWire,
+    /// 1-based number of the breadth and depth check the set came from.
+    pub source_check: u32,
+    pub adopted_at_micros: i64,
+    /// The viewer's latest understanding check at the current topic version
+    /// recorded this set's questions.
+    pub included_in_latest_check: bool,
+    /// Filled only while the set is current.
+    pub questions: Vec<PersonalKeyQuestionWire>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalSetStatusWire {
+    Current,
+    Superseded,
+    Stale,
+    Revoked,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalKeyQuestionWire {
+    pub question_id: Uuid,
+    pub question: String,
+    pub edited: bool,
+    pub misunderstandings: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalKeyQuestionAnswerWire {
+    /// `None` once the set's source was revoked.
+    pub question: Option<String>,
+    pub answer: Option<String>,
+    pub marks: Vec<PersonalMarkWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalMarkWire {
+    pub misunderstanding: String,
+    pub mark: MisunderstandingMarkWire,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlignmentCheckWire {
@@ -64,6 +132,10 @@ pub struct AlignmentCheckWire {
     /// Authorized, ordered reasons for invalidation; empty preserves legacy presentation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invalidation_reasons: Vec<String>,
+    /// The member's private answers and marks; empty when the check had no
+    /// private key-question set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub personal_answers: Vec<PersonalKeyQuestionAnswerWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlignmentInvalidationWire {

@@ -127,6 +127,62 @@ fn coverage_valid(answer: &ModelAnswer, requested: usize) -> bool {
         })
 }
 
+/// Longest proposed question or misunderstanding, in characters.
+const MAX_PROPOSAL_CHARS: usize = 300;
+
+/// Single-line, trimmed text of 1..=300 characters. Line breaks and tabs from
+/// the model become spaces; any other control character is rejected.
+fn proposal_text(text: &str) -> Option<String> {
+    let text: String = text
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let length = text.chars().count();
+    ((1..=MAX_PROPOSAL_CHARS).contains(&length) && !text.chars().any(char::is_control))
+        .then_some(text)
+}
+
+/// Proposals the product can show: at most 5, each question and possible
+/// misunderstanding 1-300 characters, at most 3 misunderstandings per
+/// question, and no two questions equivalent. Stores the trimmed values; zero
+/// proposals is valid.
+fn normalize_proposals(answer: &mut ModelAnswer) -> bool {
+    if answer.key_questions.len() > ideapot_domain::ai_session::MAX_ADOPTED_KEY_QUESTIONS {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    for proposal in &mut answer.key_questions {
+        let Some(question) = proposal_text(&proposal.question) else {
+            return false;
+        };
+        if proposal.misunderstandings.len()
+            > ideapot_domain::ai_session::MAX_KEY_QUESTION_MISUNDERSTANDINGS
+        {
+            return false;
+        }
+        let mut misunderstandings = Vec::with_capacity(proposal.misunderstandings.len());
+        for misunderstanding in &proposal.misunderstandings {
+            let Some(text) = proposal_text(misunderstanding) else {
+                return false;
+            };
+            misunderstandings.push(text);
+        }
+        if !seen.insert(ideapot_wire::normalize_reuse_question(&question)) {
+            return false;
+        }
+        proposal.question = question;
+        proposal.misunderstandings = misunderstandings;
+    }
+    true
+}
+
 fn model_error(error: crate::ModelError) -> AiSessionCommandError {
     match error {
         crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
@@ -293,6 +349,45 @@ pub async fn check_breadth_depth(
         });
         member_reasons.push(reason);
     }
+    // The requester's own participation reason and the topic's common key
+    // questions are topic-member records, inside the same approved scope.
+    let requester_reason_ref =
+        if s1.access.facts.members.contains(&owner) && s1.access.facts.related.contains(&owner) {
+            fold.related.get(&owner).cloned()
+        } else {
+            None
+        };
+    if let Some(reason) = &requester_reason_ref {
+        evidence_candidates.push(EvidenceCandidate {
+            reference: reason.clone(),
+            topic_id: view.state.topic_id,
+            private_owner: None,
+            shared_recipients: Default::default(),
+            event_id: last_related_event(&s1, owner),
+        });
+    }
+    let common_question_refs: Vec<(crate::ContentRef, EventId)> = s1
+        .events
+        .iter()
+        .filter_map(|recorded| match &recorded.event {
+            DomainEvent::TopicKeyQuestionPosed(event)
+                if event.topic_id == view.state.topic_id
+                    && recorded.header.stream_id == view.state.topic_id =>
+            {
+                Some((event.question.clone(), recorded.header.event_id))
+            }
+            _ => None,
+        })
+        .collect();
+    for (reference, event_id) in &common_question_refs {
+        evidence_candidates.push(EvidenceCandidate {
+            reference: reference.clone(),
+            topic_id: view.state.topic_id,
+            private_owner: None,
+            shared_recipients: Default::default(),
+            event_id: Some(*event_id),
+        });
+    }
     let allowed_materials = super::workbench::allowed_materials(owner, &s1, &fold);
     let mut material_ids = Vec::new();
     let mut material_titles = Vec::new();
@@ -355,6 +450,18 @@ pub async fn check_breadth_depth(
     for (member, reason) in considered.iter().zip(&member_reasons) {
         members.push((read(reason.clone()).await?, !unrepresented.contains(member)));
     }
+    let mut requester_reason_text = None;
+    if let Some(reason) = requester_reason_ref.as_ref().filter(|r| allowed_ref(r)) {
+        requester_reason_text = Some(read(reason.clone()).await?);
+    }
+    let mut common_questions = Vec::with_capacity(common_question_refs.len());
+    let mut common_question_used = Vec::with_capacity(common_question_refs.len());
+    for (reference, _) in &common_question_refs {
+        if allowed_ref(reference) {
+            common_questions.push(read(reference.clone()).await?);
+            common_question_used.push(reference.clone());
+        }
+    }
     let mut materials = Vec::with_capacity(material_titles.len());
     for reference in material_titles {
         let text = read(reference.clone()).await?;
@@ -384,12 +491,23 @@ pub async fn check_breadth_depth(
         request_ref.clone(),
     ];
     fixed.extend(member_reasons.iter().cloned());
+    // Evidence used lists exactly what the prompt carries: the reason only
+    // when its text was read above.
+    fixed.extend(
+        requester_reason_ref
+            .iter()
+            .filter(|r| allowed_ref(r))
+            .cloned(),
+    );
+    fixed.extend(common_question_used);
     let (context, perspective_records_used) =
         super::context_assembler::ContextAssembler::breadth_depth_check(
             &title,
             &purpose,
             &areas,
+            requester_reason_text.as_deref(),
             &members,
+            &common_questions,
             &materials,
             evidence,
             &fixed,
@@ -463,6 +581,9 @@ pub async fn check_breadth_depth(
         return Err(AiSessionCommandError::Conflict);
     }
     if !coverage_valid(&answer, areas.len()) {
+        return Err(AiSessionCommandError::InvalidModelResponse);
+    }
+    if !normalize_proposals(&mut answer) {
         return Err(AiSessionCommandError::InvalidModelResponse);
     }
     answer.inaccessible_evidence_count = context.excluded_count;
@@ -606,6 +727,9 @@ pub struct BreadthDepthCheckView {
     /// The eligible related set differs from the one the check considered.
     pub members_changed: bool,
     pub records_used: RecordsUsed,
+    /// Key questions the check proposed, judged now; `None` when it proposed
+    /// none. The proposals are not in `answer`.
+    pub proposals: Option<super::key_questions::ProposalsView>,
 }
 
 /// Presents the viewer's stored checks from the snapshot they already took.
@@ -624,9 +748,13 @@ pub fn present_breadth_depth_checks(
         .copied()
         .filter(|member| expert_recipient_eligible(facts, viewer, *member))
         .collect();
+    let sources = super::key_questions::proposal_sources(viewer, snapshot, view, impact);
+    let current_set =
+        super::key_questions::key_question_set_status(viewer, snapshot, view, impact)?;
     view.breadth_depth_checks
         .iter()
-        .map(|check| {
+        .zip(sources)
+        .map(|(check, source)| {
             let request: BreadthDepthCheckRequest = serde_json::from_str(&check.question)
                 .map_err(|_| AiSessionCommandError::Storage)?;
             let output: BreadthDepthCheckOutput =
@@ -668,6 +796,12 @@ pub fn present_breadth_depth_checks(
             let stored: BTreeSet<Uuid> = output.considered_members.iter().copied().collect();
             let mut answer = output.answer;
             answer.stale = impact.stale(check.answer_ref.content_id);
+            let proposals = super::key_questions::present_proposals(
+                source,
+                check,
+                &std::mem::take(&mut answer.key_questions),
+                current_set.as_ref(),
+            );
             Ok(BreadthDepthCheckView {
                 check_id: check.answer_ref.content_id,
                 areas,
@@ -683,6 +817,7 @@ pub fn present_breadth_depth_checks(
                     .collect(),
                 members_changed: stored != eligible_now,
                 records_used: output.records_used,
+                proposals,
             })
         })
         .collect()

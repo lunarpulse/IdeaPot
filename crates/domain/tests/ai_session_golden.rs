@@ -248,3 +248,40 @@ fn topic_membership_events_replay_static_canonical_goldens() {
         regen_or_assert(&format!("{name}.canonical.hex"), &actual, expected);
     }
 }
+
+#[test]
+fn key_questions_adopted_replays_static_canonical_golden() {
+    use ideapot_domain::ai_session::AdoptedKeyQuestion;
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let event = AiSessionEvent::KeyQuestionsAdopted {
+        session_id: Uuid::from_u128(1),
+        owner_id: Uuid::from_u128(3),
+        set_id: Uuid::from_u128(40),
+        source: reference(41),
+        topic_version: 9,
+        questions: vec![
+            AdoptedKeyQuestion {
+                question_id: Uuid::from_u128(42),
+                proposal: 1,
+                question: reference(43),
+                edited: true,
+                misunderstandings: vec![reference(44), reference(45)],
+            },
+            AdoptedKeyQuestion {
+                question_id: Uuid::from_u128(46),
+                proposal: 2,
+                question: reference(47),
+                edited: false,
+                misunderstandings: vec![],
+            },
+        ],
+    };
+    regen_or_assert(
+        "ai_key_questions_adopted.canonical.hex",
+        &encode_hex(&event),
+        include_str!("golden/ai_key_questions_adopted.canonical.hex"),
+    );
+}

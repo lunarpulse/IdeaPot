@@ -141,6 +141,7 @@ impl ModelPort for Model {
             follow_up: None,
             stale: Vec::new(),
             coverage: Vec::new(),
+            key_questions: Vec::new(),
         })
     }
 }
@@ -1082,6 +1083,7 @@ impl World {
                 meaning_unclear: false,
             }],
             reason: "SECRET-ALIGNMENT-REASON".into(),
+            personal: None,
         };
         self.understand(who, action).await;
     }
@@ -2686,6 +2688,7 @@ async fn understanding_and_agreement(
         w.store.clone(),
         w.store.clone(),
         w.clock.clone(),
+        None,
     );
     let agreement = TopicAgreementService::new(
         w.store.clone(),

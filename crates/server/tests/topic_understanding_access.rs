@@ -151,6 +151,7 @@ fn check(
         topic_version: version,
         answers,
         reason: reason.into(),
+        personal: None,
     }
 }
 fn stance(version: u64, position: &str, reason: &str, audience: &str) -> UnderstandingActionWire {
