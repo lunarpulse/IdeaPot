@@ -614,3 +614,292 @@ fn expert_response_dtos_round_trip_with_exact_keys() {
         serde_json::json!("your_answer")
     );
 }
+
+// ============================================================================
+// Story 4.8 — breadth and depth check DTOs
+// ============================================================================
+
+fn check_answer() -> ideapot_wire::AiAnswerWire {
+    ideapot_wire::AiAnswerWire {
+        evidence: vec!["E".into()],
+        hypotheses: vec!["H".into()],
+        unknowns: Vec::new(),
+        inaccessible_evidence_count: 1,
+        follow_up: None,
+        partial_perspective: ideapot_wire::PartialPerspectiveWire::default(),
+        stale: Vec::new(),
+    }
+}
+
+fn breadth_depth_check() -> ideapot_wire::BreadthDepthCheckWire {
+    use ideapot_wire::{
+        AreaImportanceWire, BreadthDepthCheckWire, CheckAreaWire, CoverageLevelWire,
+        MissingMemberPerspectiveWire, RecordsUsedWire,
+    };
+    BreadthDepthCheckWire {
+        check_id: "c".into(),
+        areas: vec![
+            CheckAreaWire {
+                label: "Pilot evidence".into(),
+                importance: AreaImportanceWire::High,
+                requested: true,
+                level: Some(CoverageLevelWire::Missing),
+                note: Some("N".into()),
+            },
+            CheckAreaWire {
+                label: "Rollout timeline".into(),
+                importance: AreaImportanceWire::Normal,
+                requested: true,
+                level: None,
+                note: None,
+            },
+            CheckAreaWire {
+                label: "Operating cost".into(),
+                importance: AreaImportanceWire::Normal,
+                requested: false,
+                level: Some(CoverageLevelWire::Shallow),
+                note: Some("M".into()),
+            },
+        ],
+        answer: check_answer(),
+        missing_members: vec![MissingMemberPerspectiveWire {
+            handle: "minseo".into(),
+        }],
+        members_changed: true,
+        records_used: RecordsUsedWire {
+            perspective_records: 3,
+            materials: 1,
+            related_reasons: 2,
+        },
+    }
+}
+
+fn ai_session(checks: Vec<ideapot_wire::BreadthDepthCheckWire>) -> ideapot_wire::AiSessionWire {
+    ideapot_wire::AiSessionWire {
+        session_id: "s".into(),
+        topic_id: "t".into(),
+        question_limit: 3,
+        questions_used: 1,
+        remaining: 2,
+        exhausted: false,
+        resumed: false,
+        turns: vec![ideapot_wire::AiSessionTurnWire {
+            turn_id: "u".into(),
+            question: "Q".into(),
+            answer: check_answer(),
+            facilitation_mode: None,
+        }],
+        insights: Vec::new(),
+        summaries: Vec::new(),
+        breadth_depth_checks: checks,
+    }
+}
+
+#[test]
+fn breadth_depth_check_request_defaults_areas_and_importance() {
+    use ideapot_wire::{AreaImportanceWire, BreadthDepthCheckRequestWire, CheckAreaRequestWire};
+    let bare: BreadthDepthCheckRequestWire =
+        serde_json::from_str(r#"{"session_id":"s","command_id":"c"}"#).unwrap();
+    assert_eq!(
+        bare,
+        BreadthDepthCheckRequestWire {
+            session_id: "s".into(),
+            command_id: "c".into(),
+            areas: Vec::new(),
+        }
+    );
+    let unmarked: BreadthDepthCheckRequestWire = serde_json::from_str(
+        r#"{"session_id":"s","command_id":"c","areas":[{"label":"A"},{"label":"B","importance":"high"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        unmarked.areas,
+        vec![
+            CheckAreaRequestWire {
+                label: "A".into(),
+                importance: AreaImportanceWire::Normal,
+            },
+            CheckAreaRequestWire {
+                label: "B".into(),
+                importance: AreaImportanceWire::High,
+            },
+        ]
+    );
+    assert_eq!(AreaImportanceWire::default(), AreaImportanceWire::Normal);
+    assert_eq!(keys(&unmarked), ["areas", "command_id", "session_id"]);
+    assert_eq!(keys(&unmarked.areas[0]), ["importance", "label"]);
+    let text = serde_json::to_string(&unmarked).unwrap();
+    assert!(
+        text.contains(r#"{"label":"A","importance":"normal"}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BreadthDepthCheckRequestWire>(&text).unwrap(),
+        unmarked
+    );
+    assert!(
+        serde_json::from_str::<CheckAreaRequestWire>(r#"{"label":"A","importance":"critical"}"#)
+            .is_err(),
+        "only the requester's two importance choices exist"
+    );
+    assert!(
+        serde_json::from_str::<CheckAreaRequestWire>(r#"{"importance":"high"}"#).is_err(),
+        "an area must be named"
+    );
+}
+
+#[test]
+fn area_importance_and_coverage_level_are_snake_case() {
+    use ideapot_wire::{AreaImportanceWire, CoverageLevelWire};
+    for (importance, name) in [
+        (AreaImportanceWire::Normal, r#""normal""#),
+        (AreaImportanceWire::High, r#""high""#),
+    ] {
+        assert_eq!(serde_json::to_string(&importance).unwrap(), name);
+        assert_eq!(
+            serde_json::from_str::<AreaImportanceWire>(name).unwrap(),
+            importance
+        );
+    }
+    for (level, name) in [
+        (CoverageLevelWire::Covered, r#""covered""#),
+        (CoverageLevelWire::Shallow, r#""shallow""#),
+        (CoverageLevelWire::Missing, r#""missing""#),
+    ] {
+        assert_eq!(serde_json::to_string(&level).unwrap(), name);
+        assert_eq!(
+            serde_json::from_str::<CoverageLevelWire>(name).unwrap(),
+            level
+        );
+    }
+    assert!(serde_json::from_str::<AreaImportanceWire>(r#""High""#).is_err());
+    assert!(serde_json::from_str::<CoverageLevelWire>(r#""Covered""#).is_err());
+}
+
+#[test]
+fn check_area_omits_level_and_note_when_absent() {
+    use ideapot_wire::{AreaImportanceWire, CheckAreaWire, CoverageLevelWire};
+    let unassessed = CheckAreaWire {
+        label: "A".into(),
+        importance: AreaImportanceWire::High,
+        requested: true,
+        level: None,
+        note: None,
+    };
+    assert_eq!(keys(&unassessed), ["importance", "label", "requested"]);
+    let text = serde_json::to_string(&unassessed).unwrap();
+    assert_eq!(
+        text,
+        r#"{"label":"A","importance":"high","requested":true}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<CheckAreaWire>(&text).unwrap(),
+        unassessed
+    );
+    let assessed = CheckAreaWire {
+        level: Some(CoverageLevelWire::Shallow),
+        note: Some("N".into()),
+        ..unassessed
+    };
+    assert_eq!(
+        keys(&assessed),
+        ["importance", "label", "level", "note", "requested"]
+    );
+    let text = serde_json::to_string(&assessed).unwrap();
+    assert!(text.contains(r#""level":"shallow""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<CheckAreaWire>(&text).unwrap(),
+        assessed
+    );
+}
+
+#[test]
+fn breadth_depth_check_round_trips_with_exact_keys() {
+    use ideapot_wire::BreadthDepthCheckWire;
+    let check = breadth_depth_check();
+    assert_eq!(
+        keys(&check),
+        [
+            "answer",
+            "areas",
+            "check_id",
+            "members_changed",
+            "missing_members",
+            "records_used"
+        ]
+    );
+    assert_eq!(keys(&check.missing_members[0]), ["handle"]);
+    assert_eq!(
+        keys(&check.records_used),
+        ["materials", "perspective_records", "related_reasons"]
+    );
+    let text = serde_json::to_string(&check).unwrap();
+    assert!(
+        text.contains(
+            r#""records_used":{"perspective_records":3,"materials":1,"related_reasons":2}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BreadthDepthCheckWire>(&text).unwrap(),
+        check
+    );
+}
+
+#[test]
+fn ai_session_omits_empty_breadth_depth_checks_and_keeps_its_key_set() {
+    use ideapot_wire::AiSessionWire;
+    let session_keys = [
+        "exhausted",
+        "insights",
+        "question_limit",
+        "questions_used",
+        "remaining",
+        "resumed",
+        "session_id",
+        "summaries",
+        "topic_id",
+        "turns",
+    ];
+    let without = ai_session(Vec::new());
+    assert_eq!(keys(&without), session_keys);
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("breadth_depth_checks"), "{text}");
+    // A payload written before checks existed reads back as no checks.
+    assert_eq!(
+        serde_json::from_str::<AiSessionWire>(&text).unwrap(),
+        without
+    );
+
+    let with = ai_session(vec![breadth_depth_check()]);
+    let mut expected: Vec<&str> = session_keys.to_vec();
+    expected.push("breadth_depth_checks");
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<AiSessionWire>(&text).unwrap(), with);
+    // The check never becomes a Q&A turn on the wire.
+    assert_eq!(with.turns, without.turns);
+}
+
+#[test]
+fn related_member_exposes_only_handle_and_reason_and_anchors_by_handle() {
+    use ideapot_wire::workbench::related_member_anchor;
+    use ideapot_wire::RelatedMemberWire;
+    let member = RelatedMemberWire {
+        handle: "jimin".into(),
+        reason: "Reviews pilot evidence".into(),
+    };
+    assert_eq!(keys(&member), ["handle", "reason"]);
+    let text = serde_json::to_string(&member).unwrap();
+    assert_eq!(
+        serde_json::from_str::<RelatedMemberWire>(&text).unwrap(),
+        member
+    );
+    let first = related_member_anchor("jimin kim!", &[]);
+    assert_eq!(first, "related-member-jimin-kim-");
+    assert_eq!(
+        related_member_anchor("jimin kim!", std::slice::from_ref(&first)),
+        "related-member-jimin-kim--2"
+    );
+}

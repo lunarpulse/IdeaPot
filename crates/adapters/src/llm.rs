@@ -142,7 +142,7 @@ impl OpenAiModel {
         &self,
         request: ModelRequest,
     ) -> Result<ModelAnswer, (ProviderClass, ModelError)> {
-        let schema = serde_json::json!({
+        let mut schema = serde_json::json!({
             "type": "object", "additionalProperties": false,
             "properties": {
                 "evidence": {"type":"array", "items":{"type":"string"}},
@@ -151,6 +151,28 @@ impl OpenAiModel {
                 "follow_up": {"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"properties":{"question":{"type":"string"},"reason":{"type":"string"}},"required":["question","reason"]}]}
             }, "required": ["evidence","hypotheses","unknowns","follow_up"]
         });
+        if request.purpose == ideapot_application::BREADTH_DEPTH_CHECK_PURPOSE {
+            schema["properties"]["coverage"] = serde_json::json!({
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "properties": {
+                        "requested_area": {"type": ["integer", "null"]},
+                        "label": {"type": "string"},
+                        "level": {"type": "string", "enum": ["covered", "shallow", "missing"]},
+                        "note": {"type": "string"}
+                    },
+                    "required": ["requested_area", "label", "level", "note"]
+                }
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "coverage"
+            ]);
+        }
         let body = serde_json::json!({
             "model": request.model_id,
             "store": false,

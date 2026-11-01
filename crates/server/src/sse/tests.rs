@@ -1065,3 +1065,140 @@ async fn personal_notification_events_never_notify() {
         );
     }
 }
+
+/// Principal 2's breadth and depth check on its private session in topic 100:
+/// the three events of the one commit, then a public material of topic 101 as
+/// the ordering fence.
+fn breadth_depth_check_page() -> Vec<SequencedEvent> {
+    use ideapot_application::AiSessionEvent as E;
+    let request = ContentRef {
+        content_id: Uuid::from_u128(904),
+        version: 1,
+    };
+    let result = ContentRef {
+        content_id: Uuid::from_u128(905),
+        version: 1,
+    };
+    let mut sentinel = material(4, false);
+    if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+        material.topic_id = Uuid::from_u128(101);
+    }
+    sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
+    vec![
+        session_event(
+            1,
+            E::QuestionAnswered {
+                session_id: Uuid::from_u128(SESSION),
+                owner_id: Uuid::from_u128(2),
+                question: request.clone(),
+                answer: result.clone(),
+            },
+        ),
+        session_event(
+            2,
+            E::EvidenceUsed {
+                output_id: result,
+                purpose: ideapot_application::BREADTH_DEPTH_CHECK_PURPOSE.to_owned(),
+                recipient_id: Uuid::from_u128(2),
+                model_id: "test-model".into(),
+                assembly_version: ideapot_application::BREADTH_DEPTH_ASSEMBLY_VERSION.to_owned(),
+                used_content: vec![request],
+                used_event_ids: vec![Uuid::from_u128(1)],
+                authorization_position: 1,
+                excluded_count: 0,
+                excluded_reason: String::new(),
+                facilitation_mode: None,
+            },
+        ),
+        session_event(
+            3,
+            E::QuestionBudgetDebited {
+                session_id: Uuid::from_u128(SESSION),
+                used: 1,
+            },
+        ),
+        sentinel,
+    ]
+}
+
+#[tokio::test]
+async fn breadth_depth_check_replays_only_to_owner() {
+    // Principal 1 is a related member of topic 100 — exactly whose perspective
+    // a check weighs — and still hears nothing of it.
+    for viewer in [2, 1] {
+        let (state, _, reads) = fixture_as(breadth_depth_check_page(), 4, viewer);
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(906),
+            version: 1,
+        };
+        {
+            let mut topics = reads.topics.lock();
+            topics
+                .get_mut(&Uuid::from_u128(100))
+                .unwrap()
+                .access
+                .facts
+                .related
+                .insert(Uuid::from_u128(1));
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        reads.sessions.lock().insert(
+            Uuid::from_u128(SESSION),
+            (
+                ideapot_application::AiSessionState {
+                    session_id: Uuid::from_u128(SESSION),
+                    topic_id: Uuid::from_u128(100),
+                    owner_id: Uuid::from_u128(2),
+                    title: reference.clone(),
+                    purpose: reference,
+                    question_limit: 4,
+                    questions_used: 1,
+                    exhausted: false,
+                    resumed: false,
+                },
+                3,
+            ),
+        );
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None),
+            "viewer {viewer}"
+        );
+        if viewer == 2 {
+            // The owner hears each event of the commit as a content-free
+            // `ai_session` change naming only the topic.
+            for position in 1..=3 {
+                let change = next_exact_notification(&mut body).await;
+                assert_eq!(
+                    (decoded(&change), change.kind, change.topic_id),
+                    (
+                        LedgerPosition(position),
+                        ChangeKind::AiSession,
+                        Some(Uuid::from_u128(100))
+                    )
+                );
+                assert_eq!(change.schema_version, 1);
+            }
+        }
+        // The other member's very next frame is the other topic's material.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(4),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+}

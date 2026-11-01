@@ -599,6 +599,7 @@ pub async fn ask_question(
     answer.inaccessible_evidence_count = context.excluded_count;
     answer.partial_perspective = context.partial_perspective;
     answer.stale.clear();
+    answer.coverage.clear();
     let output =
         serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
     let command = AskQuestion {
@@ -1103,6 +1104,7 @@ pub async fn compose_summary(
     answer.partial_perspective = context.partial_perspective;
     answer.inaccessible_evidence_count = context.excluded_count;
     answer.stale.clear();
+    answer.coverage.clear();
     let output = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -1373,7 +1375,7 @@ pub(super) fn record(
         command_id,
     )
 }
-fn record_with_id(
+pub(super) fn record_with_id(
     event: DomainEvent,
     principal: &Principal,
     stream_id: Uuid,
@@ -1413,7 +1415,10 @@ pub(super) fn map_commit(error: PortError) -> AiSessionCommandError {
         PortError::Unavailable(_) => AiSessionCommandError::Storage,
     }
 }
-fn decode_result(bytes: Vec<u8>, cursor: String) -> Result<AiSessionResult, AiSessionCommandError> {
+pub(super) fn decode_result(
+    bytes: Vec<u8>,
+    cursor: String,
+) -> Result<AiSessionResult, AiSessionCommandError> {
     let mut result: AiSessionResult =
         serde_json::from_slice(&bytes).map_err(|_| AiSessionCommandError::Storage)?;
     result.cursor = cursor;

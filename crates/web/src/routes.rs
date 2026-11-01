@@ -243,6 +243,70 @@ pub(crate) fn PartialPerspectiveNotice(
     }
 }
 
+/// The wire form of a stored answer; `stale` is whatever the caller set.
+#[cfg(feature = "server")]
+fn ai_answer_wire(answer: ideapot_application::ModelAnswer) -> AiAnswerWire {
+    AiAnswerWire {
+        evidence: answer.evidence,
+        hypotheses: answer.hypotheses,
+        unknowns: answer.unknowns,
+        inaccessible_evidence_count: answer.inaccessible_evidence_count,
+        stale: answer.stale,
+        partial_perspective: ideapot_wire::PartialPerspectiveWire {
+            input_budget: answer.partial_perspective.input_budget,
+            missing: answer
+                .partial_perspective
+                .missing
+                .into_iter()
+                .map(|missing| {
+                    use ideapot_application::ports::{PerspectiveKind, PerspectiveTarget};
+                    ideapot_wire::MissingPerspectiveWire {
+                        kind: match missing.kind {
+                            PerspectiveKind::UnresolvedDissent => {
+                                ideapot_wire::PerspectiveKindWire::UnresolvedDissent
+                            }
+                            PerspectiveKind::Condition => {
+                                ideapot_wire::PerspectiveKindWire::Condition
+                            }
+                            PerspectiveKind::Uncertainty => {
+                                ideapot_wire::PerspectiveKindWire::Uncertainty
+                            }
+                            PerspectiveKind::Objection => {
+                                ideapot_wire::PerspectiveKindWire::Objection
+                            }
+                        },
+                        target: match missing.target {
+                            PerspectiveTarget::Claim { id } => {
+                                ideapot_wire::PerspectiveTargetWire::Claim { id: id.to_string() }
+                            }
+                            PerspectiveTarget::Invariant { id } => {
+                                ideapot_wire::PerspectiveTargetWire::Invariant {
+                                    id: id.to_string(),
+                                }
+                            }
+                            PerspectiveTarget::Objection { id } => {
+                                ideapot_wire::PerspectiveTargetWire::Objection {
+                                    id: id.to_string(),
+                                }
+                            }
+                            PerspectiveTarget::Disputes { from, to } => {
+                                ideapot_wire::PerspectiveTargetWire::Disputes {
+                                    from: from.to_string(),
+                                    to: to.to_string(),
+                                }
+                            }
+                        },
+                    }
+                })
+                .collect(),
+        },
+        follow_up: answer.follow_up.map(|follow_up| AiFollowUpWire {
+            question: follow_up.question,
+            reason: follow_up.reason,
+        }),
+    }
+}
+
 #[cfg(feature = "server")]
 pub(crate) async fn session_payload(
     view: ideapot_application::AiSessionView,
@@ -295,6 +359,50 @@ pub(crate) async fn session_payload(
             }
         }
     }
+    let breadth_depth_checks =
+        ideapot_application::present_breadth_depth_checks(viewer, &snapshot, &view, &impact)
+            .map_err(|_| ServerFnError::new("session unavailable"))?
+            .into_iter()
+            .map(|check| {
+                use ideapot_application::{AreaImportance, CoverageLevel};
+                use ideapot_wire::{AreaImportanceWire, CoverageLevelWire};
+                ideapot_wire::BreadthDepthCheckWire {
+                    check_id: check.check_id.to_string(),
+                    areas: check
+                        .areas
+                        .into_iter()
+                        .map(|area| ideapot_wire::CheckAreaWire {
+                            label: area.label,
+                            importance: match area.importance {
+                                AreaImportance::Normal => AreaImportanceWire::Normal,
+                                AreaImportance::High => AreaImportanceWire::High,
+                            },
+                            requested: area.requested,
+                            level: area.level.map(|level| match level {
+                                CoverageLevel::Covered => CoverageLevelWire::Covered,
+                                CoverageLevel::Shallow => CoverageLevelWire::Shallow,
+                                CoverageLevel::Missing => CoverageLevelWire::Missing,
+                            }),
+                            note: area.note,
+                        })
+                        .collect(),
+                    answer: ai_answer_wire(check.answer),
+                    missing_members: check
+                        .missing_members
+                        .into_iter()
+                        .map(|member| ideapot_wire::MissingMemberPerspectiveWire {
+                            handle: member.handle,
+                        })
+                        .collect(),
+                    members_changed: check.members_changed,
+                    records_used: ideapot_wire::RecordsUsedWire {
+                        perspective_records: check.records_used.perspective_records,
+                        materials: check.records_used.materials,
+                        related_reasons: check.records_used.related_reasons,
+                    },
+                }
+            })
+            .collect();
     let turns = view
         .turns
         .into_iter()
@@ -308,69 +416,7 @@ pub(crate) async fn session_payload(
                 facilitation_mode: turn
                     .provenance
                     .and_then(|provenance| provenance.facilitation_mode),
-                answer: AiAnswerWire {
-                    evidence: answer.evidence,
-                    hypotheses: answer.hypotheses,
-                    unknowns: answer.unknowns,
-                    inaccessible_evidence_count: answer.inaccessible_evidence_count,
-                    stale: answer.stale,
-                    partial_perspective: ideapot_wire::PartialPerspectiveWire {
-                        input_budget: answer.partial_perspective.input_budget,
-                        missing: answer
-                            .partial_perspective
-                            .missing
-                            .into_iter()
-                            .map(|missing| {
-                                use ideapot_application::ports::{
-                                    PerspectiveKind, PerspectiveTarget,
-                                };
-                                ideapot_wire::MissingPerspectiveWire {
-                                    kind: match missing.kind {
-                                        PerspectiveKind::UnresolvedDissent => {
-                                            ideapot_wire::PerspectiveKindWire::UnresolvedDissent
-                                        }
-                                        PerspectiveKind::Condition => {
-                                            ideapot_wire::PerspectiveKindWire::Condition
-                                        }
-                                        PerspectiveKind::Uncertainty => {
-                                            ideapot_wire::PerspectiveKindWire::Uncertainty
-                                        }
-                                        PerspectiveKind::Objection => {
-                                            ideapot_wire::PerspectiveKindWire::Objection
-                                        }
-                                    },
-                                    target: match missing.target {
-                                        PerspectiveTarget::Claim { id } => {
-                                            ideapot_wire::PerspectiveTargetWire::Claim {
-                                                id: id.to_string(),
-                                            }
-                                        }
-                                        PerspectiveTarget::Invariant { id } => {
-                                            ideapot_wire::PerspectiveTargetWire::Invariant {
-                                                id: id.to_string(),
-                                            }
-                                        }
-                                        PerspectiveTarget::Objection { id } => {
-                                            ideapot_wire::PerspectiveTargetWire::Objection {
-                                                id: id.to_string(),
-                                            }
-                                        }
-                                        PerspectiveTarget::Disputes { from, to } => {
-                                            ideapot_wire::PerspectiveTargetWire::Disputes {
-                                                from: from.to_string(),
-                                                to: to.to_string(),
-                                            }
-                                        }
-                                    },
-                                }
-                            })
-                            .collect(),
-                    },
-                    follow_up: answer.follow_up.map(|follow_up| AiFollowUpWire {
-                        question: follow_up.question,
-                        reason: follow_up.reason,
-                    }),
-                },
+                answer: ai_answer_wire(answer),
             })
         })
         .collect::<Result<Vec<_>, ServerFnError>>()?;
@@ -388,6 +434,7 @@ pub(crate) async fn session_payload(
         turns,
         insights,
         summaries,
+        breadth_depth_checks,
     })
 }
 
@@ -664,6 +711,83 @@ pub async fn ask_topic_ai(
         question,
         objection_id,
         facilitation_mode,
+        model_id,
+        state.ai_context_input_budget,
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
+    session_payload(view).await
+}
+
+/// Runs the owner's breadth and depth check; a non-owner or unknown session
+/// gets the same "not found" as a missing one.
+#[server]
+pub async fn check_topic_breadth_depth(
+    request: ideapot_wire::BreadthDepthCheckRequestWire,
+) -> Result<AiSessionWire, ServerFnError> {
+    use ideapot_wire::AreaImportanceWire;
+    let ideapot_wire::BreadthDepthCheckRequestWire {
+        session_id,
+        command_id,
+        areas,
+    } = request;
+    let (state, _) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+    if state.ai_question_limit.is_none()
+        || state
+            .ai_context_input_budget
+            .is_none_or(|budget| budget == 0)
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let areas = areas
+        .into_iter()
+        .map(|area| ideapot_application::CheckArea {
+            label: area.label,
+            importance: match area.importance {
+                AreaImportanceWire::Normal => ideapot_application::AreaImportance::Normal,
+                AreaImportanceWire::High => ideapot_application::AreaImportance::High,
+            },
+        })
+        .collect();
+    ideapot_application::check_breadth_depth(
+        state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_session_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .workbench_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .topic_content
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        state
+            .ai_model
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+        state.id_port.as_ref(),
+        state.clock_port.as_ref(),
+        &principal,
+        session_id,
+        command_id,
+        areas,
         model_id,
         state.ai_context_input_budget,
     )
@@ -1654,7 +1778,10 @@ fn topic_read_denied(error: &ServerFnError) -> bool {
     ) || matches!(error, ServerFnError::ServerError { code: 401, .. })
 }
 
-fn private_question_input_disabled(current: Option<&AiSessionWire>, pending: bool) -> bool {
+pub(crate) fn private_question_input_disabled(
+    current: Option<&AiSessionWire>,
+    pending: bool,
+) -> bool {
     pending
         || current.is_some_and(|current| {
             current.remaining == 0 || (current.exhausted && !current.resumed)
@@ -2071,6 +2198,13 @@ fn Topic(id: String) -> Element {
                                         p { class: "text-ui-meta text-ink-faint", "Remaining questions: {current.remaining}" }
                                     }
                                 }
+                                crate::breadth_depth::BreadthDepthChecks {
+                                    key: "breadth-depth-{id}",
+                                    session,
+                                    pending,
+                                    onchanged: move |_| resource.restart(),
+                                    onfollow: move |target| perspective_target.set(Some(target)),
+                                }
                         }
                         crate::sharing::SharingWorkspace {
                             key: "sharing-{id}", topic_id: id.clone(), session,
@@ -2449,6 +2583,7 @@ mod private_question_state_tests {
             turns: vec![],
             insights: vec![],
             summaries: vec![],
+            breadth_depth_checks: vec![],
         };
         assert!(!private_question_input_disabled(Some(&session), false));
         assert!(private_question_input_disabled(Some(&session), true));

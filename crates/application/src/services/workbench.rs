@@ -443,6 +443,38 @@ pub(crate) fn allowed_materials(
         .collect()
 }
 
+/// Everyone who authored at least one record the viewer can read: a claim's
+/// current recording, an invariant proposal, a relation, a current material
+/// registration, or an objection. Records the viewer cannot access never
+/// contribute, so hidden activity cannot change the result.
+pub(crate) fn visible_contributors(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> BTreeSet<Uuid> {
+    let fold = Fold::from_snapshot(snapshot);
+    let allowed = allowed_materials(viewer, snapshot, &fold);
+    let mut contributors: BTreeSet<Uuid> = fold
+        .claims
+        .values()
+        .map(|claim| claim.current.contributor)
+        .chain(
+            fold.invariants
+                .values()
+                .filter_map(|invariant| invariant.history.first().map(|first| first.by)),
+        )
+        .chain(fold.relations.iter().map(|relation| relation.recorded_by))
+        .collect();
+    contributors.extend(
+        fold.materials
+            .iter()
+            .filter(|(id, material)| allowed.contains(id) && !material.excluded())
+            .map(|(_, material)| material.registration.registered_by),
+    );
+    contributors.extend(
+        objection_models(snapshot, &allowed)
+            .into_iter()
+            .map(|objection| objection.raised_by),
+    );
+    contributors
+}
+
 pub struct TopicWorkbenchService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,

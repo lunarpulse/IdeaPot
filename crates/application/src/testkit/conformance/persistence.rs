@@ -1091,6 +1091,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     transcript.push_str("command_guard: same_key_waits different_key_independent drop_releases\n");
     material_attachment(h, owner, &mut transcript).await;
     ai_session_provenance(h, owner, &mut transcript).await;
+    breadth_depth_check_partition(h, owner, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
@@ -1310,29 +1311,30 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
     let selected = vec![answer_v1.clone(), answer_v2.clone()];
     let used_content = vec![reference(478, 2), reference(479, 4), reference(478, 2)];
     let used_event_ids = vec![fixture_uuid(480), fixture_uuid(481), fixture_uuid(480)];
-    let evidence = |output_id: ContentRef, content, event_ids, mode: Option<&str>| {
-        let event = AiSessionEvent::EvidenceUsed {
-            output_id,
-            purpose: "provenance conformance".into(),
-            facilitation_mode: mode.map(str::to_owned),
-            recipient_id: owner,
-            model_id: "fixture".into(),
-            assembly_version: "fixture".into(),
-            used_content: content,
-            used_event_ids: event_ids,
-            authorization_position: 0,
-            excluded_count: 0,
-            excluded_reason: String::new(),
+    let evidence =
+        |output_id: ContentRef, purpose: &str, content, event_ids, mode: Option<&str>| {
+            let event = AiSessionEvent::EvidenceUsed {
+                output_id,
+                purpose: purpose.into(),
+                facilitation_mode: mode.map(str::to_owned),
+                recipient_id: owner,
+                model_id: "fixture".into(),
+                assembly_version: "fixture".into(),
+                used_content: content,
+                used_event_ids: event_ids,
+                authorization_position: 0,
+                excluded_count: 0,
+                excluded_reason: String::new(),
+            };
+            let encoded = serde_json::to_string(&event).expect("encode evidence use");
+            if mode.is_none() {
+                assert!(
+                    !encoded.contains("\"facilitation_mode\""),
+                    "unselected evidence retains the legacy wire shape"
+                );
+            }
+            serde_json::from_str(&encoded).expect("decode selected or legacy evidence use")
         };
-        let encoded = serde_json::to_string(&event).expect("encode evidence use");
-        if mode.is_none() {
-            assert!(
-                !encoded.contains("\"facilitation_mode\""),
-                "unselected evidence retains the legacy wire shape"
-            );
-        }
-        serde_json::from_str(&encoded).expect("decode selected or legacy evidence use")
-    };
     let events = vec![
         AiSessionEvent::SessionOpened {
             session_id,
@@ -1379,23 +1381,32 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
         // Deliberately nonadjacent and reverse output order.
         evidence(
             answer_v2.clone(),
+            "private-question",
             vec![answer_v1.clone()],
             vec![fixture_uuid(484)],
             Some("clarification"),
         ),
         evidence(
             summary_output.clone(),
+            "share-summary",
             used_content.clone(),
             used_event_ids.clone(),
             None,
         ),
         evidence(
             answer_v1.clone(),
+            "private-question",
             used_content.clone(),
             used_event_ids.clone(),
             None,
         ),
-        evidence(reference(474, 3), Vec::new(), Vec::new(), None),
+        evidence(
+            reference(474, 3),
+            "private-question",
+            Vec::new(),
+            Vec::new(),
+            None,
+        ),
     ];
     let mut candidate = batch(owner, 485, &[(session_id, 0, events.len())]);
     for (recorded, event) in candidate.events.iter_mut().zip(events) {
@@ -1449,6 +1460,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             used_content: used_content.clone(),
             used_event_ids: used_event_ids.clone(),
             facilitation_mode: None,
+            purpose: "private-question".into(),
         })
     );
     assert_eq!(
@@ -1459,6 +1471,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             used_content: vec![selected[0].clone()],
             used_event_ids: vec![fixture_uuid(484)],
             facilitation_mode: Some("clarification".into()),
+            purpose: "private-question".into(),
         }),
         "same content id must retain its own version's lineage and selected mode"
     );
@@ -1471,6 +1484,7 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
             used_content,
             used_event_ids,
             facilitation_mode: None,
+            purpose: "share-summary".into(),
         })
     );
     assert_eq!(
@@ -1488,6 +1502,154 @@ async fn ai_session_provenance(h: &impl PersistenceHarness, owner: Uuid, transcr
     );
     transcript.push_str(
         "ai_session_provenance: exact_output_join lineage_order_and_duplicates selected_turns material_pins selected_mode legacy_unselected_mode_none legacy_missing repeated_read\n",
+    );
+}
+
+/// A breadth and depth check is recorded with the question events; every
+/// backend must move it from `turns` into `breadth_depth_checks` using the
+/// recorded `EvidenceUsed.purpose`, keep order, bodies and provenance, and
+/// leave a turn without provenance (legacy) a plain turn.
+async fn breadth_depth_check_partition(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{AiSessionEvent, SessionProvenance, BREADTH_DEPTH_CHECK_PURPOSE};
+
+    let p = h.fresh().await;
+    let session_id = Uuid::from_u128(490);
+    let topic_id = Uuid::from_u128(491);
+    let reference = |id, version| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version,
+    };
+    let legacy_question = reference(492, 1);
+    let legacy_answer = reference(493, 1);
+    let check_request = reference(494, 1);
+    let check_output = reference(495, 1);
+    let question = reference(496, 1);
+    let answer = reference(497, 1);
+    let check_content = vec![reference(498, 1), reference(499, 2)];
+    let check_events = vec![fixture_uuid(500), fixture_uuid(501)];
+    let evidence =
+        |output_id: ContentRef, purpose: &str, content, event_ids| AiSessionEvent::EvidenceUsed {
+            output_id,
+            purpose: purpose.into(),
+            facilitation_mode: None,
+            recipient_id: owner,
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            used_content: content,
+            used_event_ids: event_ids,
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        };
+    let asked = |question: &ContentRef, answer: &ContentRef| AiSessionEvent::QuestionAnswered {
+        session_id,
+        owner_id: owner,
+        question: question.clone(),
+        answer: answer.clone(),
+    };
+    let events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id,
+            topic_id,
+            owner_id: owner,
+            title: legacy_question.clone(),
+            purpose: legacy_question.clone(),
+            question_limit: 10,
+        },
+        asked(&legacy_question, &legacy_answer),
+        asked(&check_request, &check_output),
+        asked(&question, &answer),
+        evidence(answer.clone(), "private-question", Vec::new(), Vec::new()),
+        evidence(
+            check_output.clone(),
+            BREADTH_DEPTH_CHECK_PURPOSE,
+            check_content.clone(),
+            check_events.clone(),
+        ),
+    ];
+    let mut candidate = batch(owner, 502, &[(session_id, 0, events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let command_id = candidate.events[0].header.causation_id;
+    let check_event_id = candidate.events[2].header.event_id;
+    let question_event_id = candidate.events[3].header.event_id;
+    let bodies = [
+        (legacy_question.clone(), "legacy question"),
+        (legacy_answer.clone(), "legacy answer"),
+        (check_request.clone(), "check request"),
+        (check_output.clone(), "check output"),
+        (question.clone(), "asked question"),
+        (answer.clone(), "asked answer"),
+    ];
+    candidate.content_writes = bodies
+        .iter()
+        .map(|(reference, body)| ContentWrite {
+            reference: reference.clone(),
+            body: (*body).into(),
+        })
+        .collect();
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("breadth depth check commit");
+    let view = p
+        .sessions
+        .session_content(session_id)
+        .await
+        .expect("breadth depth check read")
+        .expect("session exists");
+    assert_eq!(
+        view.turns
+            .iter()
+            .map(|turn| (turn.question.as_str(), turn.answer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("legacy question", "legacy answer"),
+            ("asked question", "asked answer")
+        ],
+        "checks never appear among the Q&A turns"
+    );
+    assert_eq!(view.turns[1].event_id, question_event_id);
+    assert_eq!(view.turns[0].provenance, None, "legacy turn stays a turn");
+    assert_eq!(
+        view.turns[1]
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.purpose.as_str()),
+        Some("private-question")
+    );
+    assert_eq!(view.breadth_depth_checks.len(), 1);
+    let check = &view.breadth_depth_checks[0];
+    assert_eq!(check.question, "check request");
+    assert_eq!(check.answer, "check output");
+    assert_eq!(check.event_id, check_event_id);
+    assert_eq!(check.question_ref, check_request);
+    assert_eq!(check.answer_ref, check_output);
+    assert_eq!(
+        check.provenance,
+        Some(SessionProvenance {
+            output_id: check_output,
+            command_id,
+            used_content: check_content,
+            used_event_ids: check_events,
+            facilitation_mode: None,
+            purpose: BREADTH_DEPTH_CHECK_PURPOSE.into(),
+        })
+    );
+    assert_eq!(
+        p.sessions.session_content(session_id).await.unwrap(),
+        Some(view),
+        "repeated verified reads retain identical facts"
+    );
+    transcript.push_str(
+        "breadth_depth_check_partition: checks_split_from_turns order_and_bodies purpose_in_provenance legacy_stays_turn repeated_read\n",
     );
 }
 

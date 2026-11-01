@@ -433,6 +433,22 @@ pub fn decide_compose_summary(
     Ok(events)
 }
 
+/// `EvidenceUsed.purpose` of a breadth and depth check. The check is recorded
+/// with the question events; this purpose is what separates it on read.
+pub const BREADTH_DEPTH_CHECK_PURPOSE: &str = "breadth-depth-check";
+
+pub fn decide_breadth_depth_check(
+    state: &AiSessionState,
+    mut command: AskQuestion,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    command.facilitation_mode = None;
+    let mut events = decide_ask(state, command)?;
+    if let AiSessionEvent::EvidenceUsed { purpose, .. } = &mut events[1] {
+        *purpose = BREADTH_DEPTH_CHECK_PURPOSE.to_owned();
+    }
+    Ok(events)
+}
+
 pub fn decide_raise_limit(
     state: &AiSessionState,
     command: RaiseQuestionLimit,

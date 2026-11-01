@@ -1047,6 +1047,7 @@ impl AiSessionReadPort for TursoTopicStore {
                         used_content,
                         used_event_ids,
                         facilitation_mode,
+                        purpose,
                         ..
                     } => {
                         provenance.insert(
@@ -1057,6 +1058,7 @@ impl AiSessionReadPort for TursoTopicStore {
                                 used_content,
                                 used_event_ids,
                                 facilitation_mode,
+                                purpose,
                             },
                         );
                     }
@@ -1089,12 +1091,14 @@ impl AiSessionReadPort for TursoTopicStore {
                 summary.provenance =
                     provenance.remove(&(summary.output.content_id, summary.output.version));
             }
+            let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
             Ok(Some(AiSessionView {
                 state,
                 version,
                 authorization_position: LedgerPosition::try_from(authorization_position)
                     .map_err(storage_error)?,
                 turns,
+                breadth_depth_checks,
                 insights,
                 summaries,
                 expert_requests,

@@ -629,6 +629,39 @@ The server functions are `request_expert_clarification`, `send_expert_request`,
 `decline_expert_request`, `withdraw_expert_answer`, `withdraw_expert_request`,
 `find_expert_answer_candidates` and `read_expert_answer_candidate`.
 
+#### Breadth and depth check
+
+**Check breadth and depth** in the S-03 private AI panel asks the AI which areas
+the records you can access cover, how deeply, and what is missing. You may name up
+to five areas (80 characters each) and mark each **Normal** (the default) or
+**High**; the AI never rates importance and may add areas it finds missing, always
+shown as Normal by default. It is a private-session command, not a facilitation
+mode: it follows the private-question path (owner check, question limit, the same
+processing approval, one question debited) and records only existing events
+(`QuestionAnswered`, `EvidenceUsed` with purpose `breadth-depth-check`, the budget
+events). The prompt carries your areas, the participation reason of each current
+related member (never their handle or id) and whether that member contributed to
+records you can access, the titles (never the bodies) of materials you can access
+and the same perspective records a private question uses.
+
+The missing related-member perspectives are computed by the product, not the
+AI: a related member counts as represented when they authored a claim,
+invariant proposal, claim relation, current material or objection that you can
+access (records you cannot access never count, so hidden activity changes
+nothing). The check is refused with a conflict if the related members change
+between the two snapshots. Each result lists the members still related who are
+not represented with a link to their participation reason on S-02, the limit
+warning **This check uses only records you can access. It is not a complete
+analysis.**, and a records-used summary; later membership changes show **Related
+members changed since this check** without hiding the stored result.
+
+The result is private to you: it never appears in the Q&A list, S-04 sharing,
+answer reuse, summaries, expert requests or later prompts, and it creates no
+understanding check, stance or agreement. It is marked stale like other AI
+output when the claim evidence it used changes. Sharing a check with other
+members is not available yet (see deferred work). The server function is
+`check_topic_breadth_depth`.
+
 ### Attention list and personal notifications
 
 **Needs your attention** shows what you can act on now: on S-01 (Home) for every
@@ -791,7 +824,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 27 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 28 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -804,6 +837,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `answer-reuse.spec.ts` (normalized own-answer candidates and mode/topic boundaries, read-only Use and ordinary re-ask debit, shared attribution and visible-change reasons, third-member privacy, revocation before Use, and stale own/shared-answer exclusion),
 `expert-request.spec.ts` (related-member candidates without preselection, browser-side validation, the full request preview and edit, recipient-only live delivery and content-free `expert_request` notification, no session/turn identifiers for the recipient, unrelated-member and other-topic isolation behind a public-material fence, recipient removal with `Last-Event-ID` replay, re-admission and re-relation, and limit-blocked unresolved requests sent only explicitly after a limit raise and resume),
 `expert-response.spec.ts` (answer preview and edit with browser-side validation, requester-only live delivery with attribution and an unchanged question limit and understanding, other-member isolation behind a public-material fence, normalized S-03 and composer reuse limited to the two parties with a read-only Use and a visible context-change reason, request withdrawal, decline with a note, answer withdrawal with a fresh Use read, and responder removal hiding the answer; requires `IDEAPOT_QUESTION_LIMIT` ≥ 6),
+`breadth-depth.spec.ts` (a private check with requested and AI-designated areas, the requester's High/Normal choices, the computed missing related-member perspective with its S-02 link, no leaks to other members, SSE or the Q&A list, no alignment records, live changed-members display and a fresh check, and the last question pausing the session; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
 `attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
@@ -815,7 +849,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 26 baseline specifications first;
+The `existing` Playwright project runs the 27 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

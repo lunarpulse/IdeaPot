@@ -656,6 +656,7 @@ impl ModelPort for Model {
             partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
             stale: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 }
@@ -682,6 +683,7 @@ impl ModelPort for BlockingFirstModel {
             partial_perspective: ideapot_application::PartialPerspective::default(),
             follow_up: None,
             stale: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 }
@@ -707,6 +709,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         version: 0,
         authorization_position: ideapot_kernel::LedgerPosition(25),
         turns: Vec::<SessionTurn>::new(),
+        breadth_depth_checks: Vec::new(),
         insights: Vec::new(),
         summaries: Vec::new(),
         expert_requests: Vec::new(),
@@ -1036,6 +1039,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
                 stale: Vec::new(),
+                coverage: Vec::new(),
             })
             .unwrap(),
             question_ref: content_ref(id),

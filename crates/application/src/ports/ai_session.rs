@@ -34,6 +34,68 @@ pub struct ModelAnswer {
     pub stale: Vec<ideapot_wire::AiStaleReasonWire>,
     #[serde(default)]
     pub follow_up: Option<FollowUpQuestion>,
+    /// Only a breadth and depth check fills this; the question and summary
+    /// paths clear it. Empty values are not serialized, so existing answers
+    /// keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<CoverageFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageFinding {
+    /// 1-based number of the requested area this finding answers; `None` is an
+    /// area the AI designated.
+    pub requested_area: Option<u32>,
+    pub label: String,
+    pub level: CoverageLevel,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageLevel {
+    Covered,
+    Shallow,
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaImportance {
+    #[default]
+    Normal,
+    High,
+}
+
+/// One area the requester named; the importance is the requester's choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckArea {
+    pub label: String,
+    #[serde(default)]
+    pub importance: AreaImportance,
+}
+
+/// Stored body of the check request (the `QuestionAnswered` question ref).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreadthDepthCheckRequest {
+    pub areas: Vec<CheckArea>,
+}
+
+/// How many records of each kind went into the check prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordsUsed {
+    pub perspective_records: u32,
+    pub materials: u32,
+    pub related_reasons: u32,
+}
+
+/// Stored body of the check result (the `QuestionAnswered` answer ref).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreadthDepthCheckOutput {
+    pub answer: ModelAnswer,
+    pub considered_members: Vec<Uuid>,
+    pub unrepresented_members: Vec<Uuid>,
+    pub records_used: RecordsUsed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +161,9 @@ pub struct SessionProvenance {
     pub used_event_ids: Vec<EventId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facilitation_mode: Option<String>,
+    /// `EvidenceUsed.purpose` of the recorded output.
+    #[serde(default)]
+    pub purpose: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTurn {
@@ -211,16 +276,41 @@ pub fn fold_expert_request(
     }
     Ok(())
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSessionView {
     pub state: AiSessionState,
     pub version: u64,
     pub authorization_position: LedgerPosition,
     pub turns: Vec<SessionTurn>,
+    /// Breadth and depth checks, split out of `turns` by
+    /// `split_breadth_depth_checks`: question = request JSON, answer = output JSON.
+    pub breadth_depth_checks: Vec<SessionTurn>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
     pub expert_requests: Vec<ExpertRequestRecord>,
+}
+
+/// Moves every breadth and depth check out of `turns`, keeping order. Every
+/// backend calls this right after attaching provenance, so no turn consumer
+/// (Q&A list, sharing, reuse, summary, expert request, prompt history) sees a
+/// check. A turn without provenance is a legacy question and stays.
+pub fn split_breadth_depth_checks(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
+    let is_check = |turn: &SessionTurn| {
+        turn.provenance.as_ref().is_some_and(|provenance| {
+            provenance.purpose == ideapot_domain::ai_session::BREADTH_DEPTH_CHECK_PURPOSE
+        })
+    };
+    let mut checks = Vec::new();
+    let mut kept = Vec::with_capacity(turns.len());
+    for turn in std::mem::take(turns) {
+        if is_check(&turn) {
+            checks.push(turn);
+        } else {
+            kept.push(turn);
+        }
+    }
+    *turns = kept;
+    checks
 }
 
 /// One request's exchange folded from its exchange stream. Bodies are empty

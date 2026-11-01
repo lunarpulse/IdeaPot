@@ -138,6 +138,64 @@ fn summary_forces_mode_to_none_even_when_generation_requests_clarification() {
 }
 
 #[test]
+fn breadth_depth_check_records_question_events_with_its_own_purpose_and_no_mode() {
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    let plain = ai_session::decide_breadth_depth_check(&initial, question(None));
+    let forced =
+        ai_session::decide_breadth_depth_check(&initial, question(Some("clarification".into())));
+    assert_eq!(plain, forced);
+    assert!(matches!(
+        plain.as_deref(),
+        Ok([
+            AiSessionEvent::QuestionAnswered { .. },
+            AiSessionEvent::EvidenceUsed {
+                purpose,
+                facilitation_mode: None,
+                ..
+            },
+            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+        ]) if purpose == ai_session::BREADTH_DEPTH_CHECK_PURPOSE
+    ));
+    assert_eq!(
+        ai_session::BREADTH_DEPTH_CHECK_PURPOSE,
+        "breadth-depth-check"
+    );
+    // The last question also exhausts the session.
+    let last = ai_session::decide_breadth_depth_check(&state(), question(None));
+    assert!(matches!(
+        last.as_deref(),
+        Ok([
+            AiSessionEvent::QuestionAnswered { .. },
+            AiSessionEvent::EvidenceUsed { .. },
+            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+            AiSessionEvent::QuestionBudgetExhausted { .. },
+        ])
+    ));
+}
+
+#[test]
+fn breadth_depth_check_rejects_other_owner_and_spent_budget() {
+    let mut other = question(None);
+    other.owner_id = Uuid::from_u128(99);
+    assert_eq!(
+        ai_session::decide_breadth_depth_check(&state(), other),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    let spent = AiSessionState {
+        questions_used: 1,
+        exhausted: true,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::decide_breadth_depth_check(&spent, question(None)),
+        Err(AiSessionError::BudgetExhausted)
+    );
+}
+
+#[test]
 fn legacy_question_json_defaults_mode_to_none_and_reserializes_unchanged(
 ) -> Result<(), serde_json::Error> {
     let legacy = concat!(

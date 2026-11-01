@@ -508,6 +508,8 @@ pub struct AiSessionWire {
     pub turns: Vec<AiSessionTurnWire>,
     pub insights: Vec<AiInsightWire>,
     pub summaries: Vec<AiSummaryWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breadth_depth_checks: Vec<BreadthDepthCheckWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -517,6 +519,77 @@ pub struct AiSessionTurnWire {
     pub answer: AiAnswerWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facilitation_mode: Option<String>,
+}
+
+/// The requester's own choice for one area; the AI never sets it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaImportanceWire {
+    #[default]
+    Normal,
+    High,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckAreaRequestWire {
+    pub label: String,
+    #[serde(default)]
+    pub importance: AreaImportanceWire,
+}
+
+/// Explicit breadth and depth check request; zero to five areas.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BreadthDepthCheckRequestWire {
+    pub session_id: String,
+    pub command_id: String,
+    #[serde(default)]
+    pub areas: Vec<CheckAreaRequestWire>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageLevelWire {
+    Covered,
+    Shallow,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckAreaWire {
+    pub label: String,
+    pub importance: AreaImportanceWire,
+    /// `true` for an area the requester named, `false` for one the AI designated.
+    pub requested: bool,
+    /// Absent when the AI returned nothing for a requested area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<CoverageLevelWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A related member with no contribution in records the viewer can access.
+/// The handle is already visible to every member; it also derives the S-02 anchor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MissingMemberPerspectiveWire {
+    pub handle: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecordsUsedWire {
+    pub perspective_records: u32,
+    pub materials: u32,
+    pub related_reasons: u32,
+}
+
+/// One stored check as its owner sees it. It carries no event id or content ref.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BreadthDepthCheckWire {
+    pub check_id: String,
+    pub areas: Vec<CheckAreaWire>,
+    pub answer: AiAnswerWire,
+    pub missing_members: Vec<MissingMemberPerspectiveWire>,
+    pub members_changed: bool,
+    pub records_used: RecordsUsedWire,
 }
 
 /// Conservative question equivalence shared by the browser lookup guard and

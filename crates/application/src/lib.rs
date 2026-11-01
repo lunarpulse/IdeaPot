@@ -107,16 +107,18 @@ pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
 pub use ideapot_kernel::{EpistemicTier, LedgerPosition, Uuid};
 
 // Re-export determinism port traits (adapters and composition root depend on application).
+pub use ideapot_domain::ai_session::BREADTH_DEPTH_CHECK_PURPOSE;
 pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
-    fold_expert_exchange, fold_expert_request, AiSessionReadPort, AiSessionView,
-    ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord, FollowUpQuestion,
-    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
-    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, SessionInsight,
-    SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
+    fold_expert_exchange, fold_expert_request, split_breadth_depth_checks, AiSessionReadPort,
+    AiSessionView, AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea,
+    CoverageFinding, CoverageLevel, ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord,
+    FollowUpQuestion, MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget,
+    RecordsUsed, SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -157,6 +159,13 @@ pub use services::ai_session::{
 pub use services::attention::{
     mark_attention_read, read_notification_settings, set_notification_settings,
     AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
+};
+pub use services::breadth_depth::{
+    check_breadth_depth, present_breadth_depth_checks, BreadthDepthAreaView, BreadthDepthCheckView,
+    MissingMemberView,
+};
+pub use services::context_assembler::{
+    BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
 };
 pub use services::expert_exchange::{
     answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,

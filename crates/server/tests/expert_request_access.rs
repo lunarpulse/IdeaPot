@@ -61,6 +61,7 @@ impl ModelPort for Model {
             follow_up: None,
             partial_perspective: Default::default(),
             stale: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 }

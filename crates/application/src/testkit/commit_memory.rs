@@ -855,6 +855,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                     used_content,
                     used_event_ids,
                     facilitation_mode,
+                    purpose,
                     ..
                 }) => {
                     provenance.insert(
@@ -865,6 +866,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                             used_content: used_content.clone(),
                             used_event_ids: used_event_ids.clone(),
                             facilitation_mode: facilitation_mode.clone(),
+                            purpose: purpose.clone(),
                         },
                     );
                 }
@@ -883,6 +885,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             request.question = memory_content(&state, &request.question_ref)?;
             request.reason = memory_content(&state, &request.reason_ref)?;
         }
+        let breadth_depth_checks = crate::split_breadth_depth_checks(&mut turns);
         Ok(Some(crate::AiSessionView {
             state: session,
             version,
@@ -891,6 +894,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                 .last()
                 .map_or(LedgerPosition::ZERO, |(position, _)| *position),
             turns,
+            breadth_depth_checks,
             insights,
             summaries,
             expert_requests,

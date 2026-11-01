@@ -294,7 +294,7 @@ pub fn TopicWorkbench(
                     p { "Read at {utc(data.read_at_micros)}" }
                     h2 { class: "mt-4 text-doc-h3", "Related members" }
                     if data.related_members.is_empty() { p { "None yet" } }
-                    for member in &data.related_members { p { "{member.handle}: {member.reason}" } }
+                    for (member, anchor) in related_anchors(&data.related_members) { p { key: "{anchor}", id: "{anchor}", tabindex: "-1", "{member.handle}: {member.reason}" } }
                 }
                 div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }
@@ -1181,6 +1181,21 @@ pub(crate) fn Choice(
         }
         FieldError { name, errors, scope }
     }
+}
+
+/// Each related member with the anchor of their reason, unique within the list.
+fn related_anchors(
+    members: &[ideapot_wire::workbench::RelatedMemberWire],
+) -> Vec<(&ideapot_wire::workbench::RelatedMemberWire, String)> {
+    let mut taken = Vec::with_capacity(members.len());
+    members
+        .iter()
+        .map(|member| {
+            let anchor = ideapot_wire::workbench::related_member_anchor(&member.handle, &taken);
+            taken.push(anchor.clone());
+            (member, anchor)
+        })
+        .collect()
 }
 
 pub(crate) fn restore_focus(element_id: &str) {

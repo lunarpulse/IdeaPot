@@ -53,6 +53,7 @@ impl ModelPort for Model {
             partial_perspective: PartialPerspective::default(),
             follow_up: None,
             stale: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 }
@@ -501,6 +502,7 @@ async fn correction_impact_propagates_through_answer_and_summary_only_lineage() 
         used_content: vec![first.clone()],
         used_event_ids: Vec::new(),
         facilitation_mode: None,
+        purpose: "private-question".into(),
     });
     let second_ref = second.answer_ref.clone();
     view.turns.push(second);
@@ -519,6 +521,7 @@ async fn correction_impact_propagates_through_answer_and_summary_only_lineage() 
             used_content: vec![second_ref.clone()],
             used_event_ids: Vec::new(),
             facilitation_mode: None,
+            purpose: "share-summary".into(),
         }),
     });
     f.correct(claim, 1, material).await;
@@ -1121,6 +1124,7 @@ impl ModelPort for FollowUpOnlyModel {
                 question: "Which recorded evidence would clarify this objection?".into(),
                 reason: "The recorded reasons do not settle the uncertainty.".into(),
             }),
+            coverage: Vec::new(),
         })
     }
 }
@@ -1833,6 +1837,7 @@ async fn invariant_impact_propagates_but_omitted_legacy_and_unrelated_lineage_st
         used_content: vec![first.clone()],
         used_event_ids: Vec::new(),
         facilitation_mode: None,
+        purpose: "private-question".into(),
     });
     let dependent_ref = dependent.answer_ref.clone();
     view.turns.push(dependent);
@@ -1851,6 +1856,7 @@ async fn invariant_impact_propagates_but_omitted_legacy_and_unrelated_lineage_st
             used_content: vec![dependent_ref.clone()],
             used_event_ids: Vec::new(),
             facilitation_mode: None,
+            purpose: "share-summary".into(),
         }),
     });
 

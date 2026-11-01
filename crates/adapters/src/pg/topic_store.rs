@@ -728,6 +728,7 @@ impl AiSessionReadPort for PgTopicStore {
                     used_content,
                     used_event_ids,
                     facilitation_mode,
+                    purpose,
                     ..
                 } => {
                     provenance.insert(
@@ -738,6 +739,7 @@ impl AiSessionReadPort for PgTopicStore {
                             used_content,
                             used_event_ids,
                             facilitation_mode,
+                            purpose,
                         },
                     );
                 }
@@ -771,12 +773,14 @@ impl AiSessionReadPort for PgTopicStore {
                 provenance.remove(&(summary.output.content_id, summary.output.version));
         }
         tx.commit().await.map_err(database_error)?;
+        let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
         Ok(Some(ideapot_application::AiSessionView {
             state,
             version: u64::try_from(version).map_err(storage_error)?,
             authorization_position: LedgerPosition::try_from(authorization_position)
                 .map_err(storage_error)?,
             turns,
+            breadth_depth_checks,
             insights,
             summaries,
             expert_requests,

@@ -152,6 +152,14 @@ impl AiImpact {
             .turns
             .iter()
             .map(|turn| (&turn.answer_ref, turn.provenance.as_ref(), &[][..], &[][..]))
+            .chain(session.breadth_depth_checks.iter().map(|check| {
+                (
+                    &check.answer_ref,
+                    check.provenance.as_ref(),
+                    &[][..],
+                    &[][..],
+                )
+            }))
             .chain(session.summaries.iter().map(|summary| {
                 (
                     &summary.output,

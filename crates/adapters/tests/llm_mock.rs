@@ -80,3 +80,94 @@ async fn responses_api_uses_no_storage_or_hosted_tools_and_parses_structured_out
     assert!(answer.follow_up.is_none());
     server.await.expect("mock server");
 }
+
+/// Serves one request and returns its body, answering with `response_text`.
+async fn serve_once(response_text: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock provider");
+    let address = listener.local_addr().expect("mock provider address");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept provider request");
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 2048];
+        loop {
+            let count = socket.read(&mut buffer).await.expect("read request");
+            request.extend_from_slice(&buffer[..count]);
+            if let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let header = String::from_utf8_lossy(&request[..header_end]);
+                let content_length = header
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if request.len() >= header_end + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        let body = request
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|index| String::from_utf8_lossy(&request[index + 4..]).into_owned())
+            .unwrap_or_default();
+        let response_body = format!(
+            r#"{{"output":[{{"type":"message","content":[{{"type":"output_text","text":{}}}]}}]}}"#,
+            serde_json::to_string(response_text).expect("encode provider text")
+        );
+        let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response_body.len(), response_body);
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("write mock response");
+        body
+    });
+    (format!("http://{address}/v1/responses"), server)
+}
+
+async fn ask(endpoint: String, purpose: &str) -> ideapot_application::ModelAnswer {
+    OpenAiModel::with_endpoint("test-key".to_owned(), endpoint)
+        .expect("build mock model")
+        .answer(ModelRequest {
+            model_id: "gpt-6-luna".to_owned(),
+            prompt: "prompt".to_owned(),
+            purpose: purpose.to_owned(),
+            topic_id: Uuid::now_v7(),
+        })
+        .await
+        .expect("parse model answer")
+}
+
+#[tokio::test]
+async fn only_the_breadth_depth_check_asks_for_and_parses_coverage() {
+    use ideapot_application::{CoverageLevel, BREADTH_DEPTH_CHECK_PURPOSE};
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let checked = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"coverage":[{"requested_area":1,"label":"A","level":"shallow","note":"n"},{"requested_area":null,"label":"B","level":"missing","note":""}]}"#;
+
+    let (endpoint, server) = serve_once(checked).await;
+    let answer = ask(endpoint, BREADTH_DEPTH_CHECK_PURPOSE).await;
+    let check_body = server.await.expect("mock server");
+    assert!(check_body.contains("\"coverage\""));
+    assert!(check_body.contains("\"requested_area\""));
+    assert!(check_body.contains("\"covered\",\"shallow\",\"missing\""));
+    assert_eq!(answer.coverage.len(), 2);
+    assert_eq!(answer.coverage[0].requested_area, Some(1));
+    assert_eq!(answer.coverage[0].level, CoverageLevel::Shallow);
+    assert_eq!(answer.coverage[1].requested_area, None);
+    assert_eq!(answer.coverage[1].level, CoverageLevel::Missing);
+
+    // Every other purpose keeps its request body free of the coverage schema.
+    for purpose in ["private-question", "share-summary", "expert-request"] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert!(!body.contains("coverage"), "{purpose}");
+        assert!(!body.contains("requested_area"), "{purpose}");
+        assert!(answer.coverage.is_empty());
+    }
+}

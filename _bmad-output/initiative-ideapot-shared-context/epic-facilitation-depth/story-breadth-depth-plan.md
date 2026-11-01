@@ -3,8 +3,8 @@ title: 'AI 폭·깊이 점검'
 type: 'feature'
 ticket: '8'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '0ebb46361b8b2562facd46b53778120d7091744b'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -162,9 +162,25 @@ deferred: []
 
 ## Implementation Notes
 
+계획대로 구현했다(새 이벤트·필드·golden·migration 없음, `crates/domain/tests/golden/` 무변경). 계획 밖 판단과 확인 사항만 적는다.
+
+- **계층별 변경:** domain `BREADTH_DEPTH_CHECK_PURPOSE`·`decide_breadth_depth_check`; application `ports/ai_session.rs`(`ModelAnswer.coverage`, `CoverageFinding`/`CoverageLevel`, `CheckArea`/`AreaImportance`, `BreadthDepthCheckRequest`/`Output`, `RecordsUsed`, `SessionProvenance.purpose`, `AiSessionView.breadth_depth_checks`, `split_breadth_depth_checks`), `services/breadth_depth.rs`(명령·표시 모델), `context_assembler.rs`(상수 3개, 관점 예산 루프를 `take_perspectives`로 추출해 질문 prompt 바이트 불변, `breadth_depth_check`), `workbench.rs`(`visible_contributors`), `ai_impact.rs`, `ai_session.rs`(`record_with_id`·`decode_result` `pub(super)`, 질문·요약 `coverage.clear()`); 세 backend `SessionProvenance.purpose`·분리 호출; conformance `breadth_depth_check_partition`와 `ai_session_provenance`의 purpose 단정; llm `coverage` schema(점검 purpose만); 가짜 모델; wire/서버 함수 `check_topic_breadth_depth`/`session_payload`(`ai_answer_wire` 공용화); web `breadth_depth.rs`·S-02 `related-member-{handle slug}` anchor(`ideapot_wire::workbench::related_member_anchor`, 중복이면 `-2`… 접미사); README·e2e·deferred-work.
+- **계획과 다른 점(작은 편차):** (1) `ContextAssembler::breadth_depth_check`의 `materials`는 `&[String]`이 아니라 `&[(ContentRef, String)]`이고 `(AssembledContext, 관점 기록 수)`를 돌려준다. 자료 제목 ref를 `used_content`에 직접 넣고(계획: `compose_summary`처럼) `records_used.perspective_records`(예산 안에 들어간 수)를 얻기 위해서다. (2) 구성원 참여 이유 ref는 증거 후보(`event_id` = 마지막 `TopicMemberRelated`)로 AD-8 필터를 거치고, 하나라도 통과하지 못하면 `Conflict`로 닫는다(관련 구성원은 항상 통과하므로 도달 불가 방어). (3) 점검 결과의 `AiSessionResult.answer`는 `None`이라 서버 함수는 결과를 쓰지 않고 `owned_ai_session` → `session_payload`로 다시 읽는다. (4) 입력 검증은 영역 개수를 이름 검사보다 먼저 판정한다(6개 + 빈 이름은 `Use at most 5 areas`). (5) `BreadthDepthChecks`는 성공 응답의 `AiSessionWire`로 `session`을 바로 갱신하고, 새 제목으로의 focus는 렌더 뒤 `use_effect`가 옮긴다(`restore_focus`는 즉시 실행이라 요소가 있어야 한다).
+- **리뷰 반영(2026-11-01):** (a) `RelatedMemberWire.member_id`와 `MissingMemberPerspectiveWire.member_id`는 만들지 않는다(계약 문구와 다른 편차): S-02 모든 열람자에게 계정 id를 새로 노출하지 않도록 S-02 DOM id와 점검의 링크 href는 이미 보이는 handle만으로 만든 `related-member-{slug}`이고, 점검 wire는 `handle`만 가진다. 슬러그가 겹치면 S-02 목록 순서대로 `-2`가 붙고 점검 링크는 첫 번째를 가리킨다. (b) 영역 이름에 제어 문자(개행 포함)가 있으면 `Invalid("Keep each area name on one line")`로 거절해 prompt 줄 위조를 막는다. (c) 멱등 replay도 `ask_question`처럼 소유자·세션·topic 접근을 먼저 판정하고 접근을 잃었으면 저장 결과 대신 `NotFound`를 준다.
+- **성능:** 명령은 `ask_question`과 같은 읽기 수(workbench snapshot 3: s1·모델 전·s2)이고, 표시 모델은 `session_payload`가 이미 가진 snapshot을 쓴다(`AiSessionWire` 읽기에 snapshot·읽기 추가 없음). 새 live refetch·`ChangeKind`·알림 분기 없음. 점검 commit의 세 이벤트가 소유자에게만 `ai_session` 알림 세 개를 보낸다(기존 분기).
+- **알려진 한계:** 자료 제목 ref는 증거 필터를 거치지 않아 제목만 개정된 자료는 점검을 stale로 만들지 않는다(claim 근거 개정만 stale; 계획 Design Notes의 "남는 위험"과 같은 범위). `decide_breadth_depth_check` 오류는 `ask_question`처럼 `BudgetExhausted`로 접히며, 소유자 불일치는 앞 단계 `NotFound`가 먼저라 도달하지 않는다. 실제 모델의 지침 준수는 가짜 모델로 보증되지 않는다.
+- **4.9 확장 여지:** 요청·결과 본문은 `BreadthDepthCheckRequest { areas }`·`BreadthDepthCheckOutput`(JSON, `serde(default)` 추가 가능)이고 prompt 버전은 `BREADTH_DEPTH_ASSEMBLY_VERSION` 상수 한 곳이다. `EvidenceUsed.assembly_version`이 v1/v2를 구분하므로 `breadth-depth-v2`와 key question 필드는 새 이벤트 없이 같은 분리 경로(`split_breadth_depth_checks`, purpose)를 쓴다.
+- **검증(실행한 것):** `cargo test -p ideapot-domain`·`-p ideapot-application`(`tests/breadth_depth.rs` 20개 + assembler 5개 + 기존 전체)·`-p ideapot-wire`·`-p ideapot-web --features server --lib breadth_depth`(9개)·`-p ideapot-adapters --features llm --test llm_mock`·`-p ideapot-server --test breadth_depth_access`·`--lib breadth_depth`·`--features test-kit --bin ideapot-server test_model`(6개) 통과; PG conformance(ignored)와 Turso conformance 통과(`breadth_depth_check_partition`·`ai_session_provenance` 세 backend 같은 transcript); `cargo fmt --check`, `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings`, `-p ideapot-server --features test-kit --all-targets`, wasm32 `-p ideapot-web --features web` clippy 무경고; PG compose e2e `breadth-depth.spec.ts` 3개 시나리오 통과. 실행하지 않은 것: 전체 workspace 테스트·xtask·전체 e2e(Turso compose 포함)·`cargo deny`/NOTICE.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer)
+- verdicts: 3 findings - high 0, medium 1, low 2, false 0, maybe-false 0
+  - `[medium]` `[patch]` `RelatedMemberWire.member_id`가 S-02 모든 열람자와 DOM 앵커에 계정 UUID를 노출한다(기존에는 핸들·이유뿐, 전문가 후보 id는 소유자 전용). `member_id` 제거, 핸들에서 만든 `related-member-<slug>` 앵커(충돌 시 `-2`…)로 대체. 반영.
+  - `[low]` `[patch]` `validate_areas`가 개행 등 제어 문자를 허용해 프롬프트의 영역 줄을 위조할 수 있다(요청자 본인에게만 영향). 제어 문자 거부 + 위조 시도 테스트. 반영.
+  - `[low]` `[patch]` 멱등 재생이 소유자·세션·토픽 권한 확인보다 먼저 결과를 돌려준다. `ask_question`처럼 권한 확인 후 재생, 접근 상실 시 NotFound + 테스트. 반영.
 
 ## Design Notes
 
@@ -202,3 +218,10 @@ deferred: []
 
 **Manual checks (if no CLI):**
 - `cargo test -p ideapot-application context_assembler`의 기존 질문 prompt 단정이 helper 추출 뒤에도 바이트 그대로인지 diff로 확인한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1098 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 67 passed, e2e_turso 67 passed.
+- 리뷰: haiku-5.5 reviewer 1회, 3건(medium 1, low 2) 모두 패치. 핵심은 S-02에 계정 id를 노출하던 `member_id`를 제거하고 핸들 기반 앵커로 바꾼 것.
+- 새 이벤트·golden·마이그레이션·의존성 없음(기존 `QuestionAnswered`/`EvidenceUsed` 재사용).

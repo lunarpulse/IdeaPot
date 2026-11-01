@@ -1044,6 +1044,7 @@ impl ModelPort for CaptureModel {
             },
             follow_up: None,
             stale: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 }

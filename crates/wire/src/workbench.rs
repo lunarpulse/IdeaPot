@@ -222,6 +222,29 @@ impl TopicWorkbenchWire {
         }
     }
 }
+/// The DOM anchor of a related member's participation reason, derived only
+/// from the already-visible handle (no account id). `taken` holds the anchors
+/// already used earlier in the visible list; a collision gets a numeric suffix.
+pub fn related_member_anchor(handle: &str, taken: &[String]) -> String {
+    let slug: String = handle
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = format!("related-member-{slug}");
+    let mut anchor = base.clone();
+    let mut n = 2;
+    while taken.contains(&anchor) {
+        anchor = format!("{base}-{n}");
+        n += 1;
+    }
+    anchor
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedMemberWire {
     pub handle: String,

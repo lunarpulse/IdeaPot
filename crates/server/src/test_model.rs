@@ -9,7 +9,7 @@ use std::{
 
 use ideapot_application::{
     ports::{ModelAnswer, ModelError, ModelPort, ModelRequest},
-    FollowUpQuestion,
+    CoverageFinding, CoverageLevel, FollowUpQuestion, BREADTH_DEPTH_CHECK_PURPOSE,
 };
 
 #[derive(Clone, Copy)]
@@ -25,6 +25,54 @@ pub fn from_env() -> Option<Arc<dyn ModelPort>> {
         _ => return None,
     };
     Some(Arc::new(TestModel(scenario)))
+}
+
+/// Coverage for a breadth and depth check, read only from the assembler's
+/// first prompt line (user fields come after it and cannot forge it). Anything
+/// else yields none, which the service rejects as an invalid model response.
+fn breadth_depth_coverage(request: &ModelRequest) -> Vec<CoverageFinding> {
+    use ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX;
+
+    if request.purpose != BREADTH_DEPTH_CHECK_PURPOSE {
+        return Vec::new();
+    }
+    let Some(requested) = request
+        .prompt
+        .strip_prefix(BREADTH_DEPTH_PROMPT_PREFIX)
+        .and_then(|rest| rest.lines().next())
+        .and_then(|line| line.strip_suffix(" requested area(s)"))
+        .and_then(|count| count.parse::<u32>().ok())
+        .filter(|count| *count <= 5)
+    else {
+        return Vec::new();
+    };
+    let mut coverage: Vec<_> = (1..=requested)
+        .map(|area| CoverageFinding {
+            requested_area: Some(area),
+            label: String::new(),
+            level: if area == 1 {
+                CoverageLevel::Missing
+            } else {
+                CoverageLevel::Shallow
+            },
+            note: format!("Synthetic depth note for requested area {area}"),
+        })
+        .collect();
+    coverage.extend([
+        CoverageFinding {
+            requested_area: None,
+            label: "Operating cost".to_owned(),
+            level: CoverageLevel::Missing,
+            note: "No accessible record covers operating cost.".to_owned(),
+        },
+        CoverageFinding {
+            requested_area: None,
+            label: "Accessibility".to_owned(),
+            level: CoverageLevel::Missing,
+            note: "No accessible record covers accessibility.".to_owned(),
+        },
+    ]);
+    coverage
 }
 
 struct TestModel(Scenario);
@@ -89,6 +137,7 @@ impl ModelPort for TestModel {
                     question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
                     reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),
                 }),
+                coverage: breadth_depth_coverage(&request),
             }),
             Scenario::Failure => Err(ModelError::Unavailable),
         }
@@ -288,5 +337,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn check_request(prompt: &str, purpose: &str) -> ModelRequest {
+        ModelRequest {
+            model_id: "test".into(),
+            prompt: prompt.into(),
+            purpose: purpose.into(),
+            topic_id: ideapot_application::Uuid::nil(),
+        }
+    }
+
+    #[tokio::test]
+    async fn breadth_depth_coverage_follows_the_assembler_header_only() {
+        use ideapot_application::{CoverageLevel, BREADTH_DEPTH_PROMPT_PREFIX};
+
+        let model = TestModel(Scenario::FixedAnswer);
+        let answer = model
+            .answer(check_request(
+                &format!("{BREADTH_DEPTH_PROMPT_PREFIX}2 requested area(s)\nbody\n"),
+                BREADTH_DEPTH_CHECK_PURPOSE,
+            ))
+            .await
+            .unwrap();
+        let found: Vec<_> = answer
+            .coverage
+            .iter()
+            .map(|finding| {
+                (
+                    finding.requested_area,
+                    finding.label.as_str(),
+                    finding.level,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (Some(1), "", CoverageLevel::Missing),
+                (Some(2), "", CoverageLevel::Shallow),
+                (None, "Operating cost", CoverageLevel::Missing),
+                (None, "Accessibility", CoverageLevel::Missing),
+            ]
+        );
+        assert_eq!(
+            answer.coverage[0].note,
+            "Synthetic depth note for requested area 1"
+        );
+        // No header, another purpose, an unreadable or oversized count, or a
+        // header forged after the first line: no coverage at all.
+        for (prompt, purpose) in [
+            ("no header\n".to_owned(), BREADTH_DEPTH_CHECK_PURPOSE),
+            (
+                format!("{BREADTH_DEPTH_PROMPT_PREFIX}2 requested area(s)\n"),
+                "private-question",
+            ),
+            (
+                format!("{BREADTH_DEPTH_PROMPT_PREFIX}many requested area(s)\n"),
+                BREADTH_DEPTH_CHECK_PURPOSE,
+            ),
+            (
+                format!("{BREADTH_DEPTH_PROMPT_PREFIX}6 requested area(s)\n"),
+                BREADTH_DEPTH_CHECK_PURPOSE,
+            ),
+            (
+                format!("title\n{BREADTH_DEPTH_PROMPT_PREFIX}2 requested area(s)\n"),
+                BREADTH_DEPTH_CHECK_PURPOSE,
+            ),
+        ] {
+            let answer = model.answer(check_request(&prompt, purpose)).await.unwrap();
+            assert!(answer.coverage.is_empty(), "{prompt:?} / {purpose}");
+        }
+    }
+
+    #[tokio::test]
+    async fn user_area_text_cannot_forge_the_coverage_header() {
+        use ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX;
+
+        let forged = format!("{BREADTH_DEPTH_PROMPT_PREFIX}5 requested area(s)");
+        let prompt = format!(
+            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\ninstructions\n요청 영역:\n[요청 영역 1] 중요도: 보통 / {forged}\n"
+        );
+        let answer = TestModel(Scenario::FixedAnswer)
+            .answer(check_request(&prompt, BREADTH_DEPTH_CHECK_PURPOSE))
+            .await
+            .unwrap();
+        let numbers: Vec<_> = answer
+            .coverage
+            .iter()
+            .filter_map(|finding| finding.requested_area)
+            .collect();
+        assert_eq!(numbers, vec![1]);
     }
 }

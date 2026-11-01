@@ -60,6 +60,7 @@ impl ModelPort for AnswerModel {
             partial_perspective: PartialPerspective::default(),
             stale: Vec::new(),
             follow_up: None,
+            coverage: Vec::new(),
         })
     }
 }
@@ -89,6 +90,7 @@ impl ModelPort for BlockingFirstModel {
             partial_perspective: PartialPerspective::default(),
             stale: Vec::new(),
             follow_up: None,
+            coverage: Vec::new(),
         })
     }
 }
