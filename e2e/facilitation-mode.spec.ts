@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, form, ready } from "./support";
+import { commit, form, privatePanel, ready } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -20,7 +20,6 @@ const generatedNotice = "생성된 내용(검증 아님)";
 const mode = (page: Page) => page.getByRole("combobox", { name: "Facilitation mode", exact: true });
 const questionInput = (page: Page) => page.getByRole("textbox", { name: "Question", exact: true });
 const askButton = (page: Page) => page.getByRole("button", { name: "Ask privately", exact: true });
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
 const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
 const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 

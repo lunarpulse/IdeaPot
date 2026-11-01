@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { disclosedForm as form } from "./support";
+import { form } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";

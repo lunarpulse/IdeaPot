@@ -9,8 +9,10 @@ use std::sync::{
 use async_trait::async_trait;
 use ideapot_application::{
     services::{
-        agreement::handle_agreement, ai_impact::AiImpact, reuse_candidates::normalize_question,
-        understanding::handle_understanding,
+        agreement::handle_agreement,
+        ai_impact::AiImpact,
+        reuse_candidates::normalize_question,
+        understanding::{handle_understanding, UnderstandingReads},
     },
     testkit::{
         blob_memory::MemoryBlobStore,
@@ -973,8 +975,11 @@ async fn real_alignment_stance_and_agreement_records_do_not_influence_reuse_outp
     let claim = f.claim(material).await;
     let question = handle_understanding(
         f.store.as_ref(),
-        f.store.clone(),
-        f.store.clone(),
+        UnderstandingReads {
+            reads: f.store.clone(),
+            access: f.store.clone(),
+            sessions: None,
+        },
         &f.ids,
         &f.clock,
         &principal(f.author),
@@ -1015,8 +1020,11 @@ async fn real_alignment_stance_and_agreement_records_do_not_influence_reuse_outp
         ] {
             handle_understanding(
                 f.store.as_ref(),
-                f.store.clone(),
-                f.store.clone(),
+                UnderstandingReads {
+                    reads: f.store.clone(),
+                    access: f.store.clone(),
+                    sessions: None,
+                },
                 &f.ids,
                 &f.clock,
                 &principal(who),

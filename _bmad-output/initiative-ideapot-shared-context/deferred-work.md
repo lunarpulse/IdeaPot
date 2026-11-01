@@ -100,6 +100,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-backend-parity/story-retro-a1-a8-remediation-plan.md`
   summary: README says `pg_access_upgrade` creates its schema in the database `PGDATABASE` selects, but the test reads `DATABASE_URL`.
   evidence: `crates/adapters/tests/pg_access_upgrade.rs:134` reads `DATABASE_URL`, and `PGDATABASE` only matters when the URL omits a database. The sentence predates this change; found by the review's supplementary docs/CI lens.
+  resolved: 2026-11-01 (story 4.10, `story-refactor-sweep-plan.md` item 1): the README sentence now says `pg_access_upgrade` creates its schema in the database `DATABASE_URL` names, or the one `PGDATABASE` selects when the URL omits it.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-backend-parity/story-retro-a1-a8-remediation-plan.md`
   summary: Run the epic 2 conformance CI job (memory + Turso + PostgreSQL 18.6, `pg_workbench`, `pg_ledger`, `pg_access_upgrade` ignored suites) on hosted CI and attach the run log to the epic 2 retrospective.
@@ -125,6 +126,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-facilitation-mode-tracer-plan.md`
   summary: PG compose e2e intermittently fails one multi-user consensus step in a different spec each run (`invariant-impact` submit response not ok at `establishConsensus`, `withdrawal`/`consensus`/`alignment-stance` "Your statement" form or statement submit missing), then passes unchanged on rerun; the Turso profile has not shown it since story 3.10.
   evidence: Seen in the 3.7, 3.9, 3.13, 3.15 and 4.1 gate runs (4.1: three of five PG runs, passing runs 1-2, 6 and three manual full runs with a debug print). Not reproduced alone. Suspect a missed or late agreement/understanding live-update refresh or a conflict at the statement commit; investigate in the epic 4 refactor sweep or a dedicated spike before the epic integration suite.
+  resolved: 2026-10-31, see the 4.3 entry below (`story-answer-reuse-plan.md`, "Root-cause hypotheses for the intermittent PG-only consensus-step e2e flake"): a test-only cause, fixed by `expectTopicVersionOf` in `e2e/support.ts`. The 4.10 sweep only moved shared helpers and left that fix as is.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-answer-reuse-plan.md`
   summary: CAP-19 also names existing materials and the asker's own current understanding check as possible "existing answers"; story 4.3 offers only AI turns (own and S-04-shared). A later story must decide how to offer materials and the own alignment (NFR-4: alignment is not reused across versions) and whether a "used earlier answer" audit event (NFR-5) is wanted.
@@ -173,3 +175,15 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-individualized-questions-plan.md`
   summary: Whether a real model writes possible misunderstandings as "what the records say" rather than as judgments about the person, and keeps factual uncertainty and open disagreement out of them, is not verified. Every automated test uses the fake model's fixed proposals (`crates/server/src/test_model.rs`); the `breadth-depth-v2` instructions are the only safeguard.
   evidence: Listed under remaining risks in the 4.9 plan. Check with the production model during the pilot, before relying on the proposals' wording.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
+  summary: `#[allow(clippy::too_many_arguments)]` sits on 21 application service functions and methods (epic 4: `breadth_depth.rs`, `expert_exchange.rs` x4, `expert_request.rs` x2; the other 14 in the epic 1-3 `ai_session`, `agreement`, `artifact_handler`, `attachments`, `context_assembler`, `sharing`, `workbench`). Story 4.9 avoided it with port/request bundle structs (`AdoptKeyQuestionsPorts`/`Request`).
+  evidence: Changing only some would create a third convention, so move every command to one convention in a separate cleanup; public function signatures and the web and test call sites all change.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
+  summary: `services/expert_request.rs::expert_requests` (the 4.4 owner list) is used only by tests and conformance (`persistence.rs` ~5340) since 4.6 moved the web call site to `sent_reflected`.
+  evidence: Removing it means changing the conformance read path, which changes what is verified; left in place by the 4.10 sweep.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
+  summary: `attention` and `sharing_policy` keep parallel copies of `human_id`, `command_key` and `record` that differ only in the error type, scope marker and event type (4.7 followed the 3.15 pattern).
+  evidence: Sharing them needs a new abstraction such as an error-conversion trait, so the 4.10 sweep left them; revisit together with the `too_many_arguments` convention cleanup.

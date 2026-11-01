@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { ready } from "./support";
+import { ask as askPrivately, noLeaks, openSession, privatePanel, ready, remaining, replay, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -63,10 +62,6 @@ const notificationsRegion = (page: Page) => page.getByRole("region", { name: "Yo
 const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: "Your notification settings", exact: true });
 const choice = (page: Page, legend: string, delivery: Delivery) =>
   settingsForm(page).getByRole("group", { name: legend, exact: true }).getByRole("radio", { name: deliveryChoice[delivery], exact: true });
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
-const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
 const requestPreview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
 const sentItem = (page: Page, question: string) => page.locator('[data-component="sent-expert-requests"]').getByRole("listitem").filter({ hasText: `Question: ${question}` });
@@ -418,10 +413,6 @@ async function announced(page: Page): Promise<string[]> {
   return page.evaluate(() => window.attentionAnnouncements);
 }
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
-
 function workbench(fixture: Fixture, as: string, action: unknown): { target_id: string } {
   const path = join(fixture.directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: fixture.topic, action }));
@@ -431,16 +422,6 @@ function workbench(fixture: Fixture, as: string, action: unknown): { target_id: 
 /** The owner records a claim without evidence. */
 function record(fixture: Fixture, body: string, state: string, condition: string | null): string {
   return workbench(fixture, handles[0], { RecordClaim: { body, form: "Claim", state, evidence: [], condition, scope: null, review_result: null } }).target_id;
-}
-
-async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 }
 
 /** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`. */
@@ -542,25 +523,7 @@ async function useSettings(page: Page, topic: string, wanted: Settings) {
   if (current.expert_requests !== wanted.expert_requests || current.changes_affecting_me !== wanted.changes_affecting_me) await saveSettings(page, wanted);
 }
 
-async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
-}
-
-async function ask(page: Page, question: string): Promise<{ session: Session }> {
-  await expect(askButton(page)).toBeEnabled();
-  await questionInput(page).fill(question);
-  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
-  await askButton(page).click();
-  const response = await pending;
-  expect(response.ok()).toBe(true);
-  const session = await response.json() as Session;
-  await expect(questionInput(page)).toHaveValue("");
-  await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
-  await expect(remaining(page)).toHaveText(`Remaining questions: ${session.remaining}`);
-  return { session };
-}
+const ask = (page: Page, question: string) => askPrivately<Session>(page, question);
 
 /** The 4.5 flow from Q&A 1 to the related expert R: choose, preview, then send. */
 async function sendRequest(page: Page, question: string, reason: string): Promise<ExpertRequest> {
@@ -602,15 +565,3 @@ async function answerRequest(page: Page, sent: ExpertRequest, answer: string) {
   await expect(incoming(page).locator(`#incoming-expert-state-${sent.request_id}`)).toHaveText(`Answered — ${handles[0]} can see your answer.`);
 }
 
-async function replay(page: Page, request: Request, body: unknown) {
-  return page.evaluate(async input => {
-    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: JSON.stringify(input.body) });
-    return { ok: response.ok, status: response.status, text: await response.text() };
-  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
-}
-
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}

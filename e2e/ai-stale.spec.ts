@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { disclosedForm } from "./support";
+import { form } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -50,9 +50,9 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
         await expect(page.locator(`#claim-${claim}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
       } else {
         const name = change === "withdrawal" ? "Withdraw material" : "Report original location unavailable";
-        const form = await disclosedForm(record, name);
-        await form.getByLabel("Reason", { exact: true }).fill(`Public ${change} for evidence review`);
-        await form.getByRole("button", { name, exact: true }).click();
+        const target = await form(record, name);
+        await target.getByLabel("Reason", { exact: true }).fill(`Public ${change} for evidence review`);
+        await target.getByRole("button", { name, exact: true }).click();
         label = change === "withdrawal" ? "Source withdrawn" : "Original location unavailable";
         await expect(record).toContainText(change === "withdrawal" ? "Withdrawn by" : "Original location unavailable (reported by");
         await expect(page.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true })).toHaveCount(0);
@@ -219,10 +219,10 @@ async function compose(page: Page, index: number) {
   return result.request();
 }
 async function revise(record: Locator) {
-  const form = await disclosedForm(record, "Register new version");
-  await form.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised evidence") });
-  await form.getByLabel("Reason for new version", { exact: true }).fill("Private revision reason");
-  await form.getByRole("button", { name: "Register new version", exact: true }).click();
+  const target = await form(record, "Register new version");
+  await target.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised evidence") });
+  await target.getByLabel("Reason for new version", { exact: true }).fill("Private revision reason");
+  await target.getByRole("button", { name: "Register new version", exact: true }).click();
   await expect(record).toContainText("Version 2");
 }
 async function stableText(page: Page) {

@@ -9,7 +9,7 @@ use ideapot_application::{
     handle_open_topic,
     ports::{AccessReadPort, ClockPort, LedgerReaderPort, WorkbenchReadPort},
     services::{
-        understanding::{handle_understanding, TopicUnderstandingService},
+        understanding::{handle_understanding, TopicUnderstandingService, UnderstandingReads},
         workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError},
     },
     Actor, ActorKind, DomainEvent, OpenTopicRequest, Principal, Uuid,
@@ -129,8 +129,11 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     .unwrap();
     let question = handle_understanding(
         store.as_ref(),
-        store.clone(),
-        store.clone(),
+        UnderstandingReads {
+            reads: store.clone(),
+            access: store.clone(),
+            sessions: None,
+        },
         &ids,
         clock.as_ref(),
         &principal,
@@ -153,8 +156,11 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         .version;
     let alignment = handle_understanding(
         store.as_ref(),
-        store.clone(),
-        store.clone(),
+        UnderstandingReads {
+            reads: store.clone(),
+            access: store.clone(),
+            sessions: None,
+        },
         &ids,
         clock.as_ref(),
         &principal,

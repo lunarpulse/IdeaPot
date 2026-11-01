@@ -11,7 +11,9 @@ use ideapot_application::{
         ai_session::PartialPerspective, AccessReadPort, ClockPort, LedgerReaderPort, ModelError,
         ModelPort, ModelRequest, WorkbenchReadPort,
     },
-    services::understanding::{handle_understanding, TopicUnderstandingService},
+    services::understanding::{
+        handle_understanding, TopicUnderstandingService, UnderstandingReads,
+    },
     Actor, ActorKind, ApproveDataProcessing, DomainEvent, MembershipAction, MembershipRequest,
     ModelAnswer, OpenTopicRequest, Principal, Uuid,
 };
@@ -150,8 +152,11 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
             .unwrap();
         let posed = handle_understanding(
             store.as_ref(),
-            store.clone(),
-            store.clone(),
+            UnderstandingReads {
+                reads: store.clone(),
+                access: store.clone(),
+                sessions: None,
+            },
             &ids,
             clock.as_ref(),
             &principal,
@@ -182,8 +187,11 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
         .version;
     let held = handle_understanding(
         store.as_ref(),
-        store.clone(),
-        store.clone(),
+        UnderstandingReads {
+            reads: store.clone(),
+            access: store.clone(),
+            sessions: None,
+        },
         &ids,
         clock.as_ref(),
         &principal,
@@ -216,8 +224,11 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
     });
     let aligned = handle_understanding(
         store.as_ref(),
-        store.clone(),
-        store.clone(),
+        UnderstandingReads {
+            reads: store.clone(),
+            access: store.clone(),
+            sessions: None,
+        },
         &ids,
         clock.as_ref(),
         &principal,
@@ -228,8 +239,11 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
     assert_eq!(
         handle_understanding(
             store.as_ref(),
-            store.clone(),
-            store.clone(),
+            UnderstandingReads {
+                reads: store.clone(),
+                access: store.clone(),
+                sessions: None
+            },
             &ids,
             clock.as_ref(),
             &principal,
@@ -246,8 +260,11 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
     ] {
         let result = handle_understanding(
             store.as_ref(),
-            store.clone(),
-            store.clone(),
+            UnderstandingReads {
+                reads: store.clone(),
+                access: store.clone(),
+                sessions: None,
+            },
             &ids,
             clock.as_ref(),
             &principal,

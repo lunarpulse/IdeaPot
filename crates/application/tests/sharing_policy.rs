@@ -3,7 +3,7 @@
 use ideapot_application::{
     services::{
         sharing_policy::*,
-        understanding::{handle_understanding, TopicUnderstandingService},
+        understanding::{handle_understanding, TopicUnderstandingService, UnderstandingReads},
         workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError},
     },
     testkit::{
@@ -184,8 +184,11 @@ impl Fixture {
             .version;
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &self.clock,
             &principal(1),

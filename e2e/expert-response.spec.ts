@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { ready } from "./support";
+import { ask as askPrivately, askButton, events, incomingRead as readIncoming, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -14,7 +13,6 @@ const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 if (!Number.isSafeInteger(questionLimit) || questionLimit < 6) throw new Error("Expert response scenarios require IDEAPOT_QUESTION_LIMIT >= 6");
 
-type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string }[] };
 type ResponseState = "answered" | "declined" | "answer_withdrawn" | "request_withdrawn";
 type ExpertResponse = { state: ResponseState; answer?: string; note?: string; responded_at_micros?: number; context_topic_version?: number; available: boolean };
@@ -23,12 +21,6 @@ type Incoming = { request_id: string; requester: string; question: string; reaso
 type AnswerCandidate = { request_id: string; source: "answer_to_you" | "your_answer"; author: string; requester: string; question: string; answer: string; context_topic_version: number; changed_context: ("claim" | "invariant" | "material")[] };
 type FindBody = { topic_id: string; question: string; recipient_id?: string | null };
 type AnswerCommand = { topic_id: string; request_id: string; command_id: string; answer: string };
-declare global {
-  interface Window {
-    responseProbeEvents: { id: string; event: string; notification: Notification }[];
-    responseProbeAbort?: AbortController;
-  }
-}
 
 const commandId = expect.stringMatching(/^[0-9a-f-]{36}$/);
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
@@ -38,10 +30,6 @@ const candidateKeys = ["answer", "author", "changed_context", "context_topic_ver
 const answeredAt = /^Answered at topic version \d+ · .+ UTC$/;
 const notUnderstanding = "An expert's answer is their own contribution — it is not your understanding check";
 const unavailable = "This answer is no longer available";
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
-const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
 const requestPreview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
 const sentList = (page: Page) => page.locator('[data-component="sent-expert-requests"]');
@@ -450,45 +438,7 @@ async function setup(browser: Browser) {
   }
 }
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
-
-function register(directory: string, topic: string, title: string) {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action: { RegisterMaterial: { filename: "fence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } } }));
-  return JSON.parse(run(["admin", "workbench", "--as", handles[0], "--command", path]));
-}
-
-async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
-async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
-}
-
-async function ask(page: Page, question: string): Promise<{ session: Session }> {
-  await expect(askButton(page)).toBeEnabled();
-  await questionInput(page).fill(question);
-  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
-  await askButton(page).click();
-  const response = await pending;
-  expect(response.ok()).toBe(true);
-  const session = await response.json() as Session;
-  await expect(questionInput(page)).toHaveValue("");
-  await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
-  await expect(remaining(page)).toHaveText(`Remaining questions: ${session.remaining}`);
-  return { session };
-}
+const ask = (page: Page, question: string) => askPrivately<Session>(page, question);
 
 /** The 4.5 flow from Q&A 1: choose `recipient`, preview, then send. */
 async function sendRequest(page: Page, recipient: string, question: string, reason: string): Promise<ExpertRequest> {
@@ -576,16 +526,7 @@ async function sentRead(page: Page, session: string, accept: (items: ExpertReque
 }
 
 /** Waits for a settled incoming read of `topic` whose items satisfy `accept`. */
-async function incomingRead(page: Page, topic: string, accept: (items: Incoming[]) => boolean): Promise<{ items: Incoming[]; text: string }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_incoming_expert_requests_reflected") || !candidate.ok()) return false;
-    if (candidate.request().postDataJSON()?.topic_id !== topic) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  });
-  const text = await response.text();
-  return { items: JSON.parse(text).value as Incoming[], text };
-}
+const incomingRead = (page: Page, topic: string, accept: (items: Incoming[]) => boolean) => readIncoming<Incoming>(page, topic, accept);
 
 function observeWrites(page: Page) {
   const requests: string[] = [];
@@ -594,58 +535,4 @@ function observeWrites(page: Page) {
   };
   page.on("request", listener);
   return { requests, stop: () => page.off("request", listener) };
-}
-
-/** No understanding check, stance or decision exists for this viewer. */
-async function noUnderstanding(page: Page) {
-  const record = page.locator('[data-component="alignment-record"]');
-  await expect(record).toHaveAttribute("data-hydrated", "true");
-  await expect(record.getByRole("article")).toHaveCount(0);
-  await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
-  await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
-  await expect(page.getByText("Current stance", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("No decision wording yet.", { exact: true })).toBeVisible();
-}
-
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}
-
-async function events(page: Page) { return page.evaluate(() => window.responseProbeEvents); }
-async function kinds(page: Page) { return (await events(page)).map(entry => entry.notification.kind); }
-
-/** An independent notification stream that records every frame. */
-async function probe(page: Page) {
-  await page.evaluate(async () => {
-    window.responseProbeAbort?.abort();
-    const controller = new AbortController();
-    window.responseProbeAbort = controller;
-    window.responseProbeEvents = [];
-    const response = await fetch("/api/events", { signal: controller.signal });
-    if (!response.ok || !response.body) throw new Error("Notification stream unavailable");
-    const reader = response.body.getReader();
-    void (async () => {
-      const decoder = new TextDecoder();
-      let pending = "";
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) return;
-          pending += decoder.decode(value, { stream: true });
-          let boundary: number;
-          while ((boundary = pending.indexOf("\n\n")) >= 0) {
-            const frame = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
-            const lines = frame.split("\n");
-            const data = lines.find(line => line.startsWith("data: "))?.slice(6);
-            if (!data || controller.signal.aborted) continue;
-            window.responseProbeEvents.push({ id: lines.find(line => line.startsWith("id: "))?.slice(4) ?? "", event: lines.find(line => line.startsWith("event: "))?.slice(7) ?? "", notification: JSON.parse(data) });
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-      } finally { reader.releaseLock(); }
-    })();
-  });
 }

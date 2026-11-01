@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ai_impact::AiImpact;
 use super::ai_session::{map_commit, record, AiSessionCommandError};
+use super::LineProblem;
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentWrite,
@@ -268,22 +269,24 @@ fn validate_selections(
     let mut proposals = BTreeSet::new();
     let mut validated = Vec::with_capacity(selections.len());
     for selection in selections {
-        let question = selection.question.trim();
-        if question.is_empty() {
-            return Err(AiSessionCommandError::Invalid(
-                "Write each question you include".into(),
-            ));
-        }
-        if question.chars().any(char::is_control) {
-            return Err(AiSessionCommandError::Invalid(
-                "Keep each question on one line".into(),
-            ));
-        }
-        if question.chars().count() > MAX_QUESTION_CHARS {
-            return Err(AiSessionCommandError::Invalid(
-                "Keep each question to 300 characters or fewer".into(),
-            ));
-        }
+        let question = match super::one_line(&selection.question, MAX_QUESTION_CHARS) {
+            Ok(question) => question,
+            Err(LineProblem::Empty) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Write each question you include".into(),
+                ))
+            }
+            Err(LineProblem::Control) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Keep each question on one line".into(),
+                ))
+            }
+            Err(LineProblem::TooLong) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Keep each question to 300 characters or fewer".into(),
+                ))
+            }
+        };
         if selection.proposal == 0 || !proposals.insert(selection.proposal) {
             return Err(AiSessionCommandError::Invalid(
                 "Invalid proposal selection".into(),

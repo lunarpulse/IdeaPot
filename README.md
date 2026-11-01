@@ -349,8 +349,8 @@ failed upgrade rolls back and leaves the event and receipt rows unchanged.
 PostgreSQL tests that accept `DATABASE_URL` (a role with `CREATEDB`; each creates its own
 throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`,
 `pg_understanding`, `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
-`changefeed`, `seed_rerun` and the conformance test. `pg_access_upgrade` creates a schema in
-the database that `PGDATABASE` selects, so point it at a database the role owns. Unset
+`changefeed`, `seed_rerun` and the conformance test. `pg_access_upgrade` creates a schema in the database
+`DATABASE_URL` names (or the one `PGDATABASE` selects when the URL omits it), so point it at a database the role owns. Unset
 `DATABASE_URL` to make `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
 `changefeed` and the conformance test start a PostgreSQL 18 testcontainer instead, which
 needs Docker (on the host when working in the devcontainer).
@@ -1385,7 +1385,7 @@ authorizes **Agree** at its version; S-07 asks you to check again. There is no
 command to delete a set or to add your own questions yet (see deferred work).
 Members without a set record exactly what they did before.
 
-`alignment-stance.spec.ts` is the eighth configured Playwright specification.
+`alignment-stance.spec.ts` is a configured Playwright specification.
 It uses isolated CLI-seeded topics and two browser contexts to cover held and
 aligned checks, unclear meaning, independent shared/private stances, live
 refresh, historical versions, and HTML/accessibility/title/DTO privacy. It also
@@ -1454,14 +1454,14 @@ reactions share one atomic batch and an explicit source-event `ChangeCause`;
 legacy cause-free revision bytes remain readable. Withdrawal and access-loss
 reports cannot be undone, and one person cannot report access loss twice.
 
-`stale.spec.ts` is the tenth configured Playwright specification. It covers
+`stale.spec.ts` is a configured Playwright specification. It covers
 v3→v4 material registration, live preview invalidation without navigation,
 historical statements and bodies, stale claim citations, targeted private
 understanding invalidation, partial re-agreement, and unaffected other topics.
 Run `npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/stale.spec.ts --repeat-each=3`
 with the same server, database, CLI, cursor key and three tracer passwords.
 
-`consensus.spec.ts` is the ninth configured Playwright specification. It seeds
+`consensus.spec.ts` is a configured Playwright specification. It seeds
 three related accounts with participation reasons and covers rejection of Agree
 without alignment, live mixed statements, private-reason and alignment
 non-disclosure in HTML/accessibility/title/DTO surfaces, blocked preview,
@@ -1637,7 +1637,7 @@ Unknown accounts, denied or absent topics, and invalid commands fail with a
 nonzero exit status and a generic error. The CLI and server must share the
 database and `CURSOR_KEY`.
 
-`live-updates.spec.ts` is one of ten configured Playwright specifications. It
+`live-updates.spec.ts` is a configured Playwright specification. It
 uses separate browser contexts and CLI commits to cover automatic refresh,
 private and unrelated-topic suppression, preserved stale drafts, reconnect
 replay, revocation without navigation, and forged opaque cursors:

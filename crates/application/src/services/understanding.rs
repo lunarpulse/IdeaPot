@@ -442,23 +442,6 @@ pub struct UnderstandingReads<'a> {
 
 pub async fn handle_understanding(
     commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    access: Arc<dyn AccessReadPort>,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
-    principal: &Principal,
-    request: UnderstandingCommandWire,
-) -> Result<WorkbenchResultWire, WorkbenchError> {
-    let reads = UnderstandingReads {
-        reads,
-        access,
-        sessions: None,
-    };
-    handle_understanding_with_sessions(commit, reads, ids, clock, principal, request).await
-}
-
-pub async fn handle_understanding_with_sessions(
-    commit: &dyn CommitPort,
     reads: UnderstandingReads<'_>,
     ids: &dyn IdPort,
     clock: &dyn ClockPort,

@@ -29,3 +29,26 @@ pub mod topic_membership;
 pub mod topic_opening;
 pub mod understanding;
 pub mod workbench;
+
+/// Why a one-line user input was refused.
+pub(super) enum LineProblem {
+    Empty,
+    Control,
+    TooLong,
+}
+
+/// Trims one line of user input and checks it is non-empty, free of control
+/// characters and at most `max_chars` characters, in that order.
+pub(super) fn one_line(text: &str, max_chars: usize) -> Result<&str, LineProblem> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(LineProblem::Empty);
+    }
+    if text.chars().any(char::is_control) {
+        return Err(LineProblem::Control);
+    }
+    if text.chars().count() > max_chars {
+        return Err(LineProblem::TooLong);
+    }
+    Ok(text)
+}

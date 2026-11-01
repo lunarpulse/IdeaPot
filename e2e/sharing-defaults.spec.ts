@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy as readPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
+import { replay, run } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -253,9 +254,6 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
   }
 });
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
 function fails(args: string[]) {
   const result = spawnSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
   expect(result.error).toBeUndefined();
@@ -314,12 +312,6 @@ async function savePolicy(page: Page, scope: "Workspace" | "Topic", audience: st
   expect(response.ok()).toBe(true);
   await expect(page.getByRole("status").filter({ hasText: /^Sharing default saved\.$/ }).first()).toBeVisible();
   return response.request();
-}
-async function replay(page: Page, request: Request, body: unknown) {
-  return page.evaluate(async input => {
-    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: JSON.stringify(input.body) });
-    return { ok: response.ok, status: response.status, text: await response.text() };
-  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
 }
 async function privateAi(page: Page, question: string, insight: string) {
   await page.getByRole("button", { name: "Open private session", exact: true }).click();

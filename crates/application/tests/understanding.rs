@@ -7,7 +7,7 @@ use ideapot_application::{
     ports::realtime::{EventScope, SequencedEvent},
     services::{
         access::NotificationDecision as N,
-        understanding::{handle_understanding, TopicUnderstandingService},
+        understanding::{handle_understanding, TopicUnderstandingService, UnderstandingReads},
     },
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
@@ -137,8 +137,11 @@ impl Fixture {
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             self.ids.as_ref(),
             &Clock,
             &principal(who),

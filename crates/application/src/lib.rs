@@ -213,5 +213,7 @@ pub use services::agreement::{handle_agreement, TopicAgreementService};
 pub use services::sharing::{
     handle_share_items, handle_stop_sharing, SharingError, SharingService,
 };
-pub use services::understanding::{handle_understanding, TopicUnderstandingService};
+pub use services::understanding::{
+    handle_understanding, TopicUnderstandingService, UnderstandingReads,
+};
 pub use services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError};

@@ -10,7 +10,7 @@ use ideapot_application::{
     ports::{AccessReadPort, ClockPort, LedgerReaderPort, WorkbenchReadPort},
     services::{
         agreement::{handle_agreement, TopicAgreementService},
-        understanding::handle_understanding,
+        understanding::{handle_understanding, UnderstandingReads},
     },
     Actor, ActorKind, DomainEvent, MembershipAction, MembershipRequest, OpenTopicRequest,
     Principal, Uuid,
@@ -144,8 +144,11 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
     }
     let question = handle_understanding(
         store.as_ref(),
-        store.clone(),
-        store.clone(),
+        UnderstandingReads {
+            reads: store.clone(),
+            access: store.clone(),
+            sessions: None,
+        },
         &ids,
         clock.as_ref(),
         &owner_principal,
@@ -268,8 +271,11 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
     for account in [owner, member] {
         handle_understanding(
             store.as_ref(),
-            store.clone(),
-            store.clone(),
+            UnderstandingReads {
+                reads: store.clone(),
+                access: store.clone(),
+                sessions: None,
+            },
             &ids,
             clock.as_ref(),
             &principal(account),

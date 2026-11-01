@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { ready } from "./support";
+import { askButton, events, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -14,7 +13,6 @@ const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 if (!Number.isSafeInteger(questionLimit) || questionLimit < 3) throw new Error("Breadth and depth scenarios require IDEAPOT_QUESTION_LIMIT >= 3");
 
-type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 type CheckArea = { label: string; importance: "normal" | "high"; requested: boolean; level?: "covered" | "shallow" | "missing"; note?: string };
 type Check = {
   check_id: string;
@@ -26,12 +24,6 @@ type Check = {
 };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string }[]; breadth_depth_checks?: Check[] };
 type CheckPayload = { request: { session_id: string; command_id: string; areas: { label: string; importance: string }[] } };
-declare global {
-  interface Window {
-    depthProbeEvents: { id: string; event: string; notification: Notification }[];
-    depthProbeAbort?: AbortController;
-  }
-}
 
 const requestKeys = ["areas", "command_id", "session_id"];
 const checkKeys = ["answer", "areas", "check_id", "members_changed", "missing_members", "proposals", "records_used"];
@@ -40,10 +32,6 @@ const limitation = "This check uses only records you can access. It is not a com
 const changedLine = "Related members changed since this check. Run a new check for a current view.";
 const everyoneLine = "Every related member's perspective appears in the records you can access.";
 const defaultImportance = "Importance: Normal (default — the AI does not rate importance)";
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
-const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const opener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
 const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
 const results = (page: Page) => privatePanel(page).locator('section[data-component="breadth-depth-check"]');
@@ -308,30 +296,10 @@ async function setup(browser: Browser) {
   }
 }
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
-
 function register(directory: string, topic: string, handle: string, title: string, audience: "Topic members" | "Only me") {
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action: { RegisterMaterial: { filename: "evidence.md", title, body: `# ${title}\nSECRET BODY ${title}`, audience, original_location: null, source_revision: null, authored_at_micros: null } } }));
   return JSON.parse(run(["admin", "workbench", "--as", handle, "--command", path]));
-}
-
-async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
-async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
 }
 
 async function ask(page: Page, question: string): Promise<Session> {
@@ -366,65 +334,4 @@ function observeChecks(page: Page) {
   };
   page.on("request", listener);
   return { requests, stop: () => page.off("request", listener) };
-}
-
-async function replay(page: Page, request: Request, body: unknown) {
-  return page.evaluate(async input => {
-    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: JSON.stringify(input.body) });
-    return { ok: response.ok, status: response.status, text: await response.text() };
-  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
-}
-
-/** No understanding check, stance or decision exists for this viewer. */
-async function noUnderstanding(page: Page) {
-  const record = page.locator('[data-component="alignment-record"]');
-  await expect(record).toHaveAttribute("data-hydrated", "true");
-  await expect(record.getByRole("article")).toHaveCount(0);
-  await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
-  await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
-  await expect(page.getByText("Current stance", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("No decision wording yet.", { exact: true })).toBeVisible();
-}
-
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}
-
-async function events(page: Page) { return page.evaluate(() => window.depthProbeEvents); }
-async function kinds(page: Page) { return (await events(page)).map(entry => entry.notification.kind); }
-
-/** An independent notification stream that records every frame. */
-async function probe(page: Page) {
-  await page.evaluate(async () => {
-    window.depthProbeAbort?.abort();
-    const controller = new AbortController();
-    window.depthProbeAbort = controller;
-    window.depthProbeEvents = [];
-    const response = await fetch("/api/events", { signal: controller.signal });
-    if (!response.ok || !response.body) throw new Error("Notification stream unavailable");
-    const reader = response.body.getReader();
-    void (async () => {
-      const decoder = new TextDecoder();
-      let pending = "";
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) return;
-          pending += decoder.decode(value, { stream: true });
-          let boundary: number;
-          while ((boundary = pending.indexOf("\n\n")) >= 0) {
-            const frame = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
-            const lines = frame.split("\n");
-            const data = lines.find(line => line.startsWith("data: "))?.slice(6);
-            if (!data || controller.signal.aborted) continue;
-            window.depthProbeEvents.push({ id: lines.find(line => line.startsWith("id: "))?.slice(4) ?? "", event: lines.find(line => line.startsWith("event: "))?.slice(7) ?? "", notification: JSON.parse(data) });
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-      } finally { reader.releaseLock(); }
-    })();
-  });
 }

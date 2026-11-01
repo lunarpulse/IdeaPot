@@ -9,6 +9,7 @@ use super::ai_session::{
     decode_result, map_commit, principal_id, record, record_with_id, AiSessionCommandError,
     AiSessionResult,
 };
+use super::LineProblem;
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort,
@@ -34,22 +35,24 @@ fn validate_areas(areas: Vec<CheckArea>) -> Result<Vec<CheckArea>, AiSessionComm
     let mut validated = Vec::with_capacity(areas.len());
     let mut seen = BTreeSet::new();
     for area in areas {
-        let label = area.label.trim();
-        if label.is_empty() {
-            return Err(AiSessionCommandError::Invalid(
-                "Name every area or remove it".into(),
-            ));
-        }
-        if label.chars().any(char::is_control) {
-            return Err(AiSessionCommandError::Invalid(
-                "Keep each area name on one line".into(),
-            ));
-        }
-        if label.chars().count() > MAX_AREA_CHARS {
-            return Err(AiSessionCommandError::Invalid(
-                "Keep each area name to 80 characters or fewer".into(),
-            ));
-        }
+        let label = match super::one_line(&area.label, MAX_AREA_CHARS) {
+            Ok(label) => label,
+            Err(LineProblem::Empty) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Name every area or remove it".into(),
+                ))
+            }
+            Err(LineProblem::Control) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Keep each area name on one line".into(),
+                ))
+            }
+            Err(LineProblem::TooLong) => {
+                return Err(AiSessionCommandError::Invalid(
+                    "Keep each area name to 80 characters or fewer".into(),
+                ))
+            }
+        };
         if !seen.insert(ideapot_wire::normalize_reuse_question(label)) {
             return Err(AiSessionCommandError::Invalid(
                 "Area names must be different".into(),

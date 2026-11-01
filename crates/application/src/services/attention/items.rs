@@ -1,0 +1,883 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Pure derivation of attention items from facts the viewer may already read.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ideapot_domain::{
+    claim::{EpistemicState, ObjectionStatus, RelationKind},
+    expert_exchange::ExpertExchangeStatus,
+    notification::{AttentionCategory, AttentionItemKey},
+};
+use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::{
+    AttentionLinkWire, AttentionPremiseWire, ClaimReviewNeedWire, ClaimWire, TopicAgreementWire,
+    TopicUnderstandingWire, TopicWorkbenchWire,
+};
+
+use super::AttentionError;
+use crate::services::{
+    access::AccessService,
+    context_reason,
+    workbench::{handle, objection_models, state_label, Fold},
+};
+use crate::{AccessReadPort, ContentStorePort, DomainEvent, Uuid, WorkbenchSnapshot};
+
+// ── Item vocabulary ──────────────────────────────────────────────────────────
+
+/// One computed item before settings and ordering are applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Draft {
+    pub(super) key: AttentionItemKey,
+    pub(super) category: AttentionCategory,
+    pub(super) topic_id: Uuid,
+    pub(super) topic_title: String,
+    pub(super) reason: String,
+    pub(super) impact: String,
+    pub(super) action: String,
+    pub(super) premise: Option<AttentionPremiseWire>,
+    pub(super) conditions: Option<String>,
+    pub(super) links: Vec<AttentionLinkWire>,
+    pub(super) since_micros: i64,
+}
+
+fn item_key(kind: &str, topic: Uuid, subject: Uuid, revision: Uuid) -> AttentionItemKey {
+    let mut hasher = Sha256::new();
+    hasher.update(b"attention-item-v1");
+    hasher.update(kind.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(topic.as_bytes());
+    hasher.update(subject.as_bytes());
+    hasher.update(revision.as_bytes());
+    AttentionItemKey(hasher.finalize().into())
+}
+
+fn link(label: &str, anchor: String) -> AttentionLinkWire {
+    AttentionLinkWire {
+        label: label.into(),
+        anchor,
+    }
+}
+
+/// A handle that is a current member's, else the generic word. Never an id.
+fn member_name(snapshot: &WorkbenchSnapshot, id: Uuid, fallback: &str) -> String {
+    if snapshot.access.facts.members.contains(&id) {
+        handle(snapshot, id)
+    } else {
+        fallback.into()
+    }
+}
+
+fn conditional(state: &str) -> bool {
+    matches!(state, "Conditional assumption" | "If premise")
+}
+
+fn claim_premise(claim: &ClaimWire) -> Option<AttentionPremiseWire> {
+    conditional(&claim.state).then(|| AttentionPremiseWire {
+        state: claim.state.clone(),
+        previous_state: None,
+        condition: claim.condition.clone(),
+    })
+}
+
+/// Everything one topic read needs, fixed before any item is computed.
+pub(super) struct TopicRead<'a> {
+    pub(super) viewer: Uuid,
+    pub(super) topic_id: Uuid,
+    pub(super) title: String,
+    /// The topic as first read; all lookups of event ids use this one.
+    pub(super) s0: &'a WorkbenchSnapshot,
+    /// The topic as last read; the final authorization.
+    pub(super) s2: &'a crate::TopicAccessSnapshot,
+    pub(super) workbench: &'a TopicWorkbenchWire,
+    pub(super) understanding: &'a TopicUnderstandingWire,
+    pub(super) agreement: &'a TopicAgreementWire,
+}
+
+impl TopicRead<'_> {
+    fn draft(
+        &self,
+        kind: &str,
+        category: AttentionCategory,
+        subject: Uuid,
+        revision: Uuid,
+        since_micros: i64,
+        texts: [String; 3],
+    ) -> Draft {
+        let [reason, impact, action] = texts;
+        Draft {
+            key: item_key(kind, self.topic_id, subject, revision),
+            category,
+            topic_id: self.topic_id,
+            topic_title: self.title.clone(),
+            reason,
+            impact,
+            action,
+            premise: None,
+            conditions: None,
+            links: Vec::new(),
+            since_micros,
+        }
+    }
+
+    fn event_time(&self, event_id: Uuid) -> Option<i64> {
+        self.s0
+            .events
+            .iter()
+            .find(|record| record.header.event_id == event_id)
+            .map(|record| record.header.recorded_at)
+    }
+}
+
+// ── Category 1: expert requests ──────────────────────────────────────────────
+
+pub(super) struct ExpertInputs {
+    pub(super) incoming: Vec<crate::IncomingExpertRequest>,
+    pub(super) sent: Vec<crate::SentExpertRequest>,
+}
+
+pub(super) fn expert_items(read: &TopicRead<'_>, inputs: &ExpertInputs) -> Vec<Draft> {
+    let category = AttentionCategory::ExpertRequests;
+    let mut items = Vec::new();
+    for request in &inputs.incoming {
+        if request.response.is_some()
+            || !AccessService::<dyn AccessReadPort>::expert_request_visible(
+                read.viewer,
+                &read.s2.facts,
+                request.requester_id,
+                read.viewer,
+            )
+        {
+            continue;
+        }
+        let requester = member_name(read.s0, request.requester_id, "the requester");
+        let mut item = read.draft(
+            "incoming_request",
+            category,
+            request.request_id,
+            request.request_id,
+            request.dispatched_at_micros,
+            [
+                format!("{requester} asked you a clarification question."),
+                format!("{requester} is waiting for your answer."),
+                format!("Answer it or tell {requester} you cannot answer."),
+            ],
+        );
+        item.links = vec![link(
+            "Open the request",
+            format!("incoming-expert-question-{}", request.request_id),
+        )];
+        items.push(item);
+    }
+    for sent in &inputs.sent {
+        let recipient_id = sent.summary.recipient_id;
+        let request_id = sent.summary.request_id;
+        let anchor = format!("sent-expert-question-{request_id}");
+        if let Some(response) = &sent.response {
+            let answered = match response.status {
+                ExpertExchangeStatus::Answered => true,
+                ExpertExchangeStatus::Declined => false,
+                _ => continue,
+            };
+            if !response.available
+                || !AccessService::<dyn AccessReadPort>::expert_response_visible(
+                    read.viewer,
+                    &read.s2.facts,
+                    read.viewer,
+                    recipient_id,
+                )
+            {
+                continue;
+            }
+            let expert = member_name(read.s0, recipient_id, "the expert");
+            let since = response
+                .responded_at_micros
+                .or(sent.summary.dispatched_at_micros)
+                .unwrap_or(sent.summary.recorded_at_micros);
+            let (kind, texts) = if answered {
+                (
+                    "expert_answer_received",
+                    [
+                        format!("{expert} answered your request."),
+                        "An expert answer is available to you. It is not your understanding check."
+                            .to_string(),
+                        "Read the answer.".to_string(),
+                    ],
+                )
+            } else {
+                (
+                    "expert_decline_received",
+                    [
+                        format!("{expert} could not answer your request."),
+                        "Your request has no answer.".to_string(),
+                        "Ask someone else if you still need an answer.".to_string(),
+                    ],
+                )
+            };
+            let mut item = read.draft(kind, category, request_id, request_id, since, texts);
+            item.links = vec![link("Open your request", anchor)];
+            items.push(item);
+        } else if sent.summary.status == ideapot_domain::ai_session::ExpertRequestStatus::Unresolved
+            && sent.summary.blocked_by.is_none()
+        {
+            let recipient = member_name(read.s0, recipient_id, "the recipient");
+            let mut item = read.draft(
+                "unsent_request",
+                category,
+                request_id,
+                request_id,
+                sent.summary.recorded_at_micros,
+                [
+                    format!("Your request to {recipient} was saved but not sent."),
+                    format!("{recipient} has not received it."),
+                    "Send it from your private session.".to_string(),
+                ],
+            );
+            item.links = vec![link("Open your request", anchor)];
+            items.push(item);
+        }
+    }
+    items
+}
+
+// ── Category 2: changes that affect the viewer ───────────────────────────────
+
+/// The first topic-stream event after `version`, else the latest one.
+fn topic_event_after(snapshot: &WorkbenchSnapshot, version: u64) -> Option<(Uuid, i64)> {
+    let topic = snapshot.access.facts.topic_id;
+    let mut count = 0u64;
+    let mut latest = None;
+    for record in &snapshot.events {
+        if record.header.stream_id != topic {
+            continue;
+        }
+        count += 1;
+        latest = Some((record.header.event_id, record.header.recorded_at));
+        if count > version {
+            return latest;
+        }
+    }
+    latest
+}
+
+pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
+    let check = read
+        .understanding
+        .my_checks
+        .iter()
+        .max_by_key(|check| (check.recorded_at_micros, check.topic_version))?;
+    if !(check.context_changed || check.invalidation.is_some()) {
+        return None;
+    }
+    let causes = context_reason::causes_since(
+        read.viewer,
+        read.s0,
+        check.topic_version,
+        Some(check.alignment_id),
+    );
+    let cause = causes.last().map(|cause| cause.event_id()).or_else(|| {
+        read.s0
+            .events
+            .iter()
+            .rev()
+            .find_map(|record| match &record.event {
+                DomainEvent::AlignmentInvalidated(event)
+                    if event.alignment_id == check.alignment_id =>
+                {
+                    Some(record.header.event_id)
+                }
+                _ => None,
+            })
+    });
+    let (revision, since) = match cause.and_then(|id| read.event_time(id).map(|at| (id, at))) {
+        Some(found) => found,
+        None => topic_event_after(read.s0, check.topic_version)?,
+    };
+    let changes = check.invalidation_reasons.len().max(1);
+    let mut item = read.draft(
+        "understanding_outdated",
+        AttentionCategory::ChangesAffectingMe,
+        check.alignment_id,
+        revision,
+        since,
+        [
+            format!(
+                "The topic changed after your understanding check at Topic v{} ({changes} change(s)).",
+                check.topic_version
+            ),
+            "Your understanding check is no longer current.".to_string(),
+            format!(
+                "Check your understanding again at Topic v{}.",
+                read.understanding.topic_version
+            ),
+        ],
+    );
+    item.links = vec![link(
+        "Open understanding and stance",
+        "understanding".into(),
+    )];
+    Some(item)
+}
+
+pub(super) fn claim_review_items(
+    read: &TopicRead<'_>,
+    fold: &Fold,
+    allowed: &BTreeSet<Uuid>,
+) -> Vec<Draft> {
+    let mut items = Vec::new();
+    for claim in &read.workbench.claims {
+        let Some(refs) = fold.claims.get(&claim.claim_id) else {
+            continue;
+        };
+        if refs.current.contributor != read.viewer {
+            continue;
+        }
+        let Some(need) = read.workbench.claim_review_need(claim) else {
+            continue;
+        };
+        let cited: BTreeSet<Uuid> = refs
+            .current
+            .evidence
+            .iter()
+            .map(|citation| citation.material_id)
+            .filter(|id| allowed.contains(id))
+            .collect();
+        let change = read.s0.events.iter().rev().find_map(|record| {
+            let material = match &record.event {
+                DomainEvent::MaterialRevised(event) => event.material_id,
+                DomainEvent::MaterialWithdrawn(event) => event.material_id,
+                DomainEvent::MaterialAccessLost(event) => event.material_id,
+                _ => return None,
+            };
+            cited
+                .contains(&material)
+                .then_some((record.header.event_id, record.header.recorded_at))
+        });
+        let recorded = || {
+            read.s0
+                .events
+                .iter()
+                .rev()
+                .find_map(|record| match &record.event {
+                    DomainEvent::ClaimRecorded(event) if event.claim_id == claim.claim_id => {
+                        Some((record.header.event_id, record.header.recorded_at))
+                    }
+                    _ => None,
+                })
+        };
+        // Without a change event or the recording there is no fact to key the
+        // item on: skip it rather than invent a key.
+        let Some((revision, since)) = change.or_else(recorded) else {
+            continue;
+        };
+        let reason = match need {
+            ClaimReviewNeedWire::CitedEvidenceChanged => {
+                "Evidence you cited changed after you recorded this claim."
+            }
+            ClaimReviewNeedWire::EvidenceUnavailable => {
+                "Evidence you cited was withdrawn or became unavailable."
+            }
+            ClaimReviewNeedWire::PrivateMaterialRevised => {
+                "Your Only-me material cited here was revised."
+            }
+        };
+        let mut item = read.draft(
+            "claim_review_needed",
+            AttentionCategory::ChangesAffectingMe,
+            claim.claim_id,
+            revision,
+            since,
+            [
+                reason.into(),
+                "Your claim may no longer be current.".into(),
+                "Review your claim.".into(),
+            ],
+        );
+        item.premise = claim_premise(claim);
+        item.links = vec![link("Open your claim", format!("claim-{}", claim.claim_id))];
+        items.push(item);
+    }
+    items
+}
+
+pub(super) fn objection_items(
+    read: &TopicRead<'_>,
+    fold: &Fold,
+    allowed: &BTreeSet<Uuid>,
+) -> Vec<Draft> {
+    let models: BTreeMap<Uuid, _> = objection_models(read.s0, allowed)
+        .into_iter()
+        .map(|model| (model.objection_id, model))
+        .collect();
+    let mut items = Vec::new();
+    for claim in &read.workbench.claims {
+        let Some(refs) = fold.claims.get(&claim.claim_id) else {
+            continue;
+        };
+        for objection in &claim.objections {
+            let Some(model) = models.get(&objection.objection_id) else {
+                continue;
+            };
+            let raiser = member_name(read.s0, model.raised_by, "a member");
+            match model.status {
+                // C3: the contributor's review of an objection raised by someone else.
+                ObjectionStatus::Reviewing
+                    if refs.current.contributor == read.viewer
+                        && model.raised_by != read.viewer =>
+                {
+                    let mut item = read.draft(
+                        "objection_on_your_claim",
+                        AttentionCategory::ChangesAffectingMe,
+                        model.objection_id,
+                        model.raised_event_id,
+                        model.raised_at_micros,
+                        [
+                            format!("{raiser} raised an objection to your claim."),
+                            "Your claim is under review.".into(),
+                            "Respond to the objection.".into(),
+                        ],
+                    );
+                    item.premise = claim_premise(claim);
+                    item.links = vec![link(
+                        "Open the objection",
+                        format!("claim-{}", claim.claim_id),
+                    )];
+                    items.push(item);
+                }
+                // D1: a disagreement the members could not settle.
+                ObjectionStatus::Unresolved => {
+                    let Some(resolution) = model
+                        .resolutions
+                        .iter()
+                        .rev()
+                        .find(|resolution| resolution.status == ObjectionStatus::Unresolved)
+                    else {
+                        continue;
+                    };
+                    let mut item = read.draft(
+                        "unresolved_objection",
+                        AttentionCategory::DissentAndPremises,
+                        model.objection_id,
+                        resolution.event_id,
+                        resolution.recorded_at_micros,
+                        [
+                            format!("An objection by {raiser} remains unresolved."),
+                            "Members disagree about this claim.".into(),
+                            "Read the objection before relying on this claim.".into(),
+                        ],
+                    );
+                    item.premise = claim_premise(claim);
+                    item.links = vec![link(
+                        "Open the objection",
+                        format!("claim-{}", claim.claim_id),
+                    )];
+                    items.push(item);
+                }
+                _ => {}
+            }
+        }
+    }
+    items
+}
+
+/// C4: the viewer's own statement on the current wording no longer counts.
+pub(super) fn statement_item(read: &TopicRead<'_>) -> Option<Draft> {
+    let decision = read.agreement.decision.as_ref()?;
+    let own = read
+        .agreement
+        .related_members
+        .iter()
+        .find(|member| member.is_viewer)?
+        .statement
+        .as_ref()?;
+    if own.topic_version >= read.agreement.topic_version {
+        return None;
+    }
+    let (statement_event, _) =
+        read.s0
+            .events
+            .iter()
+            .rev()
+            .find_map(|record| match &record.event {
+                DomainEvent::DecisionStatementRecorded(event)
+                    if event.member == read.viewer
+                        && event.wording_version == decision.wording_version =>
+                {
+                    Some((record.header.event_id, event.topic_version))
+                }
+                _ => None,
+            })?;
+    let (_, since) = topic_event_after(read.s0, own.topic_version)?;
+    let mut item = read.draft(
+        "statement_not_current",
+        AttentionCategory::ChangesAffectingMe,
+        read.topic_id,
+        statement_event,
+        since,
+        [
+            format!(
+                "The topic changed after your decision statement at Topic v{}.",
+                own.topic_version
+            ),
+            "Your statement no longer counts toward consensus.".into(),
+            format!(
+                "State your position again at Topic v{}.",
+                read.agreement.topic_version
+            ),
+        ],
+    );
+    item.links = vec![link("Open decision and consensus", "decision".into())];
+    Some(item)
+}
+
+// ── Category 3: dissent and conditional premises ─────────────────────────────
+
+pub(super) fn dispute_items(read: &TopicRead<'_>, fold: &Fold) -> Vec<Draft> {
+    let mut items = Vec::new();
+    let visible = |id: Uuid| {
+        read.workbench
+            .claims
+            .iter()
+            .any(|claim| claim.claim_id == id)
+    };
+    for relation in &read.workbench.relations {
+        if relation.kind != "Disputes"
+            || !visible(relation.claim_id)
+            || !visible(relation.related_claim_id)
+        {
+            continue;
+        }
+        let Some((event_id, at)) =
+            read.s0
+                .events
+                .iter()
+                .rev()
+                .find_map(|record| match &record.event {
+                    DomainEvent::ClaimRelated(event)
+                        if event.kind == RelationKind::Disputes
+                            && event.claim_id == relation.claim_id
+                            && event.related_claim_id == relation.related_claim_id =>
+                    {
+                        Some((record.header.event_id, record.header.recorded_at))
+                    }
+                    _ => None,
+                })
+        else {
+            continue;
+        };
+        let contributor = fold
+            .claims
+            .get(&relation.claim_id)
+            .map(|refs| member_name(read.s0, refs.current.contributor, "a member"))
+            .unwrap_or_else(|| "a member".into());
+        let mut item = read.draft(
+            "claim_dispute",
+            AttentionCategory::DissentAndPremises,
+            relation.claim_id,
+            event_id,
+            at,
+            [
+                format!("A claim by {contributor} disputes another claim."),
+                "The two claims are in unresolved dispute.".into(),
+                "Read both claims.".into(),
+            ],
+        );
+        item.links = vec![
+            link(
+                "Open the disputing claim",
+                format!("claim-{}", relation.claim_id),
+            ),
+            link(
+                "Open the disputed claim",
+                format!("claim-{}", relation.related_claim_id),
+            ),
+        ];
+        items.push(item);
+    }
+    items
+}
+
+pub(super) fn dissent_items(read: &TopicRead<'_>) -> Vec<Draft> {
+    let Some(decision) = read.agreement.decision.as_ref() else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for member in &read.agreement.related_members {
+        let Some(statement) = member.statement.as_ref() else {
+            continue;
+        };
+        if member.is_viewer
+            || statement.position != "Dissent"
+            || statement.wording_version != decision.wording_version
+        {
+            continue;
+        }
+        let Some(member_id) = read
+            .s0
+            .access
+            .facts
+            .related
+            .iter()
+            .copied()
+            .find(|id| handle(read.s0, *id) == member.handle)
+        else {
+            continue;
+        };
+        let Some(event_id) = read
+            .s0
+            .events
+            .iter()
+            .rev()
+            .find_map(|record| match &record.event {
+                DomainEvent::DecisionStatementRecorded(event)
+                    if event.member == member_id
+                        && event.wording_version == decision.wording_version =>
+                {
+                    Some(record.header.event_id)
+                }
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let mut item = read.draft(
+            "decision_dissent",
+            AttentionCategory::DissentAndPremises,
+            event_id,
+            event_id,
+            statement.recorded_at_micros,
+            [
+                format!(
+                    "{} dissents from decision wording v{}.",
+                    member.handle, decision.wording_version
+                ),
+                "There is no consensus on this wording.".into(),
+                "Read the dissent before stating or relying on the decision.".into(),
+            ],
+        );
+        item.links = vec![link("Open decision and consensus", "decision".into())];
+        items.push(item);
+    }
+    items
+}
+
+/// D5: the current wording changed the decision's conditions.
+pub(super) fn conditions_item(read: &TopicRead<'_>) -> Option<Draft> {
+    let decision = read.agreement.decision.as_ref()?;
+    let earlier = decision.earlier_versions.first()?;
+    if decision.conditions == earlier.conditions {
+        return None;
+    }
+    let related = read.agreement.viewer_related;
+    let stated = read
+        .agreement
+        .related_members
+        .iter()
+        .any(|member| member.is_viewer && member.statement.is_some());
+    if related && stated {
+        return None;
+    }
+    let revised = read
+        .s0
+        .events
+        .iter()
+        .rev()
+        .find_map(|record| match &record.event {
+            DomainEvent::DecisionRevised(event)
+                if event.wording_version == decision.wording_version =>
+            {
+                Some(record.header.event_id)
+            }
+            _ => None,
+        })?;
+    let mut item = read.draft(
+        "decision_conditions_changed",
+        AttentionCategory::DissentAndPremises,
+        read.topic_id,
+        revised,
+        decision.recorded_at_micros,
+        [
+            format!(
+                "The conditions of decision wording v{} changed.",
+                decision.wording_version
+            ),
+            "Statements on earlier wording do not apply.".into(),
+            if related {
+                "Review the conditions and state your position.".into()
+            } else {
+                "Review the conditions.".into()
+            },
+        ],
+    );
+    // An empty string means the current wording has no conditions.
+    item.conditions = Some(decision.conditions.clone().unwrap_or_default());
+    item.links = vec![link("Open decision and consensus", "decision".into())];
+    Some(item)
+}
+
+/// D4: a conclusion depends on a conditional premise that a later review
+/// changed, and the conclusion was not reviewed since.
+pub(super) async fn premise_items(
+    read: &TopicRead<'_>,
+    content: &dyn ContentStorePort,
+) -> Result<Vec<Draft>, AttentionError> {
+    use ideapot_domain::claim::ClaimRecorded;
+    struct Review {
+        index: usize,
+        event_id: Uuid,
+        at: i64,
+        previous: EpistemicState,
+        previous_condition: Option<crate::ContentRef>,
+        state: EpistemicState,
+        condition: Option<crate::ContentRef>,
+    }
+    struct Relation {
+        index: usize,
+        conclusion: Uuid,
+        premise: Uuid,
+        premise_conditional: bool,
+    }
+    let is_conditional = |state: EpistemicState| {
+        matches!(
+            state,
+            EpistemicState::ConditionalAssumption | EpistemicState::IfPremise
+        )
+    };
+    let mut current: BTreeMap<Uuid, (EpistemicState, Option<crate::ContentRef>)> = BTreeMap::new();
+    let mut reviews: BTreeMap<Uuid, Vec<Review>> = BTreeMap::new();
+    let mut relations = Vec::new();
+    for (index, record) in read.s0.events.iter().enumerate() {
+        match &record.event {
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                claim_id,
+                state,
+                condition,
+                ..
+            }) => {
+                current.insert(*claim_id, (*state, condition.clone()));
+            }
+            DomainEvent::ClaimReviewed(event) => {
+                // A review that states no condition keeps the earlier one.
+                let condition = event.condition.clone().or_else(|| {
+                    current
+                        .get(&event.claim_id)
+                        .and_then(|(_, condition)| condition.clone())
+                });
+                if let Some((previous, previous_condition)) =
+                    current.insert(event.claim_id, (event.state, condition.clone()))
+                {
+                    reviews.entry(event.claim_id).or_default().push(Review {
+                        index,
+                        event_id: record.header.event_id,
+                        at: record.header.recorded_at,
+                        previous,
+                        previous_condition,
+                        state: event.state,
+                        condition,
+                    });
+                }
+            }
+            DomainEvent::ClaimRelated(event) if event.kind == RelationKind::DependsOn => {
+                relations.push(Relation {
+                    index,
+                    conclusion: event.claim_id,
+                    premise: event.related_claim_id,
+                    premise_conditional: current
+                        .get(&event.related_claim_id)
+                        .is_some_and(|(state, _)| is_conditional(*state)),
+                });
+            }
+            _ => {}
+        }
+    }
+    let claim = |id: Uuid| {
+        read.workbench
+            .claims
+            .iter()
+            .find(|claim| claim.claim_id == id)
+    };
+    let mut items: Vec<Draft> = Vec::new();
+    for relation in &relations {
+        let (Some(conclusion), Some(premise)) =
+            (claim(relation.conclusion), claim(relation.premise))
+        else {
+            continue;
+        };
+        if !read.workbench.relations.iter().any(|shown| {
+            shown.kind == "Depends on"
+                && shown.claim_id == relation.conclusion
+                && shown.related_claim_id == relation.premise
+        }) {
+            continue;
+        }
+        if !(relation.premise_conditional || conditional(&premise.state)) {
+            continue;
+        }
+        let mut changing = None;
+        for review in reviews
+            .get(&relation.premise)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|review| review.index > relation.index)
+        {
+            let changed = review.previous != review.state
+                || condition_text(content, review.previous_condition.as_ref()).await?
+                    != condition_text(content, review.condition.as_ref()).await?;
+            if changed {
+                changing = Some(review);
+            }
+        }
+        let Some(review) = changing else {
+            continue;
+        };
+        let concluded_since = reviews
+            .get(&relation.conclusion)
+            .is_some_and(|later| later.iter().any(|entry| entry.index > review.index));
+        if concluded_since {
+            continue;
+        }
+        let previous_state = state_label(review.previous);
+        let mut item = read.draft(
+            "premise_changed",
+            AttentionCategory::DissentAndPremises,
+            conclusion.claim_id,
+            review.event_id,
+            review.at,
+            [
+                "A premise of a conclusion changed.".into(),
+                "A conclusion depends on this premise.".into(),
+                "Review the conclusion.".into(),
+            ],
+        );
+        item.premise = Some(AttentionPremiseWire {
+            state: premise.state.clone(),
+            previous_state: (previous_state != premise.state).then(|| previous_state.into()),
+            condition: premise.condition.clone(),
+        });
+        item.links = vec![
+            link(
+                "Open the conclusion",
+                format!("claim-{}", conclusion.claim_id),
+            ),
+            link("Open the premise", format!("claim-{}", premise.claim_id)),
+        ];
+        if !items.iter().any(|existing| existing.key == item.key) {
+            items.push(item);
+        }
+    }
+    Ok(items)
+}
+
+async fn condition_text(
+    content: &dyn ContentStorePort,
+    reference: Option<&crate::ContentRef>,
+) -> Result<Option<String>, AttentionError> {
+    match reference {
+        Some(reference) => content
+            .get(reference)
+            .await?
+            .map(Some)
+            .ok_or(AttentionError::Storage),
+        None => Ok(None),
+    }
+}

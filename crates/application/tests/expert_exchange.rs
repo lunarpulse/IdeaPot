@@ -20,7 +20,7 @@ use ideapot_application::{
     services::{
         agreement::{handle_agreement, TopicAgreementService},
         context_assembler::PRIVATE_QUESTION_ASSEMBLY_VERSION,
-        understanding::{handle_understanding, TopicUnderstandingService},
+        understanding::{handle_understanding, TopicUnderstandingService, UnderstandingReads},
     },
     withdraw_expert_answer, withdraw_expert_request, AiSessionCommandError as Error,
     AiSessionEvent, AiSessionReadPort, ApproveDataProcessing, CommitPort, ContentRef, DomainEvent,
@@ -1198,8 +1198,11 @@ impl World {
     async fn understand(&self, who: u128, action: UnderstandingActionWire) -> Uuid {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &self.clock,
             &human(id(who)),

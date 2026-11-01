@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Page, Request, Response } from "@playwright/test";
-import { ready } from "./support";
+import type { Browser, Page, Request } from "@playwright/test";
+import { askButton, events, incomingRead as readIncoming, kinds, noLeaks, openSession, privatePanel, probe, questionInput, ready, register, remaining, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -14,27 +13,16 @@ const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 if (!Number.isSafeInteger(questionLimit) || questionLimit < 2) throw new Error("Expert request scenarios require IDEAPOT_QUESTION_LIMIT >= 2");
 
-type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 type FollowUp = { question: string; reason: string };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string; answer: { evidence: string[]; follow_up: FollowUp | null } }[] };
 type Candidate = { member_id: string; handle: string; reason: string };
 type CreateRequest = { session_id: string; command_id: string; recipient_id: string; source_turn_id: string; question: string; reason: string };
 type ExpertRequest = { request_id: string; session_id: string; recipient_id: string; source_turn_id: string; question: string; reason: string; context_topic_version: number; status: "pending" | "unresolved"; blocked_by?: string; remaining: number; recipient_handle?: string; recipient_can_see: boolean; sent_at_micros?: number };
 type Incoming = { request_id: string; requester: string; question: string; reason: string; context_topic_version: number; sent_at_micros: number };
-declare global {
-  interface Window {
-    expertProbeEvents: { id: string; event: string; notification: Notification }[];
-    expertProbeAbort?: AbortController;
-  }
-}
 
 const incomingKeys = ["context_topic_version", "question", "reason", "request_id", "requester", "sent_at_micros"];
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 const notShared = "Not shared: your private AI session, its other questions and answers, and its evidence.";
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
-const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
 const preview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
 const sentList = (page: Page) => page.locator('[data-component="sent-expert-requests"]');
@@ -376,32 +364,6 @@ async function setup(browser: Browser) {
   }
 }
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
-
-function register(directory: string, topic: string, title: string) {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action: { RegisterMaterial: { filename: "fence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } } }));
-  return JSON.parse(run(["admin", "workbench", "--as", handles[0], "--command", path]));
-}
-
-async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
-async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
-}
-
 async function ask(page: Page, question: string): Promise<{ session: Session }> {
   await expect(askButton(page)).toBeEnabled();
   await questionInput(page).fill(question);
@@ -450,16 +412,7 @@ async function sendRequest(page: Page): Promise<{ payload: CreateRequest; sent: 
 }
 
 /** Waits for a settled (not reflection-pending) incoming read of `topic` whose items satisfy `accept`. */
-async function incomingRead(page: Page, topic: string, accept: (items: Incoming[]) => boolean): Promise<{ items: Incoming[]; text: string }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_incoming_expert_requests_reflected") || !candidate.ok()) return false;
-    if (candidate.request().postDataJSON()?.topic_id !== topic) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  });
-  const text = await response.text();
-  return { items: JSON.parse(text).value as Incoming[], text };
-}
+const incomingRead = (page: Page, topic: string, accept: (items: Incoming[]) => boolean) => readIncoming<Incoming>(page, topic, accept);
 
 function observeWrites(page: Page) {
   const requests: string[] = [];
@@ -476,45 +429,3 @@ function answerMarker(session: Session): string {
   return marker;
 }
 
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}
-
-async function events(page: Page) { return page.evaluate(() => window.expertProbeEvents); }
-async function kinds(page: Page) { return (await events(page)).map(entry => entry.notification.kind); }
-
-/** An independent notification stream that records every frame; `lastEventId` resumes a stored cursor. */
-async function probe(page: Page, lastEventId?: string) {
-  await page.evaluate(async token => {
-    window.expertProbeAbort?.abort();
-    const controller = new AbortController();
-    window.expertProbeAbort = controller;
-    window.expertProbeEvents = [];
-    const response = await fetch("/api/events", { signal: controller.signal, headers: token ? { "Last-Event-ID": token } : {} });
-    if (!response.ok || !response.body) throw new Error("Notification stream unavailable");
-    const reader = response.body.getReader();
-    void (async () => {
-      const decoder = new TextDecoder();
-      let pending = "";
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) return;
-          pending += decoder.decode(value, { stream: true });
-          let boundary: number;
-          while ((boundary = pending.indexOf("\n\n")) >= 0) {
-            const frame = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
-            const lines = frame.split("\n");
-            const data = lines.find(line => line.startsWith("data: "))?.slice(6);
-            if (!data || controller.signal.aborted) continue;
-            window.expertProbeEvents.push({ id: lines.find(line => line.startsWith("id: "))?.slice(4) ?? "", event: lines.find(line => line.startsWith("event: "))?.slice(7) ?? "", notification: JSON.parse(data) });
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-      } finally { reader.releaseLock(); }
-    })();
-  }, lastEventId);
-}

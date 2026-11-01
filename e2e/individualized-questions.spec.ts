@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
-import { expectTopicVersionOf, form, ready } from "./support";
+import type { Browser, Locator, Page, Request } from "@playwright/test";
+import { events, expectTopicVersionOf, form, kinds, noLeaks, openSession, privatePanel, probe, ready, reloadReflected, remaining, replay, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -14,7 +13,6 @@ const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both TRACER account passwords");
 if (!Number.isSafeInteger(questionLimit) || questionLimit < 3) throw new Error("Individualized question scenarios require IDEAPOT_QUESTION_LIMIT >= 3");
 
-type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 type Proposal = { proposal: number; question: string; misunderstandings: string[] };
 type Proposals = { status: "current" | "stale" | "revoked"; questions: Proposal[]; adopted_for_topic_version?: number; replaces_current: boolean };
 type Check = { check_id: string; proposals?: Proposals };
@@ -39,12 +37,6 @@ type PrivateSet = {
 };
 type Understanding = { topic_version: number; my_checks: Record<string, unknown>[]; my_key_questions?: PrivateSet };
 type Fixture = { directory: string; unique: string; topic: string; evidence: string; shared: string; pages: Page[]; close: () => Promise<void> };
-declare global {
-  interface Window {
-    keyQuestionProbeEvents: { id: string; event: string; notification: Notification }[];
-    keyQuestionProbeAbort?: AbortController;
-  }
-}
 
 // The fake model's designated proposals (crates/server/src/test_model.rs).
 const areaQuestion = "How would you explain requested area 1 in your own words?";
@@ -78,9 +70,6 @@ const understanding = (page: Page) => page.locator('[data-component="alignment-r
 const privateBlock = (page: Page) => understanding(page).locator("#private-key-questions");
 // The newest check is the only record outside the collapsed history.
 const latestCheck = (page: Page) => understanding(page).locator("[data-reflected-cursor] > article").filter({ hasText: /^(Aligned at Topic v\d+\.|Alignment held at Topic v\d+:)/ });
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const opener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
 const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
 const result = (page: Page, number: number) => privatePanel(page).locator('section[data-component="breadth-depth-check"]').filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
@@ -521,10 +510,6 @@ async function ownerAdopts(fixture: Fixture) {
   return { v, left, ownerQuestion };
 }
 
-function run(args: string[]): string {
-  return execFileSync(cli!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-}
-
 function command(directory: string, topic: string, action: unknown): { target_id: string } {
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action }));
@@ -536,16 +521,6 @@ function register(directory: string, topic: string, title: string) {
   return command(directory, topic, { RegisterMaterial: { filename: "evidence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
 }
 
-async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
 async function readyAll(page: Page) {
   await ready(page);
   await expect(understanding(page)).toHaveAttribute("data-hydrated", "true");
@@ -554,12 +529,6 @@ async function readyAll(page: Page) {
 
 async function topicVersion(page: Page): Promise<number> {
   return Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
-}
-
-async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
 }
 
 async function remainingCount(page: Page): Promise<number> {
@@ -615,76 +584,5 @@ async function submitCheck(page: Page, target: Locator): Promise<AlignmentAction
 }
 
 /** Reloads S-07 and returns the reflected read the panel applied. */
-async function reloadUnderstanding(page: Page): Promise<Understanding> {
-  const surface = understanding(page);
-  const snapshots = new Map<string, Understanding>();
-  const remember = async (response: Response) => {
-    if (!response.ok() || !response.url().includes("read_topic_understanding_reflected")) return;
-    // A read still in flight when the page closes rejects; that must not fail the test.
-    const dto = await response.json().catch(() => null);
-    if (dto?.status === "ready") snapshots.set(dto.cursor, dto.value);
-  };
-  page.on("response", remember);
-  try {
-    await surface.getByRole("button", { name: "Reload understanding", exact: true }).click();
-    let applied: Understanding | undefined;
-    await expect.poll(async () => {
-      const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
-      applied = cursor ? snapshots.get(cursor) : undefined;
-      return applied !== undefined;
-    }).toBe(true);
-    return applied!;
-  } finally {
-    page.off("response", remember);
-  }
-}
+const reloadUnderstanding = (page: Page) => reloadReflected<Understanding>(page, understanding(page), "Reload understanding", "read_topic_understanding_reflected");
 
-async function replay(page: Page, request: Request, body: unknown) {
-  return page.evaluate(async input => {
-    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: JSON.stringify(input.body) });
-    return { ok: response.ok, status: response.status, text: await response.text() };
-  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
-}
-
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}
-
-async function events(page: Page) { return page.evaluate(() => window.keyQuestionProbeEvents); }
-async function kinds(page: Page) { return (await events(page)).map(entry => entry.notification.kind); }
-
-/** An independent notification stream that records every frame. */
-async function probe(page: Page) {
-  await page.evaluate(async () => {
-    window.keyQuestionProbeAbort?.abort();
-    const controller = new AbortController();
-    window.keyQuestionProbeAbort = controller;
-    window.keyQuestionProbeEvents = [];
-    const response = await fetch("/api/events", { signal: controller.signal });
-    if (!response.ok || !response.body) throw new Error("Notification stream unavailable");
-    const reader = response.body.getReader();
-    void (async () => {
-      const decoder = new TextDecoder();
-      let pending = "";
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) return;
-          pending += decoder.decode(value, { stream: true });
-          let boundary: number;
-          while ((boundary = pending.indexOf("\n\n")) >= 0) {
-            const frame = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
-            const lines = frame.split("\n");
-            const data = lines.find(line => line.startsWith("data: "))?.slice(6);
-            if (!data || controller.signal.aborted) continue;
-            window.keyQuestionProbeEvents.push({ id: lines.find(line => line.startsWith("id: "))?.slice(4) ?? "", event: lines.find(line => line.startsWith("event: "))?.slice(7) ?? "", notification: JSON.parse(data) });
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-      } finally { reader.releaseLock(); }
-    })();
-  });
-}

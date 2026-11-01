@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use async_trait::async_trait;
 use ideapot_application::{
-    services::understanding::{handle_understanding, TopicUnderstandingService},
+    services::understanding::{
+        handle_understanding, TopicUnderstandingService, UnderstandingReads,
+    },
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
@@ -175,8 +177,11 @@ impl Fixture {
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &Clock,
             &principal(self.member),

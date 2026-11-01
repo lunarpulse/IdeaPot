@@ -8,7 +8,7 @@ use ideapot_application::{
     services::{
         access::NotificationDecision as N,
         agreement::{handle_agreement, TopicAgreementService},
-        understanding::handle_understanding,
+        understanding::{handle_understanding, UnderstandingReads},
     },
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
@@ -182,8 +182,11 @@ impl Fixture {
     ) -> WorkbenchResultWire {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             self.ids.as_ref(),
             &Clock,
             &principal(who),

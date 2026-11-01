@@ -1,10 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Read side of expert clarification requests: the sender's recipient
-//! candidates and the recipient's list of requests dispatched to them.
+//! candidates and sent-request list (with any responses), and the recipient's
+//! list of received requests.
 //!
-//! Recipients never read the originating private session. Their list comes
-//! from a narrow port read that returns only requests addressed to them, and
-//! every request is authorized twice, against two topic snapshots.
+//! Both lists come from the narrow `expert_exchanges_for(topic, participant)`
+//! port read, which returns only exchanges the participant is a party to
+//! (as requester or recipient). Neither side reads the originating private
+//! session, and request and response bodies are authorized twice, against two
+//! topic snapshots.
 
 use std::collections::BTreeMap;
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { commit, disclosedForm, form, ready } from "./support";
+import { askButton, commit, form, privatePanel, questionInput, ready, remaining } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -18,13 +18,9 @@ type AskRequest = { command_id: string; question: string; facilitation_mode?: st
 type Answer = { evidence: string[]; hypotheses: string[]; unknowns: string[] };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string; answer: Answer; facilitation_mode?: string }[] };
 type Candidate = { session_id: string; turn_id: string; source: "own" | "shared"; author: string; question: string; facilitation_mode?: string; answer: Answer; changed_context: ("claim" | "invariant" | "material")[] };
-const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
-const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
 const mode = (page: Page) => privatePanel(page).getByRole("combobox", { name: "Facilitation mode", exact: true });
-const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
 const candidates = (page: Page) => privatePanel(page).getByRole("region", { name: "Earlier answers you can see", exact: true });
 const earlierAnswer = (page: Page, author: string) => privatePanel(page).getByRole("region", { name: `Earlier answer by ${author} · not your understanding check`, exact: true });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 const turn = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
 const perspectiveReason = "Another member's answer — your own question is asked from your perspective";
 const unavailable = "This answer is no longer available";
@@ -252,7 +248,7 @@ test("a committed public evidence revision excludes stale own and shared answers
     expect(await find(owner, question)).toHaveLength(1);
     await questionInput(owner).fill("");
     const record = owner.locator(`#material-${material}`);
-    const revision = await disclosedForm(record, "Register new version");
+    const revision = await form(record, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "reuse-evidence.md", mimeType: "text/markdown", buffer: Buffer.from("Revised evidence for the reuse question") });
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the cited reuse evidence");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { reloadReflected } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -324,28 +325,7 @@ type AgreementSnapshot = {
   decision: { wording_version: number; wording: string; conditions: string | null; uncertainty: string | null; earlier_versions: unknown[] } | null;
   history: { handle: string; reason: string | null; position: string; wording_version: number }[];
 };
-async function reloadAgreement(page: Page): Promise<AgreementSnapshot> {
-  const snapshots = new Map<string, AgreementSnapshot>();
-  const remember = async (response: Response) => {
-    if (!response.ok() || !response.url().includes("read_topic_agreement_reflected")) return;
-    // A read still in flight when the page closes rejects; that must not fail the test.
-    const dto = await response.json().catch(() => null);
-    if (dto?.status === "ready") snapshots.set(dto.cursor, dto.value);
-  };
-  page.on("response", remember);
-  try {
-    await panel(page).getByRole("button", { name: "Reload decision", exact: true }).click();
-    let applied: AgreementSnapshot | undefined;
-    await expect.poll(async () => {
-      const cursor = await panel(page).locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
-      applied = cursor ? snapshots.get(cursor) : undefined;
-      return applied !== undefined;
-    }).toBe(true);
-    return applied!;
-  } finally {
-    page.off("response", remember);
-  }
-}
+const reloadAgreement = (page: Page) => reloadReflected<AgreementSnapshot>(page, panel(page), "Reload decision", "read_topic_agreement_reflected");
 
 function panel(page: Page) { return page.locator('[data-component="consensus-panel"]'); }
 async function ready(page: Page) {

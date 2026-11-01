@@ -5882,9 +5882,10 @@ async fn seed_answered_session(
     turn
 }
 
-/// The narrow recipient reads return exactly the dispatched requests
-/// addressed to one recipient in one topic, in send order, with their bodies,
-/// on every backend; revocation is judged on current facts.
+/// Each party's narrow `expert_exchanges_for` read returns the requests they
+/// received and the requests they sent, in send order with their bodies, the
+/// same on every backend; requests of another topic are never mixed in, and
+/// revocation is judged on current facts.
 async fn expert_request_delivery_reads(
     h: &impl PersistenceHarness,
     owner: Uuid,

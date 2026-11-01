@@ -62,7 +62,7 @@ pub async fn submit_understanding(
 ) -> Result<ideapot_wire::WorkbenchResultWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
     let state = crate::app_state::app_state();
-    ideapot_application::services::understanding::handle_understanding_with_sessions(
+    ideapot_application::services::understanding::handle_understanding(
         state
             .topic_commit
             .as_deref()

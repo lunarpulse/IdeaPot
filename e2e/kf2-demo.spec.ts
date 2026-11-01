@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Locator, Page } from "@playwright/test";
+import { noLeaks } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["jimin", "junho", "minseo"];
@@ -337,9 +338,4 @@ async function topicVersion(page: Page): Promise<number> {
   const header = understanding(page).locator("[data-reflected-cursor] > p").first();
   await expect(header).toContainText(/Topic v\d+/);
   return Number((await header.innerText()).match(/Topic v(\d+)/)![1]);
-}
-async function noLeaks(page: Page, values: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const value of values) expect(surface).not.toContain(value);
-  }
 }

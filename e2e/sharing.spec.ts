@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
+import { noLeaks } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -304,9 +305,4 @@ async function stopShare(page: Page, body: string, recipient: string) {
   await own.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
   await expect(record).toHaveCount(0);
-}
-async function noLeaks(page: Page, values: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const value of values) expect(surface).not.toContain(value);
-  }
 }

@@ -12,9 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ideapot_application::services::understanding::{
-    handle_understanding_with_sessions, UnderstandingReads,
-};
+use ideapot_application::services::understanding::{handle_understanding, UnderstandingReads};
 use ideapot_application::{
     adopt_key_questions, approve_data_processing, ask_question, canonicalize, check_breadth_depth,
     compose_summary, handle_agreement, handle_membership, handle_open_topic, handle_share_items,
@@ -977,7 +975,7 @@ impl World {
         } else {
             None
         };
-        handle_understanding_with_sessions(
+        handle_understanding(
             commit,
             UnderstandingReads {
                 reads: self.store.clone(),

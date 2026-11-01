@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
+import { reloadReflected } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -291,28 +292,7 @@ type UnderstandingSnapshot = {
   my_checks: { alignment_id: string; topic_version: number; reason: string }[];
   my_stances: { stance_id: string; topic_version: number; position: string; audience: string; reason: string }[];
 };
-async function reloadUnderstanding(page: Page, surface: Locator): Promise<UnderstandingSnapshot> {
-  const snapshots = new Map<string, UnderstandingSnapshot>();
-  const remember = async (response: Response) => {
-    if (!response.ok() || !response.url().includes("read_topic_understanding_reflected")) return;
-    // A read still in flight when the page closes rejects; that must not fail the test.
-    const dto = await response.json().catch(() => null);
-    if (dto?.status === "ready") snapshots.set(dto.cursor, dto.value);
-  };
-  page.on("response", remember);
-  try {
-    await surface.getByRole("button", { name: "Reload understanding", exact: true }).click();
-    let applied: UnderstandingSnapshot | undefined;
-    await expect.poll(async () => {
-      const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
-      applied = cursor ? snapshots.get(cursor) : undefined;
-      return applied !== undefined;
-    }).toBe(true);
-    return applied!;
-  } finally {
-    page.off("response", remember);
-  }
-}
+const reloadUnderstanding = (page: Page, surface: Locator) => reloadReflected<UnderstandingSnapshot>(page, surface, "Reload understanding", "read_topic_understanding_reflected");
 async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
   const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_understanding"));
   const [response] = await Promise.all([

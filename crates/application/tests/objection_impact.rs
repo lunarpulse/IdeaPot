@@ -7,7 +7,7 @@ use ideapot_application::{
     services::{
         agreement::{handle_agreement, TopicAgreementService},
         ai_impact::AiImpact,
-        understanding::{handle_understanding, TopicUnderstandingService},
+        understanding::{handle_understanding, TopicUnderstandingService, UnderstandingReads},
     },
     testkit::{
         blob_memory::MemoryBlobStore,
@@ -326,8 +326,11 @@ impl Fixture {
     ) -> WorkbenchResultWire {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &self.clock,
             &principal(who),

@@ -247,8 +247,11 @@ impl Fixture {
         .unwrap();
         let question = handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &Clock,
             &principal(self.member),
@@ -265,8 +268,11 @@ impl Fixture {
         .target_id;
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             &Clock,
             &principal(self.member),

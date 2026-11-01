@@ -36,7 +36,8 @@ use ideapot_application::{
     MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, NotificationDelivery,
     NotificationEvent, OpenTopicRequest, PartialPerspective, PortError, Principal,
     RecordedDomainEvent, TopicAccessSnapshot, TopicAgreementService, TopicListItem, TopicListPort,
-    TopicUnderstandingService, TopicWorkbenchService, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort,
+    WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -1050,8 +1051,11 @@ impl World {
     async fn understand(&self, who: u128, action: UnderstandingActionWire) -> Uuid {
         handle_understanding(
             self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
+            UnderstandingReads {
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                sessions: None,
+            },
             &self.ids,
             self.clock.as_ref(),
             &human(who),

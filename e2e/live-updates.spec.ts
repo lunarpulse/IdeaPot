@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { noLeaks } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -176,11 +177,6 @@ async function ready(page: Page) {
   await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toHaveAttribute("data-reflected-cursor", /.+/);
 }
 async function events(page: Page) { return page.evaluate(() => window.probeEvents); }
-async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
-  }
-}
 async function probe(page: Page, lastEventId?: string) {
   await page.evaluate(async token => {
     window.probeAbort?.abort();

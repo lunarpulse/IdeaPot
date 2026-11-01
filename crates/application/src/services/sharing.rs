@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Ledger-backed selection, recipient preview, publication and revocation.
+use super::workbench::handle;
 use crate::{
     AccessReadPort, AccessService, AiSessionReadPort, ClockPort, CommitBatch, CommitPort,
     ContentRef, ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
@@ -48,13 +49,6 @@ impl From<PortError> for SharingError {
             PortError::Unavailable(_) => Self::Unavailable,
         }
     }
-}
-fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
-    snapshot
-        .handles
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| id.to_string())
 }
 fn material(snapshot: &WorkbenchSnapshot, id: Uuid) -> Option<&MaterialRegistered> {
     snapshot

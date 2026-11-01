@@ -3,8 +3,8 @@ title: 'Refactor sweep(에픽 4 정리)'
 type: 'refactor'
 ticket: '10'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '242eb7e82a02c5bbb6290c4624388c9c915ebf3a'
 route: 'one-shot'
 route_source: 'auto'
 risk: 'low'
@@ -72,7 +72,7 @@ deferred: []
 - `e2e/{ai-stale,answer-reuse,invariant-impact,objection,objection-ai,s07-reasons,withdrawal}.spec.ts` -- `disclosedForm` import 7곳
 - `crates/application/src/services/breadth_depth.rs`(`validate_areas`), `services/key_questions.rs`(`validate_selections`), `services/mod.rs` -- 한 줄 입력 검증
 - `crates/application/src/services/sharing.rs:52`(`handle` 복사본), `services/workbench.rs:421`(`pub(crate) fn handle`)
-- `crates/application/src/services/understanding.rs:435-481`(`UnderstandingReads`, `handle_understanding`, `handle_understanding_with_sessions`)과 호출부 23곳: `crates/web/src/understanding.rs`(1), `crates/adapters/tests/{pg_agreement(2), pg_context_change(2), pg_understanding(5)}.rs`, `crates/application/tests/{agreement, attention, context_change, expert_exchange, individualized_questions(2), objection(2), objection_impact, reuse_candidates(2), sharing_policy, understanding}.rs`
+- `crates/application/src/services/understanding.rs:435-481`(`UnderstandingReads`, `handle_understanding`, `handle_understanding_with_sessions`)과 호출부 22곳: `crates/web/src/understanding.rs`(1), `crates/adapters/tests/{pg_agreement(2), pg_context_change(2), pg_understanding(5)}.rs`, `crates/application/tests/{agreement, attention, context_change, expert_exchange, individualized_questions(2), objection(2), objection_impact, reuse_candidates(2), sharing_policy, understanding}.rs`
 - `crates/application/src/services/attention.rs`(1806줄) → `services/attention/{mod.rs, items.rs, settings.rs, pinned.rs}`
 - `crates/application/src/services/expert_request_delivery.rs:1-7`(모듈 doc), `crates/application/src/testkit/conformance/persistence.rs:5885-5887`(`expert_request_delivery_reads` doc)
 - `README.md:352-353, 1388, 1457, 1464, 1640`
@@ -91,7 +91,7 @@ deferred: []
 - [ ] 7. S-03 비공개 패널 helper를 `support.ts`로(바이트 동일한 spec만): `privatePanel`(answer-reuse, attention-list, breadth-depth, expert-request, expert-response, facilitation-mode, individualized-questions), `askButton`(facilitation-mode 제외 6개 — facilitation-mode는 범위 없는 locator라 그대로), `questionInput`(answer-reuse, attention-list, breadth-depth, expert-request, expert-response), `remaining`(answer-reuse, attention-list, breadth-depth, expert-request, expert-response, facilitation-mode, individualized-questions), `openSession(page)`(attention-list, breadth-depth, expert-request, expert-response, individualized-questions; answer-reuse·facilitation-mode·partial-perspective판은 다름), `ask<S extends { remaining: number }>(page, question): Promise<{ session: S }>`(attention-list, expert-response만; breadth-depth는 반환 모양, expert-request는 payload 단정이 달라 그대로), `incomingRead<T>(page, topic, accept)`(expert-request, expert-response). 증명: e2e `--list` 동일, 단정 diff 없음.
 - [ ] 8. 한 줄 사용자 입력 검증 공용화. `breadth_depth.rs::validate_areas`(36-52행)와 `key_questions.rs::validate_selections`(270-286행)는 trim → 빈 값 → `char::is_control` → `chars().count() > max` 순서가 같고 문구만 다르다. `services/mod.rs`(또는 같은 수준의 작은 `services/text.rs`)에 `pub(super) enum LineProblem { Empty, Control, TooLong }`와 `pub(super) fn one_line(text: &str, max_chars: usize) -> Result<&str, LineProblem>`(trim한 slice 반환)를 두고 두 곳이 자기 문구로 `match`한다("Name every area or remove it"/"Keep each area name on one line"/"Keep each area name to 80 characters or fewer", "Write each question you include"/"Keep each question on one line"/"Keep each question to 300 characters or fewer"). 개수 검사·정규화 중복·proposal 검사의 위치와 순서는 그대로. 모델 출력용 `proposal_text`(줄바꿈을 공백으로 바꿈)와 전문가 질문·답의 빈 값 검사는 규칙이 달라 그대로. 증명: `cargo test -p ideapot-application --test breadth_depth --test individualized_questions`(입력 검증 행이 같은 문구로 통과).
 - [ ] 9. `sharing.rs:52`의 private `handle`(`workbench::handle`과 본문 동일)을 지우고 `use super::workbench::handle`로 바꾼다(호출부 8곳 불변). 증명: `cargo test -p ideapot-application --test sharing`.
-- [ ] 10. 이해 확인 진입점 하나로(clean cutover). `handle_understanding`(sessions `None`으로 감싸는 래퍼)을 지우고 `handle_understanding_with_sessions`를 `handle_understanding(commit, reads: UnderstandingReads<'_>, ids, clock, principal, request)`로 이름을 바꾼다. 호출부 23곳(Code Map)을 `UnderstandingReads { reads: …, access: …, sessions: None }`(웹·`individualized_questions.rs`는 지금처럼 `Some(…)`)로 옮긴다. `lib.rs` 재노출은 `handle_understanding, UnderstandingReads`. 래퍼가 하던 일과 정확히 같아 batch·digest·결과가 같다. 증명: `cargo test -p ideapot-application`(understanding·agreement·objection·individualized_questions 등 기존 테스트 수·결과 동일), PG ignored `pg_understanding`·`pg_agreement`·`pg_context_change`.
+- [ ] 10. 이해 확인 진입점 하나로(clean cutover). `handle_understanding`(sessions `None`으로 감싸는 래퍼)을 지우고 `handle_understanding_with_sessions`를 `handle_understanding(commit, reads: UnderstandingReads<'_>, ids, clock, principal, request)`로 이름을 바꾼다. 호출부 22곳(Code Map)을 `UnderstandingReads { reads: …, access: …, sessions: None }`(웹·`individualized_questions.rs`는 지금처럼 `Some(…)`)로 옮긴다. `lib.rs` 재노출은 `handle_understanding, UnderstandingReads`. 래퍼가 하던 일과 정확히 같아 batch·digest·결과가 같다. 증명: `cargo test -p ideapot-application`(understanding·agreement·objection·individualized_questions 등 기존 테스트 수·결과 동일), PG ignored `pg_understanding`·`pg_agreement`·`pg_context_change`.
 - [ ] 11. `services/attention.rs`를 관심사별 하위 모듈로 기계적 분할(본문 수정 없음, 가시성만 `pub(super)`): `attention/mod.rs` — `SCHEMA_VERSION`·`DAY_MICROS`·`TOPIC_READ_ATTEMPTS`, `AttentionError`와 변환, `AttentionReadPorts`·`AttentionCommandPorts`·`AttentionService`, `human_id`, `read_reflected`·`read_topic`·`member_snapshot`·`read_topic_once`, `TopicResult`, 목록 조립용 `summaries`·`civil_date`·`category_wire`·`settings_wire`·`load_preferences`, `empty_workbench`, `pub use settings::{mark_attention_read, read_notification_settings, set_notification_settings}`; `attention/items.rs` — `Draft`·`item_key`·`link`·`member_name`·`conditional`·`claim_premise`·`TopicRead`(+impl)·`ExpertInputs`와 항목 도출 함수 전부(`expert_items`, `topic_event_after`, `understanding_item`, `claim_review_items`, `objection_items`, `statement_item`, `dispute_items`, `dissent_items`, `conditions_item`, `premise_items`, `condition_text`; 현재 167-1020행); `attention/settings.rs` — `delivery_wire`·`delivery_domain`·`command_key`·`record`·`delivery_tag`·`read_notification_settings`·`set_notification_settings`·`mark_attention_read`; `attention/pinned.rs` — `Pinned`·`PinnedSessions`와 port impl(현재 1674-1806행). `git mv`로 이력을 남기고 이동은 `git diff --color-moved`로 본문 동일함을 확인한다. `crates/application/src/lib.rs`의 `pub use services::attention::{…}`는 그대로 컴파일돼야 한다. 증명: `cargo test -p ideapot-application --test attention --test notifications`(읽기 수 `last == 2` 단정 포함), conformance `notification_preferences_stream`.
 - [ ] 12. `deferred-work.md` 갱신: (a) 4.1 항목 "PG compose e2e intermittently fails one multi-user consensus step…"(125-127행)에 `resolved:` 줄로 4.3 항목(2026-10-31 원인 규명·`expectTopicVersionOf` 수정)을 가리키고, (b) `pg_access_upgrade` README 항목(100-102행)에 이 스토리에서 고친 것을 적고, (c) 아래 Design Notes "범위 밖(새로 기록)" 세 항목을 `source_plan: …/epic-facilitation-depth/story-refactor-sweep-plan.md`로 더한다. 기존 항목 문장은 지우지 않는다.
 
@@ -105,9 +105,32 @@ deferred: []
 
 ## Implementation Notes
 
+12개 항목을 계획 순서대로 모두 했고, 건너뛴 항목은 없다. 동작·wire·이벤트·golden·오류 문구·테스트 수는 바뀌지 않았다.
+
+1. README: `pg_access_upgrade` 문장(`DATABASE_URL`이 가리키는 database, URL에 없으면 `PGDATABASE`)과 서수 문장 네 개를 고쳤다.
+2. doc 주석: `expert_request_delivery.rs` 모듈 doc과 conformance `expert_request_delivery_reads` doc을 현재 동작(`expert_exchanges_for`, 두 snapshot)에 맞췄다. 코드 토큰은 그대로다.
+3. `support.ts`의 `disclosedForm`을 지우고 7개 spec이 `form`을 쓰게 했다. `ai-stale`의 지역 변수는 `target`으로 바꿨다.
+4. SSE `probe`·`events`·`kinds`와 전역 `sseProbeEvents`/`sseProbeAbort`를 `support.ts`로 옮겼다. `live-updates`·`objection`은 그대로다.
+5. `reloadReflected<T>(page, surface, button, endpoint)`를 `support.ts`에 두고 `consensus`·`alignment-stance`·`individualized-questions`는 같은 이름의 한 줄 특수화로 바꿨다(호출부 불변).
+6. `signIn`·`run`·`noLeaks`·`replay`·`noUnderstanding`·`register`를 `support.ts`로 옮겼다. `register`는 본문의 `handles[0]`(두 spec 모두 `"tracer_owner"`)을 같은 리터럴로 바꿨다. `run`은 `process.env.IDEAPOT_CLI!`를 읽고 각 spec의 시작 검사는 남겼다.
+7. `privatePanel`·`askButton`·`questionInput`·`remaining`·`openSession`·`ask<S>`·`incomingRead<T>`를 옮겼다. 계획 표와 달리 `facilitation-mode`의 `remaining`은 본문이 달라(md5 불일치) 그대로 두고, `privatePanel`만 가져온다. `ask`·`incomingRead`는 호출부를 바꾸지 않으려고 spec에 타입을 채운 한 줄 특수화를 둔다.
+8. `services/mod.rs`에 `LineProblem`·`one_line`을 두고 `validate_areas`·`validate_selections`가 자기 문구로 `match`한다. 검사 순서와 문구는 같다.
+9. `sharing.rs`의 private `handle`을 지우고 `workbench::handle`을 쓴다.
+10. `handle_understanding_with_sessions`를 `handle_understanding`으로 합치고 호출부 20곳(adapters·application 테스트)과 웹·`individualized_questions.rs`를 옮겼다. `lib.rs`는 `UnderstandingReads`도 재노출한다.
+11. `services/attention.rs`를 `attention/{mod,items,settings,pinned}.rs`로 나눴다. 이동 전후 줄 집합 비교에서 import 줄과 rustfmt가 다시 접은 함수 시그니처 두 개(`claim_review_items`·`objection_items`)만 달랐다. 가시성과 struct 필드만 `pub(super)`이고 `last == 2` 비용 단정 테스트는 그대로 통과한다. 이력을 위한 `git mv`는 staging 금지 지시로 쓰지 않았다.
+12. `deferred-work.md`: 4.1 flake 항목과 `pg_access_upgrade` 항목에 `resolved:` 줄을 더하고 범위 밖 세 항목(`too_many_arguments`, `expert_requests`, `human_id` 평행 복사본)을 추가했다.
+
+**검증(구현자 실행분).** `cargo fmt --check` ok; workspace clippy(pg·turso, `-D warnings`) ok; wasm32 clippy ok; `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` ok; `cargo test -p ideapot-application` 482 passed(unit 36, 기존과 같음); `-p ideapot-web --features server`·`-p ideapot-server --features server` 실패 없음. e2e `--list`는 정리 전후 70 tests / 29 files로 이름·project가 같고(줄·열 번호 제외), 타입 검사(임시 `tsc`)는 기존 `Promise.withResolvers` lib 오류 하나를 빼고 통과한다. PG compose e2e(RustFS 포함) 70 passed. `*.hex`·golden 변경 없음, 새 `#[allow]`·`test(`/`expect(` 줄 추가 없음. PG ignored suite(`pg_understanding`·`pg_agreement`·`pg_context_change`)는 컴파일만 확인했고 실행은 repo-wide gate에서 한다.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer)
+- verdicts: 3 findings - high 0, medium 0, low 3. 동작 보존 점검(검증기 순서·메시지, `handle_understanding` 호출부, `attention` 코드 이동, `support.ts` 이동 helper)에서 결함 없음.
+  - `[low]` `[patch]` `breadth-depth`/`expert-response` spec 끝에 `noUnderstanding` helper 이동 후 남은 고아 doc 주석. 삭제. 반영.
+  - `[low]` `[patch]` README의 `DATABASE_URL` 테스트 목록에서 `seed_rerun`이 빠졌다. 원래 위치에 복원. 반영.
+  - `[low]` `[patch]` 계획의 `handle_understanding` 호출부 수 23곳 → 22곳. 정정. 반영.
 
 ## Design Notes
 
@@ -162,3 +185,10 @@ deferred: []
 
 - `git diff <baseline> --color-moved=zebra -- crates/application/src/services/attention*`로 항목 11이 이동뿐인지 본다.
 - 항목 3·6·7에서 옮긴 helper가 원래 복사본과 같은지 `support.ts`의 본문과 지운 본문을 나란히 비교한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1172 passed(스윕 전과 동일), local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 70 passed, e2e_turso 70 passed(스윕 전과 동일).
+- golden·`*.hex` 변경 없음, 새 `#[allow]` 없음, e2e 이름 목록 70개/29개 파일 동일.
+- 리뷰: haiku-5.5 reviewer 1회, 문서 수준 low 3건 모두 반영.
