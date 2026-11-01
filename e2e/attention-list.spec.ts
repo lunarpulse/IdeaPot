@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Page, Request, Response } from "@playwright/test";
-import { ask as askPrivately, noLeaks, openSession, privatePanel, ready, remaining, replay, run, signIn } from "./support";
+import type { Browser, Page } from "@playwright/test";
+import { ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, incoming, itemByKey, noLeaks, openSession, privatePanel, ready, remaining, replay, requestPreview, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -37,7 +37,6 @@ const deliveryShort: Record<Delivery, string> = { immediate: "Immediately", dail
 const settingGroups = [["Expert requests", "expert_requests"], ["Changes that affect you", "changes_affecting_me"]] as const;
 const settingKeys = ["changes_affecting_me", "expert_requests"];
 const itemKeys = ["action", "announce", "category", "impact", "importance", "item_key", "links", "read", "reason", "since_micros", "topic_id", "topic_title"];
-const commandId = expect.stringMatching(/^[0-9a-f-]{36}$/);
 const since = /^Since -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
 const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 const dissentHeading = "Important · Dissent and conditional premises";
@@ -53,19 +52,13 @@ const announcementOf = (category: string, reason: string) => `New for you: ${cat
 const settingsLine = (settings: Settings) =>
   `Notifications: Expert requests — ${deliveryShort[settings.expert_requests]} · Changes that affect you — ${deliveryShort[settings.changes_affecting_me]} · Dissent and conditional premises — Always immediately`;
 
-const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 const announcement = (page: Page) => attention(page).locator("#attention-announcement");
-const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
-const itemByKey = (page: Page, key: string) => attention(page).locator(`li[data-item-key="${key}"]`);
 const itemsOfTopic = (page: Page, title: string) => attentionItems(page).filter({ has: page.getByText(`Topic: ${title}`, { exact: true }) });
 const notificationsRegion = (page: Page) => page.getByRole("region", { name: "Your notifications", exact: true });
 const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: "Your notification settings", exact: true });
 const choice = (page: Page, legend: string, delivery: Delivery) =>
   settingsForm(page).getByRole("group", { name: legend, exact: true }).getByRole("radio", { name: deliveryChoice[delivery], exact: true });
-const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
-const requestPreview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
 const sentItem = (page: Page, question: string) => page.locator('[data-component="sent-expert-requests"]').getByRole("listitem").filter({ hasText: `Question: ${question}` });
-const incoming = (page: Page) => page.locator('[data-component="incoming-expert-requests"]');
 
 test("the related expert's batched request item and everyone's unresolved dissent, with persistent read marks", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -424,17 +417,7 @@ function record(fixture: Fixture, body: string, state: string, condition: string
   return workbench(fixture, handles[0], { RecordClaim: { body, form: "Claim", state, evidence: [], condition, scope: null, review_result: null } }).target_id;
 }
 
-/** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`. */
-async function attentionRead(page: Page, scope: string | null, accept: (list: AttentionList) => boolean, timeout = 60_000): Promise<{ list: AttentionList; text: string; request: Request }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_attention_reflected") || !candidate.ok()) return false;
-    if ((candidate.request().postDataJSON()?.topic_id ?? null) !== scope) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  }, { timeout });
-  const text = await response.text();
-  return { list: JSON.parse(text).value as AttentionList, text, request: response.request() };
-}
+const attentionRead = (page: Page, scope: string | null, accept: (list: AttentionList) => boolean, timeout?: number) => readAttention<AttentionList>(page, scope, accept, timeout);
 
 /** Loads S-02 and waits for its first attention read; the list is then the baseline for live announcements. */
 async function openTopic(page: Page, topic: string, accept: (list: AttentionList) => boolean = () => true) {

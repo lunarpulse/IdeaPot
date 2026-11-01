@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { askButton, events, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
+import { askButton, checkForm, checkOpener as opener, events, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -32,8 +32,6 @@ const limitation = "This check uses only records you can access. It is not a com
 const changedLine = "Related members changed since this check. Run a new check for a current view.";
 const everyoneLine = "Every related member's perspective appears in the records you can access.";
 const defaultImportance = "Importance: Normal (default — the AI does not rate importance)";
-const opener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
-const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
 const results = (page: Page) => privatePanel(page).locator('section[data-component="breadth-depth-check"]');
 const result = (page: Page, number: number) => results(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
 const missingBlock = (section: Locator) => section.locator('[data-component="missing-member-perspectives"]');

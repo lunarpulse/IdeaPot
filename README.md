@@ -845,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 29 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 30 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -861,6 +861,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `breadth-depth.spec.ts` (a private check with requested and AI-designated areas, the requester's High/Normal choices, the computed missing related-member perspective with its S-02 link, no leaks to other members, SSE or the Q&A list, no alignment records, live changed-members display and a fresh check, and the last question pausing the session; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
 `individualized-questions.spec.ts` (two members' different reviewed and edited private key-question sets added from their own checks without spending a question, no set, count, text or `ai_session` notification for the other member behind a public-material fence and the same `not found` for a foreign adoption, alignment held by a blank private answer or an unmarked point but not by a marked disagreement, an earlier Aligned check kept with a re-check prompt, supersession by a new topic version with a free re-adoption, and a withdrawn source removing every question text including earlier checks; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
 `attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
+`epic-facilitation-depth.spec.ts` (the epic's three-member integration: an explicit clarification question, an own re-ask and a shared answer offered to the related expert but not the bystander, a previewed expert request answered with attribution and answer reuse limited to the two parties, each member's own attention items with the unresolved dissent shown to all, a breadth and depth check whose adopted private questions hold only their owner's alignment until a marked disagreement aligns it, a cited-evidence revision and withdrawal making the answer, check and private questions stale and then revoked, an exhausted session that still adopts questions and receives an expert answer while a limit-blocked request stays unresolved until a limit raise, resume and explicit send debit the originating session, and the expert's removal hiding the request, answer and attention items live and in `Last-Event-ID` replay; nothing records anyone's understanding, stance or agreement; requires `IDEAPOT_QUESTION_LIMIT` ≥ 4),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
@@ -871,7 +872,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 28 baseline specifications first;
+The `existing` Playwright project runs the 29 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

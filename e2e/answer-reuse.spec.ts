@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, commit, form, privatePanel, questionInput, ready, remaining } from "./support";
+import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, perspectiveReason, privatePanel, questionInput, ready, remaining, reuseCandidates as candidates, shareQaWith } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -18,11 +18,7 @@ type AskRequest = { command_id: string; question: string; facilitation_mode?: st
 type Answer = { evidence: string[]; hypotheses: string[]; unknowns: string[] };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string; answer: Answer; facilitation_mode?: string }[] };
 type Candidate = { session_id: string; turn_id: string; source: "own" | "shared"; author: string; question: string; facilitation_mode?: string; answer: Answer; changed_context: ("claim" | "invariant" | "material")[] };
-const mode = (page: Page) => privatePanel(page).getByRole("combobox", { name: "Facilitation mode", exact: true });
-const candidates = (page: Page) => privatePanel(page).getByRole("region", { name: "Earlier answers you can see", exact: true });
-const earlierAnswer = (page: Page, author: string) => privatePanel(page).getByRole("region", { name: `Earlier answer by ${author} · not your understanding check`, exact: true });
 const turn = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
-const perspectiveReason = "Another member's answer — your own question is asked from your perspective";
 const unavailable = "This answer is no longer available";
 
 // The seed CLI rejects unknown fields and cannot import sessions/turns. Real asks
@@ -330,39 +326,9 @@ async function ask(page: Page, question: string): Promise<{ session: Session; re
   return { session, request: payload.request };
 }
 
-async function find(page: Page, question: string): Promise<Candidate[]> {
-  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("find_reuse_candidates"));
-  await questionInput(page).fill(question);
-  const response = await pending;
-  expect(response.ok()).toBe(true);
-  const result = await response.json() as Candidate[];
-  if (result.length) await expect(candidates(page).getByRole("listitem")).toHaveCount(result.length);
-  else await expect(candidates(page)).toHaveCount(0);
-  return result;
-}
+const find = (page: Page, question: string) => findReuseCandidates<Candidate>(page, question);
 
-async function shareTurn(page: Page) {
-  await page.getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
-  await page.getByRole("button", { name: "Review sharing", exact: true }).click();
-  const preview = page.locator('[data-component="sharing-preview"]');
-  await expect(preview.locator('[data-component="permission-panel"]')).toBeVisible();
-  for (const handle of handles.slice(1)) await preview.getByRole("checkbox", { name: handle, exact: true }).setChecked(handle === handles[1]);
-  await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(1);
-  const share = preview.getByRole("button", { name: "Share", exact: true });
-  await expect(share).toBeEnabled();
-  await expect(share).toHaveAttribute("aria-disabled", "false");
-  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("share_selected_items"));
-  await share.click();
-  expect((await pending).ok()).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
-  await expect(preview).toHaveCount(0);
-}
-
-function answerMarker(session: Session): string {
-  const marker = session.turns[0].answer.evidence.find(value => /^Synthetic answer marker [0-9a-f]{16}$/.test(value));
-  if (!marker) throw new Error("Deterministic model omitted its answer-only marker");
-  return marker;
-}
+const shareTurn = (page: Page) => shareQaWith(page, handles.slice(1), handles[1]);
 
 function observeWrites(page: Page) {
   const requests: string[] = [];

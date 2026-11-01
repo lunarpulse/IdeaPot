@@ -3,8 +3,8 @@ title: '에픽 통합 e2e suite'
 type: 'feature'
 ticket: '11'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'ef6e7aa7374ed9512986f0eb86c470292828a287'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
@@ -108,9 +108,27 @@ deferred: []
 
 ## Implementation Notes
 
+**구현 결과.** 제품 코드 변경 없음(결함 발견 없음). 새 spec `e2e/epic-facilitation-depth.spec.ts`(`test` 3개, 세 사람, 시나리오마다 새 seed·context 3개)와 `e2e/support.ts` helper 이동, `e2e/playwright.config.ts` testMatch(`s07-reasons` 뒤·`sharing-defaults` 앞), README(`29 spec files` → `30`, `28 baseline` → `29`, 새 spec 설명 한 문장)를 바꿨다. `test.setTimeout`은 쓰지 않았고 모든 `test`가 config 기본 90초 안에서 끝난다. README에는 테스트 수 문구가 없어 `70→73`을 바꿀 곳이 없었다(spec 수 문구만).
+
+**발견한 결함.** 없음. 후보 8개(topic 공통 질문 0개 + Current 개인 집합만 있는 S-07 확인, 점검 관점 기록 근거 개정 시 제안·집합 Stale, 소진된 세션의 채택, 소진된 요청자의 전문가 답 live 수신, `session-limit` 상향·재개 뒤 `unsent_request` 항목 출현·소멸, 공유 수신자 = 요청 수신자 범위, 구성원 제거의 Superseded·attention 답 항목 종료, viewer별 attention 집합)는 모두 계획대로 통과했다. 한 가지 계획 가정이 틀렸고(아래 Plan Change Log) 결함이 아니라 spec 가정이었다.
+
+**helper 이동.** "옮길 helper" 표대로 `support.ts`로 옮기고 원래 spec 여섯 개는 정의를 지우고 import·한 줄 특수화로 바꿨다: `workbench`(`register`가 `workbench(directory, topic, "tracer_owner", …)`를 호출, JSON·CLI 인자 동일), `answerMarker`, `facilitationMode`·`reuseCandidates`·`earlierAnswer`·`perspectiveReason`, `findReuseCandidates<C>`, `shareQaWith`, `composer`·`requestPreview`·`sentList`·`sentItem`·`incoming`·`expertOpener`·`notShared`, `composeExpertRequest`, `sendExpertRequest<P, R>`, `incomingItem`·`incomingState`·`answerForm`·`answerPreview`·`expertReuse`·`reusedExpert`·`commandId`·`expertCandidateKeys`, `sendExpertAnswer<P, I>`, `answerExpertRequest`, `lookupExpertAnswers<C>`·`findExpertAnswers<C>`, `attention`·`attentionItems`·`itemByKey`·`attentionRead<L>`(기본 timeout 60_000 유지), `understanding`·`privateBlock`·`latestCheck`·`checkOpener`·`checkForm`·`checkResult`·`proposalsOf`·`reviewForm`·`understand`·`disagree`, `readyUnderstanding`·`topicVersion`·`openReview`, `runBreadthDepthCheck<P, S>`·`adoptKeyQuestions<P, S>`·`submitUnderstanding<A>`. 표와의 차이: (1) 제거된 모든 줄이 `support.ts`에 고정 문자열로 그대로 있는지(md5 대신 줄 단위 `grep -F`)와 나머지 제거 줄이 표의 매개변수화·generic 줄뿐인지 확인했다; (2) 쓰지 않게 된 import(`attention-list`의 `Request`·`Response` type, `individualized-questions`의 `ready`·`privatePanel`·`UnderstandingPayload` type, 표의 `checkResult as result`는 그 spec이 `result(`를 더 쓰지 않아 import하지 않음)를 지웠다; (3) `answerMarker`의 매개변수 타입은 표대로 구조 타입이고 `incomingState`의 `request`는 `{ request_id: string }`, `lookupExpertAnswers`·`findExpertAnswers`는 `C extends object`다; (4) 새 spec이 필요로 하는 순수 읽기 helper 둘(`attentionReasons(list)` = 이유 정렬 배열, `qaArticle(page, question)` = 질문이 정확히 같은 private Q&A article)은 spec에 정의를 두지 않으려고 `support.ts`에 새로 두었다(표에 없는 추가). 기존 spec의 `test(`·`expect(` 줄은 바뀌지 않았다(`git diff <baseline>` grep 출력 없음); `--list`는 줄·열을 뺀 비교에서 기존 70개 동일 + 새 3개(73 tests / 30 files).
+
+**새 spec 구현 대 계획.** 계획의 S1·S2·S3를 단계 순서대로 구현했고 `test` 이름은 계획과 같다. 다른 점: (1) S2 단계 7의 claim 재검토 이유(Plan Change Log); (2) 전역 점검 몇 개를 계획보다 엄격하게 했다(S1 단계 10·S3 단계 6의 `kinds`는 이 사안의 `material` 뒤만이 아니라 probe 이후 전체에서 `expert_request`·`ai_session`·`share` 부재를 확인); (3) S3 단계 10에서 전문가의 `expert_request` 알림이 2개 이상이 될 때까지 브라우저 안 `kinds`를 poll한다(서버 함수 poll 아님); (4) 계정 로그인·사안 열기는 계정마다 순차이고 각 page는 `signIn`(S-01 한 번)과 사안 열기 한 번만 적재하며 `reload`·S-01 재방문은 없다; (5) 시작 검사 두 개(`IDEAPOT_CLI`·세 `TRACER_*_PASSWORD`, `IDEAPOT_QUESTION_LIMIT >= 4`)는 계획 문구 그대로다.
+
+**실행 결과(작업 환경 시각 2026-11-01).** PG compose(`--profile e2e`, 매 실행 전 `down -v`): 새 spec 첫 실행에서 S2만 실패(위 가정, 수정 후 해결) → 수정 뒤 3 passed(시나리오별 13.2s / 8.9s / 21.2s) → `--repeat-each=2` 6 passed(15.1·10.7·18.7s, 15.0·10.5·18.3s) → 이동 helper spec 여섯 개 + 새 spec 22 passed(새 spec 15.9s / 10.2s / 20.2s; answer-reuse 네 개 7.9–9.4s, attention-list 14.2·13.9·5.6s, breadth-depth 7.3·4.7·10.6s, expert-request 7.0·11.4·18.5s, expert-response 9.1·11.1·14.5s, individualized-questions 9.2·5.6·8.9s). Turso compose(`--profile turso-e2e`): 새 spec 3 passed(9.6s / 4.7s / 7.9s) → `--repeat-each=2` 6 passed(9.7·5.6·7.3s, 9.5·5.1·8.4s) → 이동 helper spec 여섯 개 19 passed(전부 12초 미만). 모든 시나리오가 60초(분할 기준)·90초(`timeout`)보다 한참 아래다. 실행 뒤 두 프로필 모두 `down -v` 했다. 임시 `tsc --noEmit`(`@types/node`는 로컬 다른 도구 설치본, `noUnusedLocals`)에서 이번 변경이 만든 오류는 없고, 남은 `attention-list`의 미사용 `remaining` import는 기준 commit에도 있었다.
+
+**남은 일.** 두 프로필의 전체 suite(73 passed 기준)는 이 작업에서 돌리지 않았다(위 부분 집합만): 오케스트레이터의 전체 gate가 필요하다. `sharing-defaults`·`kf2-demo` 등 이동에 관여하지 않은 spec은 건드리지 않았다.
+
 ## Plan Change Log
 
+- S2 단계 7(철회)의 "claim 재검토 이유가 철회로 바뀜"은 확정 계약이 아니라 계획의 가정이었고 PG에서 실패했다(첫 실행: 철회 뒤 읽기의 O 이유 집합이 `Evidence you cited changed after you recorded this claim.`·`The topic changed after your understanding check at Topic v{v} (2 change(s)).`·이견이고 `Evidence you cited was withdrawn or became unavailable.`는 없었다). 근거: `story-attention-list-plan.md` Design Notes "C2 판정이 여러 개 동시에 참이면 `claim_review_need`의 우선순위는 Private → CitedEvidenceChanged → EvidenceUnavailable"(`crates/wire/src/workbench.rs:213-223`). 이 claim은 인용 버전 v1이고 자료는 v2로 개정된 뒤 철회되었으므로 두 조건이 함께 참이라 이유는 개정 쪽으로 남는 것이 확정 계약이며, application 테스트 `a_claim_whose_cited_evidence_changed_is_its_contributors_item_until_reviewed`가 철회 문구를 보는 것은 claim을 v2로 재검토한 뒤 철회한 경우다. 그래서 spec은 철회 뒤 소유자 집합을 `{claim 재검토(개정 문구 유지), 이해 확인 낡음(`(2 change(s))` — 개정과 철회 두 변경이 센다), 이견}`로 단정하고 철회 문구는 단정하지 않는다. 결함이 아니므로 제품 코드는 바꾸지 않았다.
+- README의 "70→73 tests" 문구는 README에 없어 spec 수(29→30)·baseline 수(28→29)만 갱신했다.
+
 ## Review Triage Log
+
+### 2026-11-01 - Review pass (haiku-5.5 reviewer)
+- verdicts: 0 findings. 공허한 단언, locator·문자열·요청 본문, helper 이동의 동치성, S2 step 7 기대 변경의 정당성(4.7 attention 우선순위) 모두 결함 없음. 일부 `attentionRead` 대기가 `() => true`라 변경 이전 읽기에 풀릴 수 있으나 이후 단언은 어느 쪽이든 성립해 약한 위험으로만 기록.
 
 ## Design Notes
 
@@ -228,3 +246,10 @@ deferred: []
 
 - 옮긴 helper마다 `support.ts`의 본문과 원본 spec에서 지운 본문을 나란히 비교해 표의 매개변수화·generic 외 차이가 없는지 본다.
 - 새 spec에 locator const·대기 함수 정의가 없고(`setup`·타입·상수만) 모든 helper가 `./support`에서 오는지 본다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-01.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1172 passed(캐시된 재실행 합계; Rust 코드 변경 없음), local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 73 passed, e2e_turso 73 passed(73개 = 기존 70 + 신규 3).
+- 제품 코드·golden 변경 없음. 신규 spec은 PG·Turso에서 반복 실행(`--repeat-each=2`)도 통과.
+- 리뷰: haiku-5.5 reviewer 1회, 결함 0건.

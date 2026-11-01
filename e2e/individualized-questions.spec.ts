@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { events, expectTopicVersionOf, form, kinds, noLeaks, openSession, privatePanel, probe, ready, reloadReflected, remaining, replay, run, signIn } from "./support";
+import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, events, expectTopicVersionOf, form, kinds, latestCheck, noLeaks, openReview, openSession, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -26,7 +26,6 @@ type AlignmentAction = {
   reason: string;
   personal?: { set_id: string; answers: { question_id: string; answer: string; marks: Mark[] }[] };
 };
-type UnderstandingPayload = { request: { command_id: string; topic_id: string; action: { RecordAlignment: AlignmentAction } } };
 type PrivateSet = {
   set_id: string;
   topic_version: number;
@@ -65,18 +64,6 @@ const ownerProposals: Proposal[] = [
   { proposal: 1, question: areaQuestion, misunderstandings: [costPoint] },
   { proposal: 2, question: recordQuestion, misunderstandings: recordPoints },
 ];
-
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
-const privateBlock = (page: Page) => understanding(page).locator("#private-key-questions");
-// The newest check is the only record outside the collapsed history.
-const latestCheck = (page: Page) => understanding(page).locator("[data-reflected-cursor] > article").filter({ hasText: /^(Aligned at Topic v\d+\.|Alignment held at Topic v\d+:)/ });
-const opener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
-const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
-const result = (page: Page, number: number) => privatePanel(page).locator('section[data-component="breadth-depth-check"]').filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
-const proposalsOf = (page: Page, number: number) => result(page, number).locator('[data-component="key-question-proposals"]');
-const reviewForm = (block: Locator) => block.getByRole("form", { name: "Review proposed key questions", exact: true });
-const understand = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I understand: ${point}`, exact: true });
-const disagree = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I disagree or have an objection: ${point}`, exact: true });
 
 test("each member adds their own reviewed private key questions; another member learns nothing and no question is spent", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -521,46 +508,13 @@ function register(directory: string, topic: string, title: string) {
   return command(directory, topic, { RegisterMaterial: { filename: "evidence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
 }
 
-async function readyAll(page: Page) {
-  await ready(page);
-  await expect(understanding(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(understanding(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-}
-
-async function topicVersion(page: Page): Promise<number> {
-  return Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
-}
-
 async function remainingCount(page: Page): Promise<number> {
   return Number((await remaining(page).innerText()).match(/(\d+)$/)![1]);
 }
 
-/** Submits the open check form and returns the browser's request body and the server response. */
-async function runCheck(page: Page): Promise<{ payload: CheckPayload; response: Session }> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
-    checkForm(page).getByRole("button", { name: "Run check", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  return { payload: response.request().postDataJSON() as CheckPayload, response: await response.json() as Session };
-}
+const runCheck = (page: Page) => runBreadthDepthCheck<CheckPayload, Session>(page);
 
-async function openReview(block: Locator, name: "Review proposed questions" | "Review again"): Promise<Locator> {
-  await block.getByRole("button", { name, exact: true }).click();
-  const review = reviewForm(block);
-  await expect(review).toBeVisible();
-  return review;
-}
-
-/** Submits the review and returns the browser's request body, the server response and the request. */
-async function adopt(page: Page, review: Locator): Promise<{ payload: AdoptPayload; response: Session; request: Request }> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("adopt_key_questions")),
-    review.getByRole("button", { name: "Add to my understanding check", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  return { payload: response.request().postDataJSON() as AdoptPayload, response: await response.json() as Session, request: response.request() };
-}
+const adopt = (page: Page, review: Locator) => adoptKeyQuestions<AdoptPayload, Session>(page, review);
 
 /** Counts adoption submissions made while the review refuses them. */
 function observeAdoptions(page: Page) {
@@ -572,16 +526,7 @@ function observeAdoptions(page: Page) {
   return { requests, stop: () => page.off("request", listener) };
 }
 
-/** Submits the S-07 check form and returns the RecordAlignment action the browser sent. */
-async function submitCheck(page: Page, target: Locator): Promise<AlignmentAction> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_understanding")),
-    target.getByRole("button", { name: "Check understanding", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  await expect(target.getByRole("status")).toHaveText("Committed.");
-  return (response.request().postDataJSON() as UnderstandingPayload).request.action.RecordAlignment;
-}
+const submitCheck = (page: Page, target: Locator) => submitUnderstanding<AlignmentAction>(page, target);
 
 /** Reloads S-07 and returns the reflected read the panel applied. */
 const reloadUnderstanding = (page: Page) => reloadReflected<Understanding>(page, understanding(page), "Reload understanding", "read_topic_understanding_reflected");

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, events, incomingRead as readIncoming, kinds, noLeaks, openSession, privatePanel, probe, questionInput, ready, register, remaining, run, signIn } from "./support";
+import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notShared, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -22,13 +22,6 @@ type Incoming = { request_id: string; requester: string; question: string; reaso
 
 const incomingKeys = ["context_topic_version", "question", "reason", "request_id", "requester", "sent_at_micros"];
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
-const notShared = "Not shared: your private AI session, its other questions and answers, and its evidence.";
-const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
-const preview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
-const sentList = (page: Page) => page.locator('[data-component="sent-expert-requests"]');
-const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: question });
-const incoming = (page: Page) => page.locator('[data-component="incoming-expert-requests"]');
-const opener = (page: Page, index: number) => privatePanel(page).getByRole("button", { name: `Ask an expert about Q&A ${index}`, exact: true });
 const pendingVisible = `Pending — ${handles[1]} can see this request. No response yet.`;
 const pendingHidden = "Pending — the recipient can no longer see this request. The question it used is not returned.";
 
@@ -381,35 +374,9 @@ async function ask(page: Page, question: string): Promise<{ session: Session }> 
   return { session };
 }
 
-/** Opens the composer for Q&A `index`, chooses the only related member, and previews the given text. */
-async function compose(page: Page, index: number, question: string, reason: string) {
-  const listed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
-  await opener(page, index).click();
-  expect((await listed).ok()).toBe(true);
-  const expertForm = composer(page).getByRole("form", { name: "Expert request", exact: true });
-  await expertForm.getByRole("radio", { name: handles[1], exact: true }).check();
-  await expertForm.getByRole("textbox", { name: "Question for the expert", exact: true }).fill(question);
-  await expertForm.getByRole("textbox", { name: "Reason for asking", exact: true }).fill(reason);
-  await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
-  await expect(preview(page).getByText(`Question: ${question}`, { exact: true })).toBeVisible();
-  await expect(preview(page).getByText(`Reason: ${reason}`, { exact: true })).toBeVisible();
-  await expect(preview(page).getByText(notShared, { exact: true })).toBeVisible();
-}
+const compose = (page: Page, index: number, question: string, reason: string) => composeExpertRequest(page, index, handles[1], question, reason);
 
-async function sendRequest(page: Page): Promise<{ payload: CreateRequest; sent: ExpertRequest }> {
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("request_expert_clarification")),
-    preview(page).getByRole("button", { name: "Send request", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  // The server-function body is the browser's own JSON encoding of the create command.
-  const body = response.request().postDataJSON() as { request: CreateRequest };
-  const payload = body.request;
-  const sent = await response.json() as ExpertRequest;
-  await expect(composer(page)).toHaveCount(0);
-  await expect(sentItem(page, sent.question)).toHaveCount(1);
-  return { payload, sent };
-}
+const sendRequest = (page: Page) => sendExpertRequest<CreateRequest, ExpertRequest>(page);
 
 /** Waits for a settled (not reflection-pending) incoming read of `topic` whose items satisfy `accept`. */
 const incomingRead = (page: Page, topic: string, accept: (items: Incoming[]) => boolean) => readIncoming<Incoming>(page, topic, accept);
@@ -422,10 +389,3 @@ function observeWrites(page: Page) {
   page.on("request", listener);
   return { requests, stop: () => page.off("request", listener) };
 }
-
-function answerMarker(session: Session): string {
-  const marker = session.turns[0].answer.evidence.find(value => /^Synthetic answer marker [0-9a-f]{16}$/.test(value));
-  if (!marker) throw new Error("Deterministic model omitted its answer-only marker");
-  return marker;
-}
-

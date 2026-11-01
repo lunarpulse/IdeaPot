@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { ask as askPrivately, askButton, events, incomingRead as readIncoming, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, run, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -22,27 +22,14 @@ type AnswerCandidate = { request_id: string; source: "answer_to_you" | "your_ans
 type FindBody = { topic_id: string; question: string; recipient_id?: string | null };
 type AnswerCommand = { topic_id: string; request_id: string; command_id: string; answer: string };
 
-const commandId = expect.stringMatching(/^[0-9a-f-]{36}$/);
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 const incomingKeys = ["context_topic_version", "question", "reason", "request_id", "requester", "response", "sent_at_micros"];
 const answeredKeys = ["answer", "available", "context_topic_version", "responded_at_micros", "state"];
-const candidateKeys = ["answer", "author", "changed_context", "context_topic_version", "question", "request_id", "requester", "source"];
 const answeredAt = /^Answered at topic version \d+ · .+ UTC$/;
 const notUnderstanding = "An expert's answer is their own contribution — it is not your understanding check";
 const unavailable = "This answer is no longer available";
-const composer = (page: Page) => page.locator('[data-component="expert-request-composer"]');
-const requestPreview = (page: Page) => page.locator('[data-component="expert-request-preview"]');
-const sentList = (page: Page) => page.locator('[data-component="sent-expert-requests"]');
 const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
-const incoming = (page: Page) => page.locator('[data-component="incoming-expert-requests"]');
-const incomingItem = (page: Page, question: string) => incoming(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
-const incomingState = (page: Page, request: ExpertRequest) => incoming(page).locator(`#incoming-expert-state-${request.request_id}`);
-const answerForm = (page: Page) => incoming(page).getByRole("form", { name: "Expert answer", exact: true });
 const declineForm = (page: Page) => incoming(page).getByRole("form", { name: "Cannot answer", exact: true });
-const answerPreview = (page: Page) => page.locator('[data-component="expert-answer-preview"]');
-const expertReuse = (page: Page) => privatePanel(page).getByRole("region", { name: "Earlier expert answers you can see", exact: true });
-const reusedExpert = (page: Page, author: string) => privatePanel(page).getByRole("region", { name: `Expert answer by ${author} · not your understanding check`, exact: true });
-const opener = (page: Page, index: number) => privatePanel(page).getByRole("button", { name: `Ask an expert about Q&A ${index}`, exact: true });
 
 test("an expert answer sent after its preview reaches only the requester, attributed and never as anyone's understanding", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -464,54 +451,13 @@ async function sendRequest(page: Page, recipient: string, question: string, reas
   return sent;
 }
 
-async function sendAnswer(page: Page): Promise<{ payload: AnswerCommand; result: Incoming }> {
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("answer_expert_request")),
-    answerPreview(page).getByRole("button", { name: "Send answer", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  // The server-function body is the browser's own JSON encoding of the answer command.
-  const body = response.request().postDataJSON() as { request: AnswerCommand };
-  const payload = body.request;
-  const result = await response.json() as Incoming;
-  await expect(answerPreview(page)).toHaveCount(0);
-  return { payload, result };
-}
+const sendAnswer = (page: Page) => sendExpertAnswer<AnswerCommand, Incoming>(page);
 
-/** The recipient answers `request` through the form and its preview. */
-async function answerRequest(page: Page, request: ExpertRequest, answer: string) {
-  await incomingItem(page, request.question).getByRole("button", { name: "Answer", exact: true }).click();
-  await answerForm(page).getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
-  await answerForm(page).getByRole("button", { name: "Preview answer", exact: true }).click();
-  await expect(answerPreview(page).getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
-  const { payload, result } = await sendAnswer(page);
-  expect(payload).toEqual({ topic_id: request.topic_id, request_id: request.request_id, command_id: commandId, answer });
-  expect(result.response).toMatchObject({ state: "answered", answer, available: true });
-  await expect(incomingState(page, request)).toHaveText(`Answered — ${handles[0]} can see your answer.`);
-}
+const answerRequest = (page: Page, request: ExpertRequest, answer: string) => answerExpertRequest(page, request, answer, handles[0]);
 
-/** Runs `action` and returns the expert-answer lookup whose request body `accept`s. */
-async function lookup(page: Page, accept: (body: FindBody) => boolean, action: () => Promise<unknown>): Promise<AnswerCandidate[]> {
-  const pending = page.waitForResponse(response => {
-    if (response.request().method() !== "POST" || !response.url().includes("find_expert_answer_candidates")) return false;
-    const body = response.request().postDataJSON() as FindBody | null;
-    return body !== null && accept(body);
-  });
-  await action();
-  const response = await pending;
-  expect(response.ok()).toBe(true);
-  const found = await response.json() as AnswerCandidate[];
-  for (const candidate of found) expect(Object.keys(candidate).sort()).toEqual(candidateKeys);
-  return found;
-}
+const lookup = (page: Page, accept: (body: FindBody) => boolean, action: () => Promise<unknown>) => lookupExpertAnswers<AnswerCandidate>(page, accept, action);
 
-/** Types `question` into the S-03 question box and waits for its expert-answer lookup and list. */
-async function findExpert(page: Page, question: string): Promise<AnswerCandidate[]> {
-  const found = await lookup(page, body => body.question === question && (body.recipient_id ?? null) === null, () => questionInput(page).fill(question));
-  if (found.length) await expect(expertReuse(page).getByRole("listitem")).toHaveCount(found.length);
-  else await expect(expertReuse(page)).toHaveCount(0);
-  return found;
-}
+const findExpert = (page: Page, question: string) => findExpertAnswers<AnswerCandidate>(page, question);
 
 /** Waits for a settled sent-request read of `session` whose items satisfy `accept`. */
 async function sentRead(page: Page, session: string, accept: (items: ExpertRequest[]) => boolean): Promise<{ items: ExpertRequest[]; text: string }> {
