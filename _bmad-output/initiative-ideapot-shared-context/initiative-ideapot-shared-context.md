@@ -63,6 +63,7 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Decision: epic 8개 구성과 데모 epic 스토리 14개를 승인했다 (사용자 결정, 2026-10-14, D59).
 - Decision: epic-audit-and-deletion은 epic-backend-parity에도 의존한다. 변조 탐지 해시를 두 backend가 같게 내야 하기 때문이다 (승인 뒤 BMad 보정, 2026-10-14).
 - Decision: I2(MD 외 입력 채널)는 에픽 3(파일·오프라인: MD·PDF·DOCX·이미지·오프라인/직접 기록)과 새 에픽 11 `epic-connector-inputs`(Git·Slack/Teams·온라인)로 나눈다. 에픽 1은 첫 마일스톤을 전달했으므로 CAP-7 전제 탐색은 에픽 5, CAP-11 AI 평가는 에픽 4, CAP-15 기본값 관리는 에픽 3이 이어 맡는다 (사용자 결정, 2026-10-28).
+- Decision: CAP-4의 공식 내용 읽기 잔여는 에픽 5가 소유한다. spec 범위 note와 맞춘 것이며 에픽 1의 CAP-4(공식 내용 없음·비공식화 미리보기)는 그대로다. 에픽 5는 에픽 4의 attention list·방식 조립 계약·명령 묶음 규약도 이어 쓴다 (에픽 5 인셉션, 2026-11-01).
 - Open question: 파일럿 배포(DF-8 사용자 네트워크 RustFS endpoint, DF-2 HTTPS·운영 envelope, DF-3 실자료 gate)를 맡을 epic이 없다. 첫 실제 팀 자료 파일럿 전에 소유 epic을 정한다 (사용자 결정, 2026-10-28).
 - Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전.
 - Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.

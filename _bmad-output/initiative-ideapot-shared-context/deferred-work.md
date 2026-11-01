@@ -187,3 +187,9 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
   summary: `attention` and `sharing_policy` keep parallel copies of `human_id`, `command_key` and `record` that differ only in the error type, scope marker and event type (4.7 followed the 3.15 pattern).
   evidence: Sharing them needs a new abstraction such as an error-conversion trait, so the 4.10 sweep left them; revisit together with the `too_many_arguments` convention cleanup.
+
+## Deferred from: epic-officialization-and-impact inception (2026-11-01)
+
+- 사안 안 여러 결정과 결정별 무효화 정밀도: 사용자 결정(2026-11-01)으로 사안당 결정 하나를 유지한다. 여러 결정은 decision stream 재설계와 1.10 데이터 이전이 필요하고, "정렬·합의의 topic 전체 무효화" 항목과 함께 다시 본다.
+- AI가 추론한 결정→전제 의존: AD-5(파생물은 상태를 만들지 않음) 때문에 에픽 5는 사람이 연결한 전제만 따라간다(엔트리 5.4).
+- 공식화 commit의 Only-me 숨은 개정 재시도 Conflict: 공식화도 사안 범위 snapshot guard 아래 commit하므로 다른 구성원의 Only-me 개정이 같은 창에 들면 재시도 가능한 Conflict가 난다. 남는 위험으로 기록하고, guard 범위를 좁히는 일은 별도 스토리다.

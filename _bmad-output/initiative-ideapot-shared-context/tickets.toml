@@ -52,22 +52,22 @@ after = [{ epic = 1, needs = "facilitation 모듈·ContextAssembler와 SSE 변�
 id = 5
 slug = "epic-officialization-and-impact"
 title = "공식화, 영향 공유·재논의와 부분 실행"
-covers = ["CAP-22", "CAP-23", "CAP-24", "CAP-7", "I6"]
-after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 원인 기록과 AI 파생물 stale 표시" }, { epic = 2, needs = "topic-scoped commit guard(AD-2 추가)" }]
+covers = ["CAP-22", "CAP-23", "CAP-24", "CAP-7", "I6", "CAP-4"]
+after = [{ epic = 1, needs = "alignment·agreement 모듈" }, { epic = 3, needs = "입력 변경 원인 기록과 AI 파생물 stale 표시" }, { epic = 2, needs = "topic-scoped commit guard(AD-2 추가)" }, { epic = 4, needs = "attention list(4.7)·방식 선택·조립·근거 기록 계약(4.1)·질문 한도 원자적 차감(4.4)·명령 묶음 규약(4.9)" }]
 
 [[epic]]
 id = 6
 slug = "epic-client-relay"
 title = "고객 의도 확인과 결과 검토 중계"
 covers = ["CAP-25"]
-after = [{ epic = 5, needs = "영향 재검토 흐름" }]
+after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·원인 어휘 확장 규약(5.4)·S-09 영향 재검토(5.7)·재논의 열기(5.8)" }]
 
 [[epic]]
 id = 7
 slug = "epic-artifacts-and-handoff"
 title = "산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달"
 covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
-after = [{ epic = 5, needs = "공식 내용과 영향 재검토 흐름" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실" }]
+after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·재논의 사실(5.8)·실행 정지 판정(5.9)" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실" }]
 
 [[epic]]
 id = 8
