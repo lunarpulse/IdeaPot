@@ -764,14 +764,18 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     // Raise the limit so the blocked request and one more can be sent.
     let parsed_session = Uuid::parse_str(&session.session_id).expect("session id");
     raise_question_limit(
-        store.as_ref(),
-        store.as_ref(),
-        &ids,
-        clock.as_ref(),
+        &ideapot_application::AiSessionCommandPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
-        parsed_session,
-        6,
-        Uuid::now_v7(),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: parsed_session,
+            new_limit: 6,
+            command_id: Uuid::now_v7(),
+        },
     )
     .await
     .expect("raise limit");

@@ -721,16 +721,18 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .ok_or("workbench request failed")?;
     let blobs = ideapot_adapters::blob_backend::blob_store_from_env().await?;
     let result = ideapot_application::services::workbench::handle_workbench(
-        backend.commit.as_ref(),
-        backend.workbench.clone(),
-        backend.access.clone(),
-        blobs.as_ref(),
-        backend.content.as_ref(),
-        &ideapot_adapters::extraction::DocumentExtractor::new(
-            ideapot_application::input_budget::input_budget(),
-        ),
-        &UuidV7Id,
-        &SystemClock::default(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: backend.commit.as_ref(),
+            reads: backend.workbench.clone(),
+            access: backend.access.clone(),
+            blobs: blobs.as_ref(),
+            content_store: backend.content.as_ref(),
+            extraction: &ideapot_adapters::extraction::DocumentExtractor::new(
+                ideapot_application::input_budget::input_budget(),
+            ),
+            ids: &UuidV7Id,
+            clock: &SystemClock::default(),
+        },
         &admin_principal(principal_id),
         request,
     )
@@ -745,7 +747,7 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
 async fn admin_artifact(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use ideapot_application::services::artifact_handler::{
         artifact_impacts, handle_import_artifact, handle_link_artifact, ArtifactCommandInput,
-        ArtifactLinkRequest,
+        ArtifactLinkPorts, ArtifactLinkRequest,
     };
     let handle = argument(args, "--as")?;
     let backend = Backend::open().await?;
@@ -787,8 +789,11 @@ async fn admin_artifact(args: &[String]) -> Result<(), Box<dyn std::error::Error
             let invariant_ids = arguments(args, "--invariant").map(str::parse)
                 .collect::<Result<Vec<Uuid>, _>>()?;
             let result = handle_link_artifact(
-                backend.commit.as_ref(), backend.ledger_reader.as_ref(),
-                backend.workbench.as_ref(), &UuidV7Id, &SystemClock::default(), &principal,
+                &ArtifactLinkPorts {
+                    commit: backend.commit.as_ref(), reader: backend.ledger_reader.as_ref(),
+                    reads: backend.workbench.as_ref(), ids: &UuidV7Id, clock: &SystemClock::default(),
+                },
+                &principal,
                 ArtifactLinkRequest {
                     command_id: ideapot_application::IdPort::next_uuid(&UuidV7Id),
                     artifact_id, artifact_version, topic_id, invariant_ids,
@@ -902,14 +907,18 @@ async fn admin_session_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     let clock = SystemClock::default();
     let principal = admin_principal(actor_id);
     raise_question_limit(
-        backend.commit.as_ref(),
-        backend.ai_session.as_ref(),
-        &ids,
-        &clock,
+        &ideapot_application::AiSessionCommandPorts {
+            commit: backend.commit.as_ref(),
+            reader: backend.ai_session.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
-        session_id,
-        new_limit,
-        command_id,
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id,
+            new_limit,
+            command_id,
+        },
     )
     .await?;
     println!("raised session {session_id} question limit to {new_limit}");
@@ -1315,16 +1324,18 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let registrant_id = account_ids[&material.registrant];
             let blobs = ideapot_adapters::blob_backend::blob_store_from_env().await?;
             let registered = ideapot_application::services::workbench::handle_workbench(
-                commit,
-                backend.workbench.clone(),
-                backend.access.clone(),
-                blobs.as_ref(),
-                backend.content.as_ref(),
-                &ideapot_adapters::extraction::DocumentExtractor::new(
-                    ideapot_application::input_budget::input_budget(),
-                ),
-                &ids,
-                &clock,
+                ideapot_application::WorkbenchCommandPorts {
+                    commit,
+                    reads: backend.workbench.clone(),
+                    access: backend.access.clone(),
+                    blobs: blobs.as_ref(),
+                    content_store: backend.content.as_ref(),
+                    extraction: &ideapot_adapters::extraction::DocumentExtractor::new(
+                        ideapot_application::input_budget::input_budget(),
+                    ),
+                    ids: &ids,
+                    clock: &clock,
+                },
                 &admin_principal(registrant_id),
                 ideapot_wire::WorkbenchCommandWire {
                     command_id: stable_command_id(&format!(

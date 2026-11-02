@@ -714,14 +714,16 @@ impl World {
 
     async fn wb(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.blobs,
-            self.store.as_ref(),
-            &self.extraction,
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &self.blobs,
+                content_store: self.store.as_ref(),
+                extraction: &self.extraction,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(who),
             WorkbenchCommandWire {
                 command_id: self.command(),
@@ -810,12 +812,14 @@ impl World {
                 .await
                 .expect("share preview");
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(sharer),
             ShareItemsWire {
                 command_id: self.command(),
@@ -834,10 +838,12 @@ impl World {
 
     async fn stop_sharing(&self, sharer: u128, share_id: Uuid) {
         handle_stop_sharing(
-            self.store.as_ref(),
-            self.store.clone(),
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::StopSharingPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(sharer),
             StopSharingWire {
                 command_id: self.command(),
@@ -851,41 +857,49 @@ impl World {
 
     async fn ask(&self, question: &str) -> Result<AiSessionResult, Error> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            self.command(),
-            question.into(),
-            None,
-            None,
-            MODEL,
-            Some(BUDGET),
+            ideapot_application::AskQuestionRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
         )
         .await
     }
 
     async fn summarize(&self, turn_id: Uuid) -> Result<AiSessionResult, Error> {
         compose_summary(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            self.command(),
-            vec![turn_id],
-            Vec::new(),
-            MODEL,
-            Some(BUDGET),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                turn_ids: vec![turn_id],
+                material_ids: Vec::new(),
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
         )
         .await
     }
@@ -897,19 +911,23 @@ impl World {
         areas: Vec<CheckArea>,
     ) -> Result<AiSessionResult, Error> {
         check_breadth_depth(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(who),
-            session,
-            self.command(),
-            areas,
-            MODEL,
-            Some(BUDGET),
+            ideapot_application::CheckBreadthDepthRequest {
+                session_id: session,
+                command_id: self.command(),
+                areas,
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
         )
         .await
     }

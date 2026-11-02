@@ -19,7 +19,9 @@ use crate::{
     attachment_lifecycle::AttachmentLifecycle,
     canonicalize,
     ports::*,
-    services::attachments::{reclaim_expired, store_attachment},
+    services::attachments::{
+        reclaim_expired, store_attachment, StoreAttachmentPorts, StoreAttachmentRequest,
+    },
     testkit::determinism_fakes::{FakeClock, FakeId},
     BlobRef, DomainEvent, ExtractionState, InputChannel, MaterialAttachment, PDF_MEDIA_TYPE,
 };
@@ -85,14 +87,18 @@ impl<H: PersistenceHarness> Suite<'_, H> {
     async fn upload_as(&self, at_ms: i64, marker: u128, principal: Uuid, topic: Uuid) -> BlobRef {
         self.clock.set_time(at_ms);
         store_attachment(
-            self.p.content.as_ref(),
-            self.blobs,
-            &self.ids,
-            &self.clock,
-            &self.lifecycle,
-            principal,
-            topic,
-            pdf(marker),
+            &StoreAttachmentPorts {
+                content: self.p.content.as_ref(),
+                blobs: self.blobs,
+                ids: &self.ids,
+                clock: &self.clock,
+                lifecycle: &self.lifecycle,
+            },
+            StoreAttachmentRequest {
+                principal_id: principal,
+                topic_id: topic,
+                bytes: pdf(marker),
+            },
         )
         .await
         .expect("store_attachment")

@@ -1819,17 +1819,22 @@ fn request_digest(request: &WorkbenchCommandWire) -> Result<[u8; 32], WorkbenchE
     )
 }
 
+/// The ports one workbench command reads, stores and commits through.
+#[derive(Clone)]
+pub struct WorkbenchCommandPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reads: Arc<dyn WorkbenchReadPort>,
+    pub access: Arc<dyn AccessReadPort>,
+    pub blobs: &'a dyn BlobStorePort,
+    pub content_store: &'a dyn ContentStorePort,
+    pub extraction: &'a dyn ExtractionPort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
+
 /// Executes one authenticated command. The receipt is checked before reading mutable state.
-#[allow(clippy::too_many_arguments)]
 pub async fn handle_workbench(
-    commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    access: Arc<dyn AccessReadPort>,
-    blobs: &dyn BlobStorePort,
-    content_store: &dyn ContentStorePort,
-    extraction: &dyn ExtractionPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: WorkbenchCommandPorts<'_>,
     principal: &Principal,
     request: WorkbenchCommandWire,
 ) -> Result<WorkbenchResultWire, WorkbenchError> {
@@ -1853,37 +1858,27 @@ pub async fn handle_workbench(
         "workbench",
         command_type,
         topic_id,
-        handle_workbench_inner(
-            commit,
-            reads,
-            access,
-            blobs,
-            content_store,
-            extraction,
-            ids,
-            clock,
-            principal,
-            request,
-            command_type,
-        ),
+        handle_workbench_inner(ports, principal, request, command_type),
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_workbench_inner(
-    commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    access: Arc<dyn AccessReadPort>,
-    blobs: &dyn BlobStorePort,
-    content_store: &dyn ContentStorePort,
-    extraction: &dyn ExtractionPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: WorkbenchCommandPorts<'_>,
     principal: &Principal,
     request: WorkbenchCommandWire,
     command_type: &'static str,
 ) -> Result<(WorkbenchResultWire, bool), WorkbenchError> {
+    let WorkbenchCommandPorts {
+        commit,
+        reads,
+        access,
+        blobs,
+        content_store,
+        extraction,
+        ids,
+        clock,
+    } = ports;
     use ideapot_domain::{claim, source, topic};
     let principal_id = principal
         .actor

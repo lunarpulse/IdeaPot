@@ -260,21 +260,25 @@ impl World {
         question: &str,
     ) -> Result<(), Error> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &human(id(who)),
-            session,
-            self.command(),
-            question.into(),
-            None,
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: self.command(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .map(|_| ())
@@ -305,17 +309,21 @@ impl World {
 
     async fn request(&self, question: &str) -> ExpertRequestSummary {
         request_expert_clarification(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &human(id(OWNER)),
-            self.session,
-            self.command(),
-            id(EXPERT),
-            self.turn,
-            question.into(),
-            format!("why {question}"),
+            ideapot_application::ExpertClarificationRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                recipient_id: id(EXPERT),
+                source_turn_id: self.turn,
+                question: question.into(),
+                reason: format!("why {question}"),
+            },
         )
         .await
         .expect("request recorded")
@@ -337,17 +345,21 @@ impl World {
         answer: &str,
     ) -> Result<IncomingExpertRequest, Error> {
         answer_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             who,
-            topic,
-            request,
-            command,
-            answer.into(),
+            ideapot_application::ExpertAnswerRequest {
+                topic_id: topic,
+                request_id: request,
+                command_id: command,
+                answer: answer.into(),
+            },
         )
         .await
     }
@@ -372,17 +384,21 @@ impl World {
         note: Option<&str>,
     ) -> Result<IncomingExpertRequest, Error> {
         decline_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             who,
-            topic,
-            request,
-            command,
-            note.map(str::to_owned),
+            ideapot_application::ExpertDeclineRequest {
+                topic_id: topic,
+                request_id: request,
+                command_id: command,
+                note: note.map(str::to_owned),
+            },
         )
         .await
     }
@@ -410,16 +426,20 @@ impl World {
         command: Uuid,
     ) -> Result<IncomingExpertRequest, Error> {
         withdraw_expert_answer(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             who,
-            topic,
-            request,
-            command,
+            ideapot_application::ExpertAnswerWithdrawalRequest {
+                topic_id: topic,
+                request_id: request,
+                command_id: command,
+            },
         )
         .await
     }
@@ -437,16 +457,20 @@ impl World {
         command: Uuid,
     ) -> Result<SentExpertRequest, Error> {
         withdraw_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             who,
-            session,
-            request,
-            command,
+            ideapot_application::ExpertRequestWithdrawalRequest {
+                session_id: session,
+                request_id: request,
+                command_id: command,
+            },
         )
         .await
     }

@@ -160,7 +160,9 @@ pub use services::access::{
 };
 pub use services::ai_session::{
     approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
-    record_insight, resume_ai_session, AiSessionCommandError, AiSessionResult,
+    record_insight, resume_ai_session, AiSessionCommandError, AiSessionCommandPorts,
+    AiSessionModelPorts, AiSessionResult, AskQuestionRequest, ComposeSummaryRequest,
+    RaiseQuestionLimitRequest, RecordInsightRequest,
 };
 pub use services::attention::{
     mark_attention_read, read_notification_settings, set_notification_settings,
@@ -168,17 +170,20 @@ pub use services::attention::{
 };
 pub use services::breadth_depth::{
     check_breadth_depth, present_breadth_depth_checks, BreadthDepthAreaView, BreadthDepthCheckView,
-    MissingMemberView,
+    CheckBreadthDepthRequest, MissingMemberView,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
 };
 pub use services::expert_exchange::{
     answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,
+    ExpertAnswerRequest, ExpertAnswerWithdrawalRequest, ExpertDeclineRequest, ExpertExchangePorts,
+    ExpertRequestWithdrawalRequest,
 };
 pub use services::expert_request::{
-    dispatch_expert_request, expert_requests, request_expert_clarification, ExpertRequestBlock,
-    ExpertRequestSummary,
+    dispatch_expert_request, expert_requests, request_expert_clarification,
+    ExpertClarificationRequest, ExpertRequestBlock, ExpertRequestDispatchRequest,
+    ExpertRequestPorts, ExpertRequestSummary,
 };
 pub use services::expert_request_delivery::{
     ExpertCandidate, ExpertRequestDelivery, ExpertResponseSummary, IncomingExpertRequest,
@@ -216,9 +221,12 @@ pub use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use services::agreement::{handle_agreement, TopicAgreementService};
 pub use services::sharing::{
-    handle_share_items, handle_stop_sharing, SharingError, SharingService,
+    handle_share_items, handle_stop_sharing, ShareItemsPorts, SharingError, SharingService,
+    StopSharingPorts,
 };
 pub use services::understanding::{
     handle_understanding, TopicUnderstandingService, UnderstandingReads,
 };
-pub use services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError};
+pub use services::workbench::{
+    handle_workbench, TopicWorkbenchService, WorkbenchCommandPorts, WorkbenchError,
+};

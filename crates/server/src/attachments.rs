@@ -22,10 +22,12 @@ use axum::{
     Json,
 };
 use ideapot_application::{
-    attachment_lifecycle::attachment_lifecycle, input_budget::input_budget, original_kind,
-    services::attachments::store_attachment, signature_media_type, AccessService, InputChannel,
-    Principal, TopicWorkbenchService, Uuid, WorkbenchError, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE,
-    PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    attachment_lifecycle::attachment_lifecycle,
+    input_budget::input_budget,
+    original_kind,
+    services::attachments::{store_attachment, StoreAttachmentPorts, StoreAttachmentRequest},
+    signature_media_type, AccessService, InputChannel, Principal, TopicWorkbenchService, Uuid,
+    WorkbenchError, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_web::app_state::{app_state, AppState};
 use ideapot_wire::workbench::MaterialAttachmentWire;
@@ -159,14 +161,18 @@ pub async fn upload(
     // AD-12: the shared path reserves the key for this principal and topic
     // before the bytes are stored, so an unregistered upload is reclaimed.
     match store_attachment(
-        content.as_ref(),
-        blobs.as_ref(),
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
-        lifecycle,
-        principal,
-        topic_id,
-        bytes.to_vec(),
+        &StoreAttachmentPorts {
+            content: content.as_ref(),
+            blobs: blobs.as_ref(),
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+            lifecycle,
+        },
+        StoreAttachmentRequest {
+            principal_id: principal,
+            topic_id,
+            bytes: bytes.to_vec(),
+        },
     )
     .await
     {

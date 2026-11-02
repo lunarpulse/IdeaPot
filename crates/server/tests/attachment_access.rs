@@ -261,14 +261,16 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
             },
         };
     let shared = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &blobs,
-        store.as_ref(),
-        &extractor,
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
         register("Q3 report", "Topic members", uploaded.clone()),
     )
@@ -281,14 +283,16 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     let private_upload: MaterialAttachmentWire =
         serde_json::from_slice(&body).expect("private attachment wire");
     let private = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &blobs,
-        store.as_ref(),
-        &extractor,
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
         register("Secret plan", "Only me", private_upload),
     )
@@ -357,14 +361,16 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     let revised_upload: MaterialAttachmentWire =
         serde_json::from_slice(&body).expect("revised attachment wire");
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &blobs,
-        store.as_ref(),
-        &extractor,
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
         WorkbenchCommandWire {
             command_id: Uuid::now_v7(),
@@ -438,14 +444,16 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(status, StatusCode::OK);
     let png_upload: MaterialAttachmentWire = serde_json::from_slice(&body).expect("png wire");
     let image = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &blobs,
-        store.as_ref(),
-        &extractor,
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
         WorkbenchCommandWire {
             command_id: Uuid::now_v7(),
@@ -485,14 +493,16 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(status, StatusCode::OK);
     let jpeg_upload: MaterialAttachmentWire = serde_json::from_slice(&body).expect("jpeg wire");
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &blobs,
-        store.as_ref(),
-        &extractor,
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &actor(owner),
         WorkbenchCommandWire {
             command_id: Uuid::now_v7(),

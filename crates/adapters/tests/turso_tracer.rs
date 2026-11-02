@@ -898,14 +898,16 @@ async fn dev_runtime_workbench_child() {
         pause_empty_lookup: std::env::var_os("IDEAPOT_GUARD_CHILD_PAUSE").is_some(),
     };
     let result = handle_workbench(
-        &observed,
-        store.clone(),
-        store,
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        &observed.inner,
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        &clock,
+        ideapot_application::WorkbenchCommandPorts {
+            commit: &observed,
+            reads: store.clone(),
+            access: store,
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: &observed.inner,
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
         request,
     )

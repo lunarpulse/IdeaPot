@@ -166,10 +166,12 @@ impl ContentStorePort for StopOnRead {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
             handle_stop_sharing(
-                self.store.as_ref(),
-                self.store.clone(),
-                &FakeId::new(90000, 90000),
-                &FakeClock::new(1),
+                ideapot_application::StopSharingPorts {
+                    commit: self.store.as_ref(),
+                    reads: self.store.clone(),
+                    ids: &FakeId::new(90000, 90000),
+                    clock: &FakeClock::new(1),
+                },
                 &principal(self.owner),
                 StopSharingWire {
                     command_id: Uuid::from_u128(90000),
@@ -302,12 +304,14 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     };
     let before = store.event_count();
     let shares = handle_share_items(
-        store.as_ref(),
-        store.clone(),
-        sessions.clone(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::ShareItemsPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            sessions: sessions.clone(),
+            content: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         request.clone(),
     )
@@ -315,12 +319,14 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     .unwrap();
     assert_eq!(
         handle_share_items(
-            store.as_ref(),
-            store.clone(),
-            sessions.clone(),
-            store.clone(),
-            &ids,
-            &clock,
+            ideapot_application::ShareItemsPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                sessions: sessions.clone(),
+                content: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(owner),
             request
         )
@@ -352,12 +358,14 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     stale[0].token.push('x');
     assert_eq!(
         handle_share_items(
-            store.as_ref(),
-            store.clone(),
-            sessions.clone(),
-            store.clone(),
-            &ids,
-            &clock,
+            ideapot_application::ShareItemsPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                sessions: sessions.clone(),
+                content: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(owner),
             ShareItemsWire {
                 command_id: ids.next_uuid(),
@@ -391,12 +399,14 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     let unchanged = store.event_count();
     assert_eq!(
         handle_share_items(
-            store.as_ref(),
-            store.clone(),
-            sessions.clone(),
-            store.clone(),
-            &ids,
-            &clock,
+            ideapot_application::ShareItemsPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                sessions: sessions.clone(),
+                content: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(owner),
             ShareItemsWire {
                 command_id: ids.next_uuid(),
@@ -419,10 +429,12 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
     };
     assert_eq!(
         handle_stop_sharing(
-            store.as_ref(),
-            store.clone(),
-            &ids,
-            &clock,
+            ideapot_application::StopSharingPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(recipient),
             stop.clone()
         )
@@ -430,20 +442,24 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
         Err(SharingError::Denied)
     );
     handle_stop_sharing(
-        store.as_ref(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::StopSharingPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         stop.clone(),
     )
     .await
     .unwrap();
     handle_stop_sharing(
-        store.as_ref(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::StopSharingPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         stop,
     )
@@ -665,12 +681,14 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
     let count = store.event_count();
     assert_eq!(
         handle_share_items(
-            store.as_ref(),
-            store.clone(),
-            sessions.clone(),
-            store.clone(),
-            &ids,
-            &clock,
+            ideapot_application::ShareItemsPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                sessions: sessions.clone(),
+                content: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(owner),
             ShareItemsWire {
                 command_id: ids.next_uuid(),
@@ -717,12 +735,14 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         .unwrap();
     assert!(preview.blocks.is_empty());
     let derivative_share = handle_share_items(
-        store.as_ref(),
-        store.clone(),
-        sessions.clone(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::ShareItemsPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            sessions: sessions.clone(),
+            content: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         ShareItemsWire {
             command_id: ids.next_uuid(),
@@ -851,10 +871,12 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         .inputs
         .is_empty());
     handle_stop_sharing(
-        store.as_ref(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::StopSharingPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(registrant),
         StopSharingWire {
             command_id: ids.next_uuid(),
@@ -1115,14 +1137,16 @@ async fn share_summary_of_pdf(
     if let Some(lost) = availability_loss {
         use ideapot_wire::workbench::{WorkbenchActionWire, WorkbenchCommandWire};
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            &clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &testkit::extraction_stub::StubExtractionPort::new(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal(owner),
             WorkbenchCommandWire {
                 command_id: ids.next_uuid(),
@@ -1158,12 +1182,14 @@ async fn share_summary_of_pdf(
         )
         .await?;
     handle_share_items(
-        store.as_ref(),
-        store.clone(),
-        sessions,
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::ShareItemsPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            sessions,
+            content: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         ShareItemsWire {
             command_id: ids.next_uuid(),
@@ -1293,12 +1319,14 @@ async fn received_offline_share(kind: OfflineKind, body: &str) -> SharingContent
         .await
         .unwrap();
     handle_share_items(
-        store.as_ref(),
-        store.clone(),
-        sessions.clone(),
-        store.clone(),
-        &ids,
-        &clock,
+        ideapot_application::ShareItemsPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            sessions: sessions.clone(),
+            content: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal(owner),
         ShareItemsWire {
             command_id: ids.next_uuid(),
@@ -1659,12 +1687,14 @@ impl StaleSharingFixture {
         let items = self.selections();
         let preview = self.preview(items.clone()).await.unwrap();
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.ids,
-            &FakeClock::new(1),
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: &FakeClock::new(1),
+            },
             &principal(self.owner),
             ShareItemsWire {
                 command_id: self.ids.next_uuid(),
@@ -1864,12 +1894,14 @@ async fn forged_stale_qa_and_summary_selections_are_rejected_at_commit() {
         let count = fixture.store.event_count();
         assert!(matches!(
             handle_share_items(
-                fixture.store.as_ref(),
-                fixture.store.clone(),
-                fixture.store.clone(),
-                fixture.store.clone(),
-                &fixture.ids,
-                &FakeClock::new(1),
+                ideapot_application::ShareItemsPorts {
+                    commit: fixture.store.as_ref(),
+                    reads: fixture.store.clone(),
+                    sessions: fixture.store.clone(),
+                    content: fixture.store.clone(),
+                    ids: &fixture.ids,
+                    clock: &FakeClock::new(1),
+                },
                 &principal(fixture.owner),
                 ShareItemsWire {
                     command_id: fixture.ids.next_uuid(),
@@ -1982,12 +2014,14 @@ async fn sharing_preview_commit_and_own_read_conflict_on_visible_source_races() 
             ),
             1 => assert_eq!(
                 handle_share_items(
-                    fixture.store.as_ref(),
-                    reads,
-                    fixture.store.clone(),
-                    fixture.store.clone(),
-                    &fixture.ids,
-                    &FakeClock::new(1),
+                    ideapot_application::ShareItemsPorts {
+                        commit: fixture.store.as_ref(),
+                        reads,
+                        sessions: fixture.store.clone(),
+                        content: fixture.store.clone(),
+                        ids: &fixture.ids,
+                        clock: &FakeClock::new(1),
+                    },
                     &principal(fixture.owner),
                     ShareItemsWire {
                         command_id: fixture.ids.next_uuid(),
@@ -2076,12 +2110,14 @@ async fn hidden_source_changes_do_not_change_another_members_preview_or_commit_g
         serde_json::to_vec(&before).unwrap()
     );
     handle_share_items(
-        fixture.store.as_ref(),
-        fixture.store.clone(),
-        fixture.store.clone(),
-        fixture.store.clone(),
-        &fixture.ids,
-        &FakeClock::new(1),
+        ideapot_application::ShareItemsPorts {
+            commit: fixture.store.as_ref(),
+            reads: fixture.store.clone(),
+            sessions: fixture.store.clone(),
+            content: fixture.store.clone(),
+            ids: &fixture.ids,
+            clock: &FakeClock::new(1),
+        },
         &principal(fixture.recipient),
         ShareItemsWire {
             command_id: fixture.ids.next_uuid(),
@@ -2140,10 +2176,12 @@ async fn active_source_grants_authorize_private_stale_reasons_on_received_copies
             .unwrap();
         assert_eq!(dependent.content.stale, vec![DependsOnStaleAnswer]);
         handle_stop_sharing(
-            fixture.store.as_ref(),
-            fixture.store.clone(),
-            &fixture.ids,
-            &FakeClock::new(1),
+            ideapot_application::StopSharingPorts {
+                commit: fixture.store.as_ref(),
+                reads: fixture.store.clone(),
+                ids: &fixture.ids,
+                clock: &FakeClock::new(1),
+            },
             &principal(fixture.owner),
             StopSharingWire {
                 command_id: fixture.ids.next_uuid(),
@@ -2315,12 +2353,14 @@ async fn material_grant_after_final_snapshot_conflicts_but_hidden_revision_does_
             let pending_request = request.clone();
             let pending = tokio::spawn(async move {
                 handle_share_items(
-                    pending_fixture.store.as_ref(),
-                    pending_fixture.store.clone(),
-                    pending_fixture.store.clone(),
-                    pending_fixture.store.clone(),
-                    &pending_fixture.ids,
-                    &FakeClock::new(1),
+                    ideapot_application::ShareItemsPorts {
+                        commit: pending_fixture.store.as_ref(),
+                        reads: pending_fixture.store.clone(),
+                        sessions: pending_fixture.store.clone(),
+                        content: pending_fixture.store.clone(),
+                        ids: &pending_fixture.ids,
+                        clock: &FakeClock::new(1),
+                    },
                     &principal(pending_fixture.recipient),
                     pending_request,
                 )
@@ -2393,12 +2433,14 @@ async fn material_grant_after_final_snapshot_conflicts_but_hidden_revision_does_
                     .unwrap()
                     .is_empty());
                 let retry = handle_share_items(
-                    fixture.store.as_ref(),
-                    fixture.store.clone(),
-                    fixture.store.clone(),
-                    fixture.store.clone(),
-                    &fixture.ids,
-                    &FakeClock::new(1),
+                    ideapot_application::ShareItemsPorts {
+                        commit: fixture.store.as_ref(),
+                        reads: fixture.store.clone(),
+                        sessions: fixture.store.clone(),
+                        content: fixture.store.clone(),
+                        ids: &fixture.ids,
+                        clock: &FakeClock::new(1),
+                    },
                     &principal(fixture.recipient),
                     request,
                 )

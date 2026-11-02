@@ -32,20 +32,43 @@ impl core::fmt::Display for AttachmentStoreError {
 
 impl std::error::Error for AttachmentStoreError {}
 
+/// The ports and lifecycle settings one attachment upload stores through.
+#[derive(Clone, Copy)]
+pub struct StoreAttachmentPorts<'a> {
+    pub content: &'a dyn ContentStorePort,
+    pub blobs: &'a dyn BlobStorePort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+    pub lifecycle: &'a AttachmentLifecycle,
+}
+
+/// One upload: who stores which bytes for which topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreAttachmentRequest {
+    pub principal_id: Uuid,
+    pub topic_id: Uuid,
+    pub bytes: Vec<u8>,
+}
+
 /// Stores upload bytes for `principal_id` in `topic_id`: records an expiring
 /// reservation under a fresh key, then puts the bytes under that key. The
 /// server upload route and every other attachment writer use this path.
-#[allow(clippy::too_many_arguments)]
 pub async fn store_attachment(
-    content: &dyn ContentStorePort,
-    blobs: &dyn BlobStorePort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
-    lifecycle: &AttachmentLifecycle,
-    principal_id: Uuid,
-    topic_id: Uuid,
-    bytes: Vec<u8>,
+    ports: &StoreAttachmentPorts<'_>,
+    request: StoreAttachmentRequest,
 ) -> Result<BlobRef, AttachmentStoreError> {
+    let StoreAttachmentPorts {
+        content,
+        blobs,
+        ids,
+        clock,
+        lifecycle,
+    } = *ports;
+    let StoreAttachmentRequest {
+        principal_id,
+        topic_id,
+        bytes,
+    } = request;
     let reserved_at_micros = clock.now_micros();
     let expires_at_micros = lifecycle
         .reservation_ttl_micros()

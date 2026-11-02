@@ -150,14 +150,16 @@ impl Fixture {
         request: WorkbenchCommandWire,
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.blobs,
-            self.store.as_ref(),
-            &self.extraction,
-            self.ids.as_ref(),
-            &Clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &self.blobs,
+                content_store: self.store.as_ref(),
+                extraction: &self.extraction,
+                ids: self.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(who),
             request,
         )
@@ -1096,21 +1098,25 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
     .unwrap();
     let model = CaptureModel(Mutex::new(Vec::new()));
     ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session.session_id,
-        f.ids.next_uuid(),
-        "What is our purpose?".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session.session_id,
+            command_id: f.ids.next_uuid(),
+            question: "What is our purpose?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
     .unwrap();
@@ -1462,41 +1468,49 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
     let model = CaptureModel(Mutex::new(Vec::new()));
     let command = f.ids.next_uuid();
     let first = ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        command,
-        "CURRENT_QUESTION".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(300),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: command,
+            question: "CURRENT_QUESTION".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(300),
+        },
     )
     .await
     .unwrap();
     let before_retry = f.store.event_count();
     let retry = ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        command,
-        "CURRENT_QUESTION".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: command,
+            question: "CURRENT_QUESTION".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
     .unwrap();
@@ -1588,21 +1602,25 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     let session = perspective_session(&f, &reader).await;
     let model = CaptureModel(Mutex::new(Vec::new()));
     ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        f.ids.next_uuid(),
-        "Question".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Question".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
     .unwrap();
@@ -1634,21 +1652,25 @@ async fn ask_perspectives(f: &Fixture, session: Uuid, model: &CaptureModel, budg
         store: f.store.clone(),
     };
     ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        f.ids.next_uuid(),
-        "Question".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(budget),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Question".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(budget),
+        },
     )
     .await
     .unwrap();
@@ -1816,21 +1838,25 @@ async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_
     for budget in [None, Some(0)] {
         assert_eq!(
             ask_question(
-                f.store.as_ref(),
-                &reader,
-                f.store.as_ref(),
-                f.store.as_ref(),
-                &model,
-                f.ids.as_ref(),
-                &Clock,
+                &ideapot_application::AiSessionModelPorts {
+                    commit: f.store.as_ref(),
+                    reader: &reader,
+                    workbench: f.store.as_ref(),
+                    content: f.store.as_ref(),
+                    model: &model,
+                    ids: f.ids.as_ref(),
+                    clock: &Clock,
+                },
                 &principal(f.owner),
-                session,
-                f.ids.next_uuid(),
-                "Preserve this question".into(),
-                None,
-                None,
-                "gpt-6-luna",
-                budget,
+                ideapot_application::AskQuestionRequest {
+                    session_id: session,
+                    command_id: f.ids.next_uuid(),
+                    question: "Preserve this question".into(),
+                    objection_id: None,
+                    facilitation_mode: None,
+                    model_id: "gpt-6-luna",
+                    input_budget: budget,
+                },
             )
             .await,
             Err(AiSessionCommandError::Denied)
@@ -1872,21 +1898,25 @@ async fn history_uses_remaining_budget_and_never_counts_omitted_turns_as_perspec
         ("CURRENT_TURN".into(), 300),
     ] {
         ask_question(
-            f.store.as_ref(),
-            &reader,
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            f.ids.next_uuid(),
-            question,
-            None,
-            None,
-            "gpt-6-luna",
-            Some(budget),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                question,
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(budget),
+            },
         )
         .await
         .unwrap();
@@ -1947,21 +1977,25 @@ async fn mismatched_workbench_snapshot_version_conflicts_before_provider_or_comm
     let before = f.store.event_count();
     assert_eq!(
         ask_question(
-            f.store.as_ref(),
-            &reader,
-            &workbench,
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: &workbench,
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            f.ids.next_uuid(),
-            "Preserved question".into(),
-            None,
-            None,
-            "gpt-6-luna",
-            Some(300),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                question: "Preserved question".into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(300),
+            },
         )
         .await,
         Err(AiSessionCommandError::Conflict)
@@ -2025,40 +2059,48 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
     .unwrap();
     let model = CaptureModel(Mutex::new(Vec::new()));
     ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.member),
-        member_session.session_id,
-        f.ids.next_uuid(),
-        "OTHER_OWNER_PRIVATE_QUESTION".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: member_session.session_id,
+            command_id: f.ids.next_uuid(),
+            question: "OTHER_OWNER_PRIVATE_QUESTION".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
     .unwrap();
     ask_question(
-        f.store.as_ref(),
-        &reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        f.ids.next_uuid(),
-        "Owner question".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(1),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Owner question".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(1),
+        },
     )
     .await
     .unwrap();
@@ -2139,21 +2181,25 @@ async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inacc
     let model = CaptureModel(Mutex::new(Vec::new()));
     // A one-scalar budget would report every allowed record as missing.
     let result = ask_question(
-        f.store.as_ref(),
-        &reader,
-        &workbench,
-        f.store.as_ref(),
-        &model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: &reader,
+            workbench: &workbench,
+            content: f.store.as_ref(),
+            model: &model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        f.ids.next_uuid(),
-        "Owner question".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(1),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Owner question".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(1),
+        },
     )
     .await
     .unwrap();
@@ -2219,10 +2265,12 @@ impl ContentStorePort for StopMaterialShareOnRead {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
         if reference == &self.title && !self.stopped.swap(true, Ordering::SeqCst) {
             handle_stop_sharing(
-                self.store.as_ref(),
-                self.store.clone(),
-                self.ids.as_ref(),
-                &Clock,
+                ideapot_application::StopSharingPorts {
+                    commit: self.store.as_ref(),
+                    reads: self.store.clone(),
+                    ids: self.ids.as_ref(),
+                    clock: &Clock,
+                },
                 &principal(self.owner),
                 ideapot_wire::StopSharingWire {
                     command_id: self.ids.next_uuid(),
@@ -2266,12 +2314,14 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
         .await
         .unwrap();
     let shares = handle_share_items(
-        f.store.as_ref(),
-        f.store.clone(),
-        sessions,
-        f.store.clone(),
-        f.ids.as_ref(),
-        &Clock,
+        ideapot_application::ShareItemsPorts {
+            commit: f.store.as_ref(),
+            reads: f.store.clone(),
+            sessions,
+            content: f.store.clone(),
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
         ShareItemsWire {
             command_id: f.ids.next_uuid(),
@@ -4184,21 +4234,25 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
             let ids = Ids(AtomicU64::new(10000));
             let model = CaptureModel(Mutex::new(Vec::new()));
             ask_question(
-                f.store.as_ref(),
-                &reader,
-                f.store.as_ref(),
-                f.store.as_ref(),
-                &model,
-                &ids,
-                &Clock,
+                &ideapot_application::AiSessionModelPorts {
+                    commit: f.store.as_ref(),
+                    reader: &reader,
+                    workbench: f.store.as_ref(),
+                    content: f.store.as_ref(),
+                    model: &model,
+                    ids: &ids,
+                    clock: &Clock,
+                },
                 &principal(f.owner),
-                session,
-                Uuid::from_u128(30000),
-                "Question".into(),
-                None,
-                None,
-                "gpt-6-luna",
-                Some(12000),
+                ideapot_application::AskQuestionRequest {
+                    session_id: session,
+                    command_id: Uuid::from_u128(30000),
+                    question: "Question".into(),
+                    objection_id: None,
+                    facilitation_mode: None,
+                    model_id: "gpt-6-luna",
+                    input_budget: Some(12000),
+                },
             )
             .await
             .unwrap();
@@ -4212,20 +4266,24 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 .answer_ref
                 .content_id;
             compose_summary(
-                f.store.as_ref(),
-                &reader,
-                f.store.as_ref(),
-                f.store.as_ref(),
-                &model,
-                &ids,
-                &Clock,
+                &ideapot_application::AiSessionModelPorts {
+                    commit: f.store.as_ref(),
+                    reader: &reader,
+                    workbench: f.store.as_ref(),
+                    content: f.store.as_ref(),
+                    model: &model,
+                    ids: &ids,
+                    clock: &Clock,
+                },
                 &principal(f.owner),
-                session,
-                Uuid::from_u128(30001),
-                vec![turn],
-                vec![],
-                "gpt-6-luna",
-                Some(12000),
+                ideapot_application::ComposeSummaryRequest {
+                    session_id: session,
+                    command_id: Uuid::from_u128(30001),
+                    turn_ids: vec![turn],
+                    material_ids: vec![],
+                    model_id: "gpt-6-luna",
+                    input_budget: Some(12000),
+                },
             )
             .await
             .unwrap();
@@ -4292,14 +4350,16 @@ impl WorkbenchReadPort for ContextChangeOnAiRefresh {
             match &self.change {
                 AiRefreshChange::Workbench(action) => {
                     handle_workbench(
-                        self.store.as_ref(),
-                        self.store.clone(),
-                        self.store.clone(),
-                        &MemoryBlobStore::new(),
-                        self.store.as_ref(),
-                        &StubExtractionPort::new(),
-                        self.ids.as_ref(),
-                        &Clock,
+                        ideapot_application::WorkbenchCommandPorts {
+                            commit: self.store.as_ref(),
+                            reads: self.store.clone(),
+                            access: self.store.clone(),
+                            blobs: &MemoryBlobStore::new(),
+                            content_store: self.store.as_ref(),
+                            extraction: &StubExtractionPort::new(),
+                            ids: self.ids.as_ref(),
+                            clock: &Clock,
+                        },
                         &principal(self.principal),
                         WorkbenchCommandWire {
                             command_id: self.ids.next_uuid(),
@@ -4312,10 +4372,12 @@ impl WorkbenchReadPort for ContextChangeOnAiRefresh {
                 }
                 AiRefreshChange::StopSharing(share_id) => {
                     handle_stop_sharing(
-                        self.store.as_ref(),
-                        self.store.clone(),
-                        self.ids.as_ref(),
-                        &Clock,
+                        ideapot_application::StopSharingPorts {
+                            commit: self.store.as_ref(),
+                            reads: self.store.clone(),
+                            ids: self.ids.as_ref(),
+                            clock: &Clock,
+                        },
                         &principal(self.principal),
                         ideapot_wire::StopSharingWire {
                             command_id: self.ids.next_uuid(),
@@ -4386,40 +4448,48 @@ impl AiContextPath {
         match self {
             Self::Question => {
                 ask_question(
-                    f.store.as_ref(),
-                    &reader,
-                    workbench,
-                    f.store.as_ref(),
-                    model,
-                    ids,
-                    &Clock,
+                    &ideapot_application::AiSessionModelPorts {
+                        commit: f.store.as_ref(),
+                        reader: &reader,
+                        workbench,
+                        content: f.store.as_ref(),
+                        model,
+                        ids,
+                        clock: &Clock,
+                    },
                     &principal(f.owner),
-                    session,
-                    ids.next_uuid(),
-                    "Question".into(),
-                    None,
-                    None,
-                    "gpt-6-luna",
-                    Some(12000),
+                    ideapot_application::AskQuestionRequest {
+                        session_id: session,
+                        command_id: ids.next_uuid(),
+                        question: "Question".into(),
+                        objection_id: None,
+                        facilitation_mode: None,
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12000),
+                    },
                 )
                 .await
             }
             Self::Summary { turn, materials } => {
                 compose_summary(
-                    f.store.as_ref(),
-                    &reader,
-                    workbench,
-                    f.store.as_ref(),
-                    model,
-                    ids,
-                    &Clock,
+                    &ideapot_application::AiSessionModelPorts {
+                        commit: f.store.as_ref(),
+                        reader: &reader,
+                        workbench,
+                        content: f.store.as_ref(),
+                        model,
+                        ids,
+                        clock: &Clock,
+                    },
                     &principal(f.owner),
-                    session,
-                    ids.next_uuid(),
-                    vec![*turn],
-                    materials.clone(),
-                    "gpt-6-luna",
-                    Some(12000),
+                    ideapot_application::ComposeSummaryRequest {
+                        session_id: session,
+                        command_id: ids.next_uuid(),
+                        turn_ids: vec![*turn],
+                        material_ids: materials.clone(),
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12000),
+                    },
                 )
                 .await
             }
@@ -4687,12 +4757,14 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
                 .await
                 .unwrap();
             let shares = handle_share_items(
-                f.store.as_ref(),
-                f.store.clone(),
-                sessions,
-                f.store.clone(),
-                f.ids.as_ref(),
-                &Clock,
+                ideapot_application::ShareItemsPorts {
+                    commit: f.store.as_ref(),
+                    reads: f.store.clone(),
+                    sessions,
+                    content: f.store.clone(),
+                    ids: f.ids.as_ref(),
+                    clock: &Clock,
+                },
                 &principal(f.member),
                 ideapot_wire::ShareItemsWire {
                     command_id: f.ids.next_uuid(),
@@ -4752,10 +4824,12 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
                 });
                 hold.wait_held().await;
                 handle_stop_sharing(
-                    f.store.as_ref(),
-                    f.store.clone(),
-                    f.ids.as_ref(),
-                    &Clock,
+                    ideapot_application::StopSharingPorts {
+                        commit: f.store.as_ref(),
+                        reads: f.store.clone(),
+                        ids: f.ids.as_ref(),
+                        clock: &Clock,
+                    },
                     &principal(f.member),
                     ideapot_wire::StopSharingWire {
                         command_id: f.ids.next_uuid(),
@@ -4794,21 +4868,25 @@ async fn stale_test_question(
     question: &str,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     ask_question(
-        f.store.as_ref(),
-        reader,
-        f.store.as_ref(),
-        f.store.as_ref(),
-        model,
-        f.ids.as_ref(),
-        &Clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader,
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model,
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
         &principal(f.owner),
-        session,
-        command,
-        question.into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: command,
+            question: question.into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
 }
@@ -4857,20 +4935,24 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             .content_id;
         let summary_command = f.ids.next_uuid();
         compose_summary(
-            f.store.as_ref(),
-            &reader,
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            summary_command,
-            vec![first],
-            vec![material],
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                command_id: summary_command,
+                turn_ids: vec![first],
+                material_ids: vec![material],
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap();
@@ -4906,20 +4988,24 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
         .unwrap();
         assert!(replay.answer.unwrap().stale.contains(&reason));
         let replay_summary = compose_summary(
-            f.store.as_ref(),
-            &reader,
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            summary_command,
-            vec![first],
-            vec![material],
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                command_id: summary_command,
+                turn_ids: vec![first],
+                material_ids: vec![material],
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap();
@@ -4927,20 +5013,24 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
         assert_eq!(model.0.lock().len(), calls);
         assert_eq!(f.store.event_count(), events);
         let rejected = compose_summary(
-            f.store.as_ref(),
-            &reader,
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            f.ids.next_uuid(),
-            vec![first],
-            Vec::new(),
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                turn_ids: vec![first],
+                material_ids: Vec::new(),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await;
         assert!(
@@ -4987,20 +5077,24 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
         .unwrap();
         assert!(fresh_replay.answer.unwrap().stale.is_empty());
         compose_summary(
-            f.store.as_ref(),
-            &reader,
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            f.ids.as_ref(),
-            &Clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: &reader,
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: f.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(f.owner),
-            session,
-            f.ids.next_uuid(),
-            vec![fresh_id],
-            Vec::new(),
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                turn_ids: vec![fresh_id],
+                material_ids: Vec::new(),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap();

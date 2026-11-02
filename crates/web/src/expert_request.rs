@@ -33,13 +33,21 @@ fn delivery(
 }
 
 #[cfg(feature = "server")]
-fn exchange_commit(
+fn exchange_ports(
     state: &crate::app_state::AppState,
-) -> Result<&dyn ideapot_application::CommitPort, ServerFnError> {
-    state
-        .topic_commit
-        .as_deref()
-        .ok_or_else(|| ServerFnError::new("session unavailable"))
+) -> Result<ideapot_application::ExpertExchangePorts<'_>, ServerFnError> {
+    let reads = delivery(state)?;
+    Ok(ideapot_application::ExpertExchangePorts {
+        commit: state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+        sessions: reads.sessions,
+        workbench: reads.workbench,
+        content: reads.content,
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+    })
 }
 
 #[cfg(feature = "server")]
@@ -170,19 +178,15 @@ pub async fn answer_expert_request(
     let (topic_id, request_id, command_id) =
         exchange_ids(&request.topic_id, &request.request_id, &request.command_id)?;
     let state = crate::app_state::app_state();
-    let reads = delivery(state)?;
     ideapot_application::answer_expert_request(
-        exchange_commit(state)?,
-        reads.sessions,
-        reads.workbench,
-        reads.content,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &exchange_ports(state)?,
         &principal,
-        topic_id,
-        request_id,
-        command_id,
-        request.answer,
+        ideapot_application::ExpertAnswerRequest {
+            topic_id,
+            request_id,
+            command_id,
+            answer: request.answer,
+        },
     )
     .await
     .map(incoming_wire)
@@ -198,19 +202,15 @@ pub async fn decline_expert_request(
     let (topic_id, request_id, command_id) =
         exchange_ids(&request.topic_id, &request.request_id, &request.command_id)?;
     let state = crate::app_state::app_state();
-    let reads = delivery(state)?;
     ideapot_application::decline_expert_request(
-        exchange_commit(state)?,
-        reads.sessions,
-        reads.workbench,
-        reads.content,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &exchange_ports(state)?,
         &principal,
-        topic_id,
-        request_id,
-        command_id,
-        request.note,
+        ideapot_application::ExpertDeclineRequest {
+            topic_id,
+            request_id,
+            command_id,
+            note: request.note,
+        },
     )
     .await
     .map(incoming_wire)
@@ -226,18 +226,14 @@ pub async fn withdraw_expert_answer(
     let (topic_id, request_id, command_id) =
         exchange_ids(&request.topic_id, &request.request_id, &request.command_id)?;
     let state = crate::app_state::app_state();
-    let reads = delivery(state)?;
     ideapot_application::withdraw_expert_answer(
-        exchange_commit(state)?,
-        reads.sessions,
-        reads.workbench,
-        reads.content,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &exchange_ports(state)?,
         &principal,
-        topic_id,
-        request_id,
-        command_id,
+        ideapot_application::ExpertAnswerWithdrawalRequest {
+            topic_id,
+            request_id,
+            command_id,
+        },
     )
     .await
     .map(incoming_wire)
@@ -264,18 +260,14 @@ pub async fn withdraw_expert_request(
     let request_id = Uuid::parse_str(&request_id).map_err(|_| ServerFnError::new("not found"))?;
     let command_id =
         Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
-    let reads = delivery(&state)?;
     let sent = ideapot_application::withdraw_expert_request(
-        exchange_commit(&state)?,
-        reads.sessions,
-        reads.workbench,
-        reads.content,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &exchange_ports(&state)?,
         &principal,
-        parsed_session,
-        request_id,
-        command_id,
+        ideapot_application::ExpertRequestWithdrawalRequest {
+            session_id: parsed_session,
+            request_id,
+            command_id,
+        },
     )
     .await
     .map_err(crate::routes::ai_session_failure)?;

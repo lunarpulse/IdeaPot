@@ -236,22 +236,72 @@ fn key(principal: Uuid, command_type: &str, request_id: Uuid, command_id: Uuid) 
     }
 }
 
+/// The ports an exchange command reads and commits through.
+#[derive(Clone, Copy)]
+pub struct ExpertExchangePorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub sessions: &'a dyn AiSessionReadPort,
+    pub workbench: &'a dyn WorkbenchReadPort,
+    pub content: &'a dyn ContentStorePort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
+
+/// The recipient's answer to one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertAnswerRequest {
+    pub topic_id: Uuid,
+    pub request_id: Uuid,
+    pub command_id: Uuid,
+    pub answer: String,
+}
+
+/// The recipient's "cannot answer", with an optional note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertDeclineRequest {
+    pub topic_id: Uuid,
+    pub request_id: Uuid,
+    pub command_id: Uuid,
+    pub note: Option<String>,
+}
+
+/// The responder taking their own answer back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertAnswerWithdrawalRequest {
+    pub topic_id: Uuid,
+    pub request_id: Uuid,
+    pub command_id: Uuid,
+}
+
+/// The requester withdrawing a sent request from their session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertRequestWithdrawalRequest {
+    pub session_id: Uuid,
+    pub request_id: Uuid,
+    pub command_id: Uuid,
+}
+
 /// The recipient answers a request once. Sending is the explicit release: the
 /// answer is visible to the requester only, from the moment it is stored.
-#[allow(clippy::too_many_arguments)]
 pub async fn answer_expert_request(
-    commit: &dyn CommitPort,
-    sessions: &dyn AiSessionReadPort,
-    workbench: &dyn WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertExchangePorts<'_>,
     principal: &Principal,
-    topic_id: Uuid,
-    request_id: Uuid,
-    command_id: Uuid,
-    answer: String,
+    request: ExpertAnswerRequest,
 ) -> Result<IncomingExpertRequest, AiSessionCommandError> {
+    let ExpertExchangePorts {
+        commit,
+        sessions,
+        workbench,
+        content,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertAnswerRequest {
+        topic_id,
+        request_id,
+        command_id,
+        answer,
+    } = request;
     let responder = require_human(principal)?;
     if answer.trim().is_empty() {
         return Err(AiSessionCommandError::Invalid("Write your answer".into()));
@@ -324,20 +374,25 @@ pub async fn answer_expert_request(
 }
 
 /// The recipient records that they cannot answer, with an optional note.
-#[allow(clippy::too_many_arguments)]
 pub async fn decline_expert_request(
-    commit: &dyn CommitPort,
-    sessions: &dyn AiSessionReadPort,
-    workbench: &dyn WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertExchangePorts<'_>,
     principal: &Principal,
-    topic_id: Uuid,
-    request_id: Uuid,
-    command_id: Uuid,
-    note: Option<String>,
+    request: ExpertDeclineRequest,
 ) -> Result<IncomingExpertRequest, AiSessionCommandError> {
+    let ExpertExchangePorts {
+        commit,
+        sessions,
+        workbench,
+        content,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertDeclineRequest {
+        topic_id,
+        request_id,
+        command_id,
+        note,
+    } = request;
     let responder = require_human(principal)?;
     let note = note.filter(|note| !note.trim().is_empty());
     let key = key(responder, "DeclineExpertRequest", request_id, command_id);
@@ -412,19 +467,24 @@ pub async fn decline_expert_request(
 
 /// The responder takes their own answer back. Only the exchange stream is
 /// guarded: a withdrawal narrows who can read, so a newer topic is harmless.
-#[allow(clippy::too_many_arguments)]
 pub async fn withdraw_expert_answer(
-    commit: &dyn CommitPort,
-    sessions: &dyn AiSessionReadPort,
-    workbench: &dyn WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertExchangePorts<'_>,
     principal: &Principal,
-    topic_id: Uuid,
-    request_id: Uuid,
-    command_id: Uuid,
+    request: ExpertAnswerWithdrawalRequest,
 ) -> Result<IncomingExpertRequest, AiSessionCommandError> {
+    let ExpertExchangePorts {
+        commit,
+        sessions,
+        workbench,
+        content,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertAnswerWithdrawalRequest {
+        topic_id,
+        request_id,
+        command_id,
+    } = request;
     let responder = require_human(principal)?;
     let key = key(responder, "WithdrawExpertAnswer", request_id, command_id);
     let request_digest = digest(b"expert-answer-withdraw-v1", &[request_id.as_bytes()]);
@@ -484,19 +544,24 @@ pub async fn withdraw_expert_answer(
 
 /// The requester withdraws a sent request that has no response yet. The
 /// question limit it used is not returned.
-#[allow(clippy::too_many_arguments)]
 pub async fn withdraw_expert_request(
-    commit: &dyn CommitPort,
-    sessions: &dyn AiSessionReadPort,
-    workbench: &dyn WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertExchangePorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    request_id: Uuid,
-    command_id: Uuid,
+    request: ExpertRequestWithdrawalRequest,
 ) -> Result<SentExpertRequest, AiSessionCommandError> {
+    let ExpertExchangePorts {
+        commit,
+        sessions,
+        workbench,
+        content,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertRequestWithdrawalRequest {
+        session_id,
+        request_id,
+        command_id,
+    } = request;
     let owner = require_human(principal)?;
     let key = key(owner, "WithdrawExpertRequest", request_id, command_id);
     let request_digest = digest(

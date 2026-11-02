@@ -188,20 +188,53 @@ async fn present(
     Ok(summarize(&view, &snapshot.facts, owner, request))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The ports an expert-request command reads and commits through.
+#[derive(Clone, Copy)]
+pub struct ExpertRequestPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reader: &'a dyn AiSessionReadPort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
+
+/// One clarification request recorded on the owner's session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertClarificationRequest {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub recipient_id: Uuid,
+    pub source_turn_id: EventId,
+    pub question: String,
+    pub reason: String,
+}
+
+/// Sending one recorded request to its recipient.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertRequestDispatchRequest {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub request_id: Uuid,
+}
+
 pub async fn request_expert_clarification(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertRequestPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    recipient_id: Uuid,
-    source_turn_id: EventId,
-    question: String,
-    reason: String,
+    request: ExpertClarificationRequest,
 ) -> Result<ExpertRequestSummary, AiSessionCommandError> {
+    let ExpertRequestPorts {
+        commit,
+        reader,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertClarificationRequest {
+        session_id,
+        command_id,
+        recipient_id,
+        source_turn_id,
+        question,
+        reason,
+    } = request;
     let owner = require_human(principal)?;
     if question.trim().is_empty() || reason.trim().is_empty() {
         return Err(AiSessionCommandError::Invalid(
@@ -322,17 +355,22 @@ pub async fn request_expert_clarification(
     present(reader, owner, &receipt.result_bytes).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_expert_request(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &ExpertRequestPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    request_id: Uuid,
+    request: ExpertRequestDispatchRequest,
 ) -> Result<ExpertRequestSummary, AiSessionCommandError> {
+    let ExpertRequestPorts {
+        commit,
+        reader,
+        ids,
+        clock,
+    } = *ports;
+    let ExpertRequestDispatchRequest {
+        session_id,
+        command_id,
+        request_id,
+    } = request;
     let owner = require_human(principal)?;
     let key = IdempotencyKey {
         principal_id: owner,

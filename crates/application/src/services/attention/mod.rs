@@ -467,36 +467,39 @@ impl AttentionService<'_> {
             .events
             .iter()
             .any(|record| matches!(record.event, DomainEvent::DecisionProposed(_)));
-        let agreement_view = if has_decision {
+        let (agreement_view, agreement_member_ids) = if has_decision {
             let (workbench, access, content, clock) = services();
             let (view, read_position) =
                 TopicAgreementService::new(workbench, access, content, clock)
-                    .read_reflected(person, topic_id)
+                    .read_with_member_ids(person, topic_id)
                     .await?;
             position = position.min(read_position);
-            view
+            (view.view, view.member_ids)
         } else {
-            TopicAgreementWire {
-                schema_version: 1,
-                topic_id,
-                topic_version: version,
-                read_at_micros: now,
-                viewer_related: s0.access.facts.related.contains(&person),
-                decision: None,
-                related_members: Vec::new(),
-                consensus: ConsensusWire {
-                    outcome: "NotConsensus".into(),
-                    block_reason: Some("NoDecision".into()),
-                    related: 0,
-                    agree: 0,
-                    dissent: 0,
-                    hold: 0,
-                    not_stated: 0,
+            (
+                TopicAgreementWire {
+                    schema_version: 1,
+                    topic_id,
+                    topic_version: version,
+                    read_at_micros: now,
+                    viewer_related: s0.access.facts.related.contains(&person),
+                    decision: None,
+                    related_members: Vec::new(),
+                    consensus: ConsensusWire {
+                        outcome: "NotConsensus".into(),
+                        block_reason: Some("NoDecision".into()),
+                        related: 0,
+                        agree: 0,
+                        dissent: 0,
+                        hold: 0,
+                        not_stated: 0,
+                    },
+                    history: Vec::new(),
+                    context_change: None,
+                    official: None,
                 },
-                history: Vec::new(),
-                context_change: None,
-                official: None,
-            }
+                Vec::new(),
+            )
         };
         let mut expert = ExpertInputs {
             incoming: Vec::new(),
@@ -575,6 +578,7 @@ impl AttentionService<'_> {
             workbench: &workbench_view,
             understanding: &understanding_view,
             agreement: &agreement_view,
+            agreement_member_ids: &agreement_member_ids,
         };
         let fold = Fold::from_snapshot(&s0);
         let allowed = allowed_materials(person, &s0, &fold);

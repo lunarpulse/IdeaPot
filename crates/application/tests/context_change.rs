@@ -120,14 +120,17 @@ impl Fixture {
         request: WorkbenchCommandWire,
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &self.ids,
-            &Clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &self.ids,
+                clock: &Clock,
+            },
             &principal(who),
             request,
         )
@@ -236,12 +239,14 @@ impl Fixture {
             .await
             .unwrap();
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            sessions,
-            self.store.clone(),
-            &self.ids,
-            &Clock,
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions,
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: &Clock,
+            },
             &principal(self.owner),
             ShareItemsWire {
                 command_id: self.ids.next_uuid(),
@@ -256,10 +261,12 @@ impl Fixture {
     }
     async fn stop_share(&self, share_id: Uuid) {
         handle_stop_sharing(
-            self.store.as_ref(),
-            self.store.clone(),
-            &self.ids,
-            &Clock,
+            ideapot_application::StopSharingPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                ids: &self.ids,
+                clock: &Clock,
+            },
             &principal(self.owner),
             StopSharingWire {
                 command_id: self.ids.next_uuid(),

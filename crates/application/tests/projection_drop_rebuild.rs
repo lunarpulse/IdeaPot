@@ -2,7 +2,6 @@
 //! Drop → rebuild projection gate tests using in-memory fakes.
 
 #![allow(clippy::unwrap_used)]
-#![allow(clippy::too_many_arguments)]
 
 use std::collections::BTreeSet;
 
@@ -47,26 +46,37 @@ fn make_cmd(stream_id: Uuid, command_id: Uuid, comment_id: u64, author_id: &str)
     }
 }
 
-async fn append_comment(
-    writer: &dyn ideapot_application::ports::ledger::LedgerWriterPort,
-    reader: &dyn LedgerReaderPort,
-    clock: &FakeClock,
-    ids: &FakeId,
+#[derive(Clone, Copy)]
+struct AppendCommentPorts<'a> {
+    writer: &'a dyn ideapot_application::ports::ledger::LedgerWriterPort,
+    reader: &'a dyn LedgerReaderPort,
+    clock: &'a FakeClock,
+    ids: &'a FakeId,
+}
+
+struct AppendCommentRequest<'a> {
     stream_id: Uuid,
     command_id: Uuid,
     comment_id: u64,
-    author_id: &str,
+    author_id: &'a str,
     recorded_at: i64,
-) {
-    clock.set_time(recorded_at);
+}
+
+async fn append_comment(ports: AppendCommentPorts<'_>, request: AppendCommentRequest<'_>) {
+    ports.clock.set_time(request.recorded_at);
     handle_command(
-        writer,
-        reader,
+        ports.writer,
+        ports.reader,
         CommandInput {
-            command: make_cmd(stream_id, command_id, comment_id, author_id),
+            command: make_cmd(
+                request.stream_id,
+                request.command_id,
+                request.comment_id,
+                request.author_id,
+            ),
             actor: test_actor(),
-            event_id: ids.next_event_id(),
-            recorded_at: clock.now_millis(),
+            event_id: ports.ids.next_event_id(),
+            recorded_at: ports.clock.now_millis(),
         },
     )
     .await
@@ -93,41 +103,44 @@ async fn drop_rebuild_produces_identical_projection() {
     let clock = FakeClock::new(1_719_400_000_000);
     let ids = FakeId::new(10_000, 20_000);
     let stream_id = Uuid::from_u128(1);
+    let ports = AppendCommentPorts {
+        writer: &ledger_writer,
+        reader: &ledger_reader,
+        clock: &clock,
+        ids: &ids,
+    };
 
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        1,
-        "alice",
-        1_719_400_000_001,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "alice",
+            recorded_at: 1_719_400_000_001,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        2,
-        "bob",
-        1_719_400_000_002,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 2,
+            author_id: "bob",
+            recorded_at: 1_719_400_000_002,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        3,
-        "alice",
-        1_719_400_000_003,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 3,
+            author_id: "alice",
+            recorded_at: 1_719_400_000_003,
+        },
     )
     .await;
 
@@ -172,17 +185,22 @@ async fn schema_version_propagated_through_fold() {
     let clock = FakeClock::new(1_719_400_000_100);
     let ids = FakeId::new(30_000, 40_000);
     let stream_id = Uuid::from_u128(2);
+    let ports = AppendCommentPorts {
+        writer: &ledger_writer,
+        reader: &ledger_reader,
+        clock: &clock,
+        ids: &ids,
+    };
 
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        1,
-        "carol",
-        1_719_400_000_101,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "carol",
+            recorded_at: 1_719_400_000_101,
+        },
     )
     .await;
 
@@ -201,41 +219,44 @@ async fn multiple_streams_rebuild_independently() {
     let ids = FakeId::new(50_000, 60_000);
     let first_stream = Uuid::from_u128(3);
     let second_stream = Uuid::from_u128(4);
+    let ports = AppendCommentPorts {
+        writer: &ledger_writer,
+        reader: &ledger_reader,
+        clock: &clock,
+        ids: &ids,
+    };
 
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        first_stream,
-        ids.next_uuid(),
-        1,
-        "alice",
-        1_719_400_000_201,
+        ports,
+        AppendCommentRequest {
+            stream_id: first_stream,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "alice",
+            recorded_at: 1_719_400_000_201,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        second_stream,
-        ids.next_uuid(),
-        1,
-        "carol",
-        1_719_400_000_202,
+        ports,
+        AppendCommentRequest {
+            stream_id: second_stream,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "carol",
+            recorded_at: 1_719_400_000_202,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        first_stream,
-        ids.next_uuid(),
-        2,
-        "bob",
-        1_719_400_000_203,
+        ports,
+        AppendCommentRequest {
+            stream_id: first_stream,
+            command_id: ids.next_uuid(),
+            comment_id: 2,
+            author_id: "bob",
+            recorded_at: 1_719_400_000_203,
+        },
     )
     .await;
 
@@ -267,41 +288,44 @@ async fn fold_correctness_last_recorded_at() {
     let clock = FakeClock::new(1_719_400_000_300);
     let ids = FakeId::new(70_000, 80_000);
     let stream_id = Uuid::from_u128(5);
+    let ports = AppendCommentPorts {
+        writer: &ledger_writer,
+        reader: &ledger_reader,
+        clock: &clock,
+        ids: &ids,
+    };
 
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        1,
-        "alice",
-        1_719_400_000_301,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "alice",
+            recorded_at: 1_719_400_000_301,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        2,
-        "bob",
-        1_719_400_000_302,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 2,
+            author_id: "bob",
+            recorded_at: 1_719_400_000_302,
+        },
     )
     .await;
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        3,
-        "dora",
-        1_719_400_000_303,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 3,
+            author_id: "dora",
+            recorded_at: 1_719_400_000_303,
+        },
     )
     .await;
 
@@ -326,17 +350,22 @@ async fn double_rebuild_idempotency() {
     let clock = FakeClock::new(1_719_400_000_400);
     let ids = FakeId::new(90_000, 100_000);
     let stream_id = Uuid::from_u128(6);
+    let ports = AppendCommentPorts {
+        writer: &ledger_writer,
+        reader: &ledger_reader,
+        clock: &clock,
+        ids: &ids,
+    };
 
     append_comment(
-        &ledger_writer,
-        &ledger_reader,
-        &clock,
-        &ids,
-        stream_id,
-        ids.next_uuid(),
-        1,
-        "eve",
-        1_719_400_000_401,
+        ports,
+        AppendCommentRequest {
+            stream_id,
+            command_id: ids.next_uuid(),
+            comment_id: 1,
+            author_id: "eve",
+            recorded_at: 1_719_400_000_401,
+        },
     )
     .await;
 

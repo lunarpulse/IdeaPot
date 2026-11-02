@@ -4043,14 +4043,16 @@ async fn artifact_links(
         request: WorkbenchCommandWire,
     ) -> Result<ideapot_wire::WorkbenchResultWire, WorkbenchError> {
         crate::handle_workbench(
-            p.commit.as_ref(),
-            p.workbench.clone(),
-            p.access.clone(),
-            &crate::testkit::blob_memory::MemoryBlobStore::new(),
-            p.content.as_ref(),
-            &crate::testkit::extraction_stub::StubExtractionPort::new(),
-            ids,
-            clock,
+            crate::WorkbenchCommandPorts {
+                commit: p.commit.as_ref(),
+                reads: p.workbench.clone(),
+                access: p.access.clone(),
+                blobs: &crate::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: p.content.as_ref(),
+                extraction: &crate::testkit::extraction_stub::StubExtractionPort::new(),
+                ids,
+                clock,
+            },
             principal,
             request,
         )
@@ -4203,11 +4205,13 @@ async fn artifact_links(
         let mut invalid = invalid;
         invalid.command_id = fixture_uuid(0x31400 + index as u128);
         assert!(handle_link_artifact(
-            p.commit.as_ref(),
-            p.reader.as_ref(),
-            p.workbench.as_ref(),
-            &ids,
-            &clock,
+            &crate::services::artifact_handler::ArtifactLinkPorts {
+                commit: p.commit.as_ref(),
+                reader: p.reader.as_ref(),
+                reads: p.workbench.as_ref(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal,
             invalid
         )
@@ -4216,11 +4220,13 @@ async fn artifact_links(
     }
     assert_eq!(
         handle_link_artifact(
-            p.commit.as_ref(),
-            p.reader.as_ref(),
-            p.workbench.as_ref(),
-            &ids,
-            &clock,
+            &crate::services::artifact_handler::ArtifactLinkPorts {
+                commit: p.commit.as_ref(),
+                reader: p.reader.as_ref(),
+                reads: p.workbench.as_ref(),
+                ids: &ids,
+                clock: &clock,
+            },
             &denied,
             request.clone()
         )
@@ -4228,11 +4234,13 @@ async fn artifact_links(
         Err(WorkbenchError::NotFound)
     );
     let first = handle_link_artifact(
-        p.commit.as_ref(),
-        p.reader.as_ref(),
-        p.workbench.as_ref(),
-        &ids,
-        &clock,
+        &crate::services::artifact_handler::ArtifactLinkPorts {
+            commit: p.commit.as_ref(),
+            reader: p.reader.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
         request.clone(),
     )
@@ -4241,11 +4249,13 @@ async fn artifact_links(
     assert_eq!(first.event_ids.len(), 1);
     assert_eq!(
         handle_link_artifact(
-            p.commit.as_ref(),
-            p.reader.as_ref(),
-            p.workbench.as_ref(),
-            &ids,
-            &clock,
+            &crate::services::artifact_handler::ArtifactLinkPorts {
+                commit: p.commit.as_ref(),
+                reader: p.reader.as_ref(),
+                reads: p.workbench.as_ref(),
+                ids: &ids,
+                clock: &clock,
+            },
             &principal,
             request.clone()
         )
@@ -4258,11 +4268,13 @@ async fn artifact_links(
         ..request.clone()
     };
     assert!(handle_link_artifact(
-        p.commit.as_ref(),
-        p.reader.as_ref(),
-        p.workbench.as_ref(),
-        &ids,
-        &clock,
+        &crate::services::artifact_handler::ArtifactLinkPorts {
+            commit: p.commit.as_ref(),
+            reader: p.reader.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
         duplicate
     )
@@ -4276,11 +4288,13 @@ async fn artifact_links(
         ..request.clone()
     };
     handle_link_artifact(
-        p.commit.as_ref(),
-        p.reader.as_ref(),
-        p.workbench.as_ref(),
-        &ids,
-        &clock,
+        &crate::services::artifact_handler::ArtifactLinkPorts {
+            commit: p.commit.as_ref(),
+            reader: p.reader.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
         addition,
     )
@@ -4303,11 +4317,13 @@ async fn artifact_links(
         ..request.clone()
     };
     handle_link_artifact(
-        p.commit.as_ref(),
-        p.reader.as_ref(),
-        p.workbench.as_ref(),
-        &ids,
-        &clock,
+        &crate::services::artifact_handler::ArtifactLinkPorts {
+            commit: p.commit.as_ref(),
+            reader: p.reader.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &ids,
+            clock: &clock,
+        },
         &principal,
         second_topic,
     )
@@ -4560,14 +4576,16 @@ async fn artifact_links(
         artifact,
     };
     let race_result = crate::handle_workbench(
-        &racer,
-        p.workbench.clone(),
-        p.access.clone(),
-        &crate::testkit::blob_memory::MemoryBlobStore::new(),
-        p.content.as_ref(),
-        &crate::testkit::extraction_stub::StubExtractionPort::new(),
-        &FakeId::new(0x413000, 0x413000),
-        &FakeClock::new(414),
+        crate::WorkbenchCommandPorts {
+            commit: &racer,
+            reads: p.workbench.clone(),
+            access: p.access.clone(),
+            blobs: &crate::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: p.content.as_ref(),
+            extraction: &crate::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &FakeId::new(0x413000, 0x413000),
+            clock: &FakeClock::new(414),
+        },
         &principal,
         WorkbenchCommandWire {
             command_id: fixture_uuid(0x41370),
@@ -5128,17 +5146,21 @@ impl ExpertWorld {
         question: &str,
     ) -> Result<crate::ExpertRequestSummary, crate::AiSessionCommandError> {
         crate::request_expert_clarification(
-            commit,
-            self.p.sessions.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertRequestPorts {
+                commit,
+                reader: self.p.sessions.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             principal,
-            self.session,
-            fixture_uuid(command),
-            recipient,
-            turn,
-            question.into(),
-            "reason".into(),
+            crate::ExpertClarificationRequest {
+                session_id: self.session,
+                command_id: fixture_uuid(command),
+                recipient_id: recipient,
+                source_turn_id: turn,
+                question: question.into(),
+                reason: "reason".into(),
+            },
         )
         .await
     }
@@ -5165,14 +5187,18 @@ impl ExpertWorld {
         request: Uuid,
     ) -> Result<crate::ExpertRequestSummary, crate::AiSessionCommandError> {
         crate::dispatch_expert_request(
-            self.p.commit.as_ref(),
-            self.p.sessions.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertRequestPorts {
+                commit: self.p.commit.as_ref(),
+                reader: self.p.sessions.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             &self.principal,
-            self.session,
-            fixture_uuid(command),
-            request,
+            crate::ExpertRequestDispatchRequest {
+                session_id: self.session,
+                command_id: fixture_uuid(command),
+                request_id: request,
+            },
         )
         .await
     }
@@ -5199,17 +5225,21 @@ impl ExpertWorld {
         text: &str,
     ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
         crate::answer_expert_request(
-            commit,
-            self.p.sessions.as_ref(),
-            self.p.workbench.as_ref(),
-            self.p.content.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertExchangePorts {
+                commit,
+                sessions: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
+                content: self.p.content.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             &Self::human(responder),
-            self.topic,
-            request,
-            fixture_uuid(command),
-            text.into(),
+            crate::ExpertAnswerRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: fixture_uuid(command),
+                answer: text.into(),
+            },
         )
         .await
     }
@@ -5222,17 +5252,21 @@ impl ExpertWorld {
         note: Option<&str>,
     ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
         crate::decline_expert_request(
-            self.p.commit.as_ref(),
-            self.p.sessions.as_ref(),
-            self.p.workbench.as_ref(),
-            self.p.content.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertExchangePorts {
+                commit: self.p.commit.as_ref(),
+                sessions: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
+                content: self.p.content.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             &Self::human(responder),
-            self.topic,
-            request,
-            fixture_uuid(command),
-            note.map(str::to_owned),
+            crate::ExpertDeclineRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: fixture_uuid(command),
+                note: note.map(str::to_owned),
+            },
         )
         .await
     }
@@ -5244,16 +5278,20 @@ impl ExpertWorld {
         command: u128,
     ) -> Result<crate::IncomingExpertRequest, crate::AiSessionCommandError> {
         crate::withdraw_expert_answer(
-            self.p.commit.as_ref(),
-            self.p.sessions.as_ref(),
-            self.p.workbench.as_ref(),
-            self.p.content.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertExchangePorts {
+                commit: self.p.commit.as_ref(),
+                sessions: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
+                content: self.p.content.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             &Self::human(responder),
-            self.topic,
-            request,
-            fixture_uuid(command),
+            crate::ExpertAnswerWithdrawalRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: fixture_uuid(command),
+            },
         )
         .await
     }
@@ -5266,16 +5304,20 @@ impl ExpertWorld {
         command: u128,
     ) -> Result<crate::SentExpertRequest, crate::AiSessionCommandError> {
         crate::withdraw_expert_request(
-            commit,
-            self.p.sessions.as_ref(),
-            self.p.workbench.as_ref(),
-            self.p.content.as_ref(),
-            self.ids.as_ref(),
-            self.clock.as_ref(),
+            &crate::ExpertExchangePorts {
+                commit,
+                sessions: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
+                content: self.p.content.as_ref(),
+                ids: self.ids.as_ref(),
+                clock: self.clock.as_ref(),
+            },
             &Self::human(requester),
-            self.session,
-            request,
-            fixture_uuid(command),
+            crate::ExpertRequestWithdrawalRequest {
+                session_id: self.session,
+                request_id: request,
+                command_id: fixture_uuid(command),
+            },
         )
         .await
     }
@@ -5616,14 +5658,18 @@ async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcr
     let admin = |command| (fixture_uuid(command), w.principal.clone());
     let (raise_command, operator) = admin(40);
     crate::raise_question_limit(
-        w.p.commit.as_ref(),
-        w.p.sessions.as_ref(),
-        w.ids.as_ref(),
-        w.clock.as_ref(),
+        &crate::AiSessionCommandPorts {
+            commit: w.p.commit.as_ref(),
+            reader: w.p.sessions.as_ref(),
+            ids: w.ids.as_ref(),
+            clock: w.clock.as_ref(),
+        },
         &operator,
-        w.session,
-        6,
-        raise_command,
+        crate::RaiseQuestionLimitRequest {
+            session_id: w.session,
+            new_limit: 6,
+            command_id: raise_command,
+        },
     )
     .await
     .unwrap();
@@ -5958,17 +6004,21 @@ async fn expert_request_delivery_reads(
     .await;
     w.clock.set_time(5_000);
     let expert_request = crate::request_expert_clarification(
-        w.p.commit.as_ref(),
-        w.p.sessions.as_ref(),
-        w.ids.as_ref(),
-        w.clock.as_ref(),
+        &crate::ExpertRequestPorts {
+            commit: w.p.commit.as_ref(),
+            reader: w.p.sessions.as_ref(),
+            ids: w.ids.as_ref(),
+            clock: w.clock.as_ref(),
+        },
         &human(expert),
-        expert_session,
-        fixture_uuid(70),
-        owner,
-        expert_turn,
-        "E1".into(),
-        "expert reason".into(),
+        crate::ExpertClarificationRequest {
+            session_id: expert_session,
+            command_id: fixture_uuid(70),
+            recipient_id: owner,
+            source_turn_id: expert_turn,
+            question: "E1".into(),
+            reason: "expert reason".into(),
+        },
     )
     .await
     .expect("expert's request");
@@ -6017,17 +6067,21 @@ async fn expert_request_delivery_reads(
         seed_answered_session(&w.p, owner, other_topic, other_session, 0x44220, title).await;
     w.clock.set_time(6_000);
     let other_request = crate::request_expert_clarification(
-        w.p.commit.as_ref(),
-        w.p.sessions.as_ref(),
-        w.ids.as_ref(),
-        w.clock.as_ref(),
+        &crate::ExpertRequestPorts {
+            commit: w.p.commit.as_ref(),
+            reader: w.p.sessions.as_ref(),
+            ids: w.ids.as_ref(),
+            clock: w.clock.as_ref(),
+        },
         &w.principal,
-        other_session,
-        fixture_uuid(80),
-        expert,
-        other_turn,
-        "Other topic".into(),
-        "other reason".into(),
+        crate::ExpertClarificationRequest {
+            session_id: other_session,
+            command_id: fixture_uuid(80),
+            recipient_id: expert,
+            source_turn_id: other_turn,
+            question: "Other topic".into(),
+            reason: "other reason".into(),
+        },
     )
     .await
     .expect("other topic request");

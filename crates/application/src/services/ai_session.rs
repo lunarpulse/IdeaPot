@@ -58,6 +58,67 @@ impl core::fmt::Display for AiSessionCommandError {
 }
 impl std::error::Error for AiSessionCommandError {}
 
+/// The ports a model-calling session command reads, calls and commits through.
+#[derive(Clone, Copy)]
+pub struct AiSessionModelPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reader: &'a dyn AiSessionReadPort,
+    pub workbench: &'a dyn crate::WorkbenchReadPort,
+    pub content: &'a dyn ContentStorePort,
+    pub model: &'a dyn ModelPort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
+
+/// The ports a session command without a model call reads and commits through.
+#[derive(Clone, Copy)]
+pub struct AiSessionCommandPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reader: &'a dyn AiSessionReadPort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
+
+/// One private question: the session, the command id, the question and its
+/// optional objection focus and facilitation mode, and the model settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskQuestionRequest<'a> {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub question: String,
+    pub objection_id: Option<Uuid>,
+    pub facilitation_mode: Option<String>,
+    pub model_id: &'a str,
+    pub input_budget: Option<u32>,
+}
+
+/// One share summary: the selected turns and materials and the model settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeSummaryRequest<'a> {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub turn_ids: Vec<Uuid>,
+    pub material_ids: Vec<Uuid>,
+    pub model_id: &'a str,
+    pub input_budget: Option<u32>,
+}
+
+/// One private insight recorded in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordInsightRequest {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub body: String,
+}
+
+/// One operator raise of a session's question limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RaiseQuestionLimitRequest {
+    pub session_id: Uuid,
+    pub new_limit: u32,
+    pub command_id: Uuid,
+}
+
 pub async fn approve_data_processing(
     commit: &dyn CommitPort,
     ids: &dyn IdPort,
@@ -242,24 +303,29 @@ pub async fn open_ai_session(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn ask_question(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    workbench: &dyn crate::WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    model: &dyn ModelPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    question: String,
-    objection_id: Option<Uuid>,
-    facilitation_mode: Option<String>,
-    model_id: &str,
-    input_budget: Option<u32>,
+    request: AskQuestionRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    let AiSessionModelPorts {
+        commit,
+        reader,
+        workbench,
+        content,
+        model,
+        ids,
+        clock,
+    } = *ports;
+    let AskQuestionRequest {
+        session_id,
+        command_id,
+        question,
+        objection_id,
+        facilitation_mode,
+        model_id,
+        input_budget,
+    } = request;
     let owner = principal_id(principal)?;
     if facilitation_mode.as_deref().is_some_and(|mode| {
         !matches!(
@@ -500,21 +566,23 @@ pub async fn ask_question(
         perspectives.push((record, bodies));
     }
     let context = super::context_assembler::ContextAssembler::private_question(
-        &view,
-        &title,
-        &purpose,
-        &question,
-        evidence,
-        &[
-            topic.title.clone(),
-            topic.purpose.clone(),
-            question_ref.clone(),
-        ],
-        perspectives,
-        input_budget,
-        &approval,
-        model_id,
-        facilitation_mode.as_deref(),
+        super::context_assembler::PrivateQuestionInput {
+            session: &view,
+            title: &title,
+            purpose: &purpose,
+            question: &question,
+            evidence,
+            fixed: &[
+                topic.title.clone(),
+                topic.purpose.clone(),
+                question_ref.clone(),
+            ],
+            perspectives,
+            input_budget,
+            approval: &approval,
+            model_id,
+            facilitation_mode: facilitation_mode.as_deref(),
+        },
     )?;
     let refreshed_snapshot = reader
         .topic_access_snapshot(view.state.topic_id)
@@ -708,17 +776,22 @@ pub async fn ask_question(
     present_result(reader, workbench, owner, command_id, result).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn record_insight(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &AiSessionCommandPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    body: String,
+    request: RecordInsightRequest,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    let AiSessionCommandPorts {
+        commit,
+        reader,
+        ids,
+        clock,
+    } = *ports;
+    let RecordInsightRequest {
+        session_id,
+        command_id,
+        body,
+    } = request;
     let owner = principal_id(principal)?;
     let key = IdempotencyKey {
         principal_id: owner,
@@ -828,23 +901,28 @@ pub async fn record_insight(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn compose_summary(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    workbench: &dyn crate::WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    model: &dyn ModelPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    mut turn_ids: Vec<Uuid>,
-    mut material_ids: Vec<Uuid>,
-    model_id: &str,
-    input_budget: Option<u32>,
+    request: ComposeSummaryRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    let AiSessionModelPorts {
+        commit,
+        reader,
+        workbench,
+        content,
+        model,
+        ids,
+        clock,
+    } = *ports;
+    let ComposeSummaryRequest {
+        session_id,
+        command_id,
+        mut turn_ids,
+        mut material_ids,
+        model_id,
+        input_budget,
+    } = request;
     let owner = principal_id(principal)?;
     turn_ids.sort();
     turn_ids.dedup();
@@ -1029,12 +1107,14 @@ pub async fn compose_summary(
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Storage)?;
     let context = super::context_assembler::ContextAssembler::share_summary(
-        &title,
-        &purpose,
-        &fixed_text,
-        fixed,
-        perspectives,
-        budget,
+        super::context_assembler::ShareSummaryInput {
+            title: &title,
+            purpose: &purpose,
+            fixed_text: &fixed_text,
+            fixed,
+            perspectives,
+            input_budget: budget,
+        },
     );
     let refresh = workbench
         .workbench_snapshot(state.topic_id)
@@ -1197,17 +1277,22 @@ pub async fn compose_summary(
     present_result(reader, workbench, owner, command_id, result).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn raise_question_limit(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &AiSessionCommandPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    new_limit: u32,
-    command_id: Uuid,
+    request: RaiseQuestionLimitRequest,
 ) -> Result<(), AiSessionCommandError> {
+    let AiSessionCommandPorts {
+        commit,
+        reader,
+        ids,
+        clock,
+    } = *ports;
+    let RaiseQuestionLimitRequest {
+        session_id,
+        new_limit,
+        command_id,
+    } = request;
     let operator = principal_id(principal)?;
     let key = IdempotencyKey {
         principal_id: operator,

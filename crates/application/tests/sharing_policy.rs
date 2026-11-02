@@ -144,14 +144,16 @@ impl Fixture {
         title: &str,
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &StubExtractionPort::new(),
-            &self.ids,
-            &self.clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(1),
             WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),
@@ -606,14 +608,18 @@ async fn broad_default_never_publishes_old_or_new_private_ai_sessions_and_insigh
     .await
     .unwrap();
     record_insight(
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &f.ids,
-        &f.clock,
+        &ideapot_application::AiSessionCommandPorts {
+            commit: f.store.as_ref(),
+            reader: f.store.as_ref(),
+            ids: &f.ids,
+            clock: &f.clock,
+        },
         &principal(1),
-        old.session_id,
-        f.ids.next_uuid(),
-        "Old private insight".into(),
+        ideapot_application::RecordInsightRequest {
+            session_id: old.session_id,
+            command_id: f.ids.next_uuid(),
+            body: "Old private insight".into(),
+        },
     )
     .await
     .unwrap();
@@ -648,14 +654,18 @@ async fn broad_default_never_publishes_old_or_new_private_ai_sessions_and_insigh
     .await
     .unwrap();
     record_insight(
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &f.ids,
-        &f.clock,
+        &ideapot_application::AiSessionCommandPorts {
+            commit: f.store.as_ref(),
+            reader: f.store.as_ref(),
+            ids: &f.ids,
+            clock: &f.clock,
+        },
         &principal(2),
-        new.session_id,
-        f.ids.next_uuid(),
-        "New private insight".into(),
+        ideapot_application::RecordInsightRequest {
+            session_id: new.session_id,
+            command_id: f.ids.next_uuid(),
+            body: "New private insight".into(),
+        },
     )
     .await
     .unwrap();
@@ -682,14 +692,18 @@ async fn broad_default_never_publishes_old_or_new_private_ai_sessions_and_insigh
         );
         assert_eq!(
             record_insight(
-                f.store.as_ref(),
-                f.store.as_ref(),
-                &f.ids,
-                &f.clock,
+                &ideapot_application::AiSessionCommandPorts {
+                    commit: f.store.as_ref(),
+                    reader: f.store.as_ref(),
+                    ids: &f.ids,
+                    clock: &f.clock,
+                },
                 &principal(other),
-                session,
-                f.ids.next_uuid(),
-                "Unauthorized insight".into()
+                ideapot_application::RecordInsightRequest {
+                    session_id: session,
+                    command_id: f.ids.next_uuid(),
+                    body: "Unauthorized insight".into(),
+                },
             )
             .await,
             Err(AiSessionCommandError::NotFound)

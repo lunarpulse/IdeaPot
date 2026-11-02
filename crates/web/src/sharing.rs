@@ -113,24 +113,26 @@ pub async fn share_selected_items(request: ShareItemsWire) -> Result<Vec<Uuid>, 
     let principal = principal().await?;
     let state = crate::app_state::app_state();
     ideapot_application::services::sharing::handle_share_items(
-        state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .workbench_read
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .ai_session_read
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .topic_content
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        ideapot_application::ShareItemsPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            reads: state
+                .workbench_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            sessions: state
+                .ai_session_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            content: state
+                .topic_content
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
         &principal,
         request,
     )
@@ -142,16 +144,18 @@ pub async fn stop_selected_share(request: StopSharingWire) -> Result<Vec<Uuid>, 
     let principal = principal().await?;
     let state = crate::app_state::app_state();
     ideapot_application::services::sharing::handle_stop_sharing(
-        state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .workbench_read
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        ideapot_application::StopSharingPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            reads: state
+                .workbench_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
         &principal,
         request,
     )
@@ -171,20 +175,24 @@ pub async fn save_private_insight(
     let command_id =
         Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
     ideapot_application::record_insight(
-        state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .ai_session_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &ideapot_application::AiSessionCommandPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            reader: state
+                .ai_session_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
         &principal,
-        session_id,
-        command_id,
-        body,
+        ideapot_application::RecordInsightRequest {
+            session_id,
+            command_id,
+            body,
+        },
     )
     .await
     .map_err(crate::routes::ai_session_failure)?;
@@ -214,35 +222,39 @@ pub async fn generate_sharing_summary(
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
     ideapot_application::compose_summary(
-        state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .ai_session_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .workbench_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .topic_content
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .ai_model
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            reader: state
+                .ai_session_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            workbench: state
+                .workbench_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            content: state
+                .topic_content
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            model: state
+                .ai_model
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
         &principal,
-        session_id,
-        command_id,
-        turns,
-        material_ids,
-        model_id,
-        state.ai_context_input_budget,
+        ideapot_application::ComposeSummaryRequest {
+            session_id,
+            command_id,
+            turn_ids: turns,
+            material_ids,
+            model_id,
+            input_budget: state.ai_context_input_budget,
+        },
     )
     .await
     .map_err(crate::routes::ai_session_failure)?;

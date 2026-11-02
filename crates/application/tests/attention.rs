@@ -651,21 +651,25 @@ impl World {
         .expect("session")
         .session_id;
         ask_question(
-            world.store.as_ref(),
-            world.store.as_ref(),
-            world.store.as_ref(),
-            world.store.as_ref(),
-            &Model,
-            &world.ids,
-            world.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: world.store.as_ref(),
+                reader: world.store.as_ref(),
+                workbench: world.store.as_ref(),
+                content: world.store.as_ref(),
+                model: &Model,
+                ids: &world.ids,
+                clock: world.clock.as_ref(),
+            },
             &human(OWNER),
-            world.session,
-            world.command(),
-            "first question".into(),
-            None,
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: world.session,
+                command_id: world.command(),
+                question: "first question".into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .expect("first answer");
@@ -750,17 +754,21 @@ impl World {
     /// The owner asks `zed`; dispatched when the session has questions left.
     async fn request(&self, question: &str) -> ExpertRequestSummary {
         request_expert_clarification(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            self.command(),
-            id(R),
-            self.turn,
-            question.into(),
-            format!("SECRET-REQUEST-REASON {question}"),
+            ideapot_application::ExpertClarificationRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                recipient_id: id(R),
+                source_turn_id: self.turn,
+                question: question.into(),
+                reason: format!("SECRET-REQUEST-REASON {question}"),
+            },
         )
         .await
         .expect("request recorded")
@@ -768,14 +776,18 @@ impl World {
 
     async fn dispatch(&self, request: Uuid) -> ExpertRequestSummary {
         dispatch_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            self.command(),
-            request,
+            ideapot_application::ExpertRequestDispatchRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                request_id: request,
+            },
         )
         .await
         .expect("dispatched")
@@ -783,17 +795,21 @@ impl World {
 
     async fn answer(&self, request: Uuid, answer: &str) {
         answer_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(R),
-            self.topic,
-            request,
-            self.command(),
-            answer.into(),
+            ideapot_application::ExpertAnswerRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: self.command(),
+                answer: answer.into(),
+            },
         )
         .await
         .expect("answer");
@@ -801,17 +817,21 @@ impl World {
 
     async fn decline(&self, request: Uuid, note: &str) {
         decline_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(R),
-            self.topic,
-            request,
-            self.command(),
-            Some(note.into()),
+            ideapot_application::ExpertDeclineRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: self.command(),
+                note: Some(note.into()),
+            },
         )
         .await
         .expect("decline");
@@ -819,16 +839,20 @@ impl World {
 
     async fn withdraw_answer(&self, request: Uuid) {
         withdraw_expert_answer(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(R),
-            self.topic,
-            request,
-            self.command(),
+            ideapot_application::ExpertAnswerWithdrawalRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: self.command(),
+            },
         )
         .await
         .expect("answer withdrawn");
@@ -836,16 +860,20 @@ impl World {
 
     async fn withdraw_request(&self, request: Uuid) {
         withdraw_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            request,
-            self.command(),
+            ideapot_application::ExpertRequestWithdrawalRequest {
+                session_id: self.session,
+                request_id: request,
+                command_id: self.command(),
+            },
         )
         .await
         .expect("request withdrawn");
@@ -855,14 +883,16 @@ impl World {
 
     async fn wb_in(&self, topic: Uuid, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.blobs,
-            self.store.as_ref(),
-            &self.extraction,
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &self.blobs,
+                content_store: self.store.as_ref(),
+                extraction: &self.extraction,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(who),
             WorkbenchCommandWire {
                 command_id: self.command(),
@@ -1433,14 +1463,18 @@ async fn an_unsent_request_is_the_owners_item_until_it_is_sent() {
     w.hides(&MEMBERS, &unsent).await;
 
     raise_question_limit(
-        w.store.as_ref(),
-        w.store.as_ref(),
-        &w.ids,
-        w.clock.as_ref(),
+        &ideapot_application::AiSessionCommandPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
         &human(OWNER),
-        w.session,
-        6,
-        w.command(),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: w.session,
+            new_limit: 6,
+            command_id: w.command(),
+        },
     )
     .await
     .unwrap();

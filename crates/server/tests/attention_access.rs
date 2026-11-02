@@ -338,14 +338,16 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         let (store, blobs, extractor, ids, clock) = (&store, &blobs, &extractor, &ids, &clock);
         async move {
             handle_workbench(
-                store.as_ref(),
-                store.clone(),
-                store.clone(),
-                blobs,
-                store.as_ref(),
-                extractor,
-                ids,
-                clock.as_ref(),
+                ideapot_application::WorkbenchCommandPorts {
+                    commit: store.as_ref(),
+                    reads: store.clone(),
+                    access: store.clone(),
+                    blobs,
+                    content_store: store.as_ref(),
+                    extraction: extractor,
+                    ids,
+                    clock: clock.as_ref(),
+                },
                 &actor(who),
                 WorkbenchCommandWire {
                     command_id: Uuid::now_v7(),

@@ -223,14 +223,16 @@ impl Fixture {
         action: WorkbenchActionWire,
     ) -> Result<Uuid, WorkbenchError> {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &StubExtractionPort::new(),
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(who),
             WorkbenchCommandWire {
                 command_id: self.command(),

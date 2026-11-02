@@ -91,6 +91,7 @@ pub(super) struct TopicRead<'a> {
     pub(super) workbench: &'a TopicWorkbenchWire,
     pub(super) understanding: &'a TopicUnderstandingWire,
     pub(super) agreement: &'a TopicAgreementWire,
+    pub(super) agreement_member_ids: &'a [Uuid],
 }
 
 impl TopicRead<'_> {
@@ -601,7 +602,12 @@ pub(super) fn dissent_items(read: &TopicRead<'_>) -> Vec<Draft> {
         return Vec::new();
     };
     let mut items = Vec::new();
-    for member in &read.agreement.related_members {
+    for (member, member_id) in read
+        .agreement
+        .related_members
+        .iter()
+        .zip(read.agreement_member_ids.iter().copied())
+    {
         let Some(statement) = member.statement.as_ref() else {
             continue;
         };
@@ -611,17 +617,6 @@ pub(super) fn dissent_items(read: &TopicRead<'_>) -> Vec<Draft> {
         {
             continue;
         }
-        let Some(member_id) = read
-            .s0
-            .access
-            .facts
-            .related
-            .iter()
-            .copied()
-            .find(|id| handle(read.s0, *id) == member.handle)
-        else {
-            continue;
-        };
         let Some(event_id) = read
             .s0
             .events

@@ -176,14 +176,17 @@ impl Fixture {
     }
     async fn workbench(&self, action: WorkbenchActionWire) -> WorkbenchResultWire {
         ideapot_application::services::workbench::handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            self.ids.as_ref(),
-            &Clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: self.ids.as_ref(),
+                clock: &Clock,
+            },
             &principal(self.owner),
             WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),

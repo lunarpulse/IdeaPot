@@ -193,21 +193,25 @@ impl Fixture {
 
     async fn ask(&self, question: &str, mode: Option<&str>) -> SessionTurn {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.author),
-            self.session,
-            self.ids.next_uuid(),
-            question.into(),
-            None,
-            mode.map(str::to_owned),
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: self.session,
+                command_id: self.ids.next_uuid(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: mode.map(str::to_owned),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap();
@@ -247,12 +251,14 @@ impl Fixture {
                 .await
                 .unwrap();
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.ids,
-            &self.clock,
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.author),
             ShareItemsWire {
                 command_id: self.ids.next_uuid(),
@@ -268,10 +274,12 @@ impl Fixture {
 
     async fn stop(&self, share_id: Uuid) {
         handle_stop_sharing(
-            self.store.as_ref(),
-            self.store.clone(),
-            &self.ids,
-            &self.clock,
+            ideapot_application::StopSharingPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.author),
             StopSharingWire {
                 command_id: self.ids.next_uuid(),
@@ -285,14 +293,16 @@ impl Fixture {
 
     async fn execute(&self, action: WorkbenchActionWire) -> WorkbenchResultWire {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &StubExtractionPort::new(),
-            &self.ids,
-            &self.clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.author),
             WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),
@@ -1446,17 +1456,21 @@ impl Fixture {
     /// The author asks `recipient` about `turn`; the request is sent at once.
     async fn expert_request(&self, turn: &SessionTurn, recipient: Uuid, question: &str) -> Uuid {
         let summary = request_expert_clarification(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.author),
-            self.session,
-            self.ids.next_uuid(),
-            recipient,
-            turn.event_id,
-            question.into(),
-            "They ran the review".into(),
+            ideapot_application::ExpertClarificationRequest {
+                session_id: self.session,
+                command_id: self.ids.next_uuid(),
+                recipient_id: recipient,
+                source_turn_id: turn.event_id,
+                question: question.into(),
+                reason: "They ran the review".into(),
+            },
         )
         .await
         .unwrap();
@@ -1466,17 +1480,21 @@ impl Fixture {
 
     async fn expert_answer(&self, responder: Uuid, request: Uuid) {
         answer_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertExchangePorts {
+                commit: self.store.as_ref(),
+                sessions: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(responder),
-            self.topic,
-            request,
-            self.ids.next_uuid(),
-            EXPERT_ANSWER.into(),
+            ideapot_application::ExpertAnswerRequest {
+                topic_id: self.topic,
+                request_id: request,
+                command_id: self.ids.next_uuid(),
+                answer: EXPERT_ANSWER.into(),
+            },
         )
         .await
         .unwrap();
@@ -1639,17 +1657,21 @@ async fn withdrawn_declined_and_unreadable_answers_are_not_offered() {
         let request = f.expert_request(&turn, f.asker, QUESTION).await;
         if case == "declined" {
             decline_expert_request(
-                f.store.as_ref(),
-                f.store.as_ref(),
-                f.store.as_ref(),
-                f.store.as_ref(),
-                &f.ids,
-                &f.clock,
+                &ideapot_application::ExpertExchangePorts {
+                    commit: f.store.as_ref(),
+                    sessions: f.store.as_ref(),
+                    workbench: f.store.as_ref(),
+                    content: f.store.as_ref(),
+                    ids: &f.ids,
+                    clock: &f.clock,
+                },
                 &principal(f.asker),
-                f.topic,
-                request,
-                f.ids.next_uuid(),
-                Some("Not my area".into()),
+                ideapot_application::ExpertDeclineRequest {
+                    topic_id: f.topic,
+                    request_id: request,
+                    command_id: f.ids.next_uuid(),
+                    note: Some("Not my area".into()),
+                },
             )
             .await
             .unwrap();
@@ -1663,16 +1685,20 @@ async fn withdrawn_declined_and_unreadable_answers_are_not_offered() {
             match case {
                 "withdrawn" => {
                     withdraw_expert_answer(
-                        f.store.as_ref(),
-                        f.store.as_ref(),
-                        f.store.as_ref(),
-                        f.store.as_ref(),
-                        &f.ids,
-                        &f.clock,
+                        &ideapot_application::ExpertExchangePorts {
+                            commit: f.store.as_ref(),
+                            sessions: f.store.as_ref(),
+                            workbench: f.store.as_ref(),
+                            content: f.store.as_ref(),
+                            ids: &f.ids,
+                            clock: &f.clock,
+                        },
                         &principal(f.asker),
-                        f.topic,
-                        request,
-                        f.ids.next_uuid(),
+                        ideapot_application::ExpertAnswerWithdrawalRequest {
+                            topic_id: f.topic,
+                            request_id: request,
+                            command_id: f.ids.next_uuid(),
+                        },
                     )
                     .await
                     .unwrap();

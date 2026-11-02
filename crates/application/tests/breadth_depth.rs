@@ -402,14 +402,16 @@ impl World {
 
     async fn wb(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.blobs,
-            self.store.as_ref(),
-            &self.extraction,
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &self.blobs,
+                content_store: self.store.as_ref(),
+                extraction: &self.extraction,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(who),
             WorkbenchCommandWire {
                 command_id: self.command(),
@@ -481,12 +483,14 @@ impl World {
                 .await
                 .expect("share preview");
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            self.store.clone(),
-            &self.ids,
-            self.clock.as_ref(),
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(sharer),
             ShareItemsWire {
                 command_id: self.command(),
@@ -556,21 +560,25 @@ impl World {
 
     async fn ask(&self, question: &str) -> Result<AiSessionResult, Error> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &human(OWNER),
-            self.session,
-            self.command(),
-            question.into(),
-            None,
-            None,
-            MODEL,
-            Some(BUDGET),
+            ideapot_application::AskQuestionRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
         )
         .await
     }
@@ -592,19 +600,23 @@ impl World {
         areas: Vec<CheckArea>,
     ) -> Result<AiSessionResult, Error> {
         check_breadth_depth(
-            self.store.as_ref(),
-            attempt.reader,
-            attempt.workbench,
-            self.store.as_ref(),
-            &self.model,
-            &self.ids,
-            self.clock.as_ref(),
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: attempt.reader,
+                workbench: attempt.workbench,
+                content: self.store.as_ref(),
+                model: &self.model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
             &attempt.principal,
-            attempt.session,
-            attempt.command,
-            areas,
-            MODEL,
-            attempt.budget,
+            ideapot_application::CheckBreadthDepthRequest {
+                session_id: attempt.session,
+                command_id: attempt.command,
+                areas,
+                model_id: MODEL,
+                input_budget: attempt.budget,
+            },
         )
         .await
     }
@@ -1158,14 +1170,18 @@ async fn exhausted_and_paused_sessions_refuse_before_the_provider() {
     let session_events = w.session_events().len();
     assert_eq!(w.check(Vec::new()).await, Err(Error::BudgetExhausted));
     raise_question_limit(
-        w.store.as_ref(),
-        w.store.as_ref(),
-        &w.ids,
-        w.clock.as_ref(),
+        &ideapot_application::AiSessionCommandPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
         &human(OWNER),
-        w.session,
-        3,
-        w.command(),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: w.session,
+            new_limit: 3,
+            command_id: w.command(),
+        },
     )
     .await
     .expect("raised");
@@ -1692,37 +1708,45 @@ async fn preview_turn(w: &World, turn_id: Uuid) -> Result<(), SharingError> {
 
 async fn summarize(w: &World, turn_id: Uuid) -> Result<AiSessionResult, Error> {
     compose_summary(
-        w.store.as_ref(),
-        w.store.as_ref(),
-        w.store.as_ref(),
-        w.store.as_ref(),
-        &w.model,
-        &w.ids,
-        w.clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            workbench: w.store.as_ref(),
+            content: w.store.as_ref(),
+            model: &w.model,
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
         &human(OWNER),
-        w.session,
-        w.command(),
-        vec![turn_id],
-        Vec::new(),
-        MODEL,
-        Some(BUDGET),
+        ideapot_application::ComposeSummaryRequest {
+            session_id: w.session,
+            command_id: w.command(),
+            turn_ids: vec![turn_id],
+            material_ids: Vec::new(),
+            model_id: MODEL,
+            input_budget: Some(BUDGET),
+        },
     )
     .await
 }
 
 async fn request_expert(w: &World, source_turn_id: Uuid) -> Result<(), Error> {
     request_expert_clarification(
-        w.store.as_ref(),
-        w.store.as_ref(),
-        &w.ids,
-        w.clock.as_ref(),
+        &ideapot_application::ExpertRequestPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
         &human(OWNER),
-        w.session,
-        w.command(),
-        id(OBSERVER),
-        source_turn_id,
-        "What does the evidence show?".into(),
-        "You reviewed it".into(),
+        ideapot_application::ExpertClarificationRequest {
+            session_id: w.session,
+            command_id: w.command(),
+            recipient_id: id(OBSERVER),
+            source_turn_id,
+            question: "What does the evidence show?".into(),
+            reason: "You reviewed it".into(),
+        },
     )
     .await
     .map(|_| ())

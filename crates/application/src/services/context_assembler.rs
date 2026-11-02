@@ -360,17 +360,59 @@ fn take_perspectives(
     included
 }
 
+/// Inputs of one private-question assembly.
+pub(crate) struct PrivateQuestionInput<'a> {
+    pub session: &'a AiSessionView,
+    pub title: &'a str,
+    pub purpose: &'a str,
+    pub question: &'a str,
+    pub evidence: EvidenceFilterResult,
+    pub fixed: &'a [ContentRef],
+    pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    pub input_budget: u32,
+    pub approval: &'a DataProcessingApproved,
+    pub model_id: &'a str,
+    pub facilitation_mode: Option<&'a str>,
+}
+
+/// Inputs of one breadth and depth check assembly.
+pub(crate) struct BreadthDepthCheckInput<'a> {
+    pub title: &'a str,
+    pub purpose: &'a str,
+    pub areas: &'a [CheckArea],
+    pub requester_reason: Option<&'a str>,
+    pub members: &'a [(String, bool)],
+    pub common_questions: &'a [String],
+    pub materials: &'a [(ContentRef, String)],
+    pub evidence: EvidenceFilterResult,
+    pub fixed: &'a [ContentRef],
+    pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    pub input_budget: u32,
+    pub approval: &'a DataProcessingApproved,
+    pub model_id: &'a str,
+}
+
+/// Inputs of one share-summary assembly.
+pub(crate) struct ShareSummaryInput<'a> {
+    pub title: &'a str,
+    pub purpose: &'a str,
+    pub fixed_text: &'a str,
+    pub fixed: Vec<ContentRef>,
+    pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    pub input_budget: u32,
+}
+
 pub struct ContextAssembler;
 impl ContextAssembler {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn share_summary(
-        title: &str,
-        purpose: &str,
-        fixed_text: &str,
-        fixed: Vec<ContentRef>,
-        perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
-        input_budget: u32,
-    ) -> AssembledContext {
+    pub(crate) fn share_summary(input: ShareSummaryInput<'_>) -> AssembledContext {
+        let ShareSummaryInput {
+            title,
+            purpose,
+            fixed_text,
+            fixed,
+            perspectives,
+            input_budget,
+        } = input;
         let mut result = AssembledContext {
             prompt: format!("Topic title: {title}\nCurrent purpose: {purpose}\nSummarize only the selected Q&A and attached materials. Distinguish evidence, hypotheses and unknowns. Do not imply agreement.\n{fixed_text}\nPerspective records:\n"),
             used_content: fixed,
@@ -808,20 +850,22 @@ impl ContextAssembler {
         versions
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn private_question(
-        session: &AiSessionView,
-        title: &str,
-        purpose: &str,
-        question: &str,
-        evidence: EvidenceFilterResult,
-        fixed: &[ContentRef],
-        perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
-        input_budget: u32,
-        approval: &DataProcessingApproved,
-        model_id: &str,
-        facilitation_mode: Option<&str>,
+        input: PrivateQuestionInput<'_>,
     ) -> Result<AssembledContext, super::ai_session::AiSessionCommandError> {
+        let PrivateQuestionInput {
+            session,
+            title,
+            purpose,
+            question,
+            evidence,
+            fixed,
+            perspectives,
+            input_budget,
+            approval,
+            model_id,
+            facilitation_mode,
+        } = input;
         if evidence
             .allowed
             .iter()
@@ -924,22 +968,24 @@ impl ContextAssembler {
     /// reasons and material titles are small fixed parts outside the budget,
     /// while perspective records share the budget logic of `private_question`.
     /// Returns the context and how many perspective records fit the budget.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn breadth_depth_check(
-        title: &str,
-        purpose: &str,
-        areas: &[CheckArea],
-        requester_reason: Option<&str>,
-        members: &[(String, bool)],
-        common_questions: &[String],
-        materials: &[(ContentRef, String)],
-        evidence: EvidenceFilterResult,
-        fixed: &[ContentRef],
-        perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
-        input_budget: u32,
-        approval: &DataProcessingApproved,
-        model_id: &str,
+        input: BreadthDepthCheckInput<'_>,
     ) -> Result<(AssembledContext, usize), super::ai_session::AiSessionCommandError> {
+        let BreadthDepthCheckInput {
+            title,
+            purpose,
+            areas,
+            requester_reason,
+            members,
+            common_questions,
+            materials,
+            evidence,
+            fixed,
+            perspectives,
+            input_budget,
+            approval,
+            model_id,
+        } = input;
         if evidence
             .allowed
             .iter()
@@ -1140,24 +1186,24 @@ mod tests {
                 ]
             }))
             .collect();
-        ContextAssembler::private_question(
+        ContextAssembler::private_question(PrivateQuestionInput {
             session,
-            "title",
-            "purpose",
-            "question",
-            EvidenceFilterResult {
+            title: "title",
+            purpose: "purpose",
+            question: "question",
+            evidence: EvidenceFilterResult {
                 allowed,
                 excluded_count: 2,
                 excluded_reason: "private_owner".into(),
                 authorization_position: LedgerPosition(1),
             },
-            &[reference(1), reference(2), reference(3)],
-            records,
-            budget,
-            &approval(),
-            "model",
-            None,
-        )
+            fixed: &[reference(1), reference(2), reference(3)],
+            perspectives: records,
+            input_budget: budget,
+            approval: &approval(),
+            model_id: "model",
+            facilitation_mode: None,
+        })
         .unwrap()
     }
     #[test]
@@ -1364,24 +1410,24 @@ mod tests {
     fn unknown_processing_scope_fails_closed() {
         let mut foreign = candidate(5);
         foreign.topic_id = Uuid::from_u128(999);
-        let result = ContextAssembler::private_question(
-            &session(),
-            "title",
-            "purpose",
-            "question",
-            EvidenceFilterResult {
+        let result = ContextAssembler::private_question(PrivateQuestionInput {
+            session: &session(),
+            title: "title",
+            purpose: "purpose",
+            question: "question",
+            evidence: EvidenceFilterResult {
                 allowed: vec![foreign],
                 excluded_count: 0,
                 excluded_reason: "none".into(),
                 authorization_position: LedgerPosition(1),
             },
-            &[],
-            Vec::new(),
-            100,
-            &approval(),
-            "model",
-            None,
-        );
+            fixed: &[],
+            perspectives: Vec::new(),
+            input_budget: 100,
+            approval: &approval(),
+            model_id: "model",
+            facilitation_mode: None,
+        });
         assert_eq!(
             result,
             Err(super::super::ai_session::AiSessionCommandError::Denied)
@@ -1434,24 +1480,24 @@ mod tests {
             ),
         ] {
             let count = u32::from(prior != "none");
-            let result = ContextAssembler::private_question(
-                &session(),
-                "title",
-                "purpose",
-                "question",
-                EvidenceFilterResult {
+            let result = ContextAssembler::private_question(PrivateQuestionInput {
+                session: &session(),
+                title: "title",
+                purpose: "purpose",
+                question: "question",
+                evidence: EvidenceFilterResult {
                     allowed: (1..=5).map(candidate).collect(),
                     excluded_count: count,
                     excluded_reason: prior.into(),
                     authorization_position: crate::LedgerPosition(1),
                 },
-                &[reference(1), reference(2), reference(3)],
-                vec![objection("Recorded reason", 1)],
-                12000,
-                &approval(),
-                "model",
-                None,
-            )
+                fixed: &[reference(1), reference(2), reference(3)],
+                perspectives: vec![objection("Recorded reason", 1)],
+                input_budget: 12000,
+                approval: &approval(),
+                model_id: "model",
+                facilitation_mode: None,
+            })
             .unwrap();
             assert_eq!(result.excluded_count, count + 1);
             assert_eq!(result.excluded_reason, expected);
@@ -1474,28 +1520,28 @@ mod tests {
             let mut session = session();
             session.turns.push(turn(10, history));
             for selected in [false, true] {
-                let result = ContextAssembler::private_question(
-                    &session,
+                let result = ContextAssembler::private_question(PrivateQuestionInput {
+                    session: &session,
                     title,
                     purpose,
                     question,
-                    EvidenceFilterResult {
+                    evidence: EvidenceFilterResult {
                         allowed: [1, 2, 3, 4, 5, 10, 11].into_iter().map(candidate).collect(),
                         excluded_count: 0,
                         excluded_reason: "none".into(),
                         authorization_position: crate::LedgerPosition(1),
                     },
-                    &[reference(1), reference(2), reference(3)],
-                    if selected {
+                    fixed: &[reference(1), reference(2), reference(3)],
+                    perspectives: if selected {
                         vec![objection(reason, 0)]
                     } else {
                         vec![]
                     },
-                    12000,
-                    &approval(),
-                    "model",
-                    None,
-                )
+                    input_budget: 12000,
+                    approval: &approval(),
+                    model_id: "model",
+                    facilitation_mode: None,
+                })
                 .unwrap();
                 if selected {
                     let framed = result
@@ -1526,28 +1572,28 @@ mod tests {
         ] {
             for selected_objection in [false, true] {
                 let assemble = |mode| {
-                    ContextAssembler::private_question(
-                        &session(),
-                        "title",
-                        "purpose",
-                        "question",
-                        EvidenceFilterResult {
+                    ContextAssembler::private_question(PrivateQuestionInput {
+                        session: &session(),
+                        title: "title",
+                        purpose: "purpose",
+                        question: "question",
+                        evidence: EvidenceFilterResult {
                             allowed: (1..=5).map(candidate).collect(),
                             excluded_count: 0,
                             excluded_reason: "none".into(),
                             authorization_position: LedgerPosition(1),
                         },
-                        &[reference(1), reference(2), reference(3)],
-                        if selected_objection {
+                        fixed: &[reference(1), reference(2), reference(3)],
+                        perspectives: if selected_objection {
                             vec![objection("recorded reason", 0)]
                         } else {
                             Vec::new()
                         },
-                        12000,
-                        &approval(),
-                        "model",
-                        mode,
-                    )
+                        input_budget: 12000,
+                        approval: &approval(),
+                        model_id: "model",
+                        facilitation_mode: mode,
+                    })
                     .unwrap()
                 };
                 let legacy = assemble(None);
@@ -1644,21 +1690,21 @@ mod tests {
             requester_reason,
             common_questions,
         } = extras;
-        ContextAssembler::breadth_depth_check(
+        ContextAssembler::breadth_depth_check(BreadthDepthCheckInput {
             title,
-            "purpose",
+            purpose: "purpose",
             areas,
             requester_reason,
             members,
             common_questions,
             materials,
-            check_evidence(),
-            &[reference(1), reference(2), reference(3)],
-            records,
-            budget,
-            &approval(),
-            "model",
-        )
+            evidence: check_evidence(),
+            fixed: &[reference(1), reference(2), reference(3)],
+            perspectives: records,
+            input_budget: budget,
+            approval: &approval(),
+            model_id: "model",
+        })
         .unwrap()
     }
 
@@ -1836,21 +1882,21 @@ mod tests {
     fn breadth_depth_evidence_used_lists_only_allowed_fixed_parts() {
         // Reference 99 is not an allowed candidate, so it is never listed as
         // used even when the caller names it as a fixed part.
-        let result = ContextAssembler::breadth_depth_check(
-            "title",
-            "purpose",
-            &[],
-            Some("Reason"),
-            &[],
-            &["Shared".to_owned()],
-            &[],
-            check_evidence(),
-            &[reference(1), reference(99), reference(2)],
-            Vec::new(),
-            100,
-            &approval(),
-            "model",
-        )
+        let result = ContextAssembler::breadth_depth_check(BreadthDepthCheckInput {
+            title: "title",
+            purpose: "purpose",
+            areas: &[],
+            requester_reason: Some("Reason"),
+            members: &[],
+            common_questions: &["Shared".to_owned()],
+            materials: &[],
+            evidence: check_evidence(),
+            fixed: &[reference(1), reference(99), reference(2)],
+            perspectives: Vec::new(),
+            input_budget: 100,
+            approval: &approval(),
+            model_id: "model",
+        })
         .unwrap()
         .0;
         assert_eq!(result.used_content, vec![reference(1), reference(2)]);
@@ -1860,26 +1906,26 @@ mod tests {
     fn breadth_depth_unknown_processing_scope_fails_closed() {
         let mut foreign = candidate(5);
         foreign.topic_id = Uuid::from_u128(999);
-        let result = ContextAssembler::breadth_depth_check(
-            "title",
-            "purpose",
-            &[],
-            None,
-            &[],
-            &[],
-            &[],
-            EvidenceFilterResult {
+        let result = ContextAssembler::breadth_depth_check(BreadthDepthCheckInput {
+            title: "title",
+            purpose: "purpose",
+            areas: &[],
+            requester_reason: None,
+            members: &[],
+            common_questions: &[],
+            materials: &[],
+            evidence: EvidenceFilterResult {
                 allowed: vec![foreign],
                 excluded_count: 0,
                 excluded_reason: "none".into(),
                 authorization_position: LedgerPosition(1),
             },
-            &[],
-            Vec::new(),
-            100,
-            &approval(),
-            "model",
-        );
+            fixed: &[],
+            perspectives: Vec::new(),
+            input_budget: 100,
+            approval: &approval(),
+            model_id: "model",
+        });
         assert_eq!(
             result,
             Err(super::super::ai_session::AiSessionCommandError::Denied)

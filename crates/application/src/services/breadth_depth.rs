@@ -7,14 +7,13 @@ use std::collections::BTreeSet;
 
 use super::ai_session::{
     decode_result, map_commit, principal_id, record, record_with_id, AiSessionCommandError,
-    AiSessionResult,
+    AiSessionModelPorts, AiSessionResult,
 };
 use super::LineProblem;
 use crate::{
     ports::{
-        AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort,
-        ContentWrite, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, ModelPort,
-        ModelRequest,
+        AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
+        IdempotencyRecord, ModelRequest,
     },
     AiSessionView, AreaImportance, AskQuestion, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
     CheckArea, CoverageLevel, DataProcessingApproved, DomainEvent, EventId, EvidenceCandidate,
@@ -193,24 +192,40 @@ fn model_error(error: crate::ModelError) -> AiSessionCommandError {
     }
 }
 
+/// One breadth and depth check: the session, the command id, the requested
+/// areas and the model settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckBreadthDepthRequest<'a> {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub areas: Vec<CheckArea>,
+    pub model_id: &'a str,
+    pub input_budget: Option<u32>,
+}
+
 /// Runs the owner's breadth and depth check. Judgement order, errors, budget,
 /// processing approval and atomic commit mirror `ask_question`.
-#[allow(clippy::too_many_arguments)]
 pub async fn check_breadth_depth(
-    commit: &dyn CommitPort,
-    reader: &dyn AiSessionReadPort,
-    workbench: &dyn crate::WorkbenchReadPort,
-    content: &dyn ContentStorePort,
-    model: &dyn ModelPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
-    session_id: Uuid,
-    command_id: Uuid,
-    areas: Vec<CheckArea>,
-    model_id: &str,
-    input_budget: Option<u32>,
+    request: CheckBreadthDepthRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    let AiSessionModelPorts {
+        commit,
+        reader,
+        workbench,
+        content,
+        model,
+        ids,
+        clock,
+    } = *ports;
+    let CheckBreadthDepthRequest {
+        session_id,
+        command_id,
+        areas,
+        model_id,
+        input_budget,
+    } = request;
     let owner = principal_id(principal)?;
     let areas = validate_areas(areas)?;
     let key = IdempotencyKey {
@@ -505,19 +520,21 @@ pub async fn check_breadth_depth(
     fixed.extend(common_question_used);
     let (context, perspective_records_used) =
         super::context_assembler::ContextAssembler::breadth_depth_check(
-            &title,
-            &purpose,
-            &areas,
-            requester_reason_text.as_deref(),
-            &members,
-            &common_questions,
-            &materials,
-            evidence,
-            &fixed,
-            perspectives,
-            input_budget,
-            &approval,
-            model_id,
+            super::context_assembler::BreadthDepthCheckInput {
+                title: &title,
+                purpose: &purpose,
+                areas: &areas,
+                requester_reason: requester_reason_text.as_deref(),
+                members: &members,
+                common_questions: &common_questions,
+                materials: &materials,
+                evidence,
+                fixed: &fixed,
+                perspectives,
+                input_budget,
+                approval: &approval,
+                model_id,
+            },
         )?;
 
     // Re-check (AD-8, AD-11) right before the provider call.

@@ -188,21 +188,25 @@ impl World {
 
     async fn ask(&self, question: &str) -> Result<(), Error> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &Model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model: &Model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &human(self.owner),
-            self.session,
-            self.command(),
-            question.into(),
-            None,
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .map(|_| ())
@@ -216,17 +220,21 @@ impl World {
         question: &str,
     ) -> Result<ExpertRequestSummary, Error> {
         request_expert_clarification(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             principal,
-            self.session,
-            command,
-            recipient,
-            self.turn,
-            question.into(),
-            "why".into(),
+            ideapot_application::ExpertClarificationRequest {
+                session_id: self.session,
+                command_id: command,
+                recipient_id: recipient,
+                source_turn_id: self.turn,
+                question: question.into(),
+                reason: "why".into(),
+            },
         )
         .await
     }
@@ -238,14 +246,18 @@ impl World {
 
     async fn dispatch(&self, request: Uuid) -> Result<ExpertRequestSummary, Error> {
         dispatch_expert_request(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            &self.ids,
-            &self.clock,
+            &ideapot_application::ExpertRequestPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &human(self.owner),
-            self.session,
-            self.command(),
-            request,
+            ideapot_application::ExpertRequestDispatchRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                request_id: request,
+            },
         )
         .await
     }
@@ -383,14 +395,18 @@ async fn only_the_session_owner_can_read_or_send_requests() {
         );
         assert_eq!(
             dispatch_expert_request(
-                w.store.as_ref(),
-                w.store.as_ref(),
-                &w.ids,
-                &w.clock,
+                &ideapot_application::ExpertRequestPorts {
+                    commit: w.store.as_ref(),
+                    reader: w.store.as_ref(),
+                    ids: &w.ids,
+                    clock: &w.clock,
+                },
                 &principal,
-                w.session,
-                w.command(),
-                recorded.request_id,
+                ideapot_application::ExpertRequestDispatchRequest {
+                    session_id: w.session,
+                    command_id: w.command(),
+                    request_id: recorded.request_id,
+                },
             )
             .await,
             Err(Error::NotFound),
@@ -428,14 +444,18 @@ async fn blocked_requests_stay_unresolved_until_an_explicit_send() {
 
     let session = w.session;
     raise_question_limit(
-        w.store.as_ref(),
-        w.store.as_ref(),
-        &w.ids,
-        &w.clock,
+        &ideapot_application::AiSessionCommandPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
         &human(w.owner),
-        session,
-        4,
-        w.command(),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: session,
+            new_limit: 4,
+            command_id: w.command(),
+        },
     )
     .await
     .unwrap();

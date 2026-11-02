@@ -125,32 +125,34 @@ pub async fn submit_workbench(
     let actor = principal().await?;
     let state = crate::app_state::app_state();
     ideapot_application::services::workbench::handle_workbench(
-        state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .workbench_read
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .topic_access
-            .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .blob_store
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .topic_content
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state
-            .extraction
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        state.id_port.as_ref(),
-        state.clock_port.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            reads: state
+                .workbench_read
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            access: state
+                .topic_access
+                .clone()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            blobs: state
+                .blob_store
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            content_store: state
+                .topic_content
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            extraction: state
+                .extraction
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
         &actor,
         request,
     )

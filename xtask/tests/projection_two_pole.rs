@@ -2,7 +2,6 @@
 //! Two-pole mutation evidence for DropRebuildIdentical.
 
 #![allow(clippy::unwrap_used)]
-#![allow(clippy::too_many_arguments)]
 
 use ideapot_application::{
     ports::{ledger::LedgerReaderPort, ProjectionReaderPort, ProjectionWriterPort},
@@ -41,26 +40,37 @@ fn command(stream_id: Uuid, command_id: Uuid, comment_id: u64, author_id: &str) 
     }
 }
 
-async fn append_event(
-    writer: &dyn ideapot_application::ports::ledger::LedgerWriterPort,
-    reader: &dyn LedgerReaderPort,
+#[derive(Clone, Copy)]
+struct AppendEventPorts<'a> {
+    writer: &'a dyn ideapot_application::ports::ledger::LedgerWriterPort,
+    reader: &'a dyn LedgerReaderPort,
+    ids: &'a FakeId,
+    clock: &'a FakeClock,
+}
+
+struct AppendEventRequest<'a> {
     stream_id: Uuid,
     command_id: Uuid,
     comment_id: u64,
-    author_id: &str,
+    author_id: &'a str,
     recorded_at: i64,
-    ids: &FakeId,
-    clock: &FakeClock,
-) {
-    clock.set_time(recorded_at);
+}
+
+async fn append_event(ports: AppendEventPorts<'_>, request: AppendEventRequest<'_>) {
+    ports.clock.set_time(request.recorded_at);
     handle_command(
-        writer,
-        reader,
+        ports.writer,
+        ports.reader,
         CommandInput {
-            command: command(stream_id, command_id, comment_id, author_id),
+            command: command(
+                request.stream_id,
+                request.command_id,
+                request.comment_id,
+                request.author_id,
+            ),
             actor: actor(),
-            event_id: ids.next_event_id(),
-            recorded_at: clock.now_millis(),
+            event_id: ports.ids.next_event_id(),
+            recorded_at: ports.clock.now_millis(),
         },
     )
     .await
@@ -105,41 +115,44 @@ fn drop_rebuild_two_pole_rejects_mutant() {
         let clock = FakeClock::new(1_719_400_000_000);
         let ids = FakeId::new(1_400, 2_400);
         let stream_id = Uuid::from_u128(140);
+        let ports = AppendEventPorts {
+            writer: &ledger_writer,
+            reader: &ledger_reader,
+            ids: &ids,
+            clock: &clock,
+        };
 
         append_event(
-            &ledger_writer,
-            &ledger_reader,
-            stream_id,
-            ids.next_uuid(),
-            1,
-            "alice",
-            1_719_400_000_001,
-            &ids,
-            &clock,
+            ports,
+            AppendEventRequest {
+                stream_id,
+                command_id: ids.next_uuid(),
+                comment_id: 1,
+                author_id: "alice",
+                recorded_at: 1_719_400_000_001,
+            },
         )
         .await;
         append_event(
-            &ledger_writer,
-            &ledger_reader,
-            stream_id,
-            ids.next_uuid(),
-            2,
-            "bob",
-            1_719_400_000_002,
-            &ids,
-            &clock,
+            ports,
+            AppendEventRequest {
+                stream_id,
+                command_id: ids.next_uuid(),
+                comment_id: 2,
+                author_id: "bob",
+                recorded_at: 1_719_400_000_002,
+            },
         )
         .await;
         append_event(
-            &ledger_writer,
-            &ledger_reader,
-            stream_id,
-            ids.next_uuid(),
-            3,
-            "carol",
-            1_719_400_000_003,
-            &ids,
-            &clock,
+            ports,
+            AppendEventRequest {
+                stream_id,
+                command_id: ids.next_uuid(),
+                comment_id: 3,
+                author_id: "carol",
+                recorded_at: 1_719_400_000_003,
+            },
         )
         .await;
 

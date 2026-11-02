@@ -467,21 +467,25 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
     .await
     .unwrap();
     let answer = ask_question(
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        &Model,
-        &ids,
-        clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &Model,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
-        session.session_id,
-        Uuid::new_v4(),
-        "What is the scope?".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12_000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session.session_id,
+            command_id: Uuid::new_v4(),
+            question: "What is the scope?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
     )
     .await
     .unwrap();

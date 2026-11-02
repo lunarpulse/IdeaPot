@@ -449,19 +449,31 @@ pub struct ArtifactImpactView {
     pub event_id: Uuid,
 }
 
+/// The ports an artifact link reads and commits through.
+#[derive(Clone, Copy)]
+pub struct ArtifactLinkPorts<'a> {
+    pub commit: &'a dyn crate::CommitPort,
+    pub reader: &'a dyn LedgerReaderPort,
+    pub reads: &'a dyn crate::WorkbenchReadPort,
+    pub ids: &'a dyn crate::IdPort,
+    pub clock: &'a dyn crate::ClockPort,
+}
+
 /// Administrative entry point composed only by the trusted CLI. Principal has
 /// no application role claims today: CLI execution supplies admin authority,
 /// while topic membership is independently required here.
-#[allow(clippy::too_many_arguments)]
 pub async fn handle_link_artifact(
-    commit: &dyn crate::CommitPort,
-    reader: &dyn LedgerReaderPort,
-    reads: &dyn crate::WorkbenchReadPort,
-    ids: &dyn crate::IdPort,
-    clock: &dyn crate::ClockPort,
+    ports: &ArtifactLinkPorts<'_>,
     principal: &crate::Principal,
     mut request: ArtifactLinkRequest,
 ) -> Result<ArtifactLinkResult, super::workbench::WorkbenchError> {
+    let ArtifactLinkPorts {
+        commit,
+        reader,
+        reads,
+        ids,
+        clock,
+    } = *ports;
     use super::workbench::WorkbenchError;
     use crate::{
         CommitBatch, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, TopicSnapshotGuard,

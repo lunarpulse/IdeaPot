@@ -175,14 +175,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         reason: "New scope".into(),
     });
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         revision.clone(),
     )
@@ -196,14 +198,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         .facts
         .version;
     let retried = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         revision,
     )
@@ -212,14 +216,17 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     assert_eq!(retried.target_id, topic.topic_id);
     assert_eq!(
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             command(WorkbenchActionWire::RevisePurpose {
                 purpose_version: 1,
@@ -250,14 +257,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         "Revised purpose"
     );
     let invariant = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::ProposeInvariant {
             statement: "Keep provenance".into(),
@@ -268,14 +277,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::ReviseInvariant {
             invariant_id: invariant.target_id,
@@ -289,14 +300,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     let material = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RegisterMaterial {
             filename: "private.md".into(),
@@ -315,14 +328,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     let assumption = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RecordClaim {
             body: "Visible assumption".into(),
@@ -340,14 +355,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     let shared = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RegisterMaterial {
             filename: "shared.md".into(),
@@ -366,14 +383,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     let judgment = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RecordClaim {
             body: "Judgment".into(),
@@ -388,14 +407,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::ReviewClaim {
             claim_id: judgment.target_id,
@@ -413,14 +434,17 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .unwrap();
     assert_eq!(
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             command(WorkbenchActionWire::ReviewClaim {
                 claim_id: judgment.target_id,
@@ -436,14 +460,17 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     );
     for kind in ["Depends on", "Disputes"] {
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             command(WorkbenchActionWire::RelateClaim {
                 claim_id: judgment.target_id,
@@ -564,21 +591,25 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .await
     .unwrap();
     let complete = ask_question(
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        &Model { partial: false },
-        &ids,
-        clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &Model { partial: false },
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
-        session.session_id,
-        Uuid::new_v4(),
-        "What is the purpose?".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12_000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session.session_id,
+            command_id: Uuid::new_v4(),
+            question: "What is the purpose?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
     )
     .await
     .unwrap();
@@ -590,14 +621,16 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         }
     );
     let uncertainty = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RecordClaim {
             body: "Unresolved pilot uncertainty".into(),
@@ -613,21 +646,25 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     .unwrap();
     let question_id = Uuid::new_v4();
     let partial = ask_question(
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        &Model { partial: true },
-        &ids,
-        clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &Model { partial: true },
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
-        session.session_id,
-        question_id,
-        "Which perspectives are missing?".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(1),
+        ideapot_application::AskQuestionRequest {
+            session_id: session.session_id,
+            command_id: question_id,
+            question: "Which perspectives are missing?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(1),
+        },
     )
     .await
     .unwrap();
@@ -675,21 +712,25 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
     let stored: ModelAnswer = serde_json::from_str(&persisted.turns[1].answer).unwrap();
     assert_eq!(stored, *answer);
     let retried = ask_question(
-        &reconnected,
-        &reconnected,
-        &reconnected,
-        &reconnected,
-        &ReceiptOnlyModel,
-        &ids,
-        clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: &reconnected,
+            reader: &reconnected,
+            workbench: &reconnected,
+            content: &reconnected,
+            model: &ReceiptOnlyModel,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
-        session.session_id,
-        question_id,
-        "Which perspectives are missing?".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(1),
+        ideapot_application::AskQuestionRequest {
+            session_id: session.session_id,
+            command_id: question_id,
+            question: "Which perspectives are missing?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(1),
+        },
     )
     .await
     .unwrap();
@@ -809,14 +850,16 @@ async fn pg_workbench_rebuild_rejects_tampered_ledger_rows() {
     .await
     .unwrap();
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         WorkbenchCommandWire {
             command_id: Uuid::new_v4(),
@@ -1053,14 +1096,16 @@ async fn pg_workbench_rebuild_rejects_tampered_ledger_rows() {
     //    terminal row self-consistently. Its predecessor lies BEFORE the
     //    replay window, so only the stored-predecessor anchor rejects it.
     handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         WorkbenchCommandWire {
             command_id: Uuid::new_v4(),

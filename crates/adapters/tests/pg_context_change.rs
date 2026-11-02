@@ -102,14 +102,16 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         action,
     };
     let material = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         command(WorkbenchActionWire::RegisterMaterial {
             filename: "memo.md".into(),
@@ -192,14 +194,16 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         position: None,
     });
     let revised = handle_workbench(
-        store.as_ref(),
-        store.clone(),
-        store.clone(),
-        &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-        store.as_ref(),
-        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-        &ids,
-        clock.as_ref(),
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
         &principal,
         revision.clone(),
     )
@@ -208,14 +212,17 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     assert_eq!(revised.target_id, material.target_id);
     assert_eq!(
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             revision
         )
@@ -225,14 +232,17 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
     );
     assert_eq!(
         handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             command(WorkbenchActionWire::ReviseMaterial {
                 material_id: material.target_id,
@@ -326,14 +336,17 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
             }
         });
         let first = handle_workbench(
-            store.as_ref(),
-            store.clone(),
-            store.clone(),
-            &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-            store.as_ref(),
-            &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-            &ids,
-            clock.as_ref(),
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
             &principal,
             request.clone(),
         )
@@ -341,14 +354,17 @@ async fn pg_context_change_roundtrip_idempotency_and_rebuild() {
         .unwrap();
         assert_eq!(
             handle_workbench(
-                store.as_ref(),
-                store.clone(),
-                store.clone(),
-                &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
-                store.as_ref(),
-                &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
-                &ids,
-                clock.as_ref(),
+                ideapot_application::WorkbenchCommandPorts {
+                    commit: store.as_ref(),
+                    reads: store.clone(),
+                    access: store.clone(),
+                    blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                    content_store: store.as_ref(),
+                    extraction:
+                        &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+                    ids: &ids,
+                    clock: clock.as_ref(),
+                },
                 &principal,
                 request
             )

@@ -886,17 +886,29 @@ fn recorded(
         event,
     }
 }
-#[allow(clippy::too_many_arguments)]
+/// The ports a share command reads and commits through.
+#[derive(Clone)]
+pub struct ShareItemsPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reads: Arc<dyn WorkbenchReadPort>,
+    pub sessions: Arc<dyn AiSessionReadPort>,
+    pub content: Arc<dyn ContentStorePort>,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
 pub async fn handle_share_items(
-    commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    sessions: Arc<dyn AiSessionReadPort>,
-    content: Arc<dyn ContentStorePort>,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: ShareItemsPorts<'_>,
     principal: &Principal,
     request: ShareItemsWire,
 ) -> Result<Vec<Uuid>, SharingError> {
+    let ShareItemsPorts {
+        commit,
+        reads,
+        sessions,
+        content,
+        ids,
+        clock,
+    } = ports;
     let owner = principal_id(principal)?;
     let digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&request).map_err(|_| SharingError::Unavailable)?).into();
@@ -1009,15 +1021,25 @@ pub async fn handle_share_items(
         .await?;
     serde_json::from_slice(&receipt.result_bytes).map_err(|_| SharingError::Unavailable)
 }
-#[allow(clippy::too_many_arguments)]
+/// The ports a stop-sharing command reads and commits through.
+#[derive(Clone)]
+pub struct StopSharingPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reads: Arc<dyn WorkbenchReadPort>,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
 pub async fn handle_stop_sharing(
-    commit: &dyn CommitPort,
-    reads: Arc<dyn WorkbenchReadPort>,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ports: StopSharingPorts<'_>,
     principal: &Principal,
     request: StopSharingWire,
 ) -> Result<Vec<Uuid>, SharingError> {
+    let StopSharingPorts {
+        commit,
+        reads,
+        ids,
+        clock,
+    } = ports;
     let owner = principal_id(principal)?;
     let digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&request).map_err(|_| SharingError::Unavailable)?).into();

@@ -30,6 +30,12 @@ fn agreement_error(error: agreement::AgreementError) -> WorkbenchError {
     }
 }
 
+/// Application-only identity carrier. Never serialized into the shared wire DTO.
+pub(crate) struct AgreementRead {
+    pub(crate) view: TopicAgreementWire,
+    pub(crate) member_ids: Vec<Uuid>,
+}
+
 pub struct TopicAgreementService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
@@ -126,6 +132,24 @@ impl TopicAgreementService {
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<(TopicAgreementWire, crate::LedgerPosition), WorkbenchError> {
+        self.read_internal::<false>(principal, topic_id)
+            .await
+            .map(|(read, position)| (read.view, position))
+    }
+
+    pub(crate) async fn read_with_member_ids(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(AgreementRead, crate::LedgerPosition), WorkbenchError> {
+        self.read_internal::<true>(principal, topic_id).await
+    }
+
+    async fn read_internal<const INCLUDE_MEMBER_IDS: bool>(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(AgreementRead, crate::LedgerPosition), WorkbenchError> {
         let snapshot = self
             .reads
             .workbench_snapshot(topic_id)
@@ -373,7 +397,11 @@ impl TopicAgreementService {
             }
         };
         let mut related_members = Vec::new();
+        let mut member_ids = Vec::new();
         for member in &snapshot.access.facts.related {
+            if INCLUDE_MEMBER_IDS {
+                member_ids.push(*member);
+            }
             let understanding = if *member != principal {
                 DecisionUnderstandingWire::NotVisible
             } else {
@@ -460,7 +488,10 @@ impl TopicAgreementService {
         if decision.topic_version != snapshot.access.facts.version {
             return Err(WorkbenchError::Conflict);
         }
-        Ok((view, snapshot.access.authorization_position))
+        Ok((
+            AgreementRead { view, member_ids },
+            snapshot.access.authorization_position,
+        ))
     }
 }
 
@@ -484,11 +515,13 @@ pub async fn handle_agreement(
         command_type,
         topic_id,
         handle_agreement_inner(
-            commit,
-            reads,
-            access,
-            ids,
-            clock,
+            AgreementCommandPorts {
+                commit,
+                reads,
+                access,
+                ids,
+                clock,
+            },
             principal,
             request,
             command_type,
@@ -497,17 +530,27 @@ pub async fn handle_agreement(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_agreement_inner(
-    commit: &dyn CommitPort,
+struct AgreementCommandPorts<'a> {
+    commit: &'a dyn CommitPort,
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
+    ids: &'a dyn IdPort,
+    clock: &'a dyn ClockPort,
+}
+
+async fn handle_agreement_inner(
+    ports: AgreementCommandPorts<'_>,
     principal: &Principal,
     request: AgreementCommandWire,
     command_type: &'static str,
 ) -> Result<(WorkbenchResultWire, bool), WorkbenchError> {
+    let AgreementCommandPorts {
+        commit,
+        reads,
+        access,
+        ids,
+        clock,
+    } = ports;
     let principal_id = principal
         .actor
         .id

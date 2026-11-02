@@ -111,14 +111,16 @@ impl Fixture {
         request: WorkbenchCommandWire,
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &testkit::blob_memory::MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &testkit::extraction_stub::StubExtractionPort::new(),
-            &self.ids,
-            &Clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &testkit::extraction_stub::StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: &Clock,
+            },
             &principal(who),
             request,
         )
@@ -209,12 +211,14 @@ impl Fixture {
             .await
             .unwrap();
         handle_share_items(
-            self.store.as_ref(),
-            self.store.clone(),
-            sessions,
-            self.store.clone(),
-            &self.ids,
-            &Clock,
+            ideapot_application::ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions,
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: &Clock,
+            },
             &principal(self.owner),
             ShareItemsWire {
                 command_id: self.ids.next_uuid(),
@@ -842,10 +846,12 @@ impl WorkbenchReadPort for RevokeBeforeSecondSnapshot {
         let f = &self.fixture;
         if self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
             handle_stop_sharing(
-                f.store.as_ref(),
-                f.store.clone(),
-                &f.ids,
-                &Clock,
+                ideapot_application::StopSharingPorts {
+                    commit: f.store.as_ref(),
+                    reads: f.store.clone(),
+                    ids: &f.ids,
+                    clock: &Clock,
+                },
                 &principal(f.owner),
                 StopSharingWire {
                     command_id: f.ids.next_uuid(),

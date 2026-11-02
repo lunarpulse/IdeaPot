@@ -239,40 +239,50 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     let model_for_questions = Arc::clone(&model);
     let session_id = opened.session_id;
     let task = tokio::spawn(async move {
+        let first_ports = ideapot_application::AiSessionModelPorts {
+            commit: first_store.as_ref(),
+            reader: first_store.as_ref(),
+            workbench: first_store.as_ref(),
+            content: first_store.as_ref(),
+            model: model_for_questions.as_ref(),
+            ids: ids_for_questions.as_ref(),
+            clock: clock_for_questions.as_ref(),
+        };
+        let concurrent_ports = ideapot_application::AiSessionModelPorts {
+            commit: concurrent_store.as_ref(),
+            reader: concurrent_store.as_ref(),
+            workbench: concurrent_store.as_ref(),
+            content: concurrent_store.as_ref(),
+            model: model_for_questions.as_ref(),
+            ids: ids_for_questions.as_ref(),
+            clock: clock_for_questions.as_ref(),
+        };
         tokio::join!(
             ask_question(
-                first_store.as_ref(),
-                first_store.as_ref(),
-                first_store.as_ref(),
-                first_store.as_ref(),
-                model_for_questions.as_ref(),
-                ids_for_questions.as_ref(),
-                clock_for_questions.as_ref(),
+                &first_ports,
                 principal_for_questions.as_ref(),
-                session_id,
-                Uuid::from_u128(52),
-                "private question".into(),
-                None,
-                None,
-                "gpt-6-luna",
-                Some(12_000)
+                ideapot_application::AskQuestionRequest {
+                    session_id,
+                    command_id: Uuid::from_u128(52),
+                    question: "private question".into(),
+                    objection_id: None,
+                    facilitation_mode: None,
+                    model_id: "gpt-6-luna",
+                    input_budget: Some(12_000),
+                },
             ),
             ask_question(
-                concurrent_store.as_ref(),
-                concurrent_store.as_ref(),
-                concurrent_store.as_ref(),
-                concurrent_store.as_ref(),
-                model_for_questions.as_ref(),
-                ids_for_questions.as_ref(),
-                clock_for_questions.as_ref(),
+                &concurrent_ports,
                 principal_for_questions.as_ref(),
-                session_id,
-                Uuid::from_u128(52),
-                "private question".into(),
-                None,
-                None,
-                "gpt-6-luna",
-                Some(12_000)
+                ideapot_application::AskQuestionRequest {
+                    session_id,
+                    command_id: Uuid::from_u128(52),
+                    question: "private question".into(),
+                    objection_id: None,
+                    facilitation_mode: None,
+                    model_id: "gpt-6-luna",
+                    input_budget: Some(12_000),
+                },
             )
         )
     });
@@ -348,14 +358,18 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
             .unwrap();
     assert_eq!(private_body, "private question");
     raise_question_limit(
-        store.as_ref(),
-        store.as_ref(),
-        ids.as_ref(),
-        clock.as_ref(),
+        &ideapot_application::AiSessionCommandPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            ids: ids.as_ref(),
+            clock: clock.as_ref(),
+        },
         principal.as_ref(),
-        opened.session_id,
-        2,
-        Uuid::from_u128(53),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: opened.session_id,
+            new_limit: 2,
+            command_id: Uuid::from_u128(53),
+        },
     )
     .await
     .expect("raise question limit");
@@ -371,21 +385,25 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     .await
     .expect("owner explicitly resumes session");
     let resumed_answer = ask_question(
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        store.as_ref(),
-        &AnswerModel,
-        ids.as_ref(),
-        clock.as_ref(),
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &AnswerModel,
+            ids: ids.as_ref(),
+            clock: clock.as_ref(),
+        },
         principal.as_ref(),
-        opened.session_id,
-        Uuid::from_u128(55),
-        "second private question".into(),
-        None,
-        None,
-        "gpt-6-luna",
-        Some(12_000),
+        ideapot_application::AskQuestionRequest {
+            session_id: opened.session_id,
+            command_id: Uuid::from_u128(55),
+            question: "second private question".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
     )
     .await
     .expect("ask after raised limit and resume");

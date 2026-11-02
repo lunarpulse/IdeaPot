@@ -135,14 +135,16 @@ impl Fixture {
     }
     async fn execute_at(&self, topic: Uuid, action: WorkbenchActionWire) -> WorkbenchResultWire {
         handle_workbench(
-            self.store.as_ref(),
-            self.store.clone(),
-            self.store.clone(),
-            &MemoryBlobStore::new(),
-            self.store.as_ref(),
-            &StubExtractionPort::new(),
-            &self.ids,
-            &self.clock,
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.owner),
             WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),
@@ -265,21 +267,25 @@ impl Fixture {
     }
     async fn ask(&self, model: &Model, session: Uuid, question: &str) -> AiSessionResult {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.owner),
-            session,
-            self.ids.next_uuid(),
-            question.into(),
-            None,
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: self.ids.next_uuid(),
+                question: question.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap()
@@ -291,20 +297,24 @@ impl Fixture {
         turn: Uuid,
     ) -> Result<AiSessionResult, AiSessionCommandError> {
         compose_summary(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.owner),
-            session,
-            self.ids.next_uuid(),
-            vec![turn],
-            Vec::new(),
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                command_id: self.ids.next_uuid(),
+                turn_ids: vec![turn],
+                material_ids: Vec::new(),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
     }
@@ -822,21 +832,25 @@ impl Fixture {
         budget: u32,
     ) -> Result<AiSessionResult, AiSessionCommandError> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.owner),
-            session,
-            command,
-            "What should we examine next?".into(),
-            objection,
-            None,
-            "gpt-6-luna",
-            Some(budget),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: command,
+                question: "What should we examine next?".into(),
+                objection_id: objection,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(budget),
+            },
         )
         .await
     }
@@ -850,21 +864,25 @@ impl Fixture {
         mode: Option<&str>,
     ) -> Result<AiSessionResult, AiSessionCommandError> {
         ask_question(
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            self.store.as_ref(),
-            model,
-            &self.ids,
-            &self.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
             &principal(self.owner),
-            session,
-            command,
-            "What should we examine next?".into(),
-            objection,
-            mode.map(str::to_owned),
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: command,
+                question: "What should we examine next?".into(),
+                objection_id: objection,
+                facilitation_mode: mode.map(str::to_owned),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
     }
@@ -1068,21 +1086,25 @@ async fn hidden_citation_keeps_objection_reason_without_material_identity_or_sou
     let model = Model::default();
     let run = async {
         ask_question(
-            f.store.as_ref(),
-            f.store.as_ref(),
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            &f.ids,
-            &f.clock,
+            &ideapot_application::AiSessionModelPorts {
+                commit: f.store.as_ref(),
+                reader: f.store.as_ref(),
+                workbench: f.store.as_ref(),
+                content: f.store.as_ref(),
+                model: &model,
+                ids: &f.ids,
+                clock: &f.clock,
+            },
             &principal(f.member),
-            session,
-            f.ids.next_uuid(),
-            "Examine this objection".into(),
-            Some(objection),
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                question: "Examine this objection".into(),
+                objection_id: Some(objection),
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         )
         .await
         .unwrap()
@@ -1494,21 +1516,25 @@ async fn hidden_citation_revision_during_objection_inference_does_not_cause_conf
         material,
     };
     let result = ask_question(
-        f.store.as_ref(),
-        f.store.as_ref(),
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        &f.ids,
-        &f.clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: f.store.as_ref(),
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: &f.ids,
+            clock: &f.clock,
+        },
         &principal(f.member),
-        session,
-        f.ids.next_uuid(),
-        "Investigate the concern".into(),
-        Some(objection),
-        None,
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Investigate the concern".into(),
+            objection_id: Some(objection),
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await
     .unwrap();
@@ -1588,22 +1614,27 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
         let model = Model::default();
         let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
         let member = principal(f.member);
+        let ports = ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: f.store.as_ref(),
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: &f.ids,
+            clock: &f.clock,
+        };
         let ask = ask_question(
-            f.store.as_ref(),
-            f.store.as_ref(),
-            f.store.as_ref(),
-            f.store.as_ref(),
-            &model,
-            &f.ids,
-            &f.clock,
+            &ports,
             &member,
-            session,
-            f.ids.next_uuid(),
-            "Examine the recorded objection".into(),
-            Some(objection),
-            None,
-            "gpt-6-luna",
-            Some(12000),
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                command_id: f.ids.next_uuid(),
+                question: "Examine the recorded objection".into(),
+                objection_id: Some(objection),
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
         );
         let mutate = async {
             // The memory hook is after the final workbench snapshot and before
@@ -1647,12 +1678,14 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
                 .await
                 .unwrap();
                 handle_share_items(
-                    f.store.as_ref(),
-                    f.store.clone(),
-                    f.store.clone(),
-                    f.store.clone(),
-                    &f.ids,
-                    &f.clock,
+                    ideapot_application::ShareItemsPorts {
+                        commit: f.store.as_ref(),
+                        reads: f.store.clone(),
+                        sessions: f.store.clone(),
+                        content: f.store.clone(),
+                        ids: &f.ids,
+                        clock: &f.clock,
+                    },
                     &principal(f.owner),
                     ShareItemsWire {
                         command_id: f.ids.next_uuid(),
@@ -2682,21 +2715,25 @@ async fn clarification_persists_in_evidence_receipt_and_replay_without_another_d
     assert_eq!(f.view(session).await.state.questions_used, 1);
 
     let denied = ask_question(
-        f.store.as_ref(),
-        f.store.as_ref(),
-        f.store.as_ref(),
-        f.store.as_ref(),
-        &model,
-        &f.ids,
-        &f.clock,
+        &ideapot_application::AiSessionModelPorts {
+            commit: f.store.as_ref(),
+            reader: f.store.as_ref(),
+            workbench: f.store.as_ref(),
+            content: f.store.as_ref(),
+            model: &model,
+            ids: &f.ids,
+            clock: &f.clock,
+        },
         &principal(f.member),
-        session,
-        f.ids.next_uuid(),
-        "Read another member's private clarification".into(),
-        None,
-        Some("clarification".into()),
-        "gpt-6-luna",
-        Some(12000),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            command_id: f.ids.next_uuid(),
+            question: "Read another member's private clarification".into(),
+            objection_id: None,
+            facilitation_mode: Some("clarification".into()),
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
     )
     .await;
     assert_eq!(denied, Err(AiSessionCommandError::NotFound));
