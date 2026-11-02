@@ -845,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 31 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 32 spec files and 79 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -864,7 +864,8 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `epic-facilitation-depth.spec.ts` (the epic's three-member integration: an explicit clarification question, an own re-ask and a shared answer offered to the related expert but not the bystander, a previewed expert request answered with attribution and answer reuse limited to the two parties, each member's own attention items with the unresolved dissent shown to all, a breadth and depth check whose adopted private questions hold only their owner's alignment until a marked disagreement aligns it, a cited-evidence revision and withdrawal making the answer, check and private questions stale and then revoked, an exhausted session that still adopts questions and receives an expert answer while a limit-blocked request stays unresolved until a limit raise, resume and explicit send debit the originating session, and the expert's removal hiding the request, answer and attention items live and in `Last-Event-ID` replay; nothing records anyone's understanding, stance or agreement; requires `IDEAPOT_QUESTION_LIMIT` ≥ 4),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
-`officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines), and
+`officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines),
+`execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -873,7 +874,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 30 baseline specifications first;
+The `existing` Playwright project runs the 31 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1286,6 +1287,23 @@ endpoints of disputes retain valid scope.
 An unavailable server or lost response reports **Outcome unknown**, retaining
 the same request for retry rather than claiming the write was not committed.
 
+The exploration view also has an **Executions** section (never in the official
+view or S-08): related members register work the team does on the current
+official version (`register_execution`) with a name, description, a related
+member as assignee and whether it can be reversed; **Unclassified** executions
+are treated as irreversible. Related members and the assignee record progress
+and completion (`record_execution_progress`). The topic owner and every current
+related member are the required judges; each states **Maintain**, **Restrict**,
+**Stop** or **Resume** with a reason, risk and conditions (required except for
+Stop) and a review condition (`state_execution_judgment`). A judgment holds only
+when every required judge states the same judgment in the round; otherwise it is
+pending with its reason, and silence or a member's removal never counts as a
+judgment. A held Stop refuses progress and completion until every required judge
+states Resume. Execution states are worded apart from agreement and official
+content. Every current member reads the same executions, judges and reasons by
+handle (`read_executions_reflected`), removed people appear as **a former
+member**, and a nonmember gets the same `not found` as an unknown topic.
+
 `topic-workbench.spec.ts` seeds an isolated pair of topics and uses separate
 owner/member browser contexts to cover the workbench, all four verification
 states, directed relations, review history, response-loss retry, explicit
@@ -1522,6 +1540,17 @@ topic-changing fence is a CLI revision of a **Topic members** material. Set
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/officialization.spec.ts --repeat-each=3
+```
+
+`execution-records.spec.ts` is a configured Playwright specification. Each of
+its three scenarios seeds its own topic with `tracer_owner` (the topic owner)
+and `tracer_observer` as related members and `tracer_consultant` as a member who
+is not related, takes it to official version 1 through S-07 and S-08, and relates
+and removes `tracer_consultant` through the CLI. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/execution-records.spec.ts --repeat-each=3
 ```
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and

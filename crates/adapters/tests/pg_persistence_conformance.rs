@@ -281,7 +281,7 @@ impl FaultDatabase {
         let (table, hold_insert) = match stage {
             CommitStage::ContentWrite => ("topic_content", 1),
             CommitStage::AfterFirstEvent => ("events", 1),
-            CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
+            CommitStage::ProjectionUpdate => ("topic_workbench_stream_projection", 1),
             CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
                 ("command_idempotency", 1)
             }
@@ -332,7 +332,7 @@ impl FaultDatabase {
         let (table, failure_insert) = match stage {
             CommitStage::ContentWrite => ("topic_content", 1),
             CommitStage::AfterFirstEvent => ("events", 1),
-            CommitStage::ProjectionUpdate => ("topic_list_projection", 1),
+            CommitStage::ProjectionUpdate => ("topic_workbench_stream_projection", 1),
             CommitStage::IdempotencyRecord | CommitStage::TransactionCommit => {
                 ("command_idempotency", 1)
             }

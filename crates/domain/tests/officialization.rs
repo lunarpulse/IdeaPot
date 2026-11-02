@@ -528,6 +528,62 @@ fn evolve_official_keeps_ledger_order_and_ignores_other_events() -> Result<(), A
 }
 
 #[test]
+fn official_stream_version_counts_folded_events_apart_from_the_record_sequence(
+) -> Result<(), AgreementError> {
+    let mut official = OfficialState::default();
+    assert_eq!(official.version, 0);
+    let statements = both_agree(1, 7);
+    let first = decide_officialize_decision(
+        &facts(),
+        &proposed(),
+        &official,
+        &statements,
+        command(ALICE),
+    )?;
+    // Events from other streams never move the official stream version.
+    for statement in &statements {
+        evolve_official(
+            &mut official,
+            &DomainEvent::DecisionStatementRecorded(statement.clone()),
+        );
+    }
+    assert_eq!(official.version, 0);
+    evolve_official(
+        &mut official,
+        &DomainEvent::DecisionOfficialized(first.clone()),
+    );
+    assert_eq!(official.version, 1);
+    let mut second = first.clone();
+    second.official_version = 2;
+    evolve_official(&mut official, &DomainEvent::DecisionOfficialized(second));
+    assert_eq!(official.version, 2);
+    assert_eq!(official.records.len(), 2);
+
+    // The next record number follows the records, never the stream version:
+    // other official-stream events (5.8 reconsideration) advance only `version`.
+    let ahead = OfficialState {
+        records: vec![first],
+        version: 3,
+    };
+    let mut advanced = facts();
+    advanced.version = 8;
+    let mut at_eight = command(BORIS);
+    at_eight.topic_version = 8;
+    let next = decide_officialize_decision(
+        &advanced,
+        &proposed(),
+        &ahead,
+        &[
+            stated(70, ALICE, 1, 8, DecisionPosition::Agree),
+            stated(71, BORIS, 1, 8, DecisionPosition::Agree),
+        ],
+        at_eight,
+    )?;
+    assert_eq!(next.official_version, 2);
+    Ok(())
+}
+
+#[test]
 fn refusal_messages_are_frozen() {
     assert_eq!(
         AgreementError::NotConsensus.to_string(),

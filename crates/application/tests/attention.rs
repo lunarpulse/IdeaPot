@@ -20,8 +20,9 @@ use ideapot_application::{
     handle_understanding, handle_workbench, mark_attention_read,
     notification_preferences_stream_id, officialize_decision, open_ai_session,
     ports::topic::TopicListSnapshot,
-    raise_question_limit, read_notification_settings, request_expert_clarification,
-    resume_ai_session, set_notification_settings,
+    raise_question_limit, read_notification_settings, record_execution_progress,
+    register_execution, request_expert_clarification, resume_ai_session, set_notification_settings,
+    state_execution_judgment,
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
@@ -31,13 +32,15 @@ use ideapot_application::{
     },
     withdraw_expert_answer, withdraw_expert_request, AccessReadPort, Actor, ActorKind,
     AiSessionReadPort, ApproveDataProcessing, AttentionCommandPorts, AttentionError,
-    AttentionItemKey, AttentionReadPorts, AttentionService, DomainEvent, ExpertRequestStatus,
-    ExpertRequestSummary, IdPort, LedgerPosition, LedgerReaderPort, MembershipAction,
-    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, NotificationDelivery,
-    NotificationEvent, OfficializationPorts, OfficializeDecisionRequest, OpenTopicRequest,
-    PartialPerspective, PortError, Principal, RecordedDomainEvent, TopicAccessSnapshot,
-    TopicAgreementService, TopicListItem, TopicListPort, TopicUnderstandingService,
-    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    AttentionItemKey, AttentionReadPorts, AttentionService, DomainEvent, ExecutionJudgment,
+    ExecutionPorts, ExpertRequestStatus, ExpertRequestSummary, IdPort, LedgerPosition,
+    LedgerReaderPort, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, NotificationDelivery, NotificationEvent, OfficializationPorts,
+    OfficializeDecisionRequest, OpenTopicRequest, PartialPerspective, PortError, Principal,
+    RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
+    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService, TopicListItem,
+    TopicListPort, TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -2904,5 +2907,108 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
         ClaimReviewNeedWire::PrivateMaterialRevised,
     ] {
         assert!(needs.contains(&need), "{need:?} exercised");
+    }
+}
+
+#[tokio::test]
+async fn executions_and_their_judgments_add_no_item_and_change_no_members_list() {
+    let w = World::new(4).await;
+    w.dispute_in(w.topic).await;
+    let question = w.key_question(OWNER).await;
+    w.propose_decision(CONDITION).await;
+    for member in [OWNER, R] {
+        w.align(member, question).await;
+    }
+    for member in [OWNER, R] {
+        w.state(member, 1, "Agree").await;
+    }
+    officialize_decision(
+        &OfficializationPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.as_ref(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(R),
+        OfficializeDecisionRequest {
+            topic_id: w.topic,
+            command_id: w.command(),
+            topic_version: w.topic_version().await,
+            wording_version: 1,
+        },
+    )
+    .await
+    .expect("officialized");
+    let mut before = Vec::new();
+    for viewer in MEMBERS {
+        before.push(w.list(viewer).await);
+    }
+    assert!(
+        before.iter().all(|list| !list.items.is_empty()),
+        "the dispute is listed for every member"
+    );
+    let events = w.store.event_count();
+
+    let ports = ExecutionPorts {
+        commit: w.store.as_ref(),
+        reads: w.store.as_ref(),
+        ids: &w.ids,
+        clock: w.clock.as_ref(),
+    };
+    let registered = register_execution(
+        &ports,
+        &human(R),
+        RegisterExecutionRequest {
+            topic_id: w.topic,
+            command_id: w.command(),
+            official_version: 1,
+            name: "Pilot rollout".into(),
+            description: "Two teams first".into(),
+            assignee: handle_of(OWNER).into(),
+            reversibility: Reversibility::Unclassified,
+        },
+    )
+    .await
+    .expect("registered");
+    let mut version = record_execution_progress(
+        &ports,
+        &human(OWNER),
+        RecordExecutionProgressRequest {
+            topic_id: w.topic,
+            command_id: w.command(),
+            number: registered.number,
+            version: registered.version,
+            note: "First team onboarded".into(),
+            completes: false,
+        },
+    )
+    .await
+    .expect("progress")
+    .version;
+    let mut held = None;
+    for judge in [OWNER, R] {
+        let receipt = state_execution_judgment(
+            &ports,
+            &human(judge),
+            StateExecutionJudgmentRequest {
+                topic_id: w.topic,
+                command_id: w.command(),
+                number: registered.number,
+                version,
+                judgment: ExecutionJudgment::Stop,
+                reason: "Vendor contract unsigned".into(),
+                conditions: None,
+                review_condition: "When the contract is signed".into(),
+            },
+        )
+        .await
+        .expect("statement");
+        version = receipt.version;
+        held = receipt.held;
+    }
+    assert_eq!(held, Some(ExecutionJudgment::Stop));
+    assert_eq!(w.store.event_count(), events + 5);
+    for (viewer, list) in MEMBERS.into_iter().zip(&before) {
+        assert_eq!(&w.list(viewer).await, list, "viewer {viewer}");
     }
 }

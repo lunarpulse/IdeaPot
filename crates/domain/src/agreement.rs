@@ -257,9 +257,13 @@ pub struct StatementState {
     pub statement: Option<DecisionStatementRecorded>,
 }
 /// Official records in ledger order; the last one is the current official version.
+/// `version` is the official stream version (every event folded from that
+/// stream), the expected version for any write to it; it is not the official
+/// record count once other official-stream events exist.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OfficialState {
     pub records: Vec<DecisionOfficialized>,
+    pub version: u64,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgreementError {
@@ -598,9 +602,11 @@ pub fn evolve_statement(state: &mut StatementState, event: &crate::DomainEvent) 
         state.statement = Some(statement.clone());
     }
 }
+/// Fold one official-stream event; callers pass only events from that stream.
 pub fn evolve_official(state: &mut OfficialState, event: &crate::DomainEvent) {
     if let crate::DomainEvent::DecisionOfficialized(record) = event {
         state.records.push(record.clone());
+        state.version = state.version.saturating_add(1);
     }
 }
 

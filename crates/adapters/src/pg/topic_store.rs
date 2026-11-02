@@ -1307,6 +1307,7 @@ async fn apply_topic_projection(
         | DomainEvent::SharingDefaultSet(_)
         | DomainEvent::ExpertExchange(_)
         | DomainEvent::Notification(_)
+        | DomainEvent::Execution(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

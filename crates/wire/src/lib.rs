@@ -26,6 +26,8 @@ pub mod agreement;
 pub use agreement::*;
 pub mod attention;
 pub use attention::*;
+pub mod execution;
+pub use execution::*;
 pub mod workbench;
 pub use workbench::*;
 pub mod sharing;
@@ -450,6 +452,7 @@ pub enum ChangeKind {
     ExpertRequest,
     Understanding,
     Agreement,
+    Execution,
     #[serde(other)]
     Unknown,
 }

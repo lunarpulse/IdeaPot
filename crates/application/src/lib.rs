@@ -44,6 +44,12 @@ pub use ideapot_domain::{
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
     constitution_version,
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
+    execution::{
+        self, execution_stream_id, ExecutionCompleted, ExecutionError, ExecutionEvent,
+        ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentStated,
+        ExecutionProgressRecorded, ExecutionRecord, ExecutionRegistered, ExecutionState,
+        ExecutionsState, HeldStatement, PendingReason, RequiredJudges, Reversibility, RoundStatus,
+    },
     expert_exchange::{ExpertExchangeError, ExpertExchangeEvent, ExpertExchangeStatus},
     extract_policy_slice,
     notification::{
@@ -174,6 +180,12 @@ pub use services::breadth_depth::{
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
+};
+pub use services::execution::{
+    fold_executions, record_execution_progress, register_execution, state_execution_judgment,
+    topic_owner, ExecutionPorts, ExecutionReceipt, ExecutionService, ExecutionView, Executions,
+    HeldView, JudgeView, ProgressView, RecordExecutionProgressRequest, RegisterExecutionRequest,
+    StateExecutionJudgmentRequest, StatementView,
 };
 pub use services::expert_exchange::{
     answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,

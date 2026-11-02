@@ -294,6 +294,7 @@ pub enum NotificationDecision {
     ExpertRequest,
     Understanding,
     Agreement,
+    Execution,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -332,6 +333,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ArtifactLinkedToTopic(e) => Some(e.topic_id),
         ArtifactImpactRecorded(e) => Some(e.topic_id),
         ExpertExchange(e) => Some(e.topic_id()),
+        Execution(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -429,6 +431,13 @@ pub fn notification_decision(
         | DecisionOfficialized(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Agreement
+            } else {
+                N::None
+            }
+        }
+        Execution(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Execution
             } else {
                 N::None
             }
@@ -1587,6 +1596,113 @@ mod tests {
             revoked.members.remove(&owner);
             assert_eq!(
                 notification_decision(owner, &event, &revoked, &[], &[], None),
+                NotificationDecision::None
+            );
+        }
+    }
+
+    #[test]
+    fn execution_notifications_reach_current_members_of_that_topic_only() {
+        use crate::execution::{
+            execution_stream_id, ExecutionCompleted, ExecutionEvent as X, ExecutionJudgment,
+            ExecutionJudgmentHeld, ExecutionJudgmentStated, ExecutionProgressRecorded,
+            ExecutionRegistered, HeldStatement, Reversibility,
+        };
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let ordinary_member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let execution_id = Uuid::from_u128(6);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, ordinary_member].into(),
+            related: [owner, related].into(),
+            version: 7,
+        };
+        let note = ContentRef {
+            content_id: Uuid::from_u128(8),
+            version: 1,
+        };
+        let events = [
+            X::ExecutionRegistered(ExecutionRegistered {
+                execution_id,
+                number: 1,
+                topic_id,
+                topic_version: 7,
+                registered_by: related,
+                name: note.clone(),
+                description: note.clone(),
+                assignee: related,
+                official_version: 1,
+                official_event_id: Uuid::from_u128(9),
+                reversibility: Reversibility::Unclassified,
+            }),
+            X::ExecutionProgressRecorded(ExecutionProgressRecorded {
+                execution_id,
+                topic_id,
+                recorded_by: related,
+                note: note.clone(),
+            }),
+            X::ExecutionCompleted(ExecutionCompleted {
+                execution_id,
+                topic_id,
+                completed_by: related,
+                note: note.clone(),
+            }),
+            X::ExecutionJudgmentStated(ExecutionJudgmentStated {
+                execution_id,
+                topic_id,
+                topic_version: 7,
+                round: 1,
+                judge: owner,
+                judgment: ExecutionJudgment::Stop,
+                reason: note.clone(),
+                conditions: None,
+                review_condition: note,
+            }),
+            X::ExecutionJudgmentHeld(ExecutionJudgmentHeld {
+                execution_id,
+                topic_id,
+                topic_version: 7,
+                round: 1,
+                judgment: ExecutionJudgment::Stop,
+                statements: vec![HeldStatement {
+                    judge: owner,
+                    statement_id: Uuid::from_u128(10),
+                }],
+            }),
+        ];
+        assert_ne!(execution_stream_id(topic_id), topic_id);
+        for event in events {
+            let event = DomainEvent::Execution(event);
+            assert_eq!(notification_topic(&event), Some(topic_id));
+            // Related or not, every current member receives the content-free kind.
+            for principal in [owner, related, ordinary_member] {
+                assert_eq!(
+                    notification_decision(principal, &event, &facts, &[], &[], None),
+                    NotificationDecision::Execution
+                );
+            }
+            assert_eq!(
+                notification_decision(outsider, &event, &facts, &[], &[], None),
+                NotificationDecision::None
+            );
+            let mut other_topic = facts.clone();
+            other_topic.topic_id = Uuid::from_u128(99);
+            assert_eq!(
+                notification_decision(owner, &event, &other_topic, &[], &[], None),
+                NotificationDecision::None
+            );
+            // Execution events never move the topic version.
+            evolve_topic_access(&mut facts, &event, 100);
+            assert_eq!(facts.version, 7);
+            let mut removed = facts.clone();
+            removed.members.remove(&ordinary_member);
+            assert_eq!(
+                notification_decision(ordinary_member, &event, &removed, &[], &[], None),
                 NotificationDecision::None
             );
         }

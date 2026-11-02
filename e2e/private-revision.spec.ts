@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
+import { settledTopicText } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -54,7 +55,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const beforeVersion = await topicVersion(member);
     const card = member.locator(`#claim-${claim}`);
     const beforeCard = await card.innerText();
-    const beforeText = await member.locator('[data-component="topic-workbench"]').innerText();
+    const beforeText = await settledTopicText(member, member.locator('[data-component="topic-workbench"]'));
     const beforeCursor = await member.locator('[data-component="topic-workbench"]').getAttribute("data-reflected-cursor");
     await startProbe(member);
     await expect.poll(() => notifications(member)).toHaveLength(1);
@@ -78,7 +79,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await expect(record.locator(":scope > pre")).toHaveText("# Private version two");
     expect(await dto(member, request)).toBe(beforeDto);
     expect(await card.innerText()).toBe(beforeCard);
-    expect(await member.locator('[data-component="topic-workbench"]').innerText()).toBe(beforeText);
+    expect(await settledTopicText(member, member.locator('[data-component="topic-workbench"]'))).toBe(beforeText);
     expect(await member.locator('[data-component="topic-workbench"]').getAttribute("data-reflected-cursor")).toBe(beforeCursor);
     expect(await topicVersion(member)).toBe(beforeVersion);
     expect(await notifications(member)).toEqual(initialNotifications);
@@ -156,11 +157,11 @@ async function topicVersion(page: Page) {
 }
 async function workbenchTextWithoutReadTime(page: Page) {
   const workbench = page.locator('[data-component="topic-workbench"]');
-  // The received-shares panel reads asynchronously after navigation; compare only the settled page.
+  // The independent panels read asynchronously after navigation; compare only the settled page.
   await expect(workbench).not.toContainText("Reading shared content…");
   const readTime = await workbench.locator(":scope > header > p").filter({ hasText: /^Read at / }).innerText();
   // Remove just the header's read-time presentation, not recorded event times.
-  return (await workbench.innerText()).replace(readTime, "Read at [read timestamp]");
+  return (await settledTopicText(page, workbench)).replace(readTime, "Read at [read timestamp]");
 }
 async function dto(page: Page, request: Request) {
   // Replay only the RPC shape, using this page's session (never copied cookies).

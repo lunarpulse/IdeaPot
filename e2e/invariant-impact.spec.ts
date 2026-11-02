@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { expectTopicVersionOf, form } from "./support";
+import { expectTopicVersionOf, form, settledTopicText } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -285,8 +285,8 @@ async function topicReads(page: Page) {
 async function stableText(page: Page) {
   await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
   await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
-  // The attention list reads asynchronously after navigation; compare only the settled page.
+  // The independent panels read asynchronously after navigation; compare only the settled page.
   await expect(page.locator("main")).not.toContainText("Loading attention items…");
   await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
-  return (await page.locator("main").innerText()).replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
+  return (await settledTopicText(page)).replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
 }

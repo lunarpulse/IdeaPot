@@ -3,8 +3,8 @@ title: '실행 항목과 유지·제한·중단·재개 공동 판단 기록'
 type: 'feature'
 ticket: '3'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'b7130d9907a3b443a719f1100a7896cc4fd4b762'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -193,9 +193,39 @@ deferred: []
 
 ## Implementation Notes
 
+- 새 domain `execution`이 등록·진행·완료·판단 표명·공동 성립 다섯 이벤트를 소유한다. 실행 번호와 회차는 사안별 실행 stream에서 직렬화하며, 상태는 저장된 성립으로만 바뀐다. 미분류는 비가역으로 취급하고, 정지 해제는 전원 Resume 성립만 허용한다.
+- memory의 `belongs`와 공용 `workbench_topic_of`에 실행 귀속을 추가하고 PG·Turso codec·projection no-op·내용 없는 SSE `execution` 알림을 연결했다. 새 migration·read port·사안 전체 guard는 없다. 공용 conformance는 등록의 사안/공식/실행 expected 목록, replay, 공동 Stop, 진행 거부, snapshot 경합과 다섯 commit 단계의 rollback을 고정한다.
+- wire는 외부 태그 이벤트와 별개인 UUID 비노출 DTO를 사용한다. S-02 탐색 뷰에만 실행 절을 추가하고 첫 로드 반영 읽기 한 번, Execution/Topic/Agreement 알림의 300 ms debounce를 사용한다. 공식 뷰·S-08·기존 attention 알림 종류는 바꾸지 않았다.
+- domain 신규 golden 다섯 개는 새 파일로만 추가했다. 기존 golden은 재생성하지 않았고 baseline 대비 기존 golden diff는 비어 있다.
+- 검증 로그는 `/tmp/ideapot-53-execution-20261102/`에 저장했다. workspace all-targets check, domain 전체 회귀(기존 golden 전부 포함), application 실행·공식화·attention·알림 67건, wire 46건, adapter codec 12건, web 실행 렌더·검증 11건, server 접근 1건·SSE 1건, memory conformance, PG conformance 1건, Turso conformance 7건이 통과했다. 세 backend의 conformance transcript는 `cmp`로 동일함을 확인했다. workspace clippy와 wasm clippy(`-D warnings`), fmt check도 통과했다.
+- 첫 check에서 테스트용 `RequestError` 생성자의 실제 타입을 바로잡았고, web 제어문자 테스트는 trim 뒤에도 남는 중간 CR로 바꾸었다(승인된 trim 규칙 유지). 첫 memory conformance에서는 실행 이벤트에 도달하지 않던 projection fault 지점을 발견해 공용 귀속 쓰기로 맞췄다.
+- 첫 PG conformance는 rollback 검증에서 실패했다. 원인은 명령 commit 전에 PG snapshot 읽기의 projection catch-up에 fault가 걸려 관찰한 마지막 batch가 이전 성공 batch였던 테스트 fixture다. 각 rollback 시도는 fault를 켜기 전에 snapshot을 고정하도록 수정했다. 사용자가 이 수정 검증에 한해 1회 제한을 해제했으며, 수정 뒤 PG 재실행과 Turso 실행이 모두 통과했다.
+- PG compose를 새 이미지로 한 번 빌드하고 승인된 다섯 spec(`execution-records`, `officialization`, `consensus`, `topic-workbench`, `attention-list`)만 실행했다. 신규 시나리오 세 개를 포함해 **13/13 통과**했다. 빌드 421.75초, 실행 명령 142.31초(Playwright 테스트 단계 2.1분)였고 실행 뒤 `down -v`를 완료했다. README는 32 spec / existing 31 spec / stack당 79 test로 갱신했다. Turso compose 전체·나머지 browser spec·repo-wide license/NOTICE gate는 이 위임 범위에서 실행하지 않았다.
+- 리뷰 수정: 등록·진행·완료·판단의 명령 controller를 폼 가시성과 분리했다. live 완료·Stop·권한 변화는 신규 폼만 숨기며 요청 task와 원문·회복 동작은 유지한다. 불확실한 응답 뒤에는 별도 확인 버튼이 원래 command id와 payload를 그대로 다시 전송한다. Reload는 definitive Conflict 뒤에만 명령 정체성과 기준 버전을 버린다.
+- 리뷰 검증 로그는 `/tmp/ideapot-53-execution-review-20261102/`에 있다. workspace check 26.60초, web 전체 154건 32.08초, wasm clippy 7.91초, workspace clippy 11.65초, fmt check 1.03초가 모두 통과했다. 리뷰용 compose 이미지 재빌드는 454.72초에 성공했다. 첫 단독 spec 실행은 feature 도달 전 로그인에서 세 건 모두 실패해, 선행 spec이 tracer 계정을 만들어 주어야 하던 fixture 의존을 발견했다.
+- fixture 수정 뒤 첫 시나리오는 live Completed·폼 숨김까지 통과했지만, 없는 결과 node에 `not.toHaveText`를 적용한 테스트 assertion과 gate 해제 직후 `unroute`/`fulfill` 경합 때문에 실패했다. 결과 node 0개를 직접 단정하고 1회용 route의 불필요한 unroute를 제거했다. 사용자 승인 재실행에서 **단독 execution-records 3/3 통과**(43.09초, browser 33.6초), 별도 invocation의 **officialization+attention-list 6/6 통과**(38.62초, browser 35.5초)했다. 응답 유실 등록은 동일 payload·receipt와 등록 1개, 지연 완료는 live 렌더 뒤 응답 해제·결과 focus와 완료 기록 1개를 확인했다. 최종 `down -v`도 완료했다.
+- 전체 gate 후속(test-only): `settledTopicText` 공용 helper가 Executions 제목의 가시성과 `Loading executions…` 종료를 기다린 뒤 원문 `innerText`를 반환한다. `ai-stale`·`invariant-impact`의 페이지 비교와 `private-revision`의 workbench 비교에 적용했다. 역할별 등록 안내를 포함한 본문·기존 assertion·시각 정규화는 그대로 두었다. 전체 `innerText`/`stableText`/aria capture를 점검했으며 나머지 동일성 비교는 접근 거부 페이지(실행 절 없음), 부분 패널 비교, 또는 본문 동일성을 비교하지 않는 privacy 검사라 변경하지 않았다.
+- 후속 검증(`/tmp/ideapot-53-settled-text-20261102/`): PG에서 개별 invocation으로 `ai-stale` **4/4**(30.70초, browser 20.3초), `private-revision` **1/1**(9.84초, browser 6.2초), `invariant-impact` **1/1**(15.54초, browser 11.8초) 통과. Turso에서 `private-revision`+`invariant-impact` **2/2**(13.72초, browser 8.6초) 통과. 각 profile 전후 `down -v`를 완료했으며 Rust 변경·이미지 재빌드는 없었다.
+
+
 ## Plan Change Log
 
+- 2026-11-02 — 사용자 승인 5.8 교차 계약을 선반영했다. `OfficialState.version`을 공식 stream 이벤트 수로 추가하고 공식화·실행 등록의 공식 stream expected는 모두 이 값을 사용한다. 화면의 공식 버전과 등록의 현재 버전 검사는 계속 `records.len()`을 사용하므로 현재 동작은 동일하며, 이후 재논의 이벤트를 같은 stream에 더해도 직렬화 근거가 바뀌지 않는다.
+- 2026-11-02 — 저장 payload 구조체는 domain에서 소유하고 adapter의 domain 직접 의존 금지(Guard A)를 지키기 위해 application에서 함께 재노출했다. `ExecutionRecord::current_round_statements`·`ExecutionsState::get`·`allowed_judgments`를 공용 순수 helper로 두어 명령과 읽기에서 같은 계산을 재사용한다.
+- 2026-11-02 — 입력 없는 판단 선택의 클라이언트 문구는 `Choose a judgment.`로 정했다. 완료된 실행에서는 판단 권한 안내를 생략한다(모든 사람에게 허용 판단이 없으므로 비판단자라고 잘못 안내하지 않기 위함). 나머지 승인된 기본값은 유지한다.
+- 2026-11-02 — conformance의 `ProjectionUpdate` fault/hold 기준을 memory와 PG에서도 사안 workbench 귀속 쓰기로 통일했다(Turso 기존 기준과 동일). 기존 `TopicOpened` 전용/topic-list 지점은 실행 등록에서 발생하지 않아 다섯 단계 rollback을 시험할 수 없었다. PG의 읽기 catch-up은 fault를 켜기 전에 끝내고 명령 snapshot을 고정해 실제 commit rollback만 검사한다.
+- 2026-11-02 — domain의 보수적 저장 검증을 명시했다. version 0 진행 메모는 다른 content ref와 같이 거부하며, 다른 사안의 실행 번호 접근은 `NoSuchExecution`, 중복 실행 id·서로 다른 사안 등록의 혼합 stream은 `OutOfOrder`다. 공개 DTO나 허용 동작은 넓히지 않는다.
+- 2026-11-02 — 리뷰 R1/R2에 따라 transport 실패 안내를 명령별 `Outcome unknown: … again to confirm; the same request is reused.`로 바꾸고 폼 밖 회복 동작을 추가했다. 기존 «모든 Reload에서 retry 초기화» 구현은 폐기했다. 신규 e2e test 수는 늘리지 않고 첫 시나리오에 응답 유실 등록과 live 완료 뒤 지연 응답의 회귀를 넣어 32/31/79 수를 유지한다.
+- 2026-11-02 — 단독 e2e 실행을 위해 `officialTopic(directory, unique, pages)`가 계정을 먼저 seed하고 세 page를 로그인시킨 뒤 기존 공식화 흐름을 수행하게 했다. 호출 시그니처는 유지했다. 기존 setup의 seed 이전 로그인은 제거했다. 이 fixture 수정 검증에 대한 재실행은 사용자가 별도 승인했다.
+- 2026-11-02 — 비동기 실행 읽기로 기존 전체 페이지 baseline에 로딩 문구가 섞이는 테스트 경합을 수정했다. 공용 `settledTopicText(page, scope?)`는 실행 절이 실제로 settle되길 기다릴 뿐, 실행 문구나 역할별 차이를 제거·정규화하지 않는다. 기존 세 spec의 비교 assertion은 변경하지 않았다.
+
+
 ## Review Triage Log
+
+- R1 `[medium][patch]` — 수용·수정. 응답을 잃은 등록이 Reload 후 새 command id로 바뀌어 중복 등록될 수 있었다. in-flight/unknown 원문은 Reload 후에도 보존하고, 별도 확인 동작이 정확히 같은 요청을 재전송한다. unknown 동안 신규 폼을 숨겨 편집으로 원문을 대체할 수 없다. 단위·실제 hook 렌더 회귀와 `route.fetch()` 후 abort하는 browser 회귀를 추가했다.
+- R2 `[medium][patch]` — 수용·수정. live 완료/정지 때 ProgressForm이 내려가 scoped task와 회복 요청이 사라질 수 있었다. 실행별 stable controller가 task·request·필드를 소유하고 허용 상태는 폼만 제어한다. 완료 응답을 live Completed 렌더 뒤까지 보류했다가 해제해 결과·focus·완료 기록 1개를 검사하는 browser 회귀를 추가했다.
+- R1/R2 검증 완료 — web 전체 154건 및 browser 신규 회귀를 포함한 단독 실행 3건이 통과했다. 공유 helper 영향 확인 6건도 별도 invocation으로 통과했다. 테스트 수·README 등록 수는 변하지 않았다.
+
 
 ## Design Notes
 
@@ -257,3 +287,11 @@ deferred: []
 deferred-work 항목은 더하지 않는다(위 대안은 승인 대상이며 실제 미룸이 아니다).
 
 **설계 요약:** 새 `execution` 모듈이 사안당 실행 stream 하나에 다섯 이벤트(`ExecutionRegistered`·`ExecutionProgressRecorded`·`ExecutionCompleted`·`ExecutionJudgmentStated`·`ExecutionJudgmentHeld`, nested `DomainEvent::Execution`)를 쌓고, 그 stream을 사안 workbench에 귀속해 모든 읽기·명령이 snapshot 하나로 끝난다. 관련 구성원이 현재 공식 버전에 연결된 실행을 번호·이름·설명·담당·가역성(미분류 = 비가역 취급)과 함께 등록하고, 관련 구성원·담당이 진행·완료를 기록한다. 판단자(소유자 + 현재 관련 구성원 전원)는 각자 이유·위험과 조건·재검토 조건을 붙여 유지·제한·중단·재개를 표명하며, 현재 회차에서 전원이 같은 판단이 되는 commit만 `Held`를 남겨 실행 상태를 바꾸고 회차를 닫는다; 그 밖은 사유가 있는 판단 대기다. `Stopped`는 진행·완료를 거부하고 `Resume` 성립으로만 풀린다. 명령은 사안·(공식)·실행 stream expected만 선언하고 사안 전체 guard는 없으며, 권한 판정 뒤에만 replay한다. 화면은 S-02 탐색 뷰의 "Executions" 절이고 합의·공식 문구와 다른 문장을 쓰며 공식 뷰·S-08에는 나타나지 않는다. 5.9는 `fold_executions`·`treated_as_irreversible`·`required_judges`·`progress_allowed`·회차 규칙을 그대로 써서 재논의 batch에서 정지와 재개를 붙인다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-02.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1290 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 79 passed, e2e_turso 79 passed.
+- 첫 e2e 게이트에서 기존 spec 3개(`ai-stale`, `invariant-impact`, `private-revision`)가 페이지 전체 텍스트 비교 중 새 'Executions' 섹션의 '불러오는 중' 상태를 잡아 실패했다(4.7의 attention 로딩과 같은 유형). 공용 `settledTopicText`로 섹션이 안정될 때까지 기다리도록 고쳐 두 스택 전체 e2e를 다시 실행해 통과했다. 제품 결함 아님.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 2건(응답 유실 뒤 새로고침의 중복 등록, 라이브 완료가 제출 task를 해제) 모두 패치하고 브라우저 회귀 추가.
+- 새 이벤트 5종(`Execution`)과 golden 5개(기존 golden 변경 없음), `OfficialState.version` 기반 공식 stream 기대 버전(5.8 대비), 마이그레이션·의존성 없음.

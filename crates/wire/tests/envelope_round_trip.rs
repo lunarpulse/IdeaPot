@@ -407,6 +407,14 @@ fn change_notification_contract_and_unknown_kind() {
         serde_json::to_value(ChangeKind::ExpertRequest).unwrap(),
         serde_json::json!("expert_request")
     );
+    assert_eq!(
+        serde_json::to_value(ChangeKind::Execution).unwrap(),
+        serde_json::json!("execution")
+    );
+    assert_eq!(
+        serde_json::from_value::<ChangeKind>(serde_json::json!("execution")).unwrap(),
+        ChangeKind::Execution
+    );
     let unknown: ChangeNotificationWire = serde_json::from_value(serde_json::json!({
         "schema_version": 2, "kind": "future_kind", "topic_id": null, "cursor": "opaque"
     }))
@@ -1482,4 +1490,360 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
         full
     );
+}
+
+fn judge_statement(
+    judgment: ideapot_wire::ExecutionJudgmentWire,
+) -> ideapot_wire::JudgeStatementWire {
+    ideapot_wire::JudgeStatementWire {
+        judge: "tracer_owner".into(),
+        judgment,
+        reason: "Vendor contract unsigned".into(),
+        conditions: None,
+        review_condition: "When the contract is signed".into(),
+        topic_version: 7,
+        stated_at_micros: 9,
+    }
+}
+
+fn execution_record() -> ideapot_wire::ExecutionWire {
+    use ideapot_wire::{
+        ExecutionJudgmentWire, ExecutionProgressWire, ExecutionStateWire, ExecutionWire,
+        HeldJudgmentWire, PendingReasonWire, RequiredJudgeWire, ReversibilityWire, RoundStatusWire,
+    };
+    ExecutionWire {
+        number: 1,
+        version: 4,
+        name: "Pilot rollout".into(),
+        description: "Roll out to one team".into(),
+        assignee: "tracer_observer".into(),
+        registered_by: "a former member".into(),
+        registered_at_micros: 3,
+        official_version: 1,
+        reversibility: ReversibilityWire::Unclassified,
+        treated_as_irreversible: true,
+        state: ExecutionStateWire::Stopped,
+        completed: false,
+        progress: vec![ExecutionProgressWire {
+            note: "First team onboarded".into(),
+            recorded_by: "tracer_observer".into(),
+            recorded_at_micros: 4,
+            completes: false,
+        }],
+        round: 2,
+        round_status: RoundStatusWire::Pending,
+        pending_reason: Some(PendingReasonWire::Missing),
+        judges: vec![
+            RequiredJudgeWire {
+                handle: "tracer_owner".into(),
+                owner: true,
+                related: true,
+                statement: Some(judge_statement(ExecutionJudgmentWire::Resume)),
+            },
+            RequiredJudgeWire {
+                handle: "tracer_observer".into(),
+                owner: false,
+                related: true,
+                statement: None,
+            },
+        ],
+        held: vec![HeldJudgmentWire {
+            round: 1,
+            judgment: ExecutionJudgmentWire::Stop,
+            topic_version: 7,
+            held_at_micros: 8,
+            statements: vec![judge_statement(ExecutionJudgmentWire::Stop)],
+        }],
+        viewer_may_record_progress: true,
+        allowed_judgments: vec![ExecutionJudgmentWire::Stop, ExecutionJudgmentWire::Resume],
+    }
+}
+
+#[test]
+fn execution_requests_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ExecutionJudgmentWire, ExecutionResultWire, RecordExecutionProgressWire,
+        RegisterExecutionWire, ReversibilityWire, StateExecutionJudgmentWire,
+    };
+    let register = RegisterExecutionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        official_version: 1,
+        name: "Pilot rollout".into(),
+        description: "Roll out to one team".into(),
+        assignee: "tracer_owner".into(),
+        reversibility: ReversibilityWire::Reversible,
+    };
+    assert_eq!(
+        keys(&register),
+        [
+            "assignee",
+            "command_id",
+            "description",
+            "name",
+            "official_version",
+            "reversibility",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&register).unwrap();
+    assert!(text.contains(r#""reversibility":"reversible""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<RegisterExecutionWire>(&text).unwrap(),
+        register
+    );
+
+    let progress = RecordExecutionProgressWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        number: 1,
+        version: 2,
+        note: "First team onboarded".into(),
+        completes: false,
+    };
+    assert_eq!(
+        keys(&progress),
+        [
+            "command_id",
+            "completes",
+            "note",
+            "number",
+            "topic_id",
+            "version"
+        ]
+    );
+    let text = serde_json::to_string(&progress).unwrap();
+    assert_eq!(
+        serde_json::from_str::<RecordExecutionProgressWire>(&text).unwrap(),
+        progress
+    );
+
+    let judgment = StateExecutionJudgmentWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        number: 1,
+        version: 2,
+        judgment: ExecutionJudgmentWire::Stop,
+        reason: "Vendor contract unsigned".into(),
+        conditions: None,
+        review_condition: "When the contract is signed".into(),
+    };
+    assert_eq!(
+        keys(&judgment),
+        [
+            "command_id",
+            "conditions",
+            "judgment",
+            "number",
+            "reason",
+            "review_condition",
+            "topic_id",
+            "version"
+        ]
+    );
+    let text = serde_json::to_string(&judgment).unwrap();
+    assert!(text.contains(r#""conditions":null"#), "{text}");
+    assert!(text.contains(r#""judgment":"stop""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<StateExecutionJudgmentWire>(&text).unwrap(),
+        judgment
+    );
+
+    for held in [None, Some(ExecutionJudgmentWire::Stop)] {
+        let result = ExecutionResultWire {
+            number: 1,
+            version: 3,
+            held,
+            cursor: "c".into(),
+        };
+        assert_eq!(keys(&result), ["cursor", "held", "number", "version"]);
+        let text = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ExecutionResultWire>(&text).unwrap(),
+            result
+        );
+    }
+    let none = ExecutionResultWire {
+        number: 1,
+        version: 3,
+        held: None,
+        cursor: "c".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&none).unwrap(),
+        r#"{"number":1,"version":3,"held":null,"cursor":"c"}"#
+    );
+}
+
+#[test]
+fn executions_read_keeps_fixed_key_sets_without_identifiers() {
+    use ideapot_wire::ExecutionsWire;
+    let empty = ExecutionsWire {
+        schema_version: 1,
+        topic_version: 7,
+        read_at_micros: 9,
+        current_official_version: None,
+        viewer_may_register: false,
+        assignable: vec![],
+        executions: vec![],
+    };
+    let read_keys = [
+        "assignable",
+        "current_official_version",
+        "executions",
+        "read_at_micros",
+        "schema_version",
+        "topic_version",
+        "viewer_may_register",
+    ];
+    assert_eq!(keys(&empty), read_keys);
+    assert_eq!(
+        serde_json::to_string(&empty).unwrap(),
+        r#"{"schema_version":1,"topic_version":7,"read_at_micros":9,"current_official_version":null,"viewer_may_register":false,"assignable":[],"executions":[]}"#
+    );
+
+    let record = execution_record();
+    let full = ExecutionsWire {
+        current_official_version: Some(2),
+        viewer_may_register: true,
+        assignable: vec!["tracer_observer".into(), "tracer_owner".into()],
+        executions: vec![record.clone()],
+        ..empty
+    };
+    assert_eq!(keys(&full), read_keys);
+    assert_eq!(
+        keys(&record),
+        [
+            "allowed_judgments",
+            "assignee",
+            "completed",
+            "description",
+            "held",
+            "judges",
+            "name",
+            "number",
+            "official_version",
+            "pending_reason",
+            "progress",
+            "registered_at_micros",
+            "registered_by",
+            "reversibility",
+            "round",
+            "round_status",
+            "state",
+            "treated_as_irreversible",
+            "version",
+            "viewer_may_record_progress"
+        ]
+    );
+    assert_eq!(
+        keys(&record.progress[0]),
+        ["completes", "note", "recorded_at_micros", "recorded_by"]
+    );
+    assert_eq!(
+        keys(&record.judges[1]),
+        ["handle", "owner", "related", "statement"]
+    );
+    assert_eq!(
+        keys(&record.held[0]),
+        [
+            "held_at_micros",
+            "judgment",
+            "round",
+            "statements",
+            "topic_version"
+        ]
+    );
+    assert_eq!(
+        keys(&record.held[0].statements[0]),
+        [
+            "conditions",
+            "judge",
+            "judgment",
+            "reason",
+            "review_condition",
+            "stated_at_micros",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&full).unwrap();
+    assert!(text.contains(r#""statement":null"#), "{text}");
+    assert!(text.contains(r#""conditions":null"#), "{text}");
+    // No member, execution, event or content identifier is on the read.
+    assert!(
+        !text.contains("00000000-0000-"),
+        "the read must carry no UUID: {text}"
+    );
+    assert_eq!(serde_json::from_str::<ExecutionsWire>(&text).unwrap(), full);
+}
+
+#[test]
+fn execution_enums_are_snake_case() {
+    use ideapot_wire::{
+        ExecutionJudgmentWire, ExecutionStateWire, PendingReasonWire, ReversibilityWire,
+        RoundStatusWire,
+    };
+    fn name<T: serde::Serialize>(value: T) -> String {
+        serde_json::to_string(&value).unwrap()
+    }
+    for (value, text) in [
+        (ReversibilityWire::Reversible, r#""reversible""#),
+        (ReversibilityWire::Irreversible, r#""irreversible""#),
+        (ReversibilityWire::Unclassified, r#""unclassified""#),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<ReversibilityWire>(text).unwrap(),
+            value
+        );
+    }
+    for (value, text) in [
+        (ExecutionJudgmentWire::Maintain, r#""maintain""#),
+        (ExecutionJudgmentWire::Restrict, r#""restrict""#),
+        (ExecutionJudgmentWire::Stop, r#""stop""#),
+        (ExecutionJudgmentWire::Resume, r#""resume""#),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<ExecutionJudgmentWire>(text).unwrap(),
+            value
+        );
+    }
+    for (value, text) in [
+        (ExecutionStateWire::NotJudged, r#""not_judged""#),
+        (ExecutionStateWire::Maintained, r#""maintained""#),
+        (ExecutionStateWire::Restricted, r#""restricted""#),
+        (ExecutionStateWire::Stopped, r#""stopped""#),
+        (ExecutionStateWire::Resumed, r#""resumed""#),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<ExecutionStateWire>(text).unwrap(),
+            value
+        );
+    }
+    for (value, text) in [
+        (RoundStatusWire::NotStated, r#""not_stated""#),
+        (RoundStatusWire::Pending, r#""pending""#),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<RoundStatusWire>(text).unwrap(),
+            value
+        );
+    }
+    for (value, text) in [
+        (PendingReasonWire::OwnerNotMember, r#""owner_not_member""#),
+        (PendingReasonWire::TooFewJudges, r#""too_few_judges""#),
+        (PendingReasonWire::Differ, r#""differ""#),
+        (PendingReasonWire::Missing, r#""missing""#),
+        (PendingReasonWire::JudgesChanged, r#""judges_changed""#),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<PendingReasonWire>(text).unwrap(),
+            value
+        );
+    }
+    assert!(serde_json::from_str::<ExecutionJudgmentWire>(r#""Stop""#).is_err());
 }

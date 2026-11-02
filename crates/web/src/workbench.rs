@@ -404,6 +404,7 @@ pub fn TopicWorkbench(
                             }
                         }
                     }
+                    crate::execution::Executions { key: "executions-{topic_id}", topic_id: topic_id.clone() }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
                         WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                     }

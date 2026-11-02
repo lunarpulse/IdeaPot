@@ -3,12 +3,13 @@
 //! explicitly agreed to as the decision's official content, and current topic
 //! members read the official record history. Officializing never changes a
 //! claim's review state, an alignment or the topic context.
+use super::member_name;
 use super::workbench::{domain_error, WorkbenchError};
 use crate::{
     AccessReadPort, AccessService, ActorKind, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
     IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    WorkbenchReadPort,
 };
 use ideapot_domain::agreement;
 use ideapot_kernel::{
@@ -23,8 +24,6 @@ const COMMAND_TYPE: &str = "OfficializeDecision";
 const NOT_HUMAN: &str = "Only a person can officialize a decision.";
 const NOT_RELATED: &str = "Only related members can officialize this decision.";
 const NO_DECISION: &str = "There is no decision wording to officialize.";
-/// Name shown for anyone who is no longer a topic member; never their id.
-const FORMER_MEMBER: &str = "a former member";
 
 /// The ports an officialization reads and commits through.
 #[derive(Clone, Copy)]
@@ -170,8 +169,6 @@ async fn officialize_decision_inner(
         }
     }
     let official_stream = agreement::official_stream_id(request.topic_id);
-    let official_records =
-        u64::try_from(official.records.len()).map_err(|_| WorkbenchError::Unavailable)?;
     let event = agreement::decide_officialize_decision(
         &snapshot.access.facts,
         &decision,
@@ -200,7 +197,7 @@ async fn officialize_decision_inner(
         // Official history, the stream written.
         ExpectedStreamVersion {
             stream_id: official_stream,
-            version: official_records,
+            version: official.version,
         },
     ];
     // Each included statement stream holds its one immutable statement.
@@ -297,15 +294,6 @@ pub struct OfficialContent {
     pub current_wording_version: Option<u64>,
     /// Newest first; `records[0]` is the current official version.
     pub records: Vec<OfficialRecord>,
-}
-
-fn member_name(snapshot: &WorkbenchSnapshot, member: Uuid) -> String {
-    snapshot
-        .handles
-        .get(&member)
-        .filter(|_| snapshot.access.facts.members.contains(&member))
-        .cloned()
-        .unwrap_or_else(|| FORMER_MEMBER.into())
 }
 
 fn record_wire(record: OfficialRecord) -> OfficialRecordWire {

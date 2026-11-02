@@ -15,6 +15,7 @@ pub mod command_handler;
 pub mod comment_handler;
 pub mod context_assembler;
 mod context_reason;
+pub mod execution;
 pub mod expert_exchange;
 pub mod expert_request;
 pub mod expert_request_delivery;
@@ -52,4 +53,38 @@ pub(super) fn one_line(text: &str, max_chars: usize) -> Result<&str, LineProblem
         return Err(LineProblem::TooLong);
     }
     Ok(text)
+}
+
+/// Trims a multi-line block of user input and checks it is non-empty, free of
+/// control characters other than `\n` and at most `max_chars` characters, in
+/// that order.
+pub(super) fn text_block(text: &str, max_chars: usize) -> Result<&str, LineProblem> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(LineProblem::Empty);
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && character != '\n')
+    {
+        return Err(LineProblem::Control);
+    }
+    if text.chars().count() > max_chars {
+        return Err(LineProblem::TooLong);
+    }
+    Ok(text)
+}
+
+/// Name shown for anyone who is no longer a topic member; never their id.
+const FORMER_MEMBER: &str = "a former member";
+
+/// A person's handle while they are a current topic member with a known
+/// handle, otherwise `a former member`; never their id.
+pub(super) fn member_name(snapshot: &crate::WorkbenchSnapshot, member: crate::Uuid) -> String {
+    snapshot
+        .handles
+        .get(&member)
+        .filter(|_| snapshot.access.facts.members.contains(&member))
+        .cloned()
+        .unwrap_or_else(|| FORMER_MEMBER.into())
 }

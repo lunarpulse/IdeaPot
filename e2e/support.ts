@@ -23,12 +23,25 @@ export async function ready(page: Page): Promise<void> {
   await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
 }
 
+/** Captures topic text only after the independent Executions read settles; keeps all role-specific content unchanged. */
+export async function settledTopicText(page: Page, scope: Locator = page.locator("main")): Promise<string> {
+  const section = executions(page);
+  await expect(section.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
+  await expect(section).not.toContainText("Loading executions…");
+  return scope.innerText();
+}
+
+/** The `<details>` whose own summary is exactly `name`. */
+export function disclosure(scope: Page | Locator, name: string): Locator {
+  const page = "goto" in scope ? scope : scope.page();
+  return scope.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
+}
+
 export async function form(scope: Page | Locator, name: string): Promise<Locator> {
   // A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
-  const page = "goto" in scope ? scope : scope.page();
-  const disclosure = scope.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
+  const details = disclosure(scope, name);
+  if (!(await details.evaluate(element => (element as HTMLDetailsElement).open))) await details.locator(":scope > summary").click();
+  return details.getByRole("form", { name, exact: true });
 }
 
 export async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
@@ -423,8 +436,8 @@ export const officialContent = (page: Page) => page.locator('[data-component="of
 
 type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[] };
 
-/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id. */
-export function seedTopic(directory: string, key: string, topic: SeedTopic): string {
+/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id and a lookup of the seeded account ids. */
+export function seedTopicAccounts(directory: string, key: string, topic: SeedTopic): { topic: string; accountId: (handle: string) => string } {
   const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
   const people = [topic.owner, ...topic.members, ...topic.related.map(member => member.handle)];
   if (people.includes("tracer_consultant")) fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
@@ -435,7 +448,17 @@ export function seedTopic(directory: string, key: string, topic: SeedTopic): str
   const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
   const id: string | undefined = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!id) throw new Error(`Seed CLI omitted topic ${key}`);
-  return id;
+  const accountId = (handle: string): string => {
+    const account: string | undefined = seeded.people.find((entry: { handle: string }) => entry.handle === handle)?.account_id;
+    if (!account) throw new Error(`Seed CLI omitted ${handle}`);
+    return account;
+  };
+  return { topic: id, accountId };
+}
+
+/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id. */
+export function seedTopic(directory: string, key: string, topic: SeedTopic): string {
+  return seedTopicAccounts(directory, key, topic).topic;
 }
 
 /** Submits an S-07 or S-08 form, then waits for its committed status and the panel's refreshed read. */
@@ -499,4 +522,174 @@ export async function openOfficialView<T>(page: Page): Promise<OfficialRead<T>> 
   } finally {
     page.off("response", remember);
   }
+}
+
+// Execution records (5.3).
+export const executions = (page: Page) => page.locator('section[data-component="executions"]');
+export const executionItem = (page: Page, number: number) => executions(page).locator(`li#execution-${number}`);
+
+export type ExecutionJudgmentKind = "Maintain" | "Restrict" | "Stop" | "Resume";
+export type RegisterExecutionInput = { name: string; description: string; assignee: string; reversibility: "reversible" | "irreversible" | "unclassified" };
+export type StateJudgmentInput = { judgment: ExecutionJudgmentKind; reason: string; conditions?: string; review: string };
+export type ExecutionResult = { number: number; version: number; held: "maintain" | "restrict" | "stop" | "resume" | null; cursor: string };
+export type ExecutionCommand<P> = { payload: { request: P }; request: Request; result: ExecutionResult };
+
+const judgmentKinds: Record<NonNullable<ExecutionResult["held"]>, ExecutionJudgmentKind> = { maintain: "Maintain", restrict: "Restrict", stop: "Stop", resume: "Resume" };
+
+/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
+async function executionCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ExecutionCommand<P>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
+    target.getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ExecutionResult };
+}
+
+/** Opens the S-02 registration form and fills it with `input`, without submitting. */
+export async function fillRegistration(page: Page, input: RegisterExecutionInput): Promise<Locator> {
+  await expect(disclosure(executions(page), "Register execution")).toHaveCount(1, { timeout: 30_000 });
+  const register = await form(executions(page), "Register execution");
+  await register.getByRole("textbox", { name: "Execution name", exact: true }).fill(input.name);
+  await register.getByRole("textbox", { name: "Description", exact: true }).fill(input.description);
+  await register.getByRole("combobox", { name: "Assignee", exact: true }).selectOption(input.assignee);
+  await register.getByRole("combobox", { name: "Reversibility", exact: true }).selectOption(input.reversibility);
+  return register;
+}
+
+/** Registers an execution through the S-02 form and waits for its focused result line. */
+export async function registerExecution<P>(page: Page, input: RegisterExecutionInput): Promise<ExecutionCommand<P>> {
+  const register = await fillRegistration(page, input);
+  const command = await executionCommand<P>(page, register, "Register execution", "register_execution");
+  const result = executions(page).locator("#execution-register-result");
+  await expect(result).toHaveText(`Execution ${command.result.number} registered.`);
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Records a progress note, or the completion when `completes`, on execution `number` and waits for its result line. */
+export async function recordProgress<P>(page: Page, number: number, note: string, completes: boolean): Promise<ExecutionCommand<P>> {
+  const name = completes ? "Record completion" : "Record progress";
+  const record = await form(executionItem(page, number), name);
+  await record.getByRole("textbox", { name: completes ? "Completion note" : "Progress note", exact: true }).fill(note);
+  const command = await executionCommand<P>(page, record, name, "record_execution_progress");
+  const result = executionItem(page, number).locator(`#execution-${number}-result`);
+  await expect(result).toHaveText(completes ? "Completion recorded." : "Progress recorded.");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** States a judgment on execution `number` and waits for the result line that says whether it now holds. */
+export async function stateJudgment<P>(page: Page, number: number, input: StateJudgmentInput): Promise<ExecutionCommand<P>> {
+  const judgment = await form(executionItem(page, number), "State judgment");
+  await judgment.getByRole("radio", { name: input.judgment, exact: true }).check();
+  await judgment.getByRole("textbox", { name: "Reason", exact: true }).fill(input.reason);
+  await judgment.getByRole("textbox", { name: "Risk and conditions", exact: true }).fill(input.conditions ?? "");
+  await judgment.getByRole("textbox", { name: "Review condition", exact: true }).fill(input.review);
+  const command = await executionCommand<P>(page, judgment, "State judgment", "state_execution_judgment");
+  const result = executionItem(page, number).locator(`#execution-${number}-result`);
+  await expect(result).toHaveText(command.result.held
+    ? `Judgment recorded. The judgment now holds: ${judgmentKinds[command.result.held]}.`
+    : "Judgment recorded. It holds only when every required judge states the same judgment.");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Waits for a settled executions read of `topic` whose value satisfies `accept`; start it before the action that causes the read. */
+export async function executionsRead<E>(page: Page, topic: string, accept: (value: E) => boolean, timeout = 60_000): Promise<{ value: E; text: string; request: Request }> {
+  const response: Response = await page.waitForResponse(async candidate => {
+    if (!candidate.url().includes("read_executions_reflected") || !candidate.ok()) return false;
+    if (candidate.request().postDataJSON()?.topic_id !== topic) return false;
+    const body = await candidate.json().catch(() => null);
+    return body?.status === "ready" && accept(body.value);
+  }, { timeout });
+  const text = await response.text();
+  return { value: JSON.parse(text).value as E, text, request: response.request() };
+}
+
+/** States a decision position through S-08 and waits for the refreshed decision read. */
+export async function stateDecision(page: Page, position: "Agree" | "Hold", audience: "Holder" | "RelatedMembers", reason: string) {
+  const statement = await form(decisionPanel(page), "Your statement");
+  await fillStatement(statement, position, audience, reason);
+  await submitTo(page, statement, "Submit statement", "agreement");
+}
+
+export type OfficialTopic = {
+  topic: string; ownerId: string; topicVersion: number; wording: string;
+  /** Strings only their author may see: the S-07 answers and check reasons and the S-08 reasons. */
+  secrets: { owner: string[]; observer: string[] };
+};
+
+/**
+ * Seeds a topic owned by `tracer_owner` with `tracer_owner` and `tracer_observer` related and `tracer_consultant` a member who is not
+ * related, signs the three `pages` in (in that order), opens the topic, and takes it through S-07 alignment and S-08 consent to
+ * official version 1, officialized by the observer from the preview. Accounts are seeded before sign-in so this helper works alone.
+ */
+export async function officialTopic(directory: string, unique: string, pages: Page[]): Promise<OfficialTopic> {
+  const [owner, observer] = pages;
+  const seeded = seedTopicAccounts(directory, `executions-${unique}`, {
+    owner: "tracer_owner", title: `Executions ${unique}`, purpose: "Record the team's work on an official decision", members: ["tracer_observer", "tracer_consultant"],
+    related: [{ handle: "tracer_owner", reason: `Owns the pilot scope ${unique}` }, { handle: "tracer_observer", reason: `Reviews the pilot evidence ${unique}` }],
+  });
+  const accounts = [
+    ["tracer_owner", process.env.TRACER_OWNER_PASSWORD],
+    ["tracer_observer", process.env.TRACER_OBSERVER_PASSWORD],
+    ["tracer_consultant", process.env.TRACER_CONSULTANT_PASSWORD],
+  ] as const;
+  for (const [index, page] of pages.entries()) {
+    const [handle, password] = accounts[index];
+    if (!password) throw new Error(`Set the password for ${handle}`);
+    await signIn(page, handle, password);
+  }
+  for (const page of pages) {
+    await page.goto(`/topic/${seeded.topic}`);
+    await readyUnderstanding(page);
+    await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
+    await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  }
+  const question = `What does the pilot include ${unique}?`;
+  const wording = `Run the pilot with two teams ${unique}`;
+  const owned = { answer: `Owner understands the pilot ${unique}`, check: `Owner checked the pilot ${unique}`, reason: `Owner agrees to the pilot ${unique}` };
+  const observed = { answer: `Observer understands the pilot ${unique}`, check: `Observer checked the pilot ${unique}`, reason: `Observer private reason ${unique}` };
+
+  const add = await form(understanding(owner), "Add key question");
+  await add.getByLabel("Key question", { exact: true }).fill(question);
+  await submitTo(owner, add, "Add key question", "understanding");
+  for (const page of pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+  for (const page of pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
+  for (const page of pages) await expectTopicVersionOf(decisionPanel(page), understanding(owner));
+  await checkUnderstanding(owner, question, owned.answer, owned.check);
+  await checkUnderstanding(observer, question, observed.answer, observed.check);
+
+  const propose = await form(decisionPanel(owner), "Propose decision wording");
+  await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
+  await propose.getByLabel("Conditions (optional)", { exact: true }).fill(`Only reversible operations ${unique}`);
+  await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(`Pilot duration under review ${unique}`);
+  await submitTo(owner, propose, "Propose decision wording", "agreement");
+  const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  for (const page of pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
+  await stateDecision(owner, "Agree", "RelatedMembers", owned.reason);
+  await stateDecision(observer, "Agree", "Holder", observed.reason);
+  for (const page of pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible();
+
+  const opener = decisionPanel(observer).getByRole("button", { name: "Preview official content", exact: true });
+  await expect(opener).toHaveAttribute("aria-disabled", "false");
+  await opener.click();
+  const preview = decisionPanel(observer).getByRole("region", { name: "Official content preview", exact: true });
+  await expect(preview).toBeFocused();
+  const [response] = await Promise.all([
+    observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("officialize_decision")),
+    preview.getByRole("button", { name: "Officialize decision", exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await response.json()).official_version).toBe(1);
+  for (const page of pages) {
+    await expect(page.locator("#decision-official-status")).toHaveText(`Official version 1 records decision wording v1 at Topic v${topicVersion}. Read it in the Official view of the topic workbench.`);
+    await expect(executions(page)).toHaveAttribute("data-hydrated", "true");
+    await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  }
+  return {
+    topic: seeded.topic, ownerId: seeded.accountId("tracer_owner"), topicVersion, wording,
+    secrets: { owner: [owned.answer, owned.check], observer: [observed.answer, observed.check, observed.reason] },
+  };
 }

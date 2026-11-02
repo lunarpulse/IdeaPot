@@ -153,6 +153,7 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
         DomainEvent::AiSession(_)
         | DomainEvent::ExpertExchange(_)
         | DomainEvent::Notification(_)
+        | DomainEvent::Execution(_)
         | DomainEvent::AlignmentRecorded(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)

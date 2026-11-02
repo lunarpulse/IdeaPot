@@ -2,15 +2,16 @@
 //! Delivery decisions use authoritative metadata, not protected content reads.
 use ideapot_application::{
     agreement::decision_stream_id,
-    canonicalize, official_stream_id,
+    canonicalize, execution_stream_id, official_stream_id,
     ports::{realtime::SequencedEvent, WorkbenchSnapshot},
     services::access::NotificationDecision as N,
     testkit::notification_reads::NotificationReads,
     AccessService, Actor, ActorKind, AiSessionEvent, AiSessionState, CommentAdded,
     CommentVisibility, ContentRef, DataProcessingApproved, DecisionOfficialized, DomainEvent,
-    EventHeader, LedgerPosition, MaterialAudience, MaterialRegistered, OfficialAgreement,
-    RecordedDomainEvent, TopicAccessFacts, TopicAccessSnapshot, TopicMemberAdmitted,
-    TopicMemberRemoved, Uuid,
+    EventHeader, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentStated,
+    ExecutionRegistered, HeldStatement, LedgerPosition, MaterialAudience, MaterialRegistered,
+    OfficialAgreement, RecordedDomainEvent, Reversibility, TopicAccessFacts, TopicAccessSnapshot,
+    TopicMemberAdmitted, TopicMemberRemoved, Uuid,
 };
 use std::{
     collections::BTreeMap,
@@ -736,5 +737,129 @@ async fn an_officialization_notifies_current_members_only_with_agreement() {
     assert_eq!(
         access.notifications(consultant, &page).await.unwrap(),
         vec![Some((N::Agreement, topic)), None]
+    );
+}
+
+#[tokio::test]
+async fn execution_events_notify_current_members_only_with_execution() {
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let execution_id = Uuid::from_u128(600);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let registered = |topic_id: Uuid| {
+        DomainEvent::Execution(ExecutionEvent::ExecutionRegistered(ExecutionRegistered {
+            execution_id,
+            number: 1,
+            topic_id,
+            topic_version: 4,
+            registered_by: related,
+            name: reference.clone(),
+            description: reference.clone(),
+            assignee: owner,
+            official_version: 1,
+            official_event_id: Uuid::from_u128(700),
+            reversibility: Reversibility::Unclassified,
+        }))
+    };
+    let stated = DomainEvent::Execution(ExecutionEvent::ExecutionJudgmentStated(
+        ExecutionJudgmentStated {
+            execution_id,
+            topic_id: topic,
+            topic_version: 4,
+            round: 1,
+            judge: related,
+            judgment: ExecutionJudgment::Stop,
+            reason: reference.clone(),
+            conditions: None,
+            review_condition: reference.clone(),
+        },
+    ));
+    let held = DomainEvent::Execution(ExecutionEvent::ExecutionJudgmentHeld(
+        ExecutionJudgmentHeld {
+            execution_id,
+            topic_id: topic,
+            topic_version: 4,
+            round: 1,
+            judgment: ExecutionJudgment::Stop,
+            statements: vec![
+                HeldStatement {
+                    judge: owner,
+                    statement_id: Uuid::from_u128(801),
+                },
+                HeldStatement {
+                    judge: related,
+                    statement_id: Uuid::from_u128(3),
+                },
+            ],
+        },
+    ));
+    let page = vec![
+        sequenced(1, execution_stream_id(topic), registered(topic)),
+        // A topic nobody here belongs to.
+        sequenced(2, execution_stream_id(other_topic), registered(other_topic)),
+        sequenced(3, execution_stream_id(topic), stated),
+        sequenced(4, execution_stream_id(topic), held),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(4),
+            },
+            events: vec![page[0].recorded.clone()],
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let member_view = vec![
+        Some((N::Execution, topic)),
+        None,
+        Some((N::Execution, topic)),
+        Some((N::Execution, topic)),
+    ];
+    // Related or not, every current member is told only that executions changed.
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            member_view,
+            "{member}"
+        );
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    // Judged on the facts at delivery: a removed judge gets nothing on replay.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        member_view
     );
 }

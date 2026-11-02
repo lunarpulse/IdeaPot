@@ -1104,6 +1104,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     expert_exchange_lifecycle(h, owner, &mut transcript).await;
     notification_preferences_stream(h, owner, &mut transcript).await;
     decision_officialization(h, owner, second_principal, &mut transcript).await;
+    execution_records(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -7142,6 +7143,350 @@ async fn decision_officialization(
     transcript.push_str(
         "decision_officialization: official_stream attributed replay already_official guard_conflict rollback\n",
     );
+}
+
+/// Story 5.3 uses the same topic/official/execution stream declarations on every
+/// backend, including rollback at every persistence boundary.
+async fn execution_records(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    use crate::services::execution::{
+        record_execution_progress, register_execution, state_execution_judgment, ExecutionPorts,
+        ExecutionService, RecordExecutionProgressRequest, RegisterExecutionRequest,
+        StateExecutionJudgmentRequest,
+    };
+    use crate::services::workbench::WorkbenchError;
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::{ExecutionEvent, ExecutionJudgment, Reversibility};
+
+    // Synthetic handles make the command fixture independent of whether the
+    // backend requires account rows. No production port is added for tests.
+    struct NamedWorkbench {
+        inner: Arc<dyn WorkbenchReadPort>,
+        pinned: Option<WorkbenchSnapshot>,
+        owner: Uuid,
+        member: Uuid,
+    }
+    #[async_trait]
+    impl WorkbenchReadPort for NamedWorkbench {
+        async fn workbench_snapshot(
+            &self,
+            topic_id: Uuid,
+        ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+            let snapshot = match &self.pinned {
+                Some(snapshot) => Some(snapshot.clone()),
+                None => self.inner.workbench_snapshot(topic_id).await?,
+            };
+            Ok(snapshot.map(|mut snapshot| {
+                snapshot
+                    .handles
+                    .insert(self.owner, "execution_owner".into());
+                snapshot
+                    .handles
+                    .insert(self.member, "execution_member".into());
+                snapshot
+            }))
+        }
+    }
+    struct ObservedCommit {
+        inner: Arc<dyn CommitPort>,
+        batches: std::sync::Mutex<Vec<CommitBatch>>,
+    }
+    #[async_trait]
+    impl CommitPort for ObservedCommit {
+        async fn acquire_command_guard(
+            &self,
+            key: &IdempotencyKey,
+        ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+            self.inner.acquire_command_guard(key).await
+        }
+        async fn lookup_idempotent(
+            &self,
+            key: &IdempotencyKey,
+            digest: [u8; 32],
+        ) -> Result<Option<CommitReceipt>, PortError> {
+            self.inner.lookup_idempotent(key, digest).await
+        }
+        async fn commit(&self, candidate: CommitBatch) -> Result<CommitReceipt, PortError> {
+            assert!(candidate.topic_guard.is_none());
+            self.batches.lock().unwrap().push(candidate.clone());
+            self.inner.commit(candidate).await
+        }
+    }
+    let topic = OFFICIALIZATION_TOPIC;
+    let stream = crate::execution_stream_id(topic);
+    let human = |id: Uuid| crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    };
+    let registration = |command| RegisterExecutionRequest {
+        topic_id: topic,
+        command_id: fixture_uuid(command),
+        official_version: 1,
+        name: "Pilot rollout".into(),
+        description: "A bounded team pilot".into(),
+        assignee: "execution_member".into(),
+        reversibility: Reversibility::Unclassified,
+    };
+    let progress = |command, version| RecordExecutionProgressRequest {
+        topic_id: topic,
+        command_id: fixture_uuid(command),
+        number: 1,
+        version,
+        note: "First team onboarded".into(),
+        completes: false,
+    };
+    let judgment = |command, version| StateExecutionJudgmentRequest {
+        topic_id: topic,
+        command_id: fixture_uuid(command),
+        number: 1,
+        version,
+        judgment: ExecutionJudgment::Stop,
+        reason: "Contract unsigned".into(),
+        conditions: None,
+        review_condition: "When the contract is signed".into(),
+    };
+    let clock = Arc::new(FakeClock::new(53));
+    let p = h.fresh().await;
+    officialization_fixture(&p, owner, member).await;
+    let official_ids = FakeId::new(0x53000, 0x53000);
+    crate::officialize_decision(
+        &crate::OfficializationPorts {
+            commit: p.commit.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &official_ids,
+            clock: clock.as_ref(),
+        },
+        &human(owner),
+        crate::OfficializeDecisionRequest {
+            topic_id: topic,
+            command_id: fixture_uuid(0x53001),
+            topic_version: 4,
+            wording_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let reads = Arc::new(NamedWorkbench {
+        inner: p.workbench.clone(),
+        pinned: None,
+        owner,
+        member,
+    });
+    let observed = ObservedCommit {
+        inner: p.commit.clone(),
+        batches: std::sync::Mutex::new(Vec::new()),
+    };
+    let ids = FakeId::new(0x53100, 0x53100);
+    let ports = ExecutionPorts {
+        commit: &observed,
+        reads: reads.as_ref(),
+        ids: &ids,
+        clock: clock.as_ref(),
+    };
+    let registered = register_execution(&ports, &human(member), registration(0x53002))
+        .await
+        .unwrap();
+    assert_eq!(
+        (registered.number, registered.version, registered.held),
+        (1, 1, None)
+    );
+    let events = p.reader.load_events(stream).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let DomainEvent::Execution(ExecutionEvent::ExecutionRegistered(record)) = &events[0].event
+    else {
+        panic!("execution registration")
+    };
+    assert_eq!(record.number, 1);
+    assert_eq!(record.topic_version, 4);
+    assert_eq!(record.official_version, 1);
+    assert_eq!(record.assignee, member);
+    assert_eq!(record.reversibility, Reversibility::Unclassified);
+    assert_eq!(
+        record.official_event_id,
+        p.reader
+            .load_events(crate::official_stream_id(topic))
+            .await
+            .unwrap()[0]
+            .header
+            .event_id
+    );
+    assert_eq!(workbench_topic_of(&events[0].event), Some(topic));
+    let snapshot = reads.workbench_snapshot(topic).await.unwrap().unwrap();
+    assert!(snapshot.events.contains(&events[0]));
+    {
+        let batches = observed.batches.lock().unwrap();
+        let declarations: BTreeMap<_, _> = batches[0]
+            .expected_versions
+            .iter()
+            .map(|expected| (expected.stream_id, expected.version))
+            .collect();
+        assert_eq!(
+            declarations,
+            [
+                (topic, 4),
+                (crate::official_stream_id(topic), 1),
+                (stream, 0)
+            ]
+            .into()
+        );
+        assert_eq!(batches[0].content_writes.len(), 2);
+    }
+    assert_eq!(
+        register_execution(&ports, &human(member), registration(0x53002))
+            .await
+            .unwrap(),
+        registered,
+    );
+    assert_eq!(p.reader.load_events(stream).await.unwrap().len(), 1);
+    let progressed = record_execution_progress(&ports, &human(member), progress(0x53003, 1))
+        .await
+        .unwrap();
+    assert_eq!(progressed.version, 2);
+    let stated = state_execution_judgment(&ports, &human(owner), judgment(0x53004, 2))
+        .await
+        .unwrap();
+    assert_eq!((stated.version, stated.held), (3, None));
+    let held = state_execution_judgment(&ports, &human(member), judgment(0x53005, 3))
+        .await
+        .unwrap();
+    assert_eq!(
+        (held.version, held.held),
+        (5, Some(ExecutionJudgment::Stop))
+    );
+    let events = p.reader.load_events(stream).await.unwrap();
+    assert_eq!(events.len(), 5);
+    let DomainEvent::Execution(ExecutionEvent::ExecutionJudgmentHeld(record)) = &events[4].event
+    else {
+        panic!("held in same batch")
+    };
+    assert_eq!(record.round, 1);
+    assert_eq!(record.statements.len(), 2);
+    assert_eq!(
+        record
+            .statements
+            .iter()
+            .map(|s| s.judge)
+            .collect::<BTreeSet<_>>(),
+        [owner, member].into()
+    );
+    assert_eq!(
+        record_execution_progress(&ports, &human(member), progress(0x53006, 5)).await,
+        Err(WorkbenchError::Invalid(
+            ideapot_domain::execution::ExecutionError::Stopped.to_string()
+        )),
+    );
+    let service = ExecutionService::new(
+        reads.clone(),
+        p.access.clone(),
+        p.content.clone(),
+        clock.clone(),
+    );
+    let (wire, position) = service.read_reflected(owner, topic).await.unwrap();
+    assert_eq!(
+        position,
+        reads
+            .workbench_snapshot(topic)
+            .await
+            .unwrap()
+            .unwrap()
+            .access
+            .authorization_position
+    );
+    assert_eq!(wire.executions.len(), 1);
+    assert_eq!(
+        wire.executions[0].state,
+        ideapot_wire::ExecutionStateWire::Stopped
+    );
+    assert!(wire.executions[0].treated_as_irreversible);
+    assert_eq!(wire.executions[0].held.len(), 1);
+    assert_eq!(wire.executions[0].held[0].statements.len(), 2);
+    let (member_wire, _) = service.read_reflected(member, topic).await.unwrap();
+    assert_eq!(wire, member_wire);
+
+    // An old judged snapshot loses to any other write on the execution stream,
+    // even when its topic and official stream declarations still match.
+    let pinned = NamedWorkbench {
+        inner: p.workbench.clone(),
+        pinned: Some(reads.workbench_snapshot(topic).await.unwrap().unwrap()),
+        owner,
+        member,
+    };
+    register_execution(&ports, &human(member), registration(0x53007))
+        .await
+        .unwrap();
+    let before = p.reader.load_events(stream).await.unwrap();
+    assert_eq!(
+        state_execution_judgment(
+            &ExecutionPorts {
+                reads: &pinned,
+                ..ports
+            },
+            &human(owner),
+            judgment(0x53008, 5),
+        )
+        .await,
+        Err(WorkbenchError::Conflict),
+    );
+    assert_eq!(p.reader.load_events(stream).await.unwrap(), before);
+
+    // Each failure rolls back content, events and the idempotent receipt.
+    for (index, stage) in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = registration(0x53200 + index as u128);
+        let before = p.reader.load_events(stream).await.unwrap();
+        // PG snapshot reads catch projections up as a transaction of their
+        // own. Arm faults only after that read, so the injected error exercises
+        // this command's commit, not a read-side projection catch-up.
+        let fault_reads = NamedWorkbench {
+            inner: p.workbench.clone(),
+            pinned: Some(reads.workbench_snapshot(topic).await.unwrap().unwrap()),
+            owner,
+            member,
+        };
+        let fault_ports = ExecutionPorts {
+            reads: &fault_reads,
+            ..ports
+        };
+        h.fail_next_commit_at(stage).await;
+        assert_eq!(
+            register_execution(&fault_ports, &human(member), request.clone()).await,
+            Err(WorkbenchError::Unavailable)
+        );
+        assert_eq!(p.reader.load_events(stream).await.unwrap(), before);
+        let failed = observed.batches.lock().unwrap().last().unwrap().clone();
+        for write in &failed.content_writes {
+            assert!(p.content.get(&write.reference).await.unwrap().is_none());
+        }
+        let idempotency = &failed.idempotency;
+        assert!(p
+            .commit
+            .lookup_idempotent(&idempotency.key, idempotency.request_digest)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(register_execution(&ports, &human(member), request)
+            .await
+            .is_ok());
+    }
+    replay(&p, "execution_records")
+        .await
+        .validate_gap_free()
+        .unwrap();
+    transcript.push_str("execution_records: registered progress joint_stop refused attributed replay stream_conflict rollback\n");
 }
 
 /// Responses and withdrawals live on one exchange stream per request; the

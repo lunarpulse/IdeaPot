@@ -809,3 +809,143 @@ fn decision_officialized_roundtrips_the_ledger_codec_with_exact_payload_keys() {
     verify_reconstructed_event_payload("DecisionOfficialized", &rebuilt, &recorded.header.payload)
         .expect("reconstructed metadata matches the stored canonical payload");
 }
+
+#[test]
+fn execution_variants_roundtrip_with_exact_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        execution_stream_id, ContentRef, ExecutionEvent, ExecutionJudgment, Reversibility,
+    };
+    use ideapot_application::{
+        ExecutionCompleted, ExecutionJudgmentHeld, ExecutionJudgmentStated,
+        ExecutionProgressRecorded, ExecutionRegistered, HeldStatement,
+    };
+    let id = Uuid::from_u128;
+    let reference = ContentRef {
+        content_id: id(10),
+        version: 1,
+    };
+    let cases = [
+        (
+            ExecutionEvent::ExecutionRegistered(ExecutionRegistered {
+                execution_id: id(2),
+                number: 1,
+                topic_id: id(1),
+                topic_version: 4,
+                registered_by: id(3),
+                name: reference.clone(),
+                description: reference.clone(),
+                assignee: id(4),
+                official_version: 1,
+                official_event_id: id(5),
+                reversibility: Reversibility::Unclassified,
+            }),
+            vec![
+                "assignee",
+                "description",
+                "execution_id",
+                "name",
+                "number",
+                "official_event_id",
+                "official_version",
+                "registered_by",
+                "reversibility",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ExecutionEvent::ExecutionProgressRecorded(ExecutionProgressRecorded {
+                execution_id: id(2),
+                topic_id: id(1),
+                recorded_by: id(3),
+                note: reference.clone(),
+            }),
+            vec!["execution_id", "note", "recorded_by", "topic_id"],
+        ),
+        (
+            ExecutionEvent::ExecutionCompleted(ExecutionCompleted {
+                execution_id: id(2),
+                topic_id: id(1),
+                completed_by: id(3),
+                note: reference.clone(),
+            }),
+            vec!["completed_by", "execution_id", "note", "topic_id"],
+        ),
+        (
+            ExecutionEvent::ExecutionJudgmentStated(ExecutionJudgmentStated {
+                execution_id: id(2),
+                topic_id: id(1),
+                topic_version: 4,
+                round: 1,
+                judge: id(3),
+                judgment: ExecutionJudgment::Stop,
+                reason: reference.clone(),
+                conditions: None,
+                review_condition: reference,
+            }),
+            vec![
+                "conditions",
+                "execution_id",
+                "judge",
+                "judgment",
+                "reason",
+                "review_condition",
+                "round",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ExecutionEvent::ExecutionJudgmentHeld(ExecutionJudgmentHeld {
+                execution_id: id(2),
+                topic_id: id(1),
+                topic_version: 4,
+                round: 1,
+                judgment: ExecutionJudgment::Stop,
+                statements: vec![
+                    HeldStatement {
+                        judge: id(3),
+                        statement_id: id(11),
+                    },
+                    HeldStatement {
+                        judge: id(4),
+                        statement_id: id(12),
+                    },
+                ],
+            }),
+            vec![
+                "execution_id",
+                "judgment",
+                "round",
+                "statements",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+    ];
+    for (event, expected_keys) in cases {
+        let variant = match &event {
+            ExecutionEvent::ExecutionRegistered(_) => "ExecutionRegistered",
+            ExecutionEvent::ExecutionProgressRecorded(_) => "ExecutionProgressRecorded",
+            ExecutionEvent::ExecutionCompleted(_) => "ExecutionCompleted",
+            ExecutionEvent::ExecutionJudgmentStated(_) => "ExecutionJudgmentStated",
+            ExecutionEvent::ExecutionJudgmentHeld(_) => "ExecutionJudgmentHeld",
+        };
+        let domain = DomainEvent::Execution(event);
+        let recorded = record_of(&domain, execution_stream_id(id(1)));
+        let wire = recorded_event_to_wire(&recorded).expect("execution wire");
+        assert_eq!(wire.kind, "Execution");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[variant].as_object().expect("execution fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("Execution", &metadata).expect("execution codec");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("Execution", &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}

@@ -293,7 +293,7 @@ impl CommitPort for MemoryCommitPort {
             *version += 1;
             sequence_numbers.push(position);
             cursor_tokens.push(format!("memory:{}", position.0));
-            if matches!(&event.event, crate::DomainEvent::TopicOpened(_)) {
+            if crate::ports::persistence::workbench_topic_of(&event.event).is_some() {
                 self.fail_at(CommitStage::ProjectionUpdate)?;
             }
             events.push((position, event));
@@ -746,6 +746,7 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                     DomainEvent::DecisionRevised(event) => event.topic_id == topic_id,
                     DomainEvent::DecisionStatementRecorded(event) => event.topic_id == topic_id,
                     DomainEvent::DecisionOfficialized(event) => event.topic_id == topic_id,
+                    DomainEvent::Execution(event) => event.topic_id() == topic_id,
                     DomainEvent::SharingAdminDesignated(_)
                     | DomainEvent::SharingAdminRevoked(_)
                     | DomainEvent::SharingDefaultSet(_) => false,

@@ -55,6 +55,7 @@ impl ProjectionFold for CommentThreadSummary {
                 DomainEvent::AiSession(_)
                 | DomainEvent::ExpertExchange(_)
                 | DomainEvent::Notification(_)
+                | DomainEvent::Execution(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::SharingAdminDesignated(_)
                 | DomainEvent::SharingAdminRevoked(_)

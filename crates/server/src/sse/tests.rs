@@ -1504,3 +1504,81 @@ async fn officialization_replays_agreement_to_current_members_only() {
         );
     }
 }
+
+fn execution_event(position: u64) -> SequencedEvent {
+    let mut sequenced = material(position, false);
+    sequenced.recorded.header.stream_id =
+        ideapot_application::execution_stream_id(Uuid::from_u128(100));
+    sequenced.recorded.event = DomainEvent::Execution(
+        ideapot_application::ExecutionEvent::ExecutionProgressRecorded(
+            ideapot_application::ExecutionProgressRecorded {
+                execution_id: Uuid::from_u128(531),
+                topic_id: Uuid::from_u128(100),
+                recorded_by: Uuid::from_u128(2),
+                note: ContentRef {
+                    content_id: Uuid::from_u128(532),
+                    version: 1,
+                },
+            },
+        ),
+    );
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+#[tokio::test]
+async fn execution_replays_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2] {
+            let (state, _, reads) =
+                fixture_as(vec![execution_event(1), other_topic_sentinel(2)], 2, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    topics
+                        .get_mut(&Uuid::from_u128(100))
+                        .unwrap()
+                        .access
+                        .facts
+                        .members
+                        .remove(&Uuid::from_u128(1));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !removed || viewer == 2 {
+                let change = next_exact_notification(&mut body).await;
+                assert_eq!(
+                    (decoded(&change), change.kind, change.topic_id),
+                    (
+                        LedgerPosition(1),
+                        ChangeKind::Execution,
+                        Some(Uuid::from_u128(100))
+                    ),
+                );
+                assert_eq!(change.schema_version, 1);
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(2),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+            );
+        }
+    }
+}

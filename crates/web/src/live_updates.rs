@@ -237,6 +237,7 @@ mod tests {
             ChangeKind::ExpertRequest,
             ChangeKind::Understanding,
             ChangeKind::Agreement,
+            ChangeKind::Execution,
         ] {
             let input = notification(1, kind);
             assert_eq!(
