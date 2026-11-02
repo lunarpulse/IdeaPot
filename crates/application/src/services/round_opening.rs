@@ -188,6 +188,7 @@ pub async fn handle_open_round(
             | DomainEvent::DecisionProposed(_)
             | DomainEvent::DecisionRevised(_)
             | DomainEvent::DecisionStatementRecorded(_)
+            | DomainEvent::DecisionOfficialized(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}
@@ -291,6 +292,7 @@ fn constitution_facts(
             | DomainEvent::DecisionProposed(_)
             | DomainEvent::DecisionRevised(_)
             | DomainEvent::DecisionStatementRecorded(_)
+            | DomainEvent::DecisionOfficialized(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}

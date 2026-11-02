@@ -845,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 30 spec files, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 31 spec files, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -863,7 +863,8 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
 `epic-facilitation-depth.spec.ts` (the epic's three-member integration: an explicit clarification question, an own re-ask and a shared answer offered to the related expert but not the bystander, a previewed expert request answered with attribution and answer reuse limited to the two parties, each member's own attention items with the unresolved dissent shown to all, a breadth and depth check whose adopted private questions hold only their owner's alignment until a marked disagreement aligns it, a cited-evidence revision and withdrawal making the answer, check and private questions stale and then revoked, an exhausted session that still adopts questions and receives an expert answer while a limit-blocked request stays unresolved until a limit raise, resume and explicit send debit the originating session, and the expert's removal hiding the request, answer and attention items live and in `Last-Event-ID` replay; nothing records anyone's understanding, stance or agreement; requires `IDEAPOT_QUESTION_LIMIT` ≥ 4),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
-`s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision), and
+`s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
+`officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -872,7 +873,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 29 baseline specifications first;
+The `existing` Playwright project runs the 30 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1252,8 +1253,17 @@ Claims retain their cited versions and show **Not current** when readable
 evidence changes. Reviewing a claim starts its readable citations at the current
 material versions; its verification state is not automatically changed.
 The default **Exploration view** shows the authorized records. **Official
-view** is explicitly empty until S-08 decision consent and officialization
-exist; switching views does not write or publish anything. Material bodies are
+view** reads the topic's official content from the server
+(`read_official_content_reflected`): before any officialization it shows **No
+official content yet**; afterwards it shows the current official version with
+its decision wording and topic versions, wording, conditions, uncertainty,
+agreeing members, who officialized it and when, the line **Officializing is not
+verification.**, past official versions, and the topic's unresolved objections,
+disputes and conditional claims with links back to the exploration view.
+Agreeing members and the officializing member appear by handle, or as **a former
+member** once removed. Every current topic member sees the same official
+content; a nonmember gets the same `not found` as an unknown topic. Switching
+views does not write or publish anything. Material bodies are
 requested only when opened and are authorized again on the server. Other
 people's private materials disclose neither metadata nor identifiers; only
 visible claims citing those materials contribute an inaccessible-evidence
@@ -1439,8 +1449,34 @@ read without navigation. A material revision advances topic context and displays
 Earlier statements remain in history but do not count until members align and
 state again at the current topic version. An open preview becomes an immediate
 invalid alert, remains invalid until explicitly closed, and never reopens itself.
-Closing returns focus to **Preview official content**. This story does not add
-officialization commands, conditional consensus, or reconsideration.
+Closing returns focus to **Preview official content**.
+
+At consensus, the open preview lets any current related member press
+**Officialize decision**, described by **Officializing is not verification.
+Claims keep their own review states, and unresolved objections and disputes stay
+open.** The preview is the confirmation step; the topic owner has no extra
+right, and members who are not related see **Only related members can
+officialize this decision.** instead. The server (`officialize_decision`)
+re-checks that every related member explicitly agreed to the current wording at
+the current topic version and records that wording, its conditions and
+uncertainty, the topic version, the agreeing members and their statements as
+the next official version in the topic's official record. The commit is atomic
+and refused if anything in the topic changed since that check; it changes no
+claim state, review, objection, understanding or topic version. A refusal
+records nothing and says why (the topic, wording or statements changed;
+agreement missing; already official; not related); an outcome-unknown retry
+reuses the same request. **Officialize again to confirm** remains available
+outside the preview until an unknown outcome is confirmed, even if live updates
+already show that wording as official or invalidate the preview. This recovery
+replays the retained request, not a new officialization. Every current member receives a content-free
+`agreement` notification, and the section then states which official version
+records which wording and topic version. A wording already official at the
+current topic version cannot be officialized again. Later wording or topic
+changes leave the official version current and are stated neutrally in the
+official view; a revised wording that every related member agrees to again
+becomes the next official version, and earlier versions stay readable.
+Conditional consensus, reconsideration and withdrawing an officialization are
+not available.
 
 `withdrawal.spec.ts` covers registrant withdrawal and a member's original-location
 access-loss report, including the S-05 reasons, citing claims' distinct review
@@ -1475,6 +1511,17 @@ statement acknowledgements across live wording changes. Set
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/consensus.spec.ts --repeat-each=3
+```
+
+`officialization.spec.ts` is a configured Playwright specification. Each of its
+three scenarios seeds its own topic with `tracer_owner` and `tracer_observer`
+as related members and `tracer_consultant` as a member who is not related; the
+topic-changing fence is a CLI revision of a **Topic members** material. Set
+`TRACER_CONSULTANT_PASSWORD` as well as the owner and observer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/officialization.spec.ts --repeat-each=3
 ```
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and

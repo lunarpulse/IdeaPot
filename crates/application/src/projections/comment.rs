@@ -146,6 +146,7 @@ fn fold_inner(
             | DomainEvent::DecisionProposed(_)
             | DomainEvent::DecisionRevised(_)
             | DomainEvent::DecisionStatementRecorded(_)
+            | DomainEvent::DecisionOfficialized(_)
             | DomainEvent::ItemShared(_)
             | DomainEvent::ShareStopped(_)
             | DomainEvent::TopicOpened(_) => {}

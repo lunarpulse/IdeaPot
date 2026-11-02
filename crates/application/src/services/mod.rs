@@ -20,6 +20,7 @@ pub mod expert_request;
 pub mod expert_request_delivery;
 pub mod key_questions;
 mod observe;
+pub mod official;
 pub mod presence;
 pub mod reuse_candidates;
 pub mod round_opening;

@@ -326,6 +326,7 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::DecisionProposed(event) => Some(event.topic_id),
         DomainEvent::DecisionRevised(event) => Some(event.topic_id),
         DomainEvent::DecisionStatementRecorded(event) => Some(event.topic_id),
+        DomainEvent::DecisionOfficialized(event) => Some(event.topic_id),
         DomainEvent::MaterialRegistered(event) => Some(event.topic_id),
         DomainEvent::ItemShared(event) => Some(event.topic_id),
         DomainEvent::ShareStopped(event) => Some(event.topic_id),

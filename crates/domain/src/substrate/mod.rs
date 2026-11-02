@@ -125,6 +125,7 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
         | DomainEvent::DecisionProposed(_)
         | DomainEvent::DecisionRevised(_)
         | DomainEvent::DecisionStatementRecorded(_)
+        | DomainEvent::DecisionOfficialized(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

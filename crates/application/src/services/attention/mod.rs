@@ -495,6 +495,7 @@ impl AttentionService<'_> {
                 },
                 history: Vec::new(),
                 context_change: None,
+                official: None,
             }
         };
         let mut expert = ExpertInputs {

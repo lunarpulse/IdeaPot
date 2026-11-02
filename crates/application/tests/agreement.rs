@@ -1317,3 +1317,64 @@ async fn hidden_context_material_metadata_and_reason_are_not_read_or_serialized(
     assert!(!json.contains(&material.to_string()));
     assert!(spy.reads.lock().iter().all(|id| !denied.contains(id)));
 }
+
+#[tokio::test]
+async fn the_s08_read_reports_the_current_official_record_and_omits_it_before_one_exists() {
+    let f = Fixture::new().await;
+    let question = f.question().await;
+    f.propose().await;
+    for who in [f.owner, f.member] {
+        f.align(who, question, false).await;
+    }
+    let version = f.version().await;
+    for who in [f.owner, f.member] {
+        f.execute(
+            who,
+            statement(version, 1, "Agree", "Ready to run it", "Holder"),
+        )
+        .await
+        .unwrap();
+    }
+    let before = f.view().await;
+    assert_eq!(before.consensus.outcome, "Consensus");
+    assert_eq!(before.official, None);
+    let json = serde_json::to_string(&before).unwrap();
+    assert!(!json.contains("\"official\""), "{json}");
+
+    let receipt = officialize_decision(
+        &OfficializationPorts {
+            commit: f.store.as_ref(),
+            reads: f.store.as_ref(),
+            ids: f.ids.as_ref(),
+            clock: &Clock,
+        },
+        &principal(f.member),
+        OfficializeDecisionRequest {
+            topic_id: f.topic,
+            command_id: f.ids.next_uuid(),
+            topic_version: version,
+            wording_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.official_version, 1);
+    let expected = Some(OfficialStatusWire {
+        official_version: 1,
+        wording_version: 1,
+        topic_version: version,
+    });
+    for viewer in [f.owner, f.member, f.observer] {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        assert_eq!(view.official, expected, "viewer {viewer}");
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"official\":{"), "{json}");
+    }
+    // Only the official status differs; consensus, statements and history stay.
+    let mut after = f.view().await;
+    after.official = None;
+    assert_eq!(after, before);
+    // A later revision is a new wording; the status keeps the official versions.
+    f.execute(f.member, revise(version, 1)).await.unwrap();
+    assert_eq!(f.view().await.official, expected);
+}

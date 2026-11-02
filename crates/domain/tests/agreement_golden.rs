@@ -68,6 +68,32 @@ fn agreement_events_replay_static_canonical_goldens() {
             }),
             include_str!("golden/agreement_decision_statement_recorded.canonical.hex"),
         ),
+        (
+            "agreement_decision_officialized",
+            DomainEvent::DecisionOfficialized(DecisionOfficialized {
+                schema_version: 1,
+                official_version: 1,
+                decision_id: id(2),
+                topic_id: id(1),
+                wording_version: 2,
+                topic_version: 8,
+                wording: r(6, 1),
+                conditions: Some(r(4, 2)),
+                uncertainty: None,
+                agreements: vec![
+                    OfficialAgreement {
+                        member: id(5),
+                        statement_id: id(9),
+                    },
+                    OfficialAgreement {
+                        member: id(11),
+                        statement_id: id(12),
+                    },
+                ],
+                officialized_by: id(11),
+            }),
+            include_str!("golden/agreement_decision_officialized.canonical.hex"),
+        ),
     ];
     for (name, event, expected) in cases {
         let actual = encode_hex(&event);

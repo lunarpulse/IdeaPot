@@ -7,6 +7,7 @@ pub mod components;
 pub mod expert_request;
 pub(crate) mod key_questions;
 pub(crate) mod live_updates;
+pub mod official;
 pub mod routes;
 pub mod sharing;
 pub mod sharing_policy;

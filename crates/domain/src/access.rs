@@ -313,6 +313,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         DecisionProposed(e) => Some(e.topic_id),
         DecisionRevised(e) => Some(e.topic_id),
         DecisionStatementRecorded(e) => Some(e.topic_id),
+        DecisionOfficialized(e) => Some(e.topic_id),
         TopicMemberAdmitted(e) => Some(e.topic_id),
         TopicMemberRemoved(e) => Some(e.topic_id),
         TopicMemberRelated(e) => Some(e.topic_id),
@@ -422,7 +423,10 @@ pub fn notification_decision(
                 N::None
             }
         }
-        DecisionProposed(_) | DecisionRevised(_) | DecisionStatementRecorded(_) => {
+        DecisionProposed(_)
+        | DecisionRevised(_)
+        | DecisionStatementRecorded(_)
+        | DecisionOfficialized(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Agreement
             } else {
@@ -1485,8 +1489,8 @@ mod tests {
     #[test]
     fn agreement_notifications_include_members_not_private_reasons_or_topic_versions() {
         use crate::agreement::{
-            decision_stream_id, DecisionPosition, DecisionProposed, DecisionRevised,
-            DecisionStatementRecorded, StatementAudience,
+            decision_stream_id, DecisionOfficialized, DecisionPosition, DecisionProposed,
+            DecisionRevised, DecisionStatementRecorded, OfficialAgreement, StatementAudience,
         };
         use crate::topic::ContentRef;
         use crate::DomainEvent;
@@ -1538,8 +1542,25 @@ mod tests {
                 wording_version: 2,
                 topic_version: 7,
                 position: DecisionPosition::Hold,
-                reason,
+                reason: reason.clone(),
                 audience: StatementAudience::Holder,
+            }),
+            // Officialization reaches every current member, related or not.
+            DomainEvent::DecisionOfficialized(DecisionOfficialized {
+                schema_version: 1,
+                official_version: 1,
+                decision_id,
+                topic_id,
+                wording_version: 2,
+                topic_version: 7,
+                wording: reason,
+                conditions: None,
+                uncertainty: None,
+                agreements: vec![OfficialAgreement {
+                    member: related,
+                    statement_id: Uuid::from_u128(9),
+                }],
+                officialized_by: related,
             }),
         ];
         for event in events {

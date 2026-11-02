@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 import type { Locator, Page, Request, Response } from "@playwright/test";
@@ -416,3 +416,87 @@ export const attentionReasons = (list: { items: { reason: string }[] }) => list.
 
 /** The private Q&A article whose question is exactly `question`. */
 export const qaArticle = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
+
+// Decision officialization (5.1).
+export const decisionPanel = (page: Page) => page.locator('[data-component="consensus-panel"]');
+export const officialContent = (page: Page) => page.locator('[data-component="official-content"]');
+
+type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[] };
+
+/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id. */
+export function seedTopic(directory: string, key: string, topic: SeedTopic): string {
+  const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+  const people = [topic.owner, ...topic.members, ...topic.related.map(member => member.handle)];
+  if (people.includes("tracer_consultant")) fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
+  fixture.topics = [{ key, ...topic }];
+  fixture.data_processing.approved_topics = [key];
+  const path = join(directory, `${randomUUID()}.json`);
+  writeFileSync(path, JSON.stringify(fixture));
+  const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
+  const id: string | undefined = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
+  if (!id) throw new Error(`Seed CLI omitted topic ${key}`);
+  return id;
+}
+
+/** Submits an S-07 or S-08 form, then waits for its committed status and the panel's refreshed read. */
+export async function submitTo(page: Page, target: Locator, name: string, kind: "understanding" | "agreement"): Promise<{ target_id: string }> {
+  // Register both listeners before submitting: the refreshed read starts as soon as the commit completes.
+  const refresh = page.waitForResponse(response => response.ok() && response.url().includes(`read_topic_${kind}_reflected`));
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(`submit_${kind}`)),
+    target.getByRole("button", { name, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  const result = await response.json() as { target_id: string };
+  // A successful first proposal replaces its form with the revision form.
+  if (name !== "Propose decision wording") await expect(target.getByRole("status")).toHaveText("Committed.");
+  await (await refresh).finished();
+  const panel = kind === "understanding" ? understanding(page) : decisionPanel(page);
+  await expect(panel.locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  return result;
+}
+
+export async function fillStatement(target: Locator, position: "Agree" | "Dissent" | "Hold", audience: "Holder" | "RelatedMembers", reason: string) {
+  await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption(position);
+  await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption(audience);
+  await target.getByLabel("Reason", { exact: true }).fill(reason);
+}
+
+/** Answers the topic's one shared key question in S-07 and waits until the check is Aligned at the panel's topic version. */
+export async function checkUnderstanding(page: Page, question: string, answer: string, reason: string) {
+  const check = await form(understanding(page), "Check understanding");
+  await check.getByLabel(question, { exact: true }).fill(answer);
+  await check.getByLabel("Reason", { exact: true }).fill(reason);
+  await submitTo(page, check, "Check understanding", "understanding");
+  await expect(latestCheck(page).locator("p").first()).toHaveText(`Aligned at Topic v${await topicVersion(page)}.`);
+}
+
+export type OfficialRead<T> = { value: T; text: string; cursor: string };
+
+/** Switches a closed S-02 official view on and returns the official content read it applied (picked by `data-reflected-cursor`). */
+export async function openOfficialView<T>(page: Page): Promise<OfficialRead<T>> {
+  const reads = new Map<string, OfficialRead<T>>();
+  const remember = async (response: Response) => {
+    if (!response.ok() || !response.url().includes("read_official_content_reflected")) return;
+    // A read still in flight when the page closes rejects; that must not fail the test.
+    const dto = await response.json().catch(() => null);
+    if (dto?.status === "ready") reads.set(dto.cursor, { value: dto.value, text: JSON.stringify(dto), cursor: dto.cursor });
+  };
+  page.on("response", remember);
+  try {
+    const toggle = page.getByRole("button", { name: "Official view", exact: true });
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(officialContent(page)).toHaveAttribute("data-hydrated", "true");
+    let applied: OfficialRead<T> | undefined;
+    await expect.poll(async () => {
+      const cursor = await officialContent(page).locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      applied = cursor ? reads.get(cursor) : undefined;
+      return applied !== undefined;
+    }).toBe(true);
+    return applied!;
+  } finally {
+    page.off("response", remember);
+  }
+}

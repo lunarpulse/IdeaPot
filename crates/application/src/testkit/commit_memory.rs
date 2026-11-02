@@ -745,6 +745,7 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                     DomainEvent::DecisionProposed(event) => event.topic_id == topic_id,
                     DomainEvent::DecisionRevised(event) => event.topic_id == topic_id,
                     DomainEvent::DecisionStatementRecorded(event) => event.topic_id == topic_id,
+                    DomainEvent::DecisionOfficialized(event) => event.topic_id == topic_id,
                     DomainEvent::SharingAdminDesignated(_)
                     | DomainEvent::SharingAdminRevoked(_)
                     | DomainEvent::SharingDefaultSet(_) => false,

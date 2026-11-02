@@ -137,12 +137,14 @@ impl TopicAgreementService {
         }
         let fold = Fold::from_snapshot(&snapshot);
         let mut state = agreement::DecisionState::default();
+        let mut official = agreement::OfficialState::default();
         let mut wording_times = BTreeMap::new();
         let mut statements = Vec::new();
         let mut latest_statements = BTreeMap::new();
         let mut latest_alignment = None;
         for recorded in &snapshot.events {
             agreement::evolve(&mut state, &recorded.event);
+            agreement::evolve_official(&mut official, &recorded.event);
             match &recorded.event {
                 DomainEvent::DecisionProposed(_) => {
                     wording_times.insert(1, recorded.header.recorded_at);
@@ -442,6 +444,11 @@ impl TopicAgreementService {
             },
             history,
             context_change,
+            official: official.records.last().map(|record| OfficialStatusWire {
+                official_version: record.official_version,
+                wording_version: record.wording_version,
+                topic_version: record.topic_version,
+            }),
         };
         let decision = AccessService::new(self.access.clone())
             .topic_access(principal, topic_id)

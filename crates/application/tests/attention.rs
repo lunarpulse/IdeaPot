@@ -18,7 +18,7 @@ use ideapot_application::{
     answer_expert_request, approve_data_processing, ask_question, decline_expert_request,
     dispatch_expert_request, handle_agreement, handle_membership, handle_open_topic,
     handle_understanding, handle_workbench, mark_attention_read,
-    notification_preferences_stream_id, open_ai_session,
+    notification_preferences_stream_id, officialize_decision, open_ai_session,
     ports::topic::TopicListSnapshot,
     raise_question_limit, read_notification_settings, request_expert_clarification,
     resume_ai_session, set_notification_settings,
@@ -34,10 +34,10 @@ use ideapot_application::{
     AttentionItemKey, AttentionReadPorts, AttentionService, DomainEvent, ExpertRequestStatus,
     ExpertRequestSummary, IdPort, LedgerPosition, LedgerReaderPort, MembershipAction,
     MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, NotificationDelivery,
-    NotificationEvent, OpenTopicRequest, PartialPerspective, PortError, Principal,
-    RecordedDomainEvent, TopicAccessSnapshot, TopicAgreementService, TopicListItem, TopicListPort,
-    TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    NotificationEvent, OfficializationPorts, OfficializeDecisionRequest, OpenTopicRequest,
+    PartialPerspective, PortError, Principal, RecordedDomainEvent, TopicAccessSnapshot,
+    TopicAgreementService, TopicListItem, TopicListPort, TopicUnderstandingService,
+    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -2753,6 +2753,49 @@ async fn settings_read_marks_and_list_reads_leave_understanding_and_agreement_un
             notification_preferences_stream_id(event.person_id())
         );
         assert_eq!(record.header.actor.id, event.person_id().to_string());
+    }
+}
+
+#[tokio::test]
+async fn officializing_adds_no_item_and_changes_no_members_list() {
+    let w = World::new(4).await;
+    w.dispute_in(w.topic).await;
+    let question = w.key_question(OWNER).await;
+    w.propose_decision(CONDITION).await;
+    for member in [OWNER, R] {
+        w.align(member, question).await;
+    }
+    for member in [OWNER, R] {
+        w.state(member, 1, "Agree").await;
+    }
+    let mut before = Vec::new();
+    for viewer in MEMBERS {
+        before.push(w.list(viewer).await);
+    }
+    assert!(
+        before.iter().all(|list| !list.items.is_empty()),
+        "the dispute is listed for every member"
+    );
+    let receipt = officialize_decision(
+        &OfficializationPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.as_ref(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(R),
+        OfficializeDecisionRequest {
+            topic_id: w.topic,
+            command_id: w.command(),
+            topic_version: w.topic_version().await,
+            wording_version: 1,
+        },
+    )
+    .await
+    .expect("officialized");
+    assert_eq!(receipt.official_version, 1);
+    for (viewer, list) in MEMBERS.into_iter().zip(&before) {
+        assert_eq!(&w.list(viewer).await, list, "viewer {viewer}");
     }
 }
 

@@ -1,14 +1,16 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Delivery decisions use authoritative metadata, not protected content reads.
 use ideapot_application::{
-    canonicalize,
+    agreement::decision_stream_id,
+    canonicalize, official_stream_id,
     ports::{realtime::SequencedEvent, WorkbenchSnapshot},
     services::access::NotificationDecision as N,
     testkit::notification_reads::NotificationReads,
     AccessService, Actor, ActorKind, AiSessionEvent, AiSessionState, CommentAdded,
-    CommentVisibility, ContentRef, DataProcessingApproved, DomainEvent, EventHeader,
-    LedgerPosition, MaterialAudience, MaterialRegistered, RecordedDomainEvent, TopicAccessFacts,
-    TopicAccessSnapshot, TopicMemberAdmitted, TopicMemberRemoved, Uuid,
+    CommentVisibility, ContentRef, DataProcessingApproved, DecisionOfficialized, DomainEvent,
+    EventHeader, LedgerPosition, MaterialAudience, MaterialRegistered, OfficialAgreement,
+    RecordedDomainEvent, TopicAccessFacts, TopicAccessSnapshot, TopicMemberAdmitted,
+    TopicMemberRemoved, Uuid,
 };
 use std::{
     collections::BTreeMap,
@@ -638,5 +640,101 @@ async fn personal_notification_events_notify_nobody_and_read_nothing() {
     assert_eq!(
         access.notifications(member, &others).await.unwrap(),
         vec![Some((N::Topic, topic)), Some((N::Material, topic))]
+    );
+}
+
+#[tokio::test]
+async fn an_officialization_notifies_current_members_only_with_agreement() {
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let officialized = |topic_id: Uuid| {
+        DomainEvent::DecisionOfficialized(DecisionOfficialized {
+            schema_version: 1,
+            official_version: 1,
+            decision_id: decision_stream_id(topic_id),
+            topic_id,
+            wording_version: 1,
+            topic_version: 4,
+            wording: reference.clone(),
+            conditions: None,
+            uncertainty: None,
+            agreements: vec![
+                OfficialAgreement {
+                    member: owner,
+                    statement_id: Uuid::from_u128(700),
+                },
+                OfficialAgreement {
+                    member: related,
+                    statement_id: Uuid::from_u128(701),
+                },
+            ],
+            officialized_by: related,
+        })
+    };
+    let page = vec![
+        sequenced(1, official_stream_id(topic), officialized(topic)),
+        // A topic nobody here belongs to.
+        sequenced(
+            2,
+            official_stream_id(other_topic),
+            officialized(other_topic),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(2),
+            },
+            events: vec![page[0].recorded.clone()],
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    // Related or not, every current member is told only that S-08 changed.
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            vec![Some((N::Agreement, topic)), None],
+            "{member}"
+        );
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None, None]
+    );
+    // Judged on the facts at delivery: a removed agreeing member gets nothing.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None, None]
+    );
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![Some((N::Agreement, topic)), None]
     );
 }

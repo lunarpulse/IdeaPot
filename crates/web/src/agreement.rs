@@ -189,6 +189,11 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     let mut snapshot = use_signal(|| None::<(TopicAgreementWire, String)>);
     let mut hydrated = use_signal(|| false);
     let mut preview = use_signal(|| None::<Preview>);
+    let mut official_retry = use_signal(|| None::<OfficializeDecisionWire>);
+    let mut official_pending = use_signal(|| false);
+    let mut official_success = use_signal(|| None::<u64>);
+    let mut official_error = use_signal(|| None::<String>);
+    let mut official_unknown = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
@@ -206,6 +211,35 @@ pub fn TopicAgreement(topic_id: String) -> Element {
             result
         }
     }));
+    // Both the preview action and outcome-unknown recovery use this same
+    // submission path; recovery supplies the exact retained request.
+    let mut submit_official = move |request: OfficializeDecisionWire| {
+        if official_pending() {
+            return;
+        }
+        official_retry.set(Some(request.clone()));
+        official_pending.set(true);
+        official_error.set(None);
+        official_success.set(None);
+        spawn(async move {
+            match crate::official::officialize_decision(request).await {
+                Ok(result) => {
+                    official_retry.set(None);
+                    official_unknown.set(false);
+                    official_success.set(Some(result.official_version));
+                    preview.set(None);
+                    resource.restart();
+                    crate::workbench::restore_focus("officialization-status");
+                }
+                Err(error) => {
+                    let message = officialization_failure(&error);
+                    official_unknown.set(message == OFFICIALIZATION_UNKNOWN);
+                    official_error.set(Some(message));
+                }
+            }
+            official_pending.set(false);
+        });
+    };
     let response = resource.read();
     let denied = matches!(&*response, Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found");
     if denied {
@@ -301,6 +335,9 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     }
                     h3 { class: "mt-5 font-semibold", "Officialization" }
                     p { "Official content can be previewed only after every related member has explicitly agreed." }
+                    if let Some(official) = &data.official {
+                        p { id: "decision-official-status", "Official version {official.official_version} records decision wording v{official.wording_version} at Topic v{official.topic_version}. Read it in the Official view of the topic workbench." }
+                    }
                     button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\" || preview_invalidated}", "aria-describedby": "agreement-preview-reason",
                         onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) }; move |_| { if allowed && !matches!(*preview.peek(), Some(Preview::Invalidated { .. })) { preview.set(Some(versions)); } } }, "Preview official content"
                     }
@@ -308,6 +345,18 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         if preview_invalidated { "Close the invalidated preview before opening a new preview. " }
                         if data.consensus.block_reason.as_deref() == Some("StatementsNotCurrent") { "The topic context changed after statements were recorded; statements at earlier topic versions do not count. Every related member must state again at Topic v{data.topic_version}." }
                         else { "{block_text(data.consensus.block_reason.as_deref())}" }
+                    }
+                    if let Some(version) = official_success() {
+                        p { id: "officialization-status", role: "status", tabindex: "-1",
+                            onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+                            "Officialized as official version {version}. Read it in the Official view of the topic workbench."
+                        }
+                    }
+                    if let Some(error) = official_error() { p { id: "officialization-error", role: "alert", "{error}" } }
+                    if official_unknown() {
+                        if let Some(request) = official_retry() {
+                            OfficializationRecovery { pending: official_pending(), onretry: move |_| submit_official(request.clone()) }
+                        }
                     }
                     if let Some(Preview::Invalidated { topic_version, wording_version, cause }) = preview() {
                         section { role: "alert", tabindex: "-1",
@@ -333,6 +382,21 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                                     WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
                                     h4 { "Agreed by" } ul { for member in &data.related_members { li { "{member.handle}" } } }
                                     p { "This preview does not formalize the decision." }
+                                    OfficializeControls {
+                                        official: data.official.clone(), viewer_related: data.viewer_related,
+                                        topic_version: data.topic_version, wording_version: decision.wording_version,
+                                        pending: official_pending(), recovering: official_unknown(),
+                                        onofficialize: {
+                                                let topic_id = data.topic_id;
+                                                let topic_version = data.topic_version;
+                                                let wording_version = decision.wording_version;
+                                                move |_| {
+                                                    if official_pending() { return; }
+                                                    let request = official_retry.peek().as_ref().filter(|request| request.topic_version == topic_version && request.wording_version == wording_version).cloned().unwrap_or_else(|| OfficializeDecisionWire { command_id: Uuid::now_v7(), topic_id, topic_version, wording_version });
+                                                    submit_official(request);
+                                                }
+                                            },
+                                    }
                                     button { r#type: "button", onclick: move |_| { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); }, "Close preview" }
                                 }
                             }
@@ -345,6 +409,64 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                 }
             } else if failed { p { role: "alert", "Agreement could not be loaded." } button { onclick: move |_| resource.restart(), "Retry decision" } }
             else { p { role: "status", "Loading decision…" } }
+        }
+    }
+}
+
+const OFFICIALIZATION_UNKNOWN: &str = "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused.";
+
+fn officialization_failure(error: &ServerFnError) -> String {
+    let ServerFnError::ServerError { message, .. } = error else {
+        return OFFICIALIZATION_UNKNOWN.into();
+    };
+    match message.as_str() {
+        "Context changed since you loaded it; reload to compare" => "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.",
+        "Officializing requires explicit agreement from every related member on the current wording at the current topic version." => "Officialization was not recorded: every related member must explicitly agree on this wording at the current topic version.",
+        "This wording is already official at the current topic version." => "This wording is already official at the current topic version.",
+        "Only related members can officialize this decision." => "Only related members can officialize this decision.",
+        "not found" => "Topic unavailable",
+        _ => OFFICIALIZATION_UNKNOWN,
+    }.into()
+}
+
+/// Recovery remains outside the preview so live context/wording changes cannot
+/// discard an unconfirmed command or make the user submit a different one.
+#[component]
+fn OfficializationRecovery(pending: bool, onretry: EventHandler<MouseEvent>) -> Element {
+    rsx! {
+        p { id: "officialization-recovery-reason", "Confirm the outcome of your earlier officialization request. This reuses that exact request and cannot record a second official version." }
+        button { id: "officialize-recovery", r#type: "button", "aria-describedby": "officialization-recovery-reason", disabled: pending, onclick: move |event| onretry.call(event),
+            if pending { "Confirming officialization…" } else { "Officialize again to confirm" }
+        }
+    }
+}
+
+#[component]
+fn OfficializeControls(
+    official: Option<OfficialStatusWire>,
+    viewer_related: bool,
+    topic_version: u64,
+    wording_version: u64,
+    pending: bool,
+    #[props(default)] recovering: bool,
+    onofficialize: EventHandler<MouseEvent>,
+) -> Element {
+    if let Some(official) = official.filter(|official| {
+        official.wording_version == wording_version && official.topic_version == topic_version
+    }) {
+        return rsx! { p { "This wording is already official as official version {official.official_version} at Topic v{official.topic_version}." } };
+    }
+    if !viewer_related {
+        return rsx! { p { "Only related members can officialize this decision." } };
+    }
+    if recovering {
+        return rsx! {};
+    }
+    rsx! {
+        p { "Officializing records this wording, its conditions and uncertainty, Topic v{topic_version} and the members who agreed as the decision's official content." }
+        p { id: "officialize-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
+        button { id: "officialize-decision", r#type: "button", "aria-describedby": "officialize-not-verification", disabled: pending, onclick: move |event| onofficialize.call(event),
+            if pending { "Officializing…" } else { "Officialize decision" }
         }
     }
 }
@@ -654,5 +776,133 @@ mod withdrawal_tests {
         assert!(html.find(legacy).unwrap() < html.find(later).unwrap());
         assert_eq!(html.matches(legacy).count(), 1);
         assert!(html.contains("Corrected evidence"));
+    }
+}
+
+#[cfg(test)]
+mod officialization_tests {
+    use super::*;
+
+    #[component]
+    fn ControlsHarness(
+        viewer_related: bool,
+        official: Option<OfficialStatusWire>,
+        pending: bool,
+    ) -> Element {
+        rsx! { OfficializeControls { official, viewer_related, topic_version: 7, wording_version: 2, pending, onofficialize: move |_| {} } }
+    }
+
+    fn render(viewer_related: bool, official: Option<OfficialStatusWire>, pending: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            ControlsHarness,
+            ControlsHarnessProps {
+                official,
+                viewer_related,
+                pending,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn only_related_members_see_the_officialization_action() {
+        let denied = render(false, None, false);
+        assert!(denied.contains("Only related members can officialize this decision."));
+        assert!(!denied.contains("<button"));
+        let allowed = render(true, None, false);
+        assert!(allowed.contains("Officialize decision"));
+        assert!(allowed.contains("Officializing is not verification."));
+        assert!(allowed.contains("aria-describedby=\"officialize-not-verification\""));
+        assert!(!allowed.contains("role=\"status\""));
+        assert!(!allowed.contains("role=\"alert\""));
+        assert!(!allowed.contains("<article"));
+        let pending = render(true, None, true);
+        assert!(pending.contains("Officializing…"));
+        assert!(pending.contains("disabled"));
+    }
+
+    #[test]
+    fn already_official_wording_has_no_action_but_new_context_does() {
+        let status = OfficialStatusWire {
+            official_version: 3,
+            wording_version: 2,
+            topic_version: 7,
+        };
+        let html = render(true, Some(status.clone()), false);
+        assert!(
+            html.contains("This wording is already official as official version 3 at Topic v7.")
+        );
+        assert!(!html.contains("<button"));
+        let html = render(
+            true,
+            Some(OfficialStatusWire {
+                topic_version: 6,
+                ..status
+            }),
+            false,
+        );
+        assert!(html.contains("Officialize decision"));
+    }
+
+    #[component]
+    fn RecoveryHarness(official: Option<OfficialStatusWire>, pending: bool) -> Element {
+        rsx! {
+            OfficializeControls { official, viewer_related: true, topic_version: 7, wording_version: 2, pending, recovering: true, onofficialize: move |_| {} }
+            OfficializationRecovery { pending, onretry: move |_| {} }
+        }
+    }
+
+    #[test]
+    fn outcome_unknown_keeps_recovery_after_live_official_status_without_a_new_action() {
+        for official in [
+            None,
+            Some(OfficialStatusWire {
+                official_version: 3,
+                wording_version: 2,
+                topic_version: 7,
+            }),
+        ] {
+            for pending in [false, true] {
+                let mut dom = VirtualDom::new_with_props(
+                    RecoveryHarness,
+                    RecoveryHarnessProps {
+                        official: official.clone(),
+                        pending,
+                    },
+                );
+                dom.rebuild_in_place();
+                let html = dioxus_ssr::render(&dom);
+                assert!(html.contains("id=\"officialize-recovery\""));
+                assert!(html.contains("aria-describedby=\"officialization-recovery-reason\""));
+                assert!(!html.contains("id=\"officialize-decision\""));
+                assert_eq!(html.matches("<button").count(), 1);
+                assert_eq!(html.contains("disabled"), pending);
+                assert!(html.contains(if pending {
+                    "Confirming officialization…"
+                } else {
+                    "Officialize again to confirm"
+                }));
+                if official.is_some() {
+                    assert!(html.contains(
+                        "This wording is already official as official version 3 at Topic v7."
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn officialization_errors_preserve_known_outcomes_and_uncertain_retries() {
+        for (error, expected) in [
+            ("Context changed since you loaded it; reload to compare", "the topic, the wording or the statements changed"),
+            ("Officializing requires explicit agreement from every related member on the current wording at the current topic version.", "every related member must explicitly agree"),
+            ("This wording is already official at the current topic version.", "This wording is already official"),
+            ("Only related members can officialize this decision.", "Only related members"),
+            ("not found", "Topic unavailable"),
+            ("unavailable", "Outcome unknown: officialization may or may not have been recorded."),
+        ] {
+            assert!(officialization_failure(&ServerFnError::new(error)).contains(expected));
+        }
     }
 }

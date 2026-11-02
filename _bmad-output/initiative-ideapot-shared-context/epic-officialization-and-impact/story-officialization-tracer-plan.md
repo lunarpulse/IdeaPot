@@ -3,8 +3,8 @@ title: '공식화 tracer: 합의된 결정을 공식 내용으로 기록하고 �
 type: 'feature'
 ticket: '1'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '0da27d75c1463e9376032a7365d78a42a2260081'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -171,9 +171,73 @@ deferred: []
 
 ## Implementation Notes
 
+- **웹 표면:** `crates/web/src/official.rs`에 공식 내용의 서버 반영 읽기·공식화 서버 함수와 S-02 `OfficialContent`를 추가했다. 공식 뷰는 선택한 동안만 mount되며 `Topic`·`Agreement` 알림으로 다시 읽는다. 미해결 지점은 이미 권한 판정을 거친 S-02 payload에서만 계산하고 탐색 뷰의 기존 `detail_request` 경로로 연결한다. 현재·과거 공식 버전과 맥락·문구 변경 사실 줄을 구분하며 공식화를 검증으로 표시하지 않는다.
+- **S-08:** 기존 미리보기·무효화 규칙을 유지하고 관련 구성원의 명시 공식화, 동일 버전 요청의 command id 재사용, 이미 공식인 문구의 버튼 제거, 성공 포커스 및 오류별 안내를 추가했다. 새 목록에는 `article`을 사용하지 않는다. 공식화 제어부와 공식 내용 렌더링·미해결 지점 계산에 단위 테스트를 추가했다.
+- **domain·wire·저장:** `agreement.rs`에 별도 공식 stream·이벤트·순수 공식화 결정·순서 있는 공식 이력을 구현했다. `DomainEvent` canonical·알림·모든 exhaustive no-op·wire/ledger codec·PG/Turso projection·memory 사안 귀속을 연결했다. 새 golden은 `agreement_decision_officialized.canonical.hex` 하나이며 기존 golden diff는 없다. agreement wire의 `official`은 없으면 생략하므로 이전 JSON 바이트를 유지한다.
+- **application:** 새 `services/official.rs`의 묶음 ports/request, 사람 판정 → 단일 snapshot → 구성원·관련 권한 → replay → 결정 → 원자 commit 순서를 구현했다. expected versions는 사안·decision·공식·포함한 동의 표명 stream뿐이고 guard scope는 `All`, 이벤트 1개·본문 쓰기 0이다. 공식 읽기는 현재 구성원 권한과 반환 전 접근을 재확인하고 epic 7용 lineage 타입과 UUID 없는 화면 DTO를 분리한다. 화면 DTO 변환은 소유한 본문 문자열을 이동해 불필요한 복사를 하지 않는다. S-08 상태는 기존 snapshot을 재사용하고 attention 읽기는 늘리지 않는다.
+- **테스트:** 새 domain/application `officialization.rs`가 I/O 표의 거부·멱등·권한 상실 replay·동시 공식화·판단 뒤 사안 쓰기·주장/정렬 불변·현재/과거 읽기·이름·반환 전 접근 변경을 고정한다. 공유 conformance `decision_officialization`은 attribution·replay·AlreadyOfficial·새 Dissent guard·단계별 rollback을 세 backend에서 확인한다. 서버 접근 테스트는 관련/비관련/비구성원·미인증·UUID/비공개 내용 비노출·구성원별 동일 읽기를 확인하고 SSE 재전송은 전달 시점 구성원으로 다시 판정한다. e2e 3개 시나리오를 등록하고 README를 31 spec/30 baseline/stack당 76 test로 갱신했다.
+- **보수적 선택:** 승인된 기본값 10개를 그대로 적용했다. 표명 최신 선택은 기존 합의 규칙과 같은 private helper를 공유하며 `consensus`의 시그니처·결과는 바꾸지 않는다. 명령 관측은 기존 agreement 명령과 같은 `observe::command`를 재사용한다(새 설정·알림·telemetry 표면 없음).
+- **리뷰 수정 — 응답 유실 재확인:** 결과 미확인 요청을 `official_unknown`으로 새 공식화와 구분했다. 미리보기 밖 `Officialize again to confirm`은 live 공식 상태·미리보기 무효화와 무관하게 남아 `official_retry`의 정확한 요청을 공통 제출 경로로 재전송한다. 확인된 receipt를 받아야 복구 버튼이 사라지고 성공 줄로 focus가 이동한다. 미확인 동안 새 공식화 버튼은 숨긴다. 서버·저장 계약은 바꾸지 않았다. 렌더 회귀 테스트와 기존 e2e 두 번째 시나리오에 `route.fetch()` commit → `route.abort("failed")` 응답 유실 → live 공식 상태 확인 → UI 복구를 추가해 요청 body 바이트·원 receipt·공식 버전 하나·성공 focus를 확인했다. spec/test 수는 그대로다.
+
+**응답 유실 리뷰 수정 검증** (로그 `/tmp/ideapot-officialization-recovery-20261102/`; 빌드 환경·cargo 직렬 규칙 동일):
+
+| 명령 | 결과·경과 | 로그 |
+| --- | --- | --- |
+| `df -h /mnt/build/cargo-magicpot /tmp` | exit 0, 0.01초 | `preflight-disk.log` |
+| `cargo fmt --all && cargo fmt --check` | exit 0, 1.92초 | `format.log` |
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | 첫 실행 exit 101, 19.55초: 공유 callback의 `mut` 누락. 수정 후 exit 0, 8.43초 | `check.log`, `check-fixed.log` |
+| `cargo test -p ideapot-web --features server` | exit 0, 24.25초; 134 unit + 5 integration 통과 | `tests-web.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 9.38초 | `clippy-wasm.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | exit 0, 23.31초 | `clippy.log` |
+| `cargo fmt --all && cargo fmt --check` | exit 0, 1.67초 | `format-final.log` |
+| `docker compose --profile e2e down -v` | exit 0, 0.16초 | `compose-down-before.log` |
+| `docker compose --profile e2e build` | exit 0, 449.88초(이미지 빌드) | `compose-build.log` |
+| `docker compose --profile e2e run --rm playwright /bin/sh -ec "npm ci --no-audit --no-fund >/dev/null 2>&1 && npx playwright test officialization.spec.ts --project=existing --reporter=list"` | exit 0, 전체 35.22초; 브라우저 **3 passed (20.4s)**, 응답 유실 UI 회귀 포함 | `compose-e2e-pg.log` |
+| `docker compose --profile e2e down -v` | exit 0, 11.84초 | `compose-down-after.log` |
+
+- 이 리뷰 수정은 웹·기존 browser 시나리오·README·이 계획만 바꿨다. persistence 변경이 없어 conformance를 반복하지 않았고 전체 compose/xtask gate도 실행하지 않았다. 최신 Rust 코드로 PG 이미지를 다시 빌드해 위 세 시나리오를 한 번 실행했다.
+
+
+**실행 검증** (모든 로그: `/tmp/ideapot-officialization-20261101/`, `RUST_LOG` 해제, 상속 build target·sccache 유지, cargo 직렬):
+
+| 명령 | 결과·경과 | 로그 |
+| --- | --- | --- |
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | 첫 실행 exit 101, 27.29초: RSX 과거 버전 줄의 inline `if` 문자열 파싱 실패. `format!` 표현식으로 수정 후 exit 0, 19.01초 | `check.log`, `check-fixed.log` |
+| `cargo test -p ideapot-domain` | exit 0, 5.83초; 새 golden·결정표 포함 | `tests-domain.log` |
+| `cargo test -p ideapot-wire` | exit 0, 3.77초 | `tests-wire.log` |
+| `cargo test -p ideapot-application` | exit 0, 34.62초; memory conformance 포함 | `tests-application.log` |
+| `cargo test -p ideapot-adapters --test event_wire && cargo test -p ideapot-adapters --lib ledger_codec` | exit 0, 15.95초 | `tests-adapter-events.log` |
+| `cargo test -p ideapot-web --features server` | exit 0, 29.22초; 렌더 테스트 포함 | `tests-web.log` |
+| `cargo test -p ideapot-server --features test-kit --test officialization_access --test topic_agreement_access && cargo test -p ideapot-server --features test-kit officialization_replays_agreement_to_current_members_only` | exit 0, 430.15초(컴파일 포함) | `tests-server.log` |
+| `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored` | exit 0, 78.31초 | `conformance-pg.log` |
+| `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` | exit 0, 100.88초 | `conformance-turso.log` |
+| `cargo fmt --all && cargo fmt --check` | exit 0, 1.72초 | `format.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | exit 0, 22.60초 | `clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 25.98초 | `clippy-wasm.log` |
+| `docker compose --profile e2e down -v` | exit 0, 10.83초 | `compose-down-before.log` |
+| `docker compose --profile e2e build` | exit 0, 485.05초(이미지 빌드) | `compose-build.log` |
+| `docker compose --profile e2e run --rm playwright /bin/sh -ec "npm ci --no-audit --no-fund >/dev/null 2>&1 && npx playwright test officialization.spec.ts consensus.spec.ts epic-facilitation-depth.spec.ts topic-workbench.spec.ts partial-perspective.spec.ts stale.spec.ts withdrawal.spec.ts kf2-demo.spec.ts attention-list.spec.ts --project=existing --reporter=list"` | exit 0, 전체 264.94초; 브라우저 4.1분, **24 passed**. Playwright의 `stale.spec.ts` 경로 필터가 `ai-stale.spec.ts`도 포함해 기존 4개가 추가로 실행됨 | `compose-e2e-pg.log` |
+| `docker compose --profile e2e down -v` | exit 0, 13.29초 | `compose-down-after.log` |
+| `git cat-file -e 0da27d75c1463e9376032a7365d78a42a2260081^{commit} && git merge-base --is-ancestor 0da27d75c1463e9376032a7365d78a42a2260081 HEAD` | exit 0, 0.01초 | `baseline-lineage.log` |
+| `git diff --stat 0da27d75c1463e9376032a7365d78a42a2260081 -- crates/domain/tests/golden/` | exit 0, 기존 tracked golden 변경 없음; 새 golden 하나는 untracked | `golden-diff.log` |
+| `cargo test -p ideapot-application --test officialization && cargo test -p ideapot-server --features test-kit --test officialization_access` | exit 0, 17.00초; 마지막 DTO 소유권 이동 최적화 후 재확인 | `final-official-read-move.log` |
+| `cargo fmt --all && cargo fmt --check` | exit 0, 1.72초 | `final-format.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | exit 0, 6.03초 | `final-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 0.41초 | `final-clippy-wasm.log` |
+
+- **미실행·경계:** 요청대로 전체 31 spec의 PG/Turso compose 실행은 하지 않고 PG의 새 spec·인접 spec만 한 번 실행했다. Turso는 persistence conformance만 실행했다. compose green 뒤 최종 수정은 공식 화면 DTO에 소유한 문자열을 복사 대신 이동하는 동작 불변 변경이며 위 targeted 테스트·fmt·clippy로 확인했다. 저장소 전체 test·xtask·라이선스/NOTICE gate는 오케스트레이터 몫으로 실행하지 않았다. 커밋·staging 없이 변경을 남겼고 front matter `in-progress`와 frozen 계약은 그대로 유지했다.
+
+
 ## Plan Change Log
 
+- e2e 거부·이력 시나리오의 사안 전진 fence는 자료를 미리 등록한 뒤 `ReviseMaterial`로 개정한다. 계획 Verification의 `register(...)`는 새 자료 등록만 하므로 사안 맥락 버전을 전진시키지 않는다(기존 4.9와 workbench 변경 규칙). 검증하려는 사안 전진·충돌·공식 내용 보존 동작은 그대로이며 제품 규칙은 바꾸지 않는다.
+- 응답 유실 복구는 미리보기 안의 **새** 공식화 행동과 분리하여 미리보기 밖에 둔다. 기존 안내가 약속한 “같은 요청으로 결과 확인”을 live 공식 상태나 무효화가 차단하지 않게 한 리뷰 수정이다. 이미 공식인 문구를 새 명령으로 다시 공식화하는 버튼은 계속 숨기며, 복구는 보관된 원 command만 재전송한다.
+
+
 ## Review Triage Log
+
+- 2026-11-02 리뷰 `[medium]` `[patch]`: commit 성공 뒤 HTTP 응답만 유실되면 live `official` 갱신이 미리보기 버튼을 지워 UI 재시도가 막혔다. 결과 미확인 상태와 별도 복구 행동을 추가하고 원 요청·receipt·단일 공식 버전·성공 focus를 브라우저에서 고정했다. 웹 렌더 회귀·fmt·workspace check/clippy·wasm clippy·새 이미지 PG officialization 3개 시나리오 통과.
+
 
 ## Design Notes
 
@@ -223,3 +287,10 @@ deferred: []
 **Manual checks (if no CLI):**
 - 공식화 batch를 로그나 테스트 출력으로 열어 expected version 목록이 사안·decision·공식·동의 표명 stream뿐이고 guard scope가 `All`인지 확인한다.
 - 공식 기록이 없는 계정으로 S-02 Official view를 열어 기존 두 줄 외 새 문구가 없는지 확인한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-02.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1219 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 76 passed, e2e_turso 76 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 1건(응답 유실 뒤 재시도 버튼이 라이브 갱신으로 사라짐)을 패치하고 브라우저 회귀 단계를 추가.
+- 새 이벤트 `DecisionOfficialized` + golden 1개(기존 golden 변경 없음), 마이그레이션·의존성 없음.

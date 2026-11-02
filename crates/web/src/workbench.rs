@@ -302,10 +302,7 @@ pub fn TopicWorkbench(
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| reload_generation += 1, "Reload workbench" }
                 }
                 if official() {
-                    section { class: "mt-5 rounded border border-rule p-5",
-                        h2 { "No official content yet" }
-                        p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." }
-                    }
+                    crate::official::OfficialContent { key: "official-{topic_id}", topic_id: topic_id.clone(), points: crate::official::open_points(data), detail_request }
                 }
                 div { hidden: official(),
                     section { "aria-label": "Core summary", class: "mt-5 rounded border border-rule p-5",

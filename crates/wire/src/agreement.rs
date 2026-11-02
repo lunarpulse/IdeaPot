@@ -46,6 +46,9 @@ pub struct TopicAgreementWire {
     /// Authorized statements, newest first, without internal stream identifiers.
     pub history: Vec<DecisionStatementHistoryWire>,
     pub context_change: Option<DecisionContextChangeWire>,
+    /// Current official record; absent keeps the pre-officialization key set and bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official: Option<OfficialStatusWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionContextChangeWire {
@@ -130,4 +133,49 @@ pub struct ConsensusWire {
     pub dissent: usize,
     pub hold: usize,
     pub not_stated: usize,
+}
+
+/// Request to record the current wording as the decision's official content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficializeDecisionWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub topic_version: u64,
+    pub wording_version: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficializationResultWire {
+    pub official_version: u64,
+    pub cursor: String,
+}
+/// S-08 summary of the current official record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficialStatusWire {
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub topic_version: u64,
+}
+/// S-02 official view: the current official version and earlier ones, without identifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficialContentWire {
+    pub schema_version: u32,
+    pub topic_version: u64,
+    pub read_at_micros: i64,
+    pub current_wording_version: Option<u64>,
+    pub current: Option<OfficialRecordWire>,
+    /// Replaced official versions, newest first.
+    pub past: Vec<OfficialRecordWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficialRecordWire {
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub topic_version: u64,
+    pub wording: String,
+    pub conditions: Option<String>,
+    pub uncertainty: Option<String>,
+    /// Handles in ascending order; removed members read "a former member".
+    pub agreed_by: Vec<String>,
+    pub officialized_by: String,
+    pub officialized_at_micros: i64,
 }

@@ -92,6 +92,7 @@ impl ProjectionFold for CommentThreadSummary {
                 | DomainEvent::DecisionProposed(_)
                 | DomainEvent::DecisionRevised(_)
                 | DomainEvent::DecisionStatementRecorded(_)
+                | DomainEvent::DecisionOfficialized(_)
                 | DomainEvent::ItemShared(_)
                 | DomainEvent::ShareStopped(_)
                 | DomainEvent::TopicOpened(_) => {}

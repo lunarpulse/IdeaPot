@@ -17,6 +17,16 @@ pub fn decision_stream_id(topic_id: Uuid) -> Uuid {
     Uuid::new_v5(&DECISION_NAMESPACE, topic_id.as_bytes())
 }
 
+/// Stable namespace for the one official-record stream owned by each topic.
+/// Kept apart from the decision stream, whose version is the wording version.
+const OFFICIAL_NAMESPACE: Uuid = Uuid::from_bytes([
+    0x7b, 0x3c, 0x0e, 0x51, 0xa4, 0x19, 0x5d, 0x02, 0x9c, 0x6f, 0x66, 0x66, 0x69, 0x63, 0x69, 0x61,
+]);
+
+pub fn official_stream_id(topic_id: Uuid) -> Uuid {
+    Uuid::new_v5(&OFFICIAL_NAMESPACE, topic_id.as_bytes())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecisionPosition {
     Agree,
@@ -81,6 +91,16 @@ pub struct RecordDecisionStatement {
     pub position: DecisionPosition,
     pub reason: ContentRef,
     pub audience: StatementAudience,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficializeDecision {
+    pub decision_id: Uuid,
+    pub topic_id: Uuid,
+    /// The topic version observed by the caller.
+    pub topic_version: u64,
+    /// The wording version observed by the caller.
+    pub wording_version: u64,
+    pub officialized_by: Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +186,54 @@ impl CanonicalEncode for DecisionStatementRecorded {
         enc.finish_map();
     }
 }
+/// One related member and the explicit Agree statement that counted for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficialAgreement {
+    pub member: Uuid,
+    pub statement_id: Uuid,
+}
+impl CanonicalEncode for OfficialAgreement {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("member", &self.member);
+        enc.field("statement_id", &self.statement_id);
+        enc.finish_map();
+    }
+}
+/// Official record of the agreed wording, on the topic's official stream.
+/// The content references are the agreed ones, never copies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionOfficialized {
+    pub schema_version: u32,
+    pub official_version: u64,
+    pub decision_id: Uuid,
+    pub topic_id: Uuid,
+    pub wording_version: u64,
+    pub topic_version: u64,
+    pub wording: ContentRef,
+    pub conditions: Option<ContentRef>,
+    pub uncertainty: Option<ContentRef>,
+    /// Every related member at officialization, in related-set order.
+    pub agreements: Vec<OfficialAgreement>,
+    pub officialized_by: Uuid,
+}
+impl CanonicalEncode for DecisionOfficialized {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("agreements", &self.agreements);
+        enc.field("conditions", &self.conditions);
+        enc.field("decision_id", &self.decision_id);
+        enc.field("official_version", &self.official_version);
+        enc.field("officialized_by", &self.officialized_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.field("uncertainty", &self.uncertainty);
+        enc.field("wording", &self.wording);
+        enc.field("wording_version", &self.wording_version);
+        enc.finish_map();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionVersion {
@@ -188,6 +256,11 @@ pub struct DecisionState {
 pub struct StatementState {
     pub statement: Option<DecisionStatementRecorded>,
 }
+/// Official records in ledger order; the last one is the current official version.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OfficialState {
+    pub records: Vec<DecisionOfficialized>,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgreementError {
     NotRelated,
@@ -198,6 +271,8 @@ pub enum AgreementError {
     InvalidDecisionId,
     Conflict,
     AlignRequired { topic_version: u64 },
+    NotConsensus,
+    AlreadyOfficial,
 }
 impl core::fmt::Display for AgreementError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -223,6 +298,12 @@ impl core::fmt::Display for AgreementError {
                 f,
                 "Agreeing requires your aligned understanding check at Topic v{topic_version}."
             ),
+            Self::NotConsensus => f.write_str(
+                "Officializing requires explicit agreement from every related member on the current wording at the current topic version.",
+            ),
+            Self::AlreadyOfficial => {
+                f.write_str("This wording is already official at the current topic version.")
+            }
         }
     }
 }
@@ -404,6 +485,84 @@ pub fn decide_record_decision_statement(
     })
 }
 
+/// Records the current wording as official only at domain consensus. Ownership
+/// grants nothing extra: any current related member may officialize.
+pub fn decide_officialize_decision(
+    topic: &TopicAccessFacts,
+    decision: &DecisionState,
+    official: &OfficialState,
+    statements_in_ledger_order: &[DecisionStatementRecorded],
+    command: OfficializeDecision,
+) -> Result<DecisionOfficialized, AgreementError> {
+    require_related(
+        topic,
+        command.topic_id,
+        command.decision_id,
+        command.officialized_by,
+        command.topic_version,
+    )?;
+    require_decision(
+        decision,
+        command.decision_id,
+        command.topic_id,
+        command.wording_version,
+    )?;
+    let current = decision
+        .current
+        .as_ref()
+        .ok_or(AgreementError::NoDecision)?;
+    if official.records.last().is_some_and(|record| {
+        record.wording_version == command.wording_version
+            && record.topic_version == command.topic_version
+    }) {
+        return Err(AgreementError::AlreadyOfficial);
+    }
+    let tally = consensus(
+        &topic.related,
+        Some(command.wording_version),
+        topic.version,
+        statements_in_ledger_order,
+    );
+    if tally.outcome != ConsensusOutcome::Consensus {
+        return Err(AgreementError::NotConsensus);
+    }
+    let latest = latest_statements_on_wording(
+        &topic.related,
+        Some(command.wording_version),
+        statements_in_ledger_order,
+    );
+    let agreements = topic
+        .related
+        .iter()
+        .map(|member| {
+            latest
+                .get(member)
+                .map(|statement| OfficialAgreement {
+                    member: *member,
+                    statement_id: statement.statement_id,
+                })
+                .ok_or(AgreementError::NotConsensus)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let official_version = u64::try_from(official.records.len())
+        .ok()
+        .and_then(|count| count.checked_add(1))
+        .ok_or(AgreementError::Conflict)?;
+    Ok(DecisionOfficialized {
+        schema_version: 1,
+        official_version,
+        decision_id: command.decision_id,
+        topic_id: command.topic_id,
+        wording_version: command.wording_version,
+        topic_version: command.topic_version,
+        wording: current.wording.clone(),
+        conditions: current.conditions.clone(),
+        uncertainty: current.uncertainty.clone(),
+        agreements,
+        officialized_by: command.officialized_by,
+    })
+}
+
 pub fn evolve(state: &mut DecisionState, event: &crate::DomainEvent) {
     let next = match event {
         crate::DomainEvent::DecisionProposed(e) => DecisionVersion {
@@ -439,6 +598,11 @@ pub fn evolve_statement(state: &mut StatementState, event: &crate::DomainEvent) 
         state.statement = Some(statement.clone());
     }
 }
+pub fn evolve_official(state: &mut OfficialState, event: &crate::DomainEvent) {
+    if let crate::DomainEvent::DecisionOfficialized(record) = event {
+        state.records.push(record.clone());
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsensusBlockReason {
@@ -462,14 +626,12 @@ pub struct ConsensusTally {
     pub outcome: ConsensusOutcome,
 }
 
-/// Inputs are the topic's statements in ledger order, never timestamp order.
-/// Only the latest explicit statement on the current wording counts per member.
-pub fn consensus(
+/// Each related member's latest statement on the given wording, in ledger order.
+fn latest_statements_on_wording<'a>(
     related: &BTreeSet<Uuid>,
     current_wording_version: Option<u64>,
-    current_topic_version: u64,
-    statements_in_ledger_order: &[DecisionStatementRecorded],
-) -> ConsensusTally {
+    statements_in_ledger_order: &'a [DecisionStatementRecorded],
+) -> BTreeMap<Uuid, &'a DecisionStatementRecorded> {
     let mut latest = BTreeMap::new();
     for statement in statements_in_ledger_order {
         if related.contains(&statement.member)
@@ -478,6 +640,19 @@ pub fn consensus(
             latest.insert(statement.member, statement);
         }
     }
+    latest
+}
+
+/// Inputs are the topic's statements in ledger order, never timestamp order.
+/// Only the latest explicit statement on the current wording counts per member.
+pub fn consensus(
+    related: &BTreeSet<Uuid>,
+    current_wording_version: Option<u64>,
+    current_topic_version: u64,
+    statements_in_ledger_order: &[DecisionStatementRecorded],
+) -> ConsensusTally {
+    let latest =
+        latest_statements_on_wording(related, current_wording_version, statements_in_ledger_order);
     let mut tally = ConsensusTally {
         related: related.len(),
         agree: 0,

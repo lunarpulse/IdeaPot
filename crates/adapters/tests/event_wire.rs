@@ -728,3 +728,84 @@ fn legacy_alignment_recorded_metadata_decodes_without_private_answers() {
     )
     .expect("old canonical bytes remain unchanged");
 }
+
+#[test]
+fn decision_officialized_roundtrips_the_ledger_codec_with_exact_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        official_stream_id, ContentRef, DecisionOfficialized, OfficialAgreement,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128, version: u64| ContentRef {
+        content_id: id(n),
+        version,
+    };
+    let domain = DomainEvent::DecisionOfficialized(DecisionOfficialized {
+        schema_version: 1,
+        official_version: 1,
+        decision_id: id(2),
+        topic_id: id(1),
+        wording_version: 2,
+        topic_version: 8,
+        wording: reference(6, 1),
+        conditions: Some(reference(4, 2)),
+        uncertainty: None,
+        agreements: vec![
+            OfficialAgreement {
+                member: id(5),
+                statement_id: id(9),
+            },
+            OfficialAgreement {
+                member: id(11),
+                statement_id: id(12),
+            },
+        ],
+        officialized_by: id(11),
+    });
+    let stream = official_stream_id(id(1));
+    let recorded = record_of(&domain, stream);
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/agreement_decision_officialized.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("translates");
+    assert_eq!(wire.kind, "DecisionOfficialized");
+    assert_eq!(wire.stream_id, stream);
+    let fields = wire.payload.as_object().expect("payload fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "agreements",
+            "conditions",
+            "decision_id",
+            "official_version",
+            "officialized_by",
+            "schema_version",
+            "topic_id",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version",
+        ]
+    );
+    for agreement in fields["agreements"].as_array().expect("agreements") {
+        let mut keys: Vec<&str> = agreement
+            .as_object()
+            .expect("agreement fields")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["member", "statement_id"]);
+    }
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt =
+        reconstruct_event("DecisionOfficialized", &metadata).expect("ledger codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload("DecisionOfficialized", &rebuilt, &recorded.header.payload)
+        .expect("reconstructed metadata matches the stored canonical payload");
+}

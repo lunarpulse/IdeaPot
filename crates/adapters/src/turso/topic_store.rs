@@ -387,6 +387,7 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::DecisionProposed(_)
         | DomainEvent::DecisionRevised(_)
         | DomainEvent::DecisionStatementRecorded(_)
+        | DomainEvent::DecisionOfficialized(_)
         | DomainEvent::MaterialRegistered(_)
         | DomainEvent::ItemShared(_)
         | DomainEvent::ShareStopped(_)

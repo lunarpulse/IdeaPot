@@ -383,6 +383,11 @@ pub fn reconstruct_event(
         >(event_json.clone())
         .map(DomainEvent::DecisionStatementRecorded)
         .map_err(|error| error.to_string()),
+        "DecisionOfficialized" => {
+            serde_json::from_value::<ideapot_application::DecisionOfficialized>(event_json.clone())
+                .map(DomainEvent::DecisionOfficialized)
+                .map_err(|error| error.to_string())
+        }
         "TopicPurposeRevised" => {
             serde_json::from_value::<ideapot_application::TopicPurposeRevised>(event_json.clone())
                 .map(DomainEvent::TopicPurposeRevised)
@@ -623,6 +628,58 @@ mod tests {
             verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();
             assert_eq!(canonical, stored);
         }
+    }
+
+    #[test]
+    fn decision_officialized_round_trips_through_wire_and_hash_bound_ledger() {
+        use ideapot_application::{ContentRef, DecisionOfficialized, OfficialAgreement};
+        let id = Uuid::from_u128;
+        let event = DomainEvent::DecisionOfficialized(DecisionOfficialized {
+            schema_version: 1,
+            official_version: 1,
+            decision_id: id(2),
+            topic_id: id(1),
+            wording_version: 2,
+            topic_version: 8,
+            wording: ContentRef {
+                content_id: id(6),
+                version: 1,
+            },
+            conditions: Some(ContentRef {
+                content_id: id(4),
+                version: 2,
+            }),
+            uncertainty: None,
+            agreements: vec![
+                OfficialAgreement {
+                    member: id(5),
+                    statement_id: id(9),
+                },
+                OfficialAgreement {
+                    member: id(11),
+                    statement_id: id(12),
+                },
+            ],
+            officialized_by: id(11),
+        });
+        let kind = crate::event_wire::event_type_name(&event);
+        assert_eq!(kind, "DecisionOfficialized");
+        let payload = crate::event_wire::domain_event_payload(&event).unwrap();
+        let metadata = serde_json::json!({ "event": payload });
+        let decoded = reconstruct_event(kind, &metadata).unwrap();
+        assert_eq!(decoded, event);
+        let stored = CanonicalBytes::from_storage(
+            bytes_from_hex(
+                include_str!(
+                    "../../domain/tests/golden/agreement_decision_officialized.canonical.hex"
+                )
+                .trim(),
+                16 * 1024,
+            )
+            .unwrap(),
+        );
+        verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();
+        assert_eq!(ideapot_application::canonicalize(&decoded), stored);
     }
 
     #[test]

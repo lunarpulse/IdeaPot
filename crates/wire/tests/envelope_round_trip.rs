@@ -1296,3 +1296,190 @@ fn adopt_key_questions_request_round_trips_with_exact_keys() {
         request
     );
 }
+
+fn topic_agreement(
+    official: Option<ideapot_wire::OfficialStatusWire>,
+) -> ideapot_wire::TopicAgreementWire {
+    ideapot_wire::TopicAgreementWire {
+        schema_version: 1,
+        topic_id: Uuid::from_u128(2),
+        topic_version: 7,
+        read_at_micros: 9,
+        viewer_related: true,
+        decision: None,
+        related_members: Vec::new(),
+        consensus: ideapot_wire::ConsensusWire {
+            outcome: "NotConsensus".into(),
+            block_reason: Some("NoDecision".into()),
+            related: 0,
+            agree: 0,
+            dissent: 0,
+            hold: 0,
+            not_stated: 0,
+        },
+        history: Vec::new(),
+        context_change: None,
+        official,
+    }
+}
+
+#[test]
+fn topic_agreement_omits_an_absent_official_status_and_keeps_its_bytes() {
+    use ideapot_wire::{OfficialStatusWire, TopicAgreementWire};
+    let legacy_keys = [
+        "consensus",
+        "context_change",
+        "decision",
+        "history",
+        "read_at_micros",
+        "related_members",
+        "schema_version",
+        "topic_id",
+        "topic_version",
+        "viewer_related",
+    ];
+    let without = topic_agreement(None);
+    assert_eq!(keys(&without), legacy_keys);
+    let legacy = r#"{"schema_version":1,"topic_id":"00000000-0000-0000-0000-000000000002","topic_version":7,"read_at_micros":9,"viewer_related":true,"decision":null,"related_members":[],"consensus":{"outcome":"NotConsensus","block_reason":"NoDecision","related":0,"agree":0,"dissent":0,"hold":0,"not_stated":0},"history":[],"context_change":null}"#;
+    assert_eq!(serde_json::to_string(&without).unwrap(), legacy);
+    assert_eq!(
+        serde_json::from_str::<TopicAgreementWire>(legacy).unwrap(),
+        without
+    );
+
+    let status = OfficialStatusWire {
+        official_version: 2,
+        wording_version: 3,
+        topic_version: 7,
+    };
+    assert_eq!(
+        keys(&status),
+        ["official_version", "topic_version", "wording_version"]
+    );
+    let with = topic_agreement(Some(status));
+    let mut expected = legacy_keys.to_vec();
+    expected.push("official");
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(
+        text.ends_with(
+            r#","context_change":null,"official":{"official_version":2,"wording_version":3,"topic_version":7}}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<TopicAgreementWire>(&text).unwrap(),
+        with
+    );
+}
+
+#[test]
+fn officialization_request_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{OfficializationResultWire, OfficializeDecisionWire};
+    let request = OfficializeDecisionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        topic_version: 7,
+        wording_version: 3,
+    };
+    assert_eq!(
+        keys(&request),
+        ["command_id", "topic_id", "topic_version", "wording_version"]
+    );
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","topic_version":7,"wording_version":3}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<OfficializeDecisionWire>(&text).unwrap(),
+        request
+    );
+    let result = OfficializationResultWire {
+        official_version: 1,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&result), ["cursor", "official_version"]);
+    let text = serde_json::to_string(&result).unwrap();
+    assert_eq!(text, r#"{"official_version":1,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<OfficializationResultWire>(&text).unwrap(),
+        result
+    );
+}
+
+fn official_record(official_version: u64) -> ideapot_wire::OfficialRecordWire {
+    ideapot_wire::OfficialRecordWire {
+        official_version,
+        wording_version: official_version,
+        topic_version: 7,
+        wording: "W".into(),
+        conditions: Some("C".into()),
+        uncertainty: None,
+        agreed_by: vec!["a former member".into(), "junho".into()],
+        officialized_by: "junho".into(),
+        officialized_at_micros: 8,
+    }
+}
+
+#[test]
+fn official_content_always_carries_current_and_past_with_exact_keys() {
+    use ideapot_wire::OfficialContentWire;
+    let content_keys = [
+        "current",
+        "current_wording_version",
+        "past",
+        "read_at_micros",
+        "schema_version",
+        "topic_version",
+    ];
+    let empty = OfficialContentWire {
+        schema_version: 1,
+        topic_version: 7,
+        read_at_micros: 9,
+        current_wording_version: None,
+        current: None,
+        past: Vec::new(),
+    };
+    assert_eq!(keys(&empty), content_keys);
+    let text = serde_json::to_string(&empty).unwrap();
+    assert_eq!(
+        text,
+        r#"{"schema_version":1,"topic_version":7,"read_at_micros":9,"current_wording_version":null,"current":null,"past":[]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
+        empty
+    );
+
+    let full = OfficialContentWire {
+        schema_version: 1,
+        topic_version: 8,
+        read_at_micros: 9,
+        current_wording_version: Some(2),
+        current: Some(official_record(2)),
+        past: vec![official_record(1)],
+    };
+    assert_eq!(keys(&full), content_keys);
+    assert_eq!(
+        keys(&official_record(1)),
+        [
+            "agreed_by",
+            "conditions",
+            "official_version",
+            "officialized_at_micros",
+            "officialized_by",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version",
+        ]
+    );
+    let text = serde_json::to_string(&full).unwrap();
+    assert!(text.contains(r#""uncertainty":null"#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
+        full
+    );
+}

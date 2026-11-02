@@ -1103,6 +1103,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     expert_request_delivery_reads(h, owner, &mut transcript).await;
     expert_exchange_lifecycle(h, owner, &mut transcript).await;
     notification_preferences_stream(h, owner, &mut transcript).await;
+    decision_officialization(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -6564,6 +6565,528 @@ async fn notification_preferences_stream(
         .unwrap();
     transcript.push_str(
         "notification_preferences_stream: fault_rollback replay_digest_conflict stale_version_conflict ordered_decode topic_unattributed\n",
+    );
+}
+
+const OFFICIALIZATION_TOPIC: Uuid = Uuid::from_u128(0x51000);
+const OFFICIALIZATION_OWNER_STATEMENT: Uuid = Uuid::from_u128(0x51010);
+const OFFICIALIZATION_MEMBER_STATEMENT: Uuid = Uuid::from_u128(0x51011);
+const OFFICIALIZATION_DISSENT_STATEMENT: Uuid = Uuid::from_u128(0x51012);
+const OFFICIALIZATION_WORDING: ContentRef = ContentRef {
+    content_id: Uuid::from_u128(0x51020),
+    version: 1,
+};
+const OFFICIALIZATION_CONDITIONS: ContentRef = ContentRef {
+    content_id: Uuid::from_u128(0x51021),
+    version: 1,
+};
+const OFFICIALIZATION_REASON: ContentRef = ContentRef {
+    content_id: Uuid::from_u128(0x51022),
+    version: 1,
+};
+
+fn officialization_events(candidate: &mut CommitBatch, events: Vec<DomainEvent>) {
+    assert_eq!(candidate.events.len(), events.len());
+    for (recorded, event) in candidate.events.iter_mut().zip(events) {
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+}
+
+fn officialization_statement(
+    statement_id: Uuid,
+    member: Uuid,
+    position: crate::DecisionPosition,
+    reason: ContentRef,
+) -> DomainEvent {
+    DomainEvent::DecisionStatementRecorded(crate::DecisionStatementRecorded {
+        schema_version: 1,
+        statement_id,
+        decision_id: crate::agreement::decision_stream_id(OFFICIALIZATION_TOPIC),
+        topic_id: OFFICIALIZATION_TOPIC,
+        member,
+        wording_version: 1,
+        topic_version: 4,
+        position,
+        reason,
+        audience: crate::StatementAudience::Holder,
+    })
+}
+
+/// Raw fixture at topic version 4: the owner opens the topic, admits the
+/// member and relates both; the owner proposes wording v1 with conditions and
+/// no uncertainty; both related members agree on v1 at topic version 4.
+async fn officialization_fixture(p: &PersistencePorts, owner: Uuid, member: Uuid) {
+    let topic = OFFICIALIZATION_TOPIC;
+    let mut membership = batch(owner, 0x51001, &[(topic, 0, 4)]);
+    let reference = membership.content_writes[0].reference.clone();
+    officialization_events(
+        &mut membership,
+        vec![
+            DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: topic,
+                owner_id: owner,
+                title: reference.clone(),
+                purpose: reference.clone(),
+            })),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: topic,
+                member_id: member,
+            }),
+            DomainEvent::TopicMemberRelated(crate::TopicMemberRelated {
+                schema_version: 1,
+                topic_id: topic,
+                member_id: owner,
+                reason: reference.clone(),
+            }),
+            DomainEvent::TopicMemberRelated(crate::TopicMemberRelated {
+                schema_version: 1,
+                topic_id: topic,
+                member_id: member,
+                reason: reference,
+            }),
+        ],
+    );
+    p.commit
+        .commit(membership)
+        .await
+        .expect("decision_officialization: membership fixture");
+    let decision = crate::agreement::decision_stream_id(topic);
+    let mut proposal = batch(owner, 0x51002, &[(decision, 0, 1)]);
+    proposal.content_writes = vec![
+        ContentWrite {
+            reference: OFFICIALIZATION_WORDING,
+            body: "Officialize the bounded pilot".into(),
+        },
+        ContentWrite {
+            reference: OFFICIALIZATION_CONDITIONS,
+            body: "Only reversible steps".into(),
+        },
+    ];
+    officialization_events(
+        &mut proposal,
+        vec![DomainEvent::DecisionProposed(crate::DecisionProposed {
+            schema_version: 1,
+            decision_id: decision,
+            topic_id: topic,
+            topic_version: 4,
+            wording: OFFICIALIZATION_WORDING,
+            conditions: Some(OFFICIALIZATION_CONDITIONS),
+            uncertainty: None,
+            proposed_by: owner,
+        })],
+    );
+    p.commit
+        .commit(proposal)
+        .await
+        .expect("decision_officialization: proposal fixture");
+    let mut statements = batch(
+        owner,
+        0x51003,
+        &[
+            (OFFICIALIZATION_OWNER_STATEMENT, 0, 1),
+            (OFFICIALIZATION_MEMBER_STATEMENT, 0, 1),
+        ],
+    );
+    statements.content_writes = vec![ContentWrite {
+        reference: OFFICIALIZATION_REASON,
+        body: "Agreed on the pilot".into(),
+    }];
+    officialization_events(
+        &mut statements,
+        vec![
+            officialization_statement(
+                OFFICIALIZATION_OWNER_STATEMENT,
+                owner,
+                crate::DecisionPosition::Agree,
+                OFFICIALIZATION_REASON,
+            ),
+            officialization_statement(
+                OFFICIALIZATION_MEMBER_STATEMENT,
+                member,
+                crate::DecisionPosition::Agree,
+                OFFICIALIZATION_REASON,
+            ),
+        ],
+    );
+    p.commit
+        .commit(statements)
+        .await
+        .expect("decision_officialization: statement fixture");
+}
+
+/// Story 5.1: officializing appends exactly one `DecisionOfficialized` to the
+/// topic's own official stream (never the topic, decision or statement
+/// streams), attributed to the topic so the one workbench snapshot carries it
+/// and the official read folds it identically on every backend. A replay
+/// returns the first receipt, another command finds the wording already
+/// official, a statement committed after the judged snapshot trips the topic
+/// guard, and every commit fault rolls back both event and receipt.
+async fn decision_officialization(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    use crate::agreement::{decision_stream_id, official_stream_id};
+    use crate::services::official::{
+        officialize_decision, OfficialContentService, OfficialMemberRecord, OfficializationPorts,
+        OfficializeDecisionRequest,
+    };
+    use crate::services::workbench::WorkbenchError;
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::{AgreementError, DecisionOfficialized, OfficialAgreement};
+    use ideapot_kernel::sha2::{Digest, Sha256};
+
+    /// Hands every command the snapshot taken before a competing commit.
+    struct PinnedWorkbench(WorkbenchSnapshot);
+    #[async_trait]
+    impl WorkbenchReadPort for PinnedWorkbench {
+        async fn workbench_snapshot(
+            &self,
+            topic_id: Uuid,
+        ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+            Ok((self.0.access.facts.topic_id == topic_id).then(|| self.0.clone()))
+        }
+    }
+
+    let topic = OFFICIALIZATION_TOPIC;
+    let decision = decision_stream_id(topic);
+    let official = official_stream_id(topic);
+    let human = |id: Uuid| crate::Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    };
+    let request = |command: u128| OfficializeDecisionRequest {
+        topic_id: topic,
+        command_id: fixture_uuid(command),
+        topic_version: 4,
+        wording_version: 1,
+    };
+    let key = |principal: Uuid, command: u128| IdempotencyKey {
+        principal_id: principal,
+        command_type: "OfficializeDecision".into(),
+        scope_marker: topic.to_string(),
+        key: fixture_uuid(command),
+    };
+    let digest: [u8; 32] = {
+        let mut hasher = Sha256::new();
+        hasher.update(b"decision-officialize-v1");
+        hasher.update(topic.as_bytes());
+        hasher.update(4u64.to_be_bytes());
+        hasher.update(1u64.to_be_bytes());
+        hasher.finalize().into()
+    };
+    let mut related = [owner, member];
+    related.sort();
+    let statement_of = |who: Uuid| {
+        if who == owner {
+            OFFICIALIZATION_OWNER_STATEMENT
+        } else {
+            OFFICIALIZATION_MEMBER_STATEMENT
+        }
+    };
+    let clock = Arc::new(FakeClock::new(51));
+
+    // Officialized by the related member who is not the owner.
+    let p = h.fresh().await;
+    officialization_fixture(&p, owner, member).await;
+    let ids = FakeId::new(0x51100, 0x51100);
+    let ports = OfficializationPorts {
+        commit: p.commit.as_ref(),
+        reads: p.workbench.as_ref(),
+        ids: &ids,
+        clock: clock.as_ref(),
+    };
+    let receipt = officialize_decision(&ports, &human(member), request(0x51030))
+        .await
+        .expect("decision_officialization: officialize");
+    assert_eq!(receipt.official_version, 1);
+    assert!(!receipt.cursor.is_empty());
+    let stream = p.reader.load_events(official).await.unwrap();
+    assert_eq!(
+        stream.len(),
+        1,
+        "decision_officialization: one official event"
+    );
+    let recorded = &stream[0];
+    assert_eq!(
+        recorded.event,
+        DomainEvent::DecisionOfficialized(DecisionOfficialized {
+            schema_version: 1,
+            official_version: 1,
+            decision_id: decision,
+            topic_id: topic,
+            wording_version: 1,
+            topic_version: 4,
+            wording: OFFICIALIZATION_WORDING,
+            conditions: Some(OFFICIALIZATION_CONDITIONS),
+            uncertainty: None,
+            agreements: related
+                .iter()
+                .map(|who| OfficialAgreement {
+                    member: *who,
+                    statement_id: statement_of(*who),
+                })
+                .collect(),
+            officialized_by: member,
+        })
+    );
+    assert_eq!(recorded.header.event_id, fixture_uuid(0x51100));
+    assert_eq!(recorded.header.causation_id, fixture_uuid(0x51030));
+    assert_eq!(recorded.header.correlation_id, fixture_uuid(0x51030));
+    assert_eq!(recorded.header.actor, human(member).actor);
+    assert_eq!(recorded.header.recorded_at, 51_000);
+    assert_eq!(recorded.header.stream_id, official);
+    assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
+    // Nothing is written to the topic, decision or statement streams.
+    assert_eq!(p.reader.load_events(topic).await.unwrap().len(), 4);
+    assert_eq!(p.reader.load_events(decision).await.unwrap().len(), 1);
+    for statement in [
+        OFFICIALIZATION_OWNER_STATEMENT,
+        OFFICIALIZATION_MEMBER_STATEMENT,
+    ] {
+        assert_eq!(p.reader.load_events(statement).await.unwrap().len(), 1);
+    }
+
+    assert_eq!(workbench_topic_of(&recorded.event), Some(topic));
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.access.facts.version, 4);
+    assert_eq!(snapshot.events.last(), Some(recorded));
+    let service = OfficialContentService::new(
+        p.workbench.clone(),
+        p.access.clone(),
+        p.content.clone(),
+        clock.clone(),
+    );
+    let (content, position) = service.official_content(owner, topic).await.unwrap();
+    assert_eq!(position, snapshot.access.authorization_position);
+    assert_eq!(content.topic_id, topic);
+    assert_eq!(content.topic_version, 4);
+    assert_eq!(content.current_wording_version, Some(1));
+    assert_eq!(content.records.len(), 1);
+    let record = &content.records[0];
+    assert_eq!(record.official_version, 1);
+    assert_eq!(record.event_id, recorded.header.event_id);
+    assert_eq!(record.decision_id, decision);
+    assert_eq!(record.wording_version, 1);
+    assert_eq!(record.topic_version, 4);
+    assert_eq!(record.wording_ref, OFFICIALIZATION_WORDING);
+    assert_eq!(record.wording, "Officialize the bounded pilot");
+    assert_eq!(record.conditions_ref, Some(OFFICIALIZATION_CONDITIONS));
+    assert_eq!(record.conditions.as_deref(), Some("Only reversible steps"));
+    assert_eq!(record.uncertainty_ref, None);
+    assert_eq!(record.uncertainty, None);
+    assert_eq!(record.officialized_at_micros, 51_000);
+    // Backends differ only in which accounts carry handles; the naming rule
+    // (a current member's handle, otherwise "a former member") is the same.
+    let name = |who: Uuid| {
+        snapshot
+            .handles
+            .get(&who)
+            .cloned()
+            .unwrap_or_else(|| "a former member".into())
+    };
+    let mut agreements: Vec<OfficialMemberRecord> = related
+        .iter()
+        .map(|who| OfficialMemberRecord {
+            member_id: *who,
+            statement_id: Some(statement_of(*who)),
+            handle: name(*who),
+        })
+        .collect();
+    agreements.sort_by(|left, right| left.handle.cmp(&right.handle));
+    assert_eq!(record.agreements, agreements);
+    assert_eq!(
+        record.officialized_by,
+        OfficialMemberRecord {
+            member_id: member,
+            statement_id: None,
+            handle: name(member),
+        }
+    );
+    assert_eq!(
+        service.official_content(member, topic).await.unwrap(),
+        (content.clone(), position),
+        "decision_officialization: every current member reads the same record"
+    );
+    for (viewer, topic_id) in [
+        (Uuid::from_u128(0x51099), topic),
+        (owner, Uuid::from_u128(0x51098)),
+    ] {
+        assert_eq!(
+            service.official_content(viewer, topic_id).await,
+            Err(WorkbenchError::NotFound),
+            "decision_officialization: outsiders and missing topics look alike"
+        );
+    }
+
+    assert_eq!(
+        officialize_decision(&ports, &human(member), request(0x51030)).await,
+        Ok(receipt.clone()),
+        "decision_officialization: the same command replays its receipt"
+    );
+    assert_eq!(
+        officialize_decision(
+            &ports,
+            &human(member),
+            OfficializeDecisionRequest {
+                topic_version: 3,
+                ..request(0x51030)
+            },
+        )
+        .await,
+        Err(WorkbenchError::Conflict),
+        "decision_officialization: the same command id with other versions"
+    );
+    assert_eq!(p.reader.load_events(official).await.unwrap().len(), 1);
+
+    assert_eq!(
+        officialize_decision(&ports, &human(owner), request(0x51031)).await,
+        Err(WorkbenchError::Invalid(
+            AgreementError::AlreadyOfficial.to_string()
+        ))
+    );
+    assert_eq!(p.reader.load_events(official).await.unwrap().len(), 1);
+    assert!(p
+        .commit
+        .lookup_idempotent(&key(owner, 0x51031), digest)
+        .await
+        .unwrap()
+        .is_none());
+    replay(&p, "decision_officialization")
+        .await
+        .validate_gap_free()
+        .unwrap();
+
+    // A related member's Dissent on a new statement stream after the judged
+    // snapshot: no expected version names it, the topic guard does.
+    let p = h.fresh().await;
+    officialization_fixture(&p, owner, member).await;
+    let pinned = PinnedWorkbench(
+        p.workbench
+            .workbench_snapshot(topic)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    let dissent_reason = ContentRef {
+        content_id: Uuid::from_u128(0x51023),
+        version: 1,
+    };
+    let mut dissent = batch(owner, 0x51004, &[(OFFICIALIZATION_DISSENT_STATEMENT, 0, 1)]);
+    dissent.content_writes = vec![ContentWrite {
+        reference: dissent_reason.clone(),
+        body: "The pilot scope changed".into(),
+    }];
+    officialization_events(
+        &mut dissent,
+        vec![officialization_statement(
+            OFFICIALIZATION_DISSENT_STATEMENT,
+            member,
+            crate::DecisionPosition::Dissent,
+            dissent_reason,
+        )],
+    );
+    p.commit.commit(dissent).await.unwrap();
+    let ids = FakeId::new(0x51200, 0x51200);
+    let before = replay(&p, "decision_officialization: guard").await;
+    assert_eq!(
+        officialize_decision(
+            &OfficializationPorts {
+                commit: p.commit.as_ref(),
+                reads: &pinned,
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
+            &human(owner),
+            request(0x51032),
+        )
+        .await,
+        Err(WorkbenchError::Conflict),
+        "decision_officialization: guard after the judged snapshot"
+    );
+    assert_eq!(
+        replay(&p, "decision_officialization: guard").await.events,
+        before.events
+    );
+    assert!(p.reader.load_events(official).await.unwrap().is_empty());
+    assert!(p
+        .commit
+        .lookup_idempotent(&key(owner, 0x51032), digest)
+        .await
+        .unwrap()
+        .is_none());
+    // Judged again on the current snapshot, the Dissent blocks consensus.
+    assert_eq!(
+        officialize_decision(
+            &OfficializationPorts {
+                commit: p.commit.as_ref(),
+                reads: p.workbench.as_ref(),
+                ids: &ids,
+                clock: clock.as_ref(),
+            },
+            &human(owner),
+            request(0x51032),
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            AgreementError::NotConsensus.to_string()
+        ))
+    );
+    assert!(p.reader.load_events(official).await.unwrap().is_empty());
+
+    for stage in [
+        CommitStage::AfterFirstEvent,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = h.fresh().await;
+        officialization_fixture(&p, owner, member).await;
+        let ids = FakeId::new(0x51300, 0x51300);
+        let ports = OfficializationPorts {
+            commit: p.commit.as_ref(),
+            reads: p.workbench.as_ref(),
+            ids: &ids,
+            clock: clock.as_ref(),
+        };
+        let before = replay(&p, "decision_officialization: rollback").await;
+        h.fail_next_commit_at(stage).await;
+        assert_eq!(
+            officialize_decision(&ports, &human(member), request(0x51033)).await,
+            Err(WorkbenchError::Unavailable),
+            "decision_officialization fault_{stage:?}"
+        );
+        let rolled_back = replay(&p, "decision_officialization: rollback").await;
+        assert_eq!(
+            rolled_back.events, before.events,
+            "decision_officialization fault_{stage:?}: ledger rolls back"
+        );
+        assert!(p.reader.load_events(official).await.unwrap().is_empty());
+        assert!(
+            p.commit
+                .lookup_idempotent(&key(member, 0x51033), digest)
+                .await
+                .unwrap()
+                .is_none(),
+            "decision_officialization fault_{stage:?}: no receipt"
+        );
+        let retried = officialize_decision(&ports, &human(member), request(0x51033))
+            .await
+            .unwrap();
+        assert_eq!(retried.official_version, 1);
+        assert_eq!(p.reader.load_events(official).await.unwrap().len(), 1);
+    }
+    transcript.push_str(
+        "decision_officialization: official_stream attributed replay already_official guard_conflict rollback\n",
     );
 }
 

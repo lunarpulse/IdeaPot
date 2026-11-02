@@ -1318,3 +1318,189 @@ async fn key_questions_adopted_replays_only_to_owner() {
         );
     }
 }
+
+/// Principal 2 officialized topic 100's decision that related members 1 and 2
+/// agreed to, on the topic's official stream.
+fn officialized_event(position: u64) -> SequencedEvent {
+    use ideapot_application::{DecisionOfficialized, OfficialAgreement};
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let mut sequenced = material(position, false);
+    sequenced.recorded.header.stream_id = ideapot_application::official_stream_id(topic);
+    sequenced.recorded.event = DomainEvent::DecisionOfficialized(DecisionOfficialized {
+        schema_version: 1,
+        official_version: 1,
+        decision_id: ideapot_application::agreement::decision_stream_id(topic),
+        topic_id: topic,
+        wording_version: 1,
+        topic_version: 1,
+        wording: reference(920),
+        conditions: Some(reference(921)),
+        uncertainty: None,
+        agreements: vec![
+            OfficialAgreement {
+                member: Uuid::from_u128(1),
+                statement_id: Uuid::from_u128(930),
+            },
+            OfficialAgreement {
+                member: Uuid::from_u128(2),
+                statement_id: Uuid::from_u128(931),
+            },
+        ],
+        officialized_by: Uuid::from_u128(2),
+    });
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+/// A public material of topic 101: the ordering fence after the candidates.
+fn other_topic_sentinel(position: u64) -> SequencedEvent {
+    let mut sentinel = material(position, false);
+    if let DomainEvent::MaterialRegistered(material) = &mut sentinel.recorded.event {
+        material.topic_id = Uuid::from_u128(101);
+    }
+    sentinel.recorded.header.payload = canonicalize(&sentinel.recorded.event);
+    sentinel
+}
+
+#[tokio::test]
+async fn officialization_replays_agreement_to_current_members_only() {
+    // Topic 100: related members 1 and 2, non-related member 3. Principal 4
+    // belongs only to topic 101, whose public material is the fence.
+    for viewer in [1, 2, 3, 4] {
+        let (state, _, reads) = fixture_as(
+            vec![officialized_event(1), other_topic_sentinel(2)],
+            2,
+            viewer,
+        );
+        {
+            let mut topics = reads.topics.lock();
+            let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+            facts.members.insert(Uuid::from_u128(3));
+            facts
+                .related
+                .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            other.access.facts.members.insert(Uuid::from_u128(4));
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None),
+            "viewer {viewer}"
+        );
+        if viewer != 4 {
+            // Every current member, related or not, hears one content-free
+            // existing `agreement` change naming only the topic.
+            let agreement = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&agreement), agreement.kind, agreement.topic_id),
+                (
+                    LedgerPosition(1),
+                    ChangeKind::Agreement,
+                    Some(Uuid::from_u128(100))
+                ),
+                "viewer {viewer}"
+            );
+            assert_eq!(agreement.schema_version, 1);
+        }
+        // The outsider's very next frame is the other topic's material.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(2),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+
+    // Member 1 agreed and was then removed: the same replay is judged on the
+    // current facts, so the officialization is skipped for them and only the
+    // identifier-free recheck of their removal precedes the fence.
+    for viewer in [1, 2] {
+        let mut removal = material(2, false);
+        removal.recorded.event =
+            DomainEvent::TopicMemberRemoved(ideapot_application::TopicMemberRemoved {
+                schema_version: 1,
+                topic_id: Uuid::from_u128(100),
+                member_id: Uuid::from_u128(1),
+            });
+        removal.recorded.header.payload = canonicalize(&removal.recorded.event);
+        let (state, _, reads) = fixture_as(
+            vec![officialized_event(1), removal, other_topic_sentinel(3)],
+            3,
+            viewer,
+        );
+        {
+            let mut topics = reads.topics.lock();
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+            let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+            facts.members.remove(&Uuid::from_u128(1));
+            facts.related.insert(Uuid::from_u128(2));
+        }
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None),
+            "viewer {viewer}"
+        );
+        if viewer == 2 {
+            let agreement = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&agreement), agreement.kind, agreement.topic_id),
+                (
+                    LedgerPosition(1),
+                    ChangeKind::Agreement,
+                    Some(Uuid::from_u128(100))
+                )
+            );
+        }
+        let removed = next_exact_notification(&mut body).await;
+        let expected = if viewer == 1 {
+            (LedgerPosition(2), ChangeKind::AccessRecheck, None)
+        } else {
+            (
+                LedgerPosition(2),
+                ChangeKind::Topic,
+                Some(Uuid::from_u128(100)),
+            )
+        };
+        assert_eq!(
+            (decoded(&removed), removed.kind, removed.topic_id),
+            expected,
+            "viewer {viewer}"
+        );
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(3),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+}

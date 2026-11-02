@@ -420,6 +420,9 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
     assert!(!serialized.contains("SECRET_"));
     assert!(serialized.contains("Shared decision reason"));
     assert!(!serialized.contains(&proposed.target_id.to_string()));
+    // Without an official record the S-08 JSON keeps its earlier key set.
+    assert!(member_view.official.is_none());
+    assert!(!serialized.contains("\"official\""));
     let owner_row = member_view
         .related_members
         .iter()
