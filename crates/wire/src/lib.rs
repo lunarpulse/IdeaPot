@@ -513,6 +513,53 @@ pub struct AiSessionWire {
     pub summaries: Vec<AiSummaryWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breadth_depth_checks: Vec<BreadthDepthCheckWire>,
+    /// The owner's AI wording suggestions for the topic's decision; never shared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wording_clarifications: Vec<WordingClarificationWire>,
+}
+
+/// Explicit request for an AI wording suggestion on the stored decision
+/// wording version the requester is looking at. The ids are the owner's own
+/// session and command ids.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WordingClarificationRequestWire {
+    pub session_id: String,
+    pub command_id: String,
+    pub topic_version: u64,
+    pub wording_version: u64,
+}
+
+/// Which part of the decision a meaning-change point is about.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClarifiedFieldWire {
+    Wording,
+    Conditions,
+    Uncertainty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeaningChangePointWire {
+    pub field: ClarifiedFieldWire,
+    pub point: String,
+}
+
+/// One stored AI wording suggestion as its owner sees it. It carries only a
+/// ledger-order number, never a content, event, member, decision or claim id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WordingClarificationWire {
+    pub number: u32,
+    pub topic_version: u64,
+    pub wording_version: u64,
+    pub unchanged: bool,
+    pub wording: String,
+    pub conditions: Option<String>,
+    pub uncertainty: Option<String>,
+    pub change_points: Vec<MeaningChangePointWire>,
+    pub premises_used: u32,
+    pub premises_omitted: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<AiStaleReasonWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

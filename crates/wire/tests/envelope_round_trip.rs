@@ -701,6 +701,7 @@ fn ai_session(checks: Vec<ideapot_wire::BreadthDepthCheckWire>) -> ideapot_wire:
         insights: Vec::new(),
         summaries: Vec::new(),
         breadth_depth_checks: checks,
+        wording_clarifications: Vec::new(),
     }
 }
 
@@ -889,6 +890,155 @@ fn ai_session_omits_empty_breadth_depth_checks_and_keeps_its_key_set() {
     assert_eq!(serde_json::from_str::<AiSessionWire>(&text).unwrap(), with);
     // The check never becomes a Q&A turn on the wire.
     assert_eq!(with.turns, without.turns);
+}
+
+// ============================================================================
+// Story 5.6 — AI wording clarification DTOs
+// ============================================================================
+
+fn wording_clarification() -> ideapot_wire::WordingClarificationWire {
+    use ideapot_wire::{ClarifiedFieldWire, MeaningChangePointWire, WordingClarificationWire};
+    WordingClarificationWire {
+        number: 1,
+        topic_version: 7,
+        wording_version: 2,
+        unchanged: false,
+        wording: "Adopt a pilot\nfor one quarter".into(),
+        conditions: Some("Reversible only".into()),
+        uncertainty: None,
+        change_points: vec![MeaningChangePointWire {
+            field: ClarifiedFieldWire::Conditions,
+            point: "May narrow when it applies.".into(),
+        }],
+        premises_used: 1,
+        premises_omitted: 2,
+        stale: Vec::new(),
+    }
+}
+
+#[test]
+fn wording_clarification_request_has_exactly_the_owner_ids_and_two_versions() {
+    use ideapot_wire::WordingClarificationRequestWire;
+    let request: WordingClarificationRequestWire = serde_json::from_str(
+        r#"{"session_id":"s","command_id":"c","topic_version":7,"wording_version":2}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        request,
+        WordingClarificationRequestWire {
+            session_id: "s".into(),
+            command_id: "c".into(),
+            topic_version: 7,
+            wording_version: 2,
+        }
+    );
+    assert_eq!(
+        keys(&request),
+        [
+            "command_id",
+            "session_id",
+            "topic_version",
+            "wording_version"
+        ]
+    );
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        serde_json::from_str::<WordingClarificationRequestWire>(&text).unwrap(),
+        request
+    );
+    assert!(
+        serde_json::from_str::<WordingClarificationRequestWire>(
+            r#"{"session_id":"s","command_id":"c","topic_version":7}"#
+        )
+        .is_err(),
+        "the wording version the requester saw is required"
+    );
+}
+
+#[test]
+fn wording_clarification_round_trips_with_exact_keys_and_snake_case_fields() {
+    use ideapot_wire::{AiStaleReasonWire, ClarifiedFieldWire, WordingClarificationWire};
+    let clarification = wording_clarification();
+    assert_eq!(
+        keys(&clarification),
+        [
+            "change_points",
+            "conditions",
+            "number",
+            "premises_omitted",
+            "premises_used",
+            "topic_version",
+            "uncertainty",
+            "unchanged",
+            "wording",
+            "wording_version"
+        ]
+    );
+    assert_eq!(keys(&clarification.change_points[0]), ["field", "point"]);
+    let text = serde_json::to_string(&clarification).unwrap();
+    assert!(!text.contains("\"stale\""), "{text}");
+    assert!(text.contains("\"uncertainty\":null"), "{text}");
+    assert!(text.contains("\"field\":\"conditions\""), "{text}");
+    assert_eq!(
+        serde_json::from_str::<WordingClarificationWire>(&text).unwrap(),
+        clarification
+    );
+    for (field, name) in [
+        (ClarifiedFieldWire::Wording, "wording"),
+        (ClarifiedFieldWire::Conditions, "conditions"),
+        (ClarifiedFieldWire::Uncertainty, "uncertainty"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(field).unwrap(),
+            serde_json::json!(name)
+        );
+        assert_eq!(
+            serde_json::from_value::<ClarifiedFieldWire>(serde_json::json!(name)).unwrap(),
+            field
+        );
+    }
+    assert!(serde_json::from_value::<ClarifiedFieldWire>(serde_json::json!("Wording")).is_err());
+
+    let stale = WordingClarificationWire {
+        stale: vec![AiStaleReasonWire::ClaimCorrected],
+        ..wording_clarification()
+    };
+    let mut expected = keys(&clarification);
+    expected.push("stale".into());
+    expected.sort_unstable();
+    assert_eq!(keys(&stale), expected);
+    let text = serde_json::to_string(&stale).unwrap();
+    assert!(text.contains("\"stale\":[\"claim_corrected\"]"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<WordingClarificationWire>(&text).unwrap(),
+        stale
+    );
+}
+
+#[test]
+fn ai_session_omits_empty_wording_clarifications_and_keeps_its_key_set() {
+    use ideapot_wire::AiSessionWire;
+    let without = ai_session(Vec::new());
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("wording_clarifications"), "{text}");
+    // A payload written before suggestions existed reads back as none.
+    let parsed = serde_json::from_str::<AiSessionWire>(&text).unwrap();
+    assert!(parsed.wording_clarifications.is_empty());
+    assert_eq!(parsed, without);
+
+    let with = AiSessionWire {
+        wording_clarifications: vec![wording_clarification()],
+        ..ai_session(Vec::new())
+    };
+    let mut expected = keys(&without);
+    expected.push("wording_clarifications".into());
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<AiSessionWire>(&text).unwrap(), with);
+    // A suggestion never becomes a Q&A turn or a check on the wire.
+    assert_eq!(with.turns, without.turns);
+    assert!(with.breadth_depth_checks.is_empty());
 }
 
 #[test]

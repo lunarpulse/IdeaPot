@@ -34,16 +34,72 @@ pub struct ModelAnswer {
     pub stale: Vec<ideapot_wire::AiStaleReasonWire>,
     #[serde(default)]
     pub follow_up: Option<FollowUpQuestion>,
-    /// Only a breadth and depth check fills this; the question and summary
-    /// paths clear it. Empty values are not serialized, so existing answers
-    /// keep their bytes.
+    /// Only a breadth and depth check fills this; the question, summary and
+    /// wording clarification paths clear it. Empty values are not serialized,
+    /// so existing answers keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage: Vec<CoverageFinding>,
     /// Only a breadth and depth check fills this: key questions proposed for
-    /// the requester only. Cleared on the question and summary paths; empty
-    /// values are not serialized, so existing answers keep their bytes.
+    /// the requester only. Cleared on the question, summary and wording
+    /// clarification paths; empty values are not serialized, so existing
+    /// answers keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_questions: Vec<ProposedKeyQuestion>,
+    /// Only a wording clarification fills this: the suggestion for the
+    /// requester only. Cleared on the question, summary and check paths;
+    /// `None` is not serialized, so existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification: Option<WordingClarificationProposal>,
+}
+
+/// The AI's clearer decision wording, conditions and uncertainty, and every
+/// point where the clearer text may change meaning, scope or conditions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordingClarificationProposal {
+    pub wording: String,
+    /// Empty means no conditions.
+    #[serde(default)]
+    pub conditions: String,
+    /// Empty means no uncertainty.
+    #[serde(default)]
+    pub uncertainty: String,
+    #[serde(default)]
+    pub change_points: Vec<MeaningChangePoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeaningChangePoint {
+    pub field: ClarifiedField,
+    pub point: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClarifiedField {
+    Wording,
+    Conditions,
+    Uncertainty,
+}
+
+/// Stored body of a wording clarification request (the `QuestionAnswered`
+/// question ref): the versions the requester saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordingClarificationRequest {
+    pub topic_version: u64,
+    pub wording_version: u64,
+}
+
+/// Stored body of a wording clarification result (the `QuestionAnswered`
+/// answer ref). `answer.clarification` is always `Some` and normalized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordingClarificationOutput {
+    pub answer: ModelAnswer,
+    pub topic_version: u64,
+    pub wording_version: u64,
+    /// The suggestion equals the stored wording, conditions and uncertainty.
+    pub unchanged: bool,
+    pub premises_used: u32,
+    pub premises_omitted: u32,
 }
 
 /// One key question the AI proposed to the requester, with the common
@@ -372,6 +428,9 @@ pub struct AiSessionView {
     /// Breadth and depth checks, split out of `turns` by
     /// `split_breadth_depth_checks`: question = request JSON, answer = output JSON.
     pub breadth_depth_checks: Vec<SessionTurn>,
+    /// Wording clarifications, split out of `turns` by
+    /// `split_wording_clarifications`: question = request JSON, answer = output JSON.
+    pub wording_clarifications: Vec<SessionTurn>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
     /// Private key-question sets the owner adopted, in ledger order.
@@ -384,22 +443,39 @@ pub struct AiSessionView {
 /// (Q&A list, sharing, reuse, summary, expert request, prompt history) sees a
 /// check. A turn without provenance is a legacy question and stays.
 pub fn split_breadth_depth_checks(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
-    let is_check = |turn: &SessionTurn| {
-        turn.provenance.as_ref().is_some_and(|provenance| {
-            provenance.purpose == ideapot_domain::ai_session::BREADTH_DEPTH_CHECK_PURPOSE
-        })
+    split_purpose(
+        turns,
+        ideapot_domain::ai_session::BREADTH_DEPTH_CHECK_PURPOSE,
+    )
+}
+
+/// Moves every wording clarification out of `turns`, keeping order. Every
+/// backend calls this right beside `split_breadth_depth_checks`, so no turn
+/// consumer sees a suggestion. A turn without provenance stays.
+pub fn split_wording_clarifications(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
+    split_purpose(
+        turns,
+        ideapot_domain::ai_session::WORDING_CLARIFICATION_PURPOSE,
+    )
+}
+
+fn split_purpose(turns: &mut Vec<SessionTurn>, purpose: &str) -> Vec<SessionTurn> {
+    let matches = |turn: &SessionTurn| {
+        turn.provenance
+            .as_ref()
+            .is_some_and(|provenance| provenance.purpose == purpose)
     };
-    let mut checks = Vec::new();
+    let mut split = Vec::new();
     let mut kept = Vec::with_capacity(turns.len());
     for turn in std::mem::take(turns) {
-        if is_check(&turn) {
-            checks.push(turn);
+        if matches(&turn) {
+            split.push(turn);
         } else {
             kept.push(turn);
         }
     }
     *turns = kept;
-    checks
+    split
 }
 
 /// One request's exchange folded from its exchange stream. Bodies are empty

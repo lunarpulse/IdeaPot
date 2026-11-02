@@ -591,6 +591,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         stale: Vec::new(),
         coverage: Vec::new(),
         key_questions: Vec::new(),
+        clarification: None,
     };
     let output = reference(51);
     append(
@@ -623,6 +624,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
             authorization_position: LedgerPosition(1),
             turns: vec![],
             breadth_depth_checks: vec![],
+            wording_clarifications: vec![],
             insights: vec![],
             summaries: vec![SessionSummary {
                 summary_id: output.content_id,
@@ -1109,6 +1111,7 @@ async fn share_summary_of_pdf(
                 stale: Vec::new(),
                 coverage: Vec::new(),
                 key_questions: Vec::new(),
+                clarification: None,
             })
             .unwrap(),
         }],
@@ -1122,6 +1125,7 @@ async fn share_summary_of_pdf(
             authorization_position: LedgerPosition(1),
             turns: vec![],
             breadth_depth_checks: vec![],
+            wording_clarifications: vec![],
             insights: vec![],
             summaries: vec![SessionSummary {
                 summary_id: output.content_id,
@@ -1520,6 +1524,7 @@ impl StaleSharingFixture {
             stale: Vec::new(),
             coverage: Vec::new(),
             key_questions: Vec::new(),
+            clarification: None,
         })
         .unwrap();
         let evidence = |output_id, used_content, used_event_ids| {

@@ -13,6 +13,7 @@ pub mod routes;
 pub mod sharing;
 pub mod sharing_policy;
 pub mod understanding;
+pub mod wording_clarification;
 pub(crate) mod wording_refinement;
 pub mod workbench;
 

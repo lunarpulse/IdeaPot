@@ -118,6 +118,9 @@ pub(crate) struct Refinement {
     pub error: Option<String>,
     pub conflicted: bool,
     pub unknown: bool,
+    /// The number of the requester's own AI wording suggestion that filled the
+    /// editor; `None` for a refinement started from the wording itself.
+    pub adopted_from: Option<u32>,
 }
 impl Refinement {
     pub(crate) fn start(base: RefinementBase) -> Self {
@@ -138,6 +141,7 @@ impl Refinement {
             error: None,
             conflicted: false,
             unknown: false,
+            adopted_from: None,
         }
     }
     pub(crate) fn changed(&self) -> bool {
@@ -293,6 +297,9 @@ pub(crate) fn RefinementEditor(
     rsx! { section { id: "wording-refinement", "data-component": "wording-refinement", "aria-labelledby": "wording-refinement-heading", tabindex: "-1",
         onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
         h3 { id: "wording-refinement-heading", "Refine official wording" }
+        if let Some(number) = state.adopted_from {
+            p { id: "wording-refinement-ai-source", "Filled from AI suggestion {number} — AI generated (not agreement). Edit it and enter your own reason; you will be the author of the new wording version." }
+        }
         p { id: "wording-refinement-base", "Refining decision wording v{w} at Topic v{t}. Any difference from it, even a typo fix, is a change of meaning or conditions: it is submitted as a new wording version, every related member must state on it again, and it cannot be officialized directly." }
         p { id: "wording-refinement-state", if changes.is_empty() { "No changes from decision wording v{w}. The preview can be officialized as it is." } else { "Changed from decision wording v{w}: {changed_names}. This cannot be officialized directly." } }
         if !changes.is_empty() { ul { id: "wording-refinement-changes", FieldChanges { base: state.base.snapshot.clone(), snapshot: state.fields.snapshot(), changes, before: format!("v{w}"), after: "refined" } } }
@@ -612,6 +619,28 @@ mod tests {
         assert!(!html.contains("wording-refinement-changes"));
         assert!(!html.contains("role=\"alert\""));
         assert!(!html.contains("role=\"status\""));
+    }
+
+    #[test]
+    fn ai_source_line_appears_only_for_an_adopted_suggestion_and_changes_nothing_else() {
+        let value = data();
+        let base = RefinementBase::from_decision(7, value.decision.as_ref().unwrap());
+        let manual = Refinement::adopt(base, fields("Suggested"));
+        assert_eq!(manual.adopted_from, None);
+        let plain = render_editor(manual.clone());
+        assert!(!plain.contains("wording-refinement-ai-source"));
+        assert!(!plain.contains("AI suggestion"));
+        assert!(!plain.contains("AI generated"));
+        let adopted = render_editor(Refinement {
+            adopted_from: Some(3),
+            ..manual
+        });
+        let line = "<p id=\"wording-refinement-ai-source\">Filled from AI suggestion 3 — AI generated (not agreement). Edit it and enter your own reason; you will be the author of the new wording version.</p>";
+        assert_eq!(adopted.matches(line).count(), 1, "{adopted}");
+        let at = adopted.find(line).unwrap();
+        assert!(adopted.find("id=\"wording-refinement-heading\"").unwrap() < at);
+        assert!(at < adopted.find("id=\"wording-refinement-base\"").unwrap());
+        assert_eq!(adopted.replace(line, ""), plain);
     }
 
     #[test]

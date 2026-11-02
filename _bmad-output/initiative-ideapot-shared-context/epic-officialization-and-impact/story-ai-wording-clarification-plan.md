@@ -3,8 +3,8 @@ title: 'AI 공식 표현 명료화 제안'
 type: 'feature'
 ticket: '6'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'ae0e49c5741f339a2bed2b09dbffca92292d24f9'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
@@ -171,12 +171,12 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- `WORDING_CLARIFICATION_PURPOSE`·`decide_wording_clarification`와 테스트(이벤트 4종·마지막 질문 Exhausted, purpose 교체, `facilitation_mode` 입력이 있어도 `None`, `OwnerMismatch`, `BudgetExhausted`); 기존 golden 무변경
-- [ ] application·persistence -- 포트 타입·`split_wording_clarifications`, 세 backend 호출, `AiImpact` 노드, assembler, 명령(사람 판정 → 버전 0 → guard → 세션·소유·관련 판정 → replay → 예산·한도·승인 → s1·버전 → 입력 수집·필터 → 조립 → 재확인 → 모델 → s2 → 정규화 → batch)·표시 모델, 다른 경로의 `clarification` 비움, literal 갱신; conformance `wording_clarification_partition`(질문 turn 1 + 점검 1 + 명료화 1 + legacy turn 1을 raw batch로 쓴 세션에서 세 backend가 `turns` = 질문·legacy, `breadth_depth_checks` = 점검, `wording_clarifications` = 명료화(provenance purpose·순서·본문 일치); transcript `wording_clarification_partition: turns breadth_depth wording_clarification legacy`)
-- [ ] tests(application `wording_clarification.rs`, memory) -- I/O 표 전 행; batch 고정(이벤트 4종·본문 2·expected = 사안·decision·전제 주장·세션 stream 정확히, `topic_guard: None`, authorization position); prompt 바이트 고정(첫 줄·길이·라벨·전제 줄·예산 줄, handle·UUID·표명 이유·자료 본문·사안 제목 부재); 위조 본문(줄바꿈·헤더·라벨 포함)에서도 첫 줄과 길이가 실제 값; 정규화 표(`\r\n`, 탭, 제어문자, 경계 길이, unchanged 판정, 지점 0); AI 주체·비소유자·결정 없음·버전 불일치에서 port 호출 수(호출 기록 reader: AI 주체는 0, 버전 불일치는 모델 0); 판단 뒤 개정을 commit하는 wrapping workbench reader → `Conflict`·쓰기·차감 0; 다른 관련 구성원 표명이 끼어도 성공; replay 권한(관련 해제 `Invalid`, 제거 `NotFound`); 세션 경합(`hold_next_commit_at`); 공유·요약·전문가 요청 출처·재사용 차단; 이후 질문 prompt에 제안 없음; 다른 경로 `clarification` 비움; stale(전제 정정 → `ClaimCorrected`); 이해·합의 비생성(전후 `TopicUnderstandingService`·`TopicAgreementService::read`(요청자·다른 구성원) 같고 새 이벤트가 `AiSession`뿐)
-- [ ] adapters·server -- `llm_mock.rs`(명료화 purpose schema, 질문·점검 body 불변, `clarification` 파싱); 가짜 모델과 테스트(헤더 없거나 길이가 맞지 않으면 `clarification` 없음, 본문의 가짜 헤더·라벨이 결과를 바꾸지 못함); `sse/tests.rs` `wording_clarification_replays_only_to_owner`(resume(0) → 소유자만 `ai_session`, 다른 구성원은 다른 topic sentinel fence까지 없음); `wording_clarification_access.rs`(미인증 `unauthenticated`, 다른 구성원의 세션 id·없는 세션 id가 무작위 UUID와 같은 `not found`·쓰기 0, 비관련 소유자 `Only related members …`·차감 0, 성공 응답 `wording_clarifications[0]` 키 집합 고정·UUID 정규식 0, 다른 구성원의 `load_topic_ai_reflected`·`read_topic_agreement_reflected` JSON에 제안 키·문자열 없음(전후 같음, `read_at_micros` 제외), S-04 공유 미리보기에 없음)
-- [ ] wire·web -- DTO round-trip·키 집합·빈 목록 생략 바이트; 서버 함수·`session_payload`·`WordingClarifications`·`TopicAgreement` prop·5.5 편집기 채택 연결·편집기 보호·`stale_reason_label`; 렌더 테스트(비관련·세션 없음·남은 질문 상태 줄, 버튼 disabled 조건, 목록 순서·`data-clarification-status`·stale 줄 3종·unchanged·지점 라벨·근거 사용 줄·빠진 전제 줄, 채택 버튼 조건, `article` 없음, status/alert 기본 부재, StaleNotice 출력 불변, `adopted_from: None`인 5.5 편집기 출력 바이트 불변); 채택 단위 테스트(`Refinement::adopt` 결과의 base = 현재 결정·전제, fields = 제안 값, 이유 빈칸, `adopted_from = Some(n)`, 변경 있는 편집기에서 확인 전 교체 없음)
-- [ ] e2e·README -- 아래 Verification spec 3개, helper, config 등록, README(S-08 절에 "AI wording suggestions" 문단, AI 절에 purpose·예산 정의(전제는 예산 안, 문구·조건·불확실성은 밖), spec 목록·수)
+- [x] domain -- `WORDING_CLARIFICATION_PURPOSE`·`decide_wording_clarification`와 테스트(이벤트 4종·마지막 질문 Exhausted, purpose 교체, `facilitation_mode` 입력이 있어도 `None`, `OwnerMismatch`, `BudgetExhausted`); 기존 golden 무변경
+- [x] application·persistence -- 포트 타입·`split_wording_clarifications`, 세 backend 호출, `AiImpact` 노드, assembler, 명령(사람 판정 → 버전 0 → guard → 세션·소유·관련 판정 → replay → 예산·한도·승인 → s1·버전 → 입력 수집·필터 → 조립 → 재확인 → 모델 → s2 → 정규화 → batch)·표시 모델, 다른 경로의 `clarification` 비움, literal 갱신; conformance `wording_clarification_partition`(질문 turn 1 + 점검 1 + 명료화 1 + legacy turn 1을 raw batch로 쓴 세션에서 세 backend가 `turns` = 질문·legacy, `breadth_depth_checks` = 점검, `wording_clarifications` = 명료화(provenance purpose·순서·본문 일치); transcript `wording_clarification_partition: turns breadth_depth wording_clarification legacy`)
+- [x] tests(application `wording_clarification.rs`, memory) -- I/O 표 전 행; batch 고정(이벤트 4종·본문 2·expected = 사안·decision·전제 주장·세션 stream 정확히, `topic_guard: None`, authorization position); prompt 바이트 고정(첫 줄·길이·라벨·전제 줄·예산 줄, handle·UUID·표명 이유·자료 본문·사안 제목 부재); 위조 본문(줄바꿈·헤더·라벨 포함)에서도 첫 줄과 길이가 실제 값; 정규화 표(`\r\n`, 탭, 제어문자, 경계 길이, unchanged 판정, 지점 0); AI 주체·비소유자·결정 없음·버전 불일치에서 port 호출 수(호출 기록 reader: AI 주체는 0, 버전 불일치는 모델 0); 판단 뒤 개정을 commit하는 wrapping workbench reader → `Conflict`·쓰기·차감 0; 다른 관련 구성원 표명이 끼어도 성공; replay 권한(관련 해제 `Invalid`, 제거 `NotFound`); 세션 경합(`hold_next_commit_at`); 공유·요약·전문가 요청 출처·재사용 차단; 이후 질문 prompt에 제안 없음; 다른 경로 `clarification` 비움; stale(전제 정정 → `ClaimCorrected`); 이해·합의 비생성(전후 `TopicUnderstandingService`·`TopicAgreementService::read`(요청자·다른 구성원) 같고 새 이벤트가 `AiSession`뿐)
+- [x] adapters·server -- `llm_mock.rs`(명료화 purpose schema, 질문·점검 body 불변, `clarification` 파싱); 가짜 모델과 테스트(헤더 없거나 길이가 맞지 않으면 `clarification` 없음, 본문의 가짜 헤더·라벨이 결과를 바꾸지 못함); `sse/tests.rs` `wording_clarification_replays_only_to_owner`(resume(0) → 소유자만 `ai_session`, 다른 구성원은 다른 topic sentinel fence까지 없음); `wording_clarification_access.rs`(미인증 `unauthenticated`, 다른 구성원의 세션 id·없는 세션 id가 무작위 UUID와 같은 `not found`·쓰기 0, 비관련 소유자 `Only related members …`·차감 0, 성공 응답 `wording_clarifications[0]` 키 집합 고정·UUID 정규식 0, 다른 구성원의 `load_topic_ai_reflected`·`read_topic_agreement_reflected` JSON에 제안 키·문자열 없음(전후 같음, `read_at_micros` 제외), S-04 공유 미리보기에 없음)
+- [x] wire·web -- DTO round-trip·키 집합·빈 목록 생략 바이트; 서버 함수·`session_payload`·`WordingClarifications`·`TopicAgreement` prop·5.5 편집기 채택 연결·편집기 보호·`stale_reason_label`; 렌더 테스트(비관련·세션 없음·남은 질문 상태 줄, 버튼 disabled 조건, 목록 순서·`data-clarification-status`·stale 줄 3종·unchanged·지점 라벨·근거 사용 줄·빠진 전제 줄, 채택 버튼 조건, `article` 없음, status/alert 기본 부재, StaleNotice 출력 불변, `adopted_from: None`인 5.5 편집기 출력 바이트 불변); 채택 단위 테스트(`Refinement::adopt` 결과의 base = 현재 결정·전제, fields = 제안 값, 이유 빈칸, `adopted_from = Some(n)`, 변경 있는 편집기에서 확인 전 교체 없음)
+- [x] e2e·README -- 아래 Verification spec 3개, helper, config 등록, README(S-08 절에 "AI wording suggestions" 문단, AI 절에 purpose·예산 정의(전제는 예산 안, 문구·조건·불확실성은 밖), spec 목록·수)
 
 **Acceptance Criteria:**
 
@@ -189,9 +189,28 @@ deferred: []
 
 ## Implementation Notes
 
+- 승인된 일곱 기본값을 그대로 적용한다. 요청 자격은 현재 관련 구성원이면서 자기 비공개 세션을 가진 사람이고, 입력은 저장된 문구·조건·불확실성과 현재 문구에 연결된 전제뿐이다. 세션 자동 열기·자동 요청·채택 기록·새 persisted 이벤트·golden 변경은 없다.
+- 실제 5.2의 `AiSessionModelPorts`와 요청 struct 관례, 4.8의 명령 순서와 기존 이벤트 차감, 5.5의 `Refinement::adopt(base, fields)`를 재사용한다. 세 backend는 공용 `split_wording_clarifications`를 같은 읽기 지점에서 호출하여 Q&A·공유·요약·재사용 경로에서 제안을 분리한다.
+- S-08은 S-03이 이미 읽은 세션 signal을 받는다. 페이지 로드용 읽기·구독을 추가하지 않고, 기존 `AiImpact`와 화면의 문구·사안 버전 비교를 함께 사용한다. 채택은 편집기 미리 채우기만 하며 실제 개정은 사람의 이유·전제 집합을 기존 제출 경로로 보낸다.
+- 응답 유실 요청은 live 갱신으로 사라지지 않는 `TopicAgreement`가 소유한다. Reload가 요청을 지우지 않으며 별도 `Request again to confirm` 동작이 동일한 요청 전체를 다시 보낸다. 기존 편집기의 제출 결과가 불명확한 동안에는 채택으로 그 요청을 덮어쓸 수 없게 한다.
+- 브라우저 명세는 세 시나리오로 비공개·차감·응답 유실 복구·편집기 교체 확인·사람 개정, 근거 stale·버전 충돌·소진, 처리 승인·관련 자격·세션 소유권을 묶는다. `settledTopicText`는 새 S-08 영역이 렌더될 때까지 기다리도록 확장한다.
+- 새 제안이 생성 직전의 인용 자료 개정 때문에 즉시 stale이 되는 브라우저 결함을 수정했다. 3.10의 기존 판정은 유지하고, 예산에 들어간 전제에 한해 요청자가 볼 수 있는 인용 자료의 현재 개정·철회·접근 상실 이벤트를 기존 `used_event_ids`에 함께 기록한다(일반 질문의 `PerspectiveRecord.state_events`와 같은 규칙). prompt와 `used_content`에는 자료 본문을 추가하지 않는다. 과거 제안은 stale이고, 새 제안은 current이며, 그 뒤의 새 개정은 둘 다 stale로 만든다는 회귀 테스트를 추가했다.
+- 검증 로그는 `/tmp/ideapot-56-clarify-logs/`에 보관한다. workspace check, domain·application·wire·web(server) 테스트, 서버 lib/SSE·가짜 모델·새 access 테스트, LLM mock, memory·PG·Turso conformance, fmt, workspace clippy와 wasm clippy를 통과했다. 명료화 application 통합 테스트는 재생성·제어문자 회귀를 포함해 30개이고 새 PG 브라우저 명세는 3/3 통과했다.
+- 최종 PG compose에서 새 명세와 `breadth-depth`, `wording-refinement`, `officialization`, `consensus`, `ai-stale`, `ai-session`, `facilitation-mode`, `private-revision`, `topic-workbench`, `invariant-impact`를 각각 별도 호출로 실행하여 11 spec·33 test 모두 통과했다. 첫 브라우저 실행의 fresh-stale 결함 수정 후 이미지를 한 번 다시 빌드했다(최초 399.22초, 수정 후 382.55초). fixture 승인 범위 오류도 함께 수정했으며 최종 명세 기대값을 약화하지 않았다.
+- 서버 전체 `cargo test -p ideapot-server --features test-kit`는 테스트 실행 전 링크/컴파일 단계에서 1800초 제한으로 중단됐다(당시 load average 69.13/91.51/84.07, IO full avg60 22.16%). 중단 명령은 자동 재실행하지 않고 필수 대상 `--lib --bin ideapot-server --test wording_clarification_access`를 명시하여 43개를 14.75초에 통과했다. 양 backend 전체 e2e와 repo-wide gate는 이 작업에서 실행하지 않았다. 상태는 사용자 지시대로 `in-progress`와 기존 baseline을 유지한다.
+- 리뷰 후 공유 `breadth_depth::proposal_text`가 trim 전에 원문 전체의 금지 제어문자를 검사하도록 고쳤다. VT·FF·NEL이 앞뒤에 붙어도 거부하며 탭·CR·LF의 기존 공백 정규화는 유지한다. 단위 테스트 1개, 명료화 명령의 전체 이벤트·차감 0 회귀 1개, 4.8 점검의 제안 질문·오해 지점 각각에 대한 전체 이벤트·차감 0 회귀 1개를 추가했다. fmt/check(pg,turso), 관련 단위 테스트 21개와 통합 테스트 81개(명료화 30·폭깊이 22·개별 질문 29), workspace clippy를 다시 통과했다. 저장·UI 변경이 없어 지시대로 conformance/e2e는 재실행하지 않았다.
+
 ## Plan Change Log
 
+- 2026-11-02: 분리 순서 검증을 실제로 고정하기 위해 conformance 입력의 명료화 turn을 계획의 한 개에서 두 개로 늘린다. 기존 질문·점검·legacy 분리와 지정 transcript는 그대로 유지한다.
+- 2026-11-02: 응답 유실 중에는 새 요청 버튼을 잠그고 안정된 복구 버튼만 동일 command를 재전송하게 한다(Added lessons 적용). 편집기 교체는 keyed remount로 초기 입력값을 갱신하며, 미확정 개정 제출을 잃지 않도록 채택 버튼도 잠근다. 기능 범위·저장 계약은 바꾸지 않는다.
+- 2026-11-02: 실제 PG 브라우저 시나리오 2가 요구하는 “개정 뒤 다시 요청한 제안은 current”를 위해 전제 lineage를 최신 주장 이벤트뿐 아니라 보이는 인용 자료 상태 이벤트까지 확장했다. 새 이벤트·필드·추가 자료 본문·AI 입력·stream guard는 없다. 빠진 전제의 상태 이벤트는 provenance에도 넣지 않으며 `AiImpact` 기존 stale 사유는 바꾸지 않는다.
+- 2026-11-02: seed CLI가 빈 처리 승인 범위를 거부하므로 `approved: false` fixture는 대상 사안을 승인 목록에 넣지 않고 별도 sentinel 사안만 승인한다. 대상 사안의 거부 계약은 그대로 검증한다.
+- 2026-11-02: `[low][patch]` 리뷰 지적에 따라 4.8·4.9·5.6이 공유하는 제안 문자열 helper의 제어문자 판정을 강화했다. 이전에는 trim이 앞뒤 VT·FF·NEL을 지워 검증을 우회했으나, 이제 원문에서 탭·CR·LF 외 제어문자를 먼저 거부한다. 유효한 출력 정규화와 저장 계약은 그대로다.
+
 ## Review Triage Log
+
+- 2026-11-02 `[low][patch]` — 해결: 명료화 변경 지점의 앞뒤 VT·FF·NEL이 `trim()`으로 사라져 commit·차감될 수 있는 검증 누락. 공유 helper에서 원문 선검사 후 기존 정규화를 적용한다. `proposal_text_rejects_disallowed_controls_before_trimming`, `change_point_edge_controls_write_and_debit_nothing`, `check_proposal_edge_controls_write_and_debit_nothing`을 추가하여 모두 통과했다. `review-fmt-check.log`(22.69초), `review-proposal-tests.log`(13.50초), `review-clippy.log`(20.22초); 모두 exit 0. frozen 계약·baseline·status는 변경하지 않았다.
 
 ## Design Notes
 
@@ -243,3 +262,11 @@ deferred: []
 **Manual checks (if no CLI):**
 - 명료화 batch를 테스트 출력으로 열어 이벤트 4종·본문 2개, expected가 사안·decision·전제 주장·세션 stream뿐이고 `topic_guard`가 `None`인지 확인한다.
 - `cargo test -p ideapot-application context_assembler`의 기존 질문·점검 prompt 단정이 그대로인지 확인한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-02.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1446 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 88 passed, e2e_turso 88 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, low 1건(경계 제어 문자 VT/FF/NEL이 trim 뒤 검사되어 통과) 패치. 공용 `proposal_text`가 가장자리 제어 문자에서도 더 엄격해졌다(4.8·4.9 포함).
+- 구현 중 발견한 결함: 이전 인용 자료 개정 뒤 새로 만든 제안이 즉시 stale이 되던 문제를 premise 출처에 이미 보이는 인용 상태 이벤트 id를 기록해 해결(private-question과 같은 방식).
+- 새 이벤트·golden·마이그레이션 없음(`QuestionAnswered`/`EvidenceUsed` 재사용, purpose `wording-clarification`).

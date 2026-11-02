@@ -658,6 +658,7 @@ impl ModelPort for Model {
             stale: Vec::new(),
             coverage: Vec::new(),
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }
@@ -686,6 +687,7 @@ impl ModelPort for BlockingFirstModel {
             stale: Vec::new(),
             coverage: Vec::new(),
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }
@@ -712,6 +714,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         authorization_position: ideapot_kernel::LedgerPosition(25),
         turns: Vec::<SessionTurn>::new(),
         breadth_depth_checks: Vec::new(),
+        wording_clarifications: Vec::new(),
         insights: Vec::new(),
         summaries: Vec::new(),
         expert_requests: Vec::new(),
@@ -1048,6 +1051,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
                 stale: Vec::new(),
                 coverage: Vec::new(),
                 key_questions: Vec::new(),
+                clarification: None,
             })
             .unwrap(),
             question_ref: content_ref(id),

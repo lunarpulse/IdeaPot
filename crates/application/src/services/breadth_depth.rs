@@ -134,7 +134,13 @@ const MAX_PROPOSAL_CHARS: usize = 300;
 
 /// Single-line, trimmed text of 1..=300 characters. Line breaks and tabs from
 /// the model become spaces; any other control character is rejected.
-fn proposal_text(text: &str) -> Option<String> {
+pub(super) fn proposal_text(text: &str) -> Option<String> {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
     let text: String = text
         .trim()
         .chars()
@@ -147,8 +153,7 @@ fn proposal_text(text: &str) -> Option<String> {
         })
         .collect();
     let length = text.chars().count();
-    ((1..=MAX_PROPOSAL_CHARS).contains(&length) && !text.chars().any(char::is_control))
-        .then_some(text)
+    (1..=MAX_PROPOSAL_CHARS).contains(&length).then_some(text)
 }
 
 /// Proposals the product can show: at most 5, each question and possible
@@ -185,7 +190,7 @@ fn normalize_proposals(answer: &mut ModelAnswer) -> bool {
     true
 }
 
-fn model_error(error: crate::ModelError) -> AiSessionCommandError {
+pub(super) fn model_error(error: crate::ModelError) -> AiSessionCommandError {
     match error {
         crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
         crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
@@ -609,6 +614,7 @@ pub async fn check_breadth_depth(
     answer.inaccessible_evidence_count = context.excluded_count;
     answer.partial_perspective = context.partial_perspective;
     answer.stale.clear();
+    answer.clarification = None;
     let to_u32 = |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
     let output = serde_json::to_string(&BreadthDepthCheckOutput {
         answer,
@@ -841,4 +847,26 @@ pub fn present_breadth_depth_checks(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proposal_text;
+
+    #[test]
+    fn proposal_text_rejects_disallowed_controls_before_trimming() {
+        for control in ['\u{000b}', '\u{000c}', '\u{0085}'] {
+            for text in [
+                format!("{control}May narrow scope"),
+                format!("May narrow scope{control}"),
+                format!("{control}May narrow scope{control}"),
+            ] {
+                assert_eq!(proposal_text(&text), None, "{text:?}");
+            }
+        }
+        assert_eq!(
+            proposal_text("\t\r\n May\tnarrow\r\nscope \n\r\t"),
+            Some("May narrow  scope".into())
+        );
+    }
 }

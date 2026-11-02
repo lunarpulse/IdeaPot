@@ -428,6 +428,10 @@ pub(crate) async fn session_payload(
                 }
             })
             .collect();
+    let wording_clarifications = crate::wording_clarification::clarification_wires(
+        ideapot_application::present_wording_clarifications(&view, &impact)
+            .map_err(|_| ServerFnError::new("session unavailable"))?,
+    );
     let turns = view
         .turns
         .into_iter()
@@ -460,6 +464,7 @@ pub(crate) async fn session_payload(
         insights,
         summaries,
         breadth_depth_checks,
+        wording_clarifications,
     })
 }
 
@@ -2041,7 +2046,7 @@ fn Topic(id: String) -> Element {
                             },
                         }
                         crate::understanding::TopicUnderstanding { key: "understanding-{id}", topic_id: id.clone() }
-                        crate::agreement::TopicAgreement { key: "agreement-{id}", topic_id: id.clone() }
+                        crate::agreement::TopicAgreement { key: "agreement-{id}", topic_id: id.clone(), private_session: session }
                         crate::expert_request::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
@@ -2684,6 +2689,7 @@ mod private_question_state_tests {
             insights: vec![],
             summaries: vec![],
             breadth_depth_checks: vec![],
+            wording_clarifications: vec![],
         };
         assert!(!private_question_input_disabled(Some(&session), false));
         assert!(private_question_input_disabled(Some(&session), true));

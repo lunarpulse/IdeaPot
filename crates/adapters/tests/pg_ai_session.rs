@@ -62,6 +62,7 @@ impl ModelPort for AnswerModel {
             follow_up: None,
             coverage: Vec::new(),
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }
@@ -93,6 +94,7 @@ impl ModelPort for BlockingFirstModel {
             follow_up: None,
             coverage: Vec::new(),
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }

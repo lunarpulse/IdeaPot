@@ -514,6 +514,15 @@ and scrolls to the record after it renders. Prior answers included in conversati
 history retain their own omission kind/count qualifications; those qualifications
 consume the same whole-turn input budget.
 
+The private `wording-clarification` purpose uses the same session question limit:
+each successful suggestion spends one question atomically, including an unchanged
+suggestion. Its `wording-clarification-v1` context includes only saved decision
+wording, conditions, uncertainty and its linked premises. The three wording fields
+are fixed input outside the input budget; premise blocks consume Unicode scalar
+values in saved order, stopping at the first block that does not fit. Omitted
+premises are counted separately from inaccessible evidence. No private Q&A history,
+topic title, statement reasons or cited material bodies enter this prompt.
+
 Neither setting has a code-level default. Missing, zero, or invalid input budgets
 deny session opening and questions without a model call or commit. Set
 `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-6-luna`), and `OPENAI_BASE_URL` for the
@@ -845,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 34 spec files and 85 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 35 spec files and 88 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -868,6 +877,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons and the premise change under the current official version while an unrelated material adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
 `execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
 `wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing **Reload decision**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
+`wording-clarification.spec.ts` (requester-only S-08 AI wording suggestions, a lost-response retry retaining the exact command through live updates and Reload with one debit, unchanged Q&A and consensus, nonowner/SSE isolation behind a public-material fence, filling and protecting the human refinement editor before a human-authored revision with retained premises and required restatement; cited evidence staleness, free conflict rejection, last-question exhaustion, processing approval and existence-hiding session ownership),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -876,7 +886,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 33 baseline specifications first;
+The `existing` Playwright project runs the 34 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1450,6 +1460,20 @@ current related members. Other topic members still see statements and versions,
 but see **Reason not shared.** instead of protected reasons. Understanding
 checks remain private and are never inferred to mean agreement.
 Incomplete wording and statements show inline, accessibly linked field errors that clear on editing or a successful commit.
+
+**AI wording suggestions (private)** appears here only after a decision exists.
+Only a current related member with their own already-open private AI session can
+explicitly request one; it is never requested automatically. Each request uses one
+question and approved processing of the saved wording, conditions, uncertainty and
+linked premises. Suggestions are labelled **AI generated (not agreement)** and
+visible only to the requester, never in the Q&A list, sharing, summaries, reuse,
+official content or another member's notifications. Changed wording/topic versions
+and existing evidence-stale reasons make a suggestion historical and remove its
+use button. **Use suggestion … in the refinement editor** only fills the 5.5
+editor, with confirmation before replacing unsaved changes; it does not save an
+adoption record or create a version, statement or agreement. The person edits it,
+enters their own reason and submits a human-authored new wording version, preserving
+its premises and requiring every related member to state again.
 
 Agree requires the author's latest understanding check to be **Aligned** at
 the current topic version. Consensus requires at least two related members

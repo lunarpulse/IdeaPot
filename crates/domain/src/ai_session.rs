@@ -489,12 +489,36 @@ pub const BREADTH_DEPTH_CHECK_PURPOSE: &str = "breadth-depth-check";
 
 pub fn decide_breadth_depth_check(
     state: &AiSessionState,
+    command: AskQuestion,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(state, command, BREADTH_DEPTH_CHECK_PURPOSE)
+}
+
+/// `EvidenceUsed.purpose` of an AI wording clarification. The suggestion is
+/// recorded with the question events; this purpose is what separates it on read.
+pub const WORDING_CLARIFICATION_PURPOSE: &str = "wording-clarification";
+
+pub fn decide_wording_clarification(
+    state: &AiSessionState,
+    command: AskQuestion,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(state, command, WORDING_CLARIFICATION_PURPOSE)
+}
+
+/// The question events of a modeless session output recorded under its own
+/// `EvidenceUsed.purpose`.
+fn decide_session_output(
+    state: &AiSessionState,
     mut command: AskQuestion,
+    purpose: &str,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
     command.facilitation_mode = None;
     let mut events = decide_ask(state, command)?;
-    if let AiSessionEvent::EvidenceUsed { purpose, .. } = &mut events[1] {
-        *purpose = BREADTH_DEPTH_CHECK_PURPOSE.to_owned();
+    if let AiSessionEvent::EvidenceUsed {
+        purpose: recorded, ..
+    } = &mut events[1]
+    {
+        *recorded = purpose.to_owned();
     }
     Ok(events)
 }
@@ -898,5 +922,36 @@ mod tests {
             evolve(&mut active, event);
         }
         assert!(decide_ask(active.as_ref().unwrap_or(&state(1)), question).is_ok());
+    }
+
+    #[test]
+    fn wording_clarification_is_a_modeless_ask_with_its_own_purpose() {
+        let initial = state(2);
+        let question = AskQuestion {
+            session_id: initial.session_id,
+            owner_id: initial.owner_id,
+            question: initial.title.clone(),
+            answer: initial.purpose.clone(),
+            used_content: vec![initial.title.clone()],
+            used_event_ids: vec![],
+            model_id: "model".into(),
+            assembly_version: "wording-clarification-v1".into(),
+            authorization_position: 7,
+            excluded_count: 0,
+            excluded_reason: "none".into(),
+            facilitation_mode: Some("clarification".into()),
+        };
+        let mut asked = decide_ask(
+            &initial,
+            AskQuestion {
+                facilitation_mode: None,
+                ..question.clone()
+            },
+        )
+        .unwrap_or_default();
+        if let Some(AiSessionEvent::EvidenceUsed { purpose, .. }) = asked.get_mut(1) {
+            *purpose = WORDING_CLARIFICATION_PURPOSE.to_owned();
+        }
+        assert_eq!(decide_wording_clarification(&initial, question), Ok(asked));
     }
 }

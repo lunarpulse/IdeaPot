@@ -552,25 +552,27 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
         }
     }
 }
+/// The existing wording for one stale cause; shared by every AI output notice.
+pub(crate) fn stale_reason_label(reason: ideapot_wire::AiStaleReasonWire) -> &'static str {
+    use ideapot_wire::AiStaleReasonWire;
+    match reason {
+        AiStaleReasonWire::EvidenceRevised => "Evidence changed — regenerate before use",
+        AiStaleReasonWire::SourceWithdrawn => "Source withdrawn",
+        AiStaleReasonWire::OriginalLocationUnavailable => "Original location unavailable",
+        AiStaleReasonWire::DependsOnStaleAnswer => "Depends on a stale answer",
+        AiStaleReasonWire::ClaimCorrected => "Claim corrected after an objection",
+        AiStaleReasonWire::InvariantRevised => "Invariant revised",
+    }
+}
 #[component]
 pub(crate) fn StaleNotice(reasons: Vec<ideapot_wire::AiStaleReasonWire>) -> Element {
-    use ideapot_wire::AiStaleReasonWire;
     if reasons.is_empty() {
         return rsx! {};
     }
     rsx! {
         div { "data-component": "ai-stale", role: "status", class: "mt-2 rounded border border-rule p-3",
             for reason in reasons {
-                p {
-                    match reason {
-                        AiStaleReasonWire::EvidenceRevised => "Evidence changed — regenerate before use",
-                        AiStaleReasonWire::SourceWithdrawn => "Source withdrawn",
-                        AiStaleReasonWire::OriginalLocationUnavailable => "Original location unavailable",
-                        AiStaleReasonWire::DependsOnStaleAnswer => "Depends on a stale answer",
-                        AiStaleReasonWire::ClaimCorrected => "Claim corrected after an objection",
-                        AiStaleReasonWire::InvariantRevised => "Invariant revised",
-                    }
-                }
+                p { "{stale_reason_label(reason)}" }
             }
             p { "This historical output cannot be used as context, selected, or shared. Ask the question again or generate a new summary using current inputs. Current permissions, processing approval, and the question budget apply." }
         }

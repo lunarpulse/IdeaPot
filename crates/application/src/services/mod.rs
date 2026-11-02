@@ -31,6 +31,7 @@ pub mod sharing_policy;
 pub mod topic_membership;
 pub mod topic_opening;
 pub mod understanding;
+pub mod wording_clarification;
 pub mod workbench;
 
 /// Why a one-line user input was refused.

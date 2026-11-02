@@ -102,6 +102,7 @@ impl ModelPort for CheckModel {
             stale: Vec::new(),
             coverage,
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }

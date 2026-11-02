@@ -150,6 +150,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         stale: Vec::new(),
         coverage: Vec::new(),
         key_questions: Vec::new(),
+        clarification: None,
     };
     let reader = Arc::new(PausedDetailReader {
         access: access.clone(),
@@ -184,6 +185,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
                 provenance: None,
             }],
             breadth_depth_checks: Vec::new(),
+            wording_clarifications: Vec::new(),
             insights: Vec::new(),
             summaries: Vec::new(),
             expert_requests: Vec::new(),

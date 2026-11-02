@@ -196,6 +196,96 @@ fn breadth_depth_check_rejects_other_owner_and_spent_budget() {
 }
 
 #[test]
+fn wording_clarification_records_question_events_with_its_own_purpose_and_no_mode() {
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    let plain = ai_session::decide_wording_clarification(&initial, question(None));
+    let forced =
+        ai_session::decide_wording_clarification(&initial, question(Some("clarification".into())));
+    assert_eq!(plain, forced);
+    assert_eq!(
+        plain,
+        Ok(vec![
+            AiSessionEvent::QuestionAnswered {
+                session_id: initial.session_id,
+                owner_id: initial.owner_id,
+                question: content(6),
+                answer: content(7),
+            },
+            AiSessionEvent::EvidenceUsed {
+                output_id: content(7),
+                purpose: "wording-clarification".into(),
+                recipient_id: initial.owner_id,
+                model_id: "gpt-6-luna".into(),
+                assembly_version: "ai-thin-v1".into(),
+                used_content: vec![content(4), content(5)],
+                used_event_ids: vec![Uuid::from_u128(11)],
+                authorization_position: 12,
+                excluded_count: 0,
+                excluded_reason: "none".into(),
+                facilitation_mode: None,
+            },
+            AiSessionEvent::QuestionBudgetDebited {
+                session_id: initial.session_id,
+                used: 1,
+            },
+        ])
+    );
+    assert_eq!(
+        ai_session::WORDING_CLARIFICATION_PURPOSE,
+        "wording-clarification"
+    );
+    // The last question also exhausts the session.
+    let last = ai_session::decide_wording_clarification(&state(), question(None));
+    assert!(matches!(
+        last.as_deref(),
+        Ok([
+            AiSessionEvent::QuestionAnswered { .. },
+            AiSessionEvent::EvidenceUsed { purpose, .. },
+            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+            AiSessionEvent::QuestionBudgetExhausted { .. },
+        ]) if purpose == ai_session::WORDING_CLARIFICATION_PURPOSE
+    ));
+    // The breadth and depth check keeps its own purpose.
+    assert!(matches!(
+        ai_session::decide_breadth_depth_check(&initial, question(None)).as_deref(),
+        Ok([_, AiSessionEvent::EvidenceUsed { purpose, .. }, _])
+            if purpose == ai_session::BREADTH_DEPTH_CHECK_PURPOSE
+    ));
+}
+
+#[test]
+fn wording_clarification_rejects_other_owner_spent_budget_and_paused_session() {
+    let mut other = question(None);
+    other.owner_id = Uuid::from_u128(99);
+    assert_eq!(
+        ai_session::decide_wording_clarification(&state(), other),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    let spent = AiSessionState {
+        questions_used: 1,
+        exhausted: true,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::decide_wording_clarification(&spent, question(None)),
+        Err(AiSessionError::BudgetExhausted)
+    );
+    let paused = AiSessionState {
+        question_limit: 3,
+        questions_used: 1,
+        exhausted: true,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::decide_wording_clarification(&paused, question(None)),
+        Err(AiSessionError::BudgetExhausted)
+    );
+}
+
+#[test]
 fn legacy_question_json_defaults_mode_to_none_and_reserializes_unchanged(
 ) -> Result<(), serde_json::Error> {
     let legacy = concat!(

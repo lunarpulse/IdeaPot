@@ -1,5 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-08 records explicit decision statements independently of understanding.
+use crate::wording_clarification::{
+    adoptable, adopted_refinement, adoption_step, clarification_failure, failure_resets_request,
+    heading_id, next_request, AdoptionStep, ClarificationRequestState, WordingClarifications,
+};
 use crate::wording_refinement::{
     Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
 };
@@ -179,7 +183,13 @@ enum Preview {
     },
 }
 #[component]
-pub fn TopicAgreement(topic_id: String) -> Element {
+pub fn TopicAgreement(
+    topic_id: String,
+    /// The page's S-03 private session; the S-08 AI wording suggestions are
+    /// read from it and a request's answer updates it. No read of its own.
+    #[props(default)]
+    private_session: Option<Signal<Option<ideapot_wire::AiSessionWire>>>,
+) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(
         Some(topic_id.clone()),
@@ -202,7 +212,24 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     let mut refinement_success = use_signal(|| None::<u64>);
     let mut rebase_refinement = use_signal(|| false);
     let mut refinement_restore_focus = use_signal(|| false);
+    // A new key remounts the editor, so a suggestion replaces its fields.
+    let mut editor_generation = use_signal(|| 0_u64);
+    // The AI wording suggestion request is owned here, not by the region, so
+    // live updates and "Reload decision" never drop a retained request.
+    let mut clarify = use_signal(ClarificationRequestState::default);
+    let mut clarify_confirm = use_signal(|| None::<u32>);
+    let mut clarify_focus = use_signal(|| None::<String>);
     use_effect(move || hydrated.set(true));
+    // Runs after the new suggestion renders; its heading does not exist before.
+    use_effect(move || {
+        if let Some(session) = private_session {
+            let _ = session.read();
+        }
+        if let Some(target) = clarify_focus() {
+            crate::workbench::restore_focus(&target);
+            clarify_focus.set(None);
+        }
+    });
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
         let minimum = minimum();
@@ -305,6 +332,102 @@ pub fn TopicAgreement(topic_id: String) -> Element {
             }
         });
     };
+    // The region's request and the outcome-unknown recovery share this path;
+    // recovery supplies the exact retained request.
+    let mut submit_clarification = move |request: ideapot_wire::WordingClarificationRequestWire| {
+        if clarify.peek().pending {
+            return;
+        }
+        clarify.with_mut(|state| {
+            state.retry = Some(request.clone());
+            state.pending = true;
+            state.error = None;
+            state.ready = None;
+        });
+        spawn(async move {
+            match crate::wording_clarification::suggest_wording_clarification(request).await {
+                Ok(updated) => {
+                    clarify.with_mut(|state| {
+                        state.retry = None;
+                        state.unknown = false;
+                        state.pending = false;
+                    });
+                    let Some(mut session) = private_session else {
+                        return;
+                    };
+                    // A late answer for another session is dropped.
+                    let same = session
+                        .peek()
+                        .as_ref()
+                        .map(|current| current.session_id.as_str())
+                        == Some(updated.session_id.as_str());
+                    if same {
+                        let number = updated
+                            .wording_clarifications
+                            .last()
+                            .map(|item| item.number);
+                        session.set(Some(updated));
+                        clarify.with_mut(|state| state.ready = number);
+                        clarify_focus.set(number.map(heading_id));
+                    }
+                }
+                Err(error) => {
+                    let message = clarification_failure(&error);
+                    let reset = failure_resets_request(&error);
+                    clarify.with_mut(|state| {
+                        state.pending = false;
+                        state.unknown = message == crate::wording_clarification::UNKNOWN;
+                        if reset {
+                            state.retry = None;
+                        }
+                        state.error = Some(message);
+                    });
+                }
+            }
+        });
+    };
+    // Using a suggestion only fills the 5.5 editor; nothing is sent.
+    let mut use_suggestion = move |number: u32,
+                                   confirmed: bool,
+                                   topic_version: u64,
+                                   decision: &DecisionWordingWire,
+                                   viewer_related: bool| {
+        let clarification = private_session.as_ref().and_then(|session| {
+            session.peek().as_ref().and_then(|current| {
+                current
+                    .wording_clarifications
+                    .iter()
+                    .find(|item| item.number == number)
+                    .cloned()
+            })
+        });
+        let Some(clarification) = clarification.filter(|item| {
+            adoptable(
+                item,
+                topic_version,
+                decision.wording_version,
+                viewer_related,
+            )
+        }) else {
+            clarify_confirm.set(None);
+            return;
+        };
+        let step = adoption_step(refinement.peek().as_ref(), confirmed);
+        match step {
+            AdoptionStep::Blocked => {}
+            AdoptionStep::Confirm => clarify_confirm.set(Some(number)),
+            AdoptionStep::Open => {
+                clarify_confirm.set(None);
+                refinement_success.set(None);
+                refinement.set(Some(adopted_refinement(
+                    topic_version,
+                    decision,
+                    &clarification,
+                )));
+                editor_generation += 1;
+            }
+        }
+    };
     let response = resource.read();
     let denied = matches!(&*response, Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found");
     if denied {
@@ -378,6 +501,41 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                                 if let Some(reason) = &earlier.revision_reason { p { "Reason for revision: {reason}" } }
                             } }
                         } }
+                        WordingClarifications {
+                            topic_version: data.topic_version,
+                            wording_version: decision.wording_version,
+                            viewer_related: data.viewer_related,
+                            session: private_session,
+                            request: clarify,
+                            confirm: clarify_confirm,
+                            adopt_blocked: refinement().as_ref().is_some_and(|state| state.pending || state.unknown),
+                            editor_changed: refinement().as_ref().is_some_and(Refinement::changed),
+                            onrequest: {
+                                let topic_version = data.topic_version;
+                                let wording_version = decision.wording_version;
+                                move |_| {
+                                    let Some(session_id) = private_session.as_ref().and_then(|session| session.peek().as_ref().map(|current| current.session_id.clone())) else { return; };
+                                    let request = next_request(clarify.peek().retry.as_ref(), &session_id, topic_version, wording_version);
+                                    submit_clarification(request);
+                                }
+                            },
+                            onrecover: move |_| {
+                                let retained = clarify.peek().retry.clone();
+                                if let Some(request) = retained { submit_clarification(request); }
+                            },
+                            onuse: {
+                                let topic_version = data.topic_version;
+                                let viewer_related = data.viewer_related;
+                                let decision = decision.clone();
+                                move |number: u32| use_suggestion(number, false, topic_version, &decision, viewer_related)
+                            },
+                            onreplace: {
+                                let topic_version = data.topic_version;
+                                let viewer_related = data.viewer_related;
+                                let decision = decision.clone();
+                                move |number: u32| use_suggestion(number, true, topic_version, &decision, viewer_related)
+                            },
+                        }
                     } else { p { "No decision wording yet." } }
                     if data.viewer_related {
                         AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), initial_fields: data.decision.as_ref().map_or_else(BTreeMap::new, |decision| BTreeMap::from([("Decision wording".into(), decision.wording.clone()), ("Conditions (optional)".into(), decision.conditions.clone().unwrap_or_default()), ("Known uncertainty (optional)".into(), decision.uncertainty.clone().unwrap_or_default())])), premise_candidates: data.premise_candidates.clone(), initial_premises: data.decision.as_ref().map_or_else(Vec::new, |decision| decision.premises.iter().map(|premise| premise.claim_id).collect()), oncommitted: move |_| resource.restart() }
@@ -491,24 +649,35 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         }
                     }
                     if refinement().is_some() {
-                        RefinementEditor {
-                            refinement,
-                            onsubmit: { let topic_id = data.topic_id; move |_| {
-                                if let Some(state) = refinement() {
-                                    let request = if state.unknown { state.retry.clone().expect("unknown request retained") } else { state.request(topic_id) };
-                                    submit_refinement(request);
-                                }
-                            } },
-                            ondiscard: {
-                                let valid_preview = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) };
-                                let viewer_can_refine = data.viewer_related && data.consensus.outcome == "Consensus";
-                                move |_| {
-                                    refinement.set(None);
-                                    let restore_to_refine = viewer_can_refine && preview() == Some(valid_preview) && !official_pending() && !official_unknown();
-                                    refinement_restore_focus.set(restore_to_refine);
-                                    if !restore_to_refine { crate::workbench::restore_focus("agreement-preview-opener"); }
-                                }
-                            },
+                        // Keyed by generation: a suggestion used while the editor is
+                        // open remounts it with the suggestion's fields.
+                        for generation in [editor_generation()] {
+                            RefinementEditor {
+                                key: "{generation}",
+                                refinement,
+                                onsubmit: { let topic_id = data.topic_id; move |_| {
+                                    if let Some(state) = refinement() {
+                                        let request = if state.unknown { state.retry.clone().expect("unknown request retained") } else { state.request(topic_id) };
+                                        submit_refinement(request);
+                                    }
+                                } },
+                                ondiscard: {
+                                    let valid_preview = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) };
+                                    let viewer_can_refine = data.viewer_related && data.consensus.outcome == "Consensus";
+                                    move |_| {
+                                        let adopted_from = refinement.peek().as_ref().and_then(|state| state.adopted_from);
+                                        refinement.set(None);
+                                        if let Some(number) = adopted_from {
+                                            refinement_restore_focus.set(false);
+                                            crate::workbench::restore_focus(&format!("wording-clarification-use-{number}"));
+                                            return;
+                                        }
+                                        let restore_to_refine = viewer_can_refine && preview() == Some(valid_preview) && !official_pending() && !official_unknown();
+                                        refinement_restore_focus.set(restore_to_refine);
+                                        if !restore_to_refine { crate::workbench::restore_focus("agreement-preview-opener"); }
+                                    }
+                                },
+                            }
                         }
                     }
                     details { summary { "Statement history" }

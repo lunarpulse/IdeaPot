@@ -725,6 +725,7 @@ mod tests {
             insights: vec![],
             summaries: vec![],
             breadth_depth_checks: checks,
+            wording_clarifications: vec![],
         }
     }
 

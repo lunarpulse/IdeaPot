@@ -116,6 +116,7 @@ impl ModelPort for ProposalModel {
             stale: Vec::new(),
             coverage,
             key_questions,
+            clarification: None,
         })
     }
 }

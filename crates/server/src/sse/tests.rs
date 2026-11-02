@@ -1203,6 +1203,148 @@ async fn breadth_depth_check_replays_only_to_owner() {
     }
 }
 
+/// Principal 2's wording clarification on its private session in topic 100:
+/// the four events of the one commit (its last question, so the session is
+/// exhausted), then a public material of topic 101 as the ordering fence.
+fn wording_clarification_page() -> Vec<SequencedEvent> {
+    use ideapot_application::AiSessionEvent as E;
+    let request = ContentRef {
+        content_id: Uuid::from_u128(907),
+        version: 1,
+    };
+    let result = ContentRef {
+        content_id: Uuid::from_u128(908),
+        version: 1,
+    };
+    let wording = ContentRef {
+        content_id: Uuid::from_u128(909),
+        version: 1,
+    };
+    vec![
+        session_event(
+            1,
+            E::QuestionAnswered {
+                session_id: Uuid::from_u128(SESSION),
+                owner_id: Uuid::from_u128(2),
+                question: request,
+                answer: result.clone(),
+            },
+        ),
+        session_event(
+            2,
+            E::EvidenceUsed {
+                output_id: result,
+                purpose: ideapot_application::WORDING_CLARIFICATION_PURPOSE.to_owned(),
+                recipient_id: Uuid::from_u128(2),
+                model_id: "test-model".into(),
+                assembly_version: ideapot_application::WORDING_CLARIFICATION_ASSEMBLY_VERSION
+                    .to_owned(),
+                used_content: vec![wording],
+                used_event_ids: vec![Uuid::from_u128(1)],
+                authorization_position: 1,
+                excluded_count: 0,
+                excluded_reason: "none".into(),
+                facilitation_mode: None,
+            },
+        ),
+        session_event(
+            3,
+            E::QuestionBudgetDebited {
+                session_id: Uuid::from_u128(SESSION),
+                used: 4,
+            },
+        ),
+        session_event(
+            4,
+            E::QuestionBudgetExhausted {
+                session_id: Uuid::from_u128(SESSION),
+            },
+        ),
+        other_topic_sentinel(5),
+    ]
+}
+
+#[tokio::test]
+async fn wording_clarification_replays_only_to_owner() {
+    // Topic 100: the owner 2 and member 1 are related — exactly who states on
+    // the clarified wording — and member 3 is not; all three belong to topic
+    // 101, whose public material is the fence. Only the owner hears of it.
+    for viewer in [2, 1, 3] {
+        let (state, _, reads) = fixture_as(wording_clarification_page(), 5, viewer);
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(910),
+            version: 1,
+        };
+        {
+            let mut topics = reads.topics.lock();
+            let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+            facts.members.insert(Uuid::from_u128(3));
+            facts.related.insert(Uuid::from_u128(1));
+            facts.related.insert(Uuid::from_u128(2));
+            let mut other = topics[&Uuid::from_u128(100)].clone();
+            other.access.facts.topic_id = Uuid::from_u128(101);
+            topics.insert(Uuid::from_u128(101), other);
+        }
+        reads.sessions.lock().insert(
+            Uuid::from_u128(SESSION),
+            (
+                ideapot_application::AiSessionState {
+                    session_id: Uuid::from_u128(SESSION),
+                    topic_id: Uuid::from_u128(100),
+                    owner_id: Uuid::from_u128(2),
+                    title: reference.clone(),
+                    purpose: reference,
+                    question_limit: 4,
+                    questions_used: 4,
+                    exhausted: true,
+                    resumed: false,
+                },
+                4,
+            ),
+        );
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None),
+            "viewer {viewer}"
+        );
+        if viewer == 2 {
+            // The owner hears each event of the commit as a content-free
+            // `ai_session` change naming only the topic.
+            for position in 1..=4 {
+                let change = next_exact_notification(&mut body).await;
+                assert_eq!(
+                    (decoded(&change), change.kind, change.topic_id),
+                    (
+                        LedgerPosition(position),
+                        ChangeKind::AiSession,
+                        Some(Uuid::from_u128(100))
+                    )
+                );
+                assert_eq!(change.schema_version, 1);
+            }
+        }
+        // Every other member's very next frame is the other topic's material:
+        // no `ai_session`, `agreement` or other frame reveals the suggestion.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(5),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
+}
+
 /// Principal 2 adopts proposals of its check as private key questions on its
 /// private session in topic 100, then a public material of topic 101 is the
 /// ordering fence.

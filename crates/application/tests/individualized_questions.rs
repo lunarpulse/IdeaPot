@@ -227,6 +227,8 @@ enum Proposals {
     FourMisunderstandings,
     Duplicate,
     ControlCharacter,
+    QuestionEdgeControl(&'static str),
+    MisunderstandingEdgeControl(&'static str),
 }
 
 fn proposal(question: &str, misunderstandings: &[&str]) -> ProposedKeyQuestion {
@@ -292,6 +294,14 @@ fn proposals(mode: Proposals) -> Vec<ProposedKeyQuestion> {
         ],
         Proposals::ControlCharacter => {
             two.push(proposal("Another\u{7} question?", &[]));
+            two
+        }
+        Proposals::QuestionEdgeControl(text) => {
+            two.push(proposal(text, &[]));
+            two
+        }
+        Proposals::MisunderstandingEdgeControl(text) => {
+            two.push(proposal("Another question?", &[text]));
             two
         }
     }
@@ -375,6 +385,7 @@ impl ModelPort for Recorder {
             follow_up: None,
             coverage,
             key_questions,
+            clarification: None,
         })
     }
 }
@@ -1407,6 +1418,35 @@ async fn the_v2_prompt_adds_the_requester_reason_and_common_questions_without_pe
     assert!(!unrelated.contains(&format!("요청자 참여 이유: {OWNER_REASON}")));
 }
 
+#[tokio::test]
+async fn check_proposal_edge_controls_write_and_debit_nothing() {
+    let w = World::new(3).await;
+    let events = w.store.event_count();
+    for text in [
+        "\u{000b}May narrow scope",
+        "May narrow scope\u{000b}",
+        "\u{000c}May narrow scope",
+        "May narrow scope\u{000c}",
+        "\u{0085}May narrow scope",
+        "May narrow scope\u{0085}",
+    ] {
+        for mode in [
+            Proposals::QuestionEdgeControl(text),
+            Proposals::MisunderstandingEdgeControl(text),
+        ] {
+            w.model.set(mode);
+            assert_eq!(
+                w.check(Vec::new()).await,
+                Err(Error::InvalidModelResponse),
+                "{mode:?}"
+            );
+            assert_eq!(w.store.event_count(), events, "{mode:?}");
+            let view = w.view().await;
+            assert_eq!(view.state.questions_used, 0, "{mode:?}");
+            assert!(view.breadth_depth_checks.is_empty(), "{mode:?}");
+        }
+    }
+}
 #[tokio::test]
 async fn invalid_proposals_write_and_debit_nothing_and_zero_proposals_are_valid() {
     let w = World::new(3).await;

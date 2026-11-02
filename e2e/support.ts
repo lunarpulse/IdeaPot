@@ -24,11 +24,16 @@ export async function ready(page: Page): Promise<void> {
   await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
 }
 
-/** Captures topic text only after the independent Executions read settles; keeps all role-specific content unchanged. */
+/** Captures topic text only after the independent page sections settle; keeps all role-specific content unchanged. */
 export async function settledTopicText(page: Page, scope: Locator = page.locator("main")): Promise<string> {
   const section = executions(page);
   await expect(section.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
   await expect(section).not.toContainText("Loading executions…");
+  const decision = decisionPanel(page);
+  await expect(decision).not.toContainText("Loading decision");
+  if (await decision.getByRole("heading", { name: /^Decision wording v/ }).count()) {
+    await expect(wordingClarification(page).getByRole("heading", { name: "AI wording suggestions (private)", exact: true })).toBeVisible();
+  }
   return scope.innerText();
 }
 
@@ -440,15 +445,22 @@ export const qaArticle = (page: Page, question: string) => privatePanel(page).ge
 export const decisionPanel = (page: Page) => page.locator('[data-component="consensus-panel"]');
 export const officialContent = (page: Page) => page.locator('[data-component="official-content"]');
 
-type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[] };
+type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[]; approved?: boolean };
 
-/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id and a lookup of the seeded account ids. */
+/** Seeds a tracer topic (processing-approved unless `approved: false`), adds the consultant when needed, and returns its id and account lookup. */
 export function seedTopicAccounts(directory: string, key: string, topic: SeedTopic): { topic: string; accountId: (handle: string) => string } {
   const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
   const people = [topic.owner, ...topic.members, ...topic.related.map(member => member.handle)];
   if (people.includes("tracer_consultant")) fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
-  fixture.topics = [{ key, ...topic }];
-  fixture.data_processing.approved_topics = [key];
+  const { approved = true, ...seededTopic } = topic;
+  const approvalKey = `approval-only-${key}`;
+  fixture.topics = approved ? [{ key, ...seededTopic }] : [
+    { key, ...seededTopic },
+    // The seed CLI requires a nonempty approval scope. Approve a different
+    // topic so the topic under test is genuinely outside that scope.
+    { key: approvalKey, ...seededTopic, title: `Processing approval sentinel ${key}`, related: [] },
+  ];
+  fixture.data_processing.approved_topics = [approved ? key : approvalKey];
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify(fixture));
   const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
@@ -462,7 +474,7 @@ export function seedTopicAccounts(directory: string, key: string, topic: SeedTop
   return { topic: id, accountId };
 }
 
-/** Seeds one processing-approved tracer topic under `key`, adding the consultant account when it takes part, and returns its id. */
+/** Seeds a tracer topic (processing-approved unless `approved: false`) and returns its id. */
 export function seedTopic(directory: string, key: string, topic: SeedTopic): string {
   return seedTopicAccounts(directory, key, topic).topic;
 }
@@ -717,7 +729,7 @@ const previewNotice = "This preview does not formalize the decision.";
  * Seeds `tracer_owner` and `tracer_observer` as related members and `tracer_consultant` as a member who is not related, runs `prepare`'s
  * CLI commands before anyone signs in, and opens the topic in three pages (owner, observer, consultant) with the S-08 read applied.
  */
-export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void): Promise<DecisionFixture> {
+export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void, options: { approved?: boolean } = {}): Promise<DecisionFixture> {
   const passwords = decisionPasswordEnv.map(name => process.env[name]);
   if (passwords.some(value => !value)) throw new Error("Set all three TRACER account passwords");
   const directory = mkdtempSync(join(tmpdir(), `ideapot-officialization-${label}-`));
@@ -727,6 +739,7 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
     const topic = seedTopic(directory, `officialization-${label}-${unique}`, {
       owner: decisionHandles[0], title: `Officialization ${label} ${unique}`, purpose: "Officialize an agreed pilot decision", members: [decisionHandles[1], decisionHandles[2]],
       related: [{ handle: decisionHandles[0], reason: `Owns pilot scope ${unique}` }, { handle: decisionHandles[1], reason: `Reviews pilot evidence ${unique}` }],
+      approved: options.approved,
     });
     prepare(directory, topic, unique);
     const pages = await Promise.all(contexts.map(context => context.newPage()));
@@ -753,14 +766,14 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
 }
 
 /** The shared flow: a key question, both related members aligned, a proposed wording, the owner's Agree and the observer's first statement. */
-export async function agreeOnWording(fixture: DecisionFixture, observerPosition: "Agree" | "Hold"): Promise<AgreedWording> {
+export async function agreeOnWording(fixture: DecisionFixture, observerPosition: "Agree" | "Hold", options: { wording?: string; uncertainty?: string; premise?: { state: string; claim: string } } = {}): Promise<AgreedWording> {
   const [owner, observer] = fixture.pages;
   const { unique } = fixture;
   const flow = {
     question: `What does the bounded pilot include ${unique}?`,
-    wording: `Officialize a bounded pilot ${unique}`,
+    wording: options.wording ?? `Officialize a bounded pilot ${unique}`,
     conditions: `Only reversible operations ${unique}`,
-    uncertainty: `Pilot duration under review ${unique}`,
+    uncertainty: options.uncertainty ?? `Pilot duration under review ${unique}`,
     ownerReason: `Owner agrees to the bounded pilot ${unique}`,
     observerReason: `Observer private reason ${unique}`,
     ownerAnswer: `Owner understands the pilot scope ${unique}`,
@@ -780,6 +793,7 @@ export async function agreeOnWording(fixture: DecisionFixture, observerPosition:
   await propose.getByLabel("Decision wording", { exact: true }).fill(flow.wording);
   await propose.getByLabel("Conditions (optional)", { exact: true }).fill(flow.conditions);
   await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(flow.uncertainty);
+  if (options.premise) await premiseBox(propose, options.premise.state, options.premise.claim).check();
   await submitTo(owner, propose, "Propose decision wording", "agreement");
   const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
   for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
@@ -905,4 +919,19 @@ export async function submitRefinement(page: Page): Promise<{ payload: Refinemen
     refinementRegion(page).getByRole("button", { name: "Submit as new wording version", exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON() as RefinementPayload, response, request: response.request() };
+}
+
+// Private official-wording clarification (5.6).
+export type WordingClarificationPayload = {
+  request: { session_id: string; command_id: string; topic_version: number; wording_version: number };
+};
+export const wordingClarification = (page: Page) => page.locator('[data-component="wording-clarification"]');
+
+/** Sends one explicit private suggestion request and captures its actual transport. */
+export async function suggestWording(page: Page): Promise<{ payload: WordingClarificationPayload; response: Response; request: Request }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("suggest_wording_clarification")),
+    wordingClarification(page).locator("#wording-clarification-request").click(),
+  ]);
+  return { payload: response.request().postDataJSON() as WordingClarificationPayload, response, request: response.request() };
 }

@@ -160,6 +160,14 @@ impl AiImpact {
                     &[][..],
                 )
             }))
+            .chain(session.wording_clarifications.iter().map(|clarification| {
+                (
+                    &clarification.answer_ref,
+                    clarification.provenance.as_ref(),
+                    &[][..],
+                    &[][..],
+                )
+            }))
             .chain(session.summaries.iter().map(|summary| {
                 (
                     &summary.output,

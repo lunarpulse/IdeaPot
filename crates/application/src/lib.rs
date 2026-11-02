@@ -119,20 +119,21 @@ pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
 pub use ideapot_kernel::{EpistemicTier, LedgerPosition, Uuid};
 
 // Re-export determinism port traits (adapters and composition root depend on application).
-pub use ideapot_domain::ai_session::BREADTH_DEPTH_CHECK_PURPOSE;
+pub use ideapot_domain::ai_session::{BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE};
 pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };
 pub use ports::ai_session::{
     fold_expert_exchange, fold_expert_request, fold_key_question_set, split_breadth_depth_checks,
-    AdoptedKeyQuestionRecord, AiSessionReadPort, AiSessionView, AreaImportance,
-    BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, CoverageFinding, CoverageLevel,
-    ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord, FollowUpQuestion,
-    KeyQuestionSetRecord, MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget,
-    ProposedKeyQuestion, RecordsUsed, SessionInsight, SessionProvenance, SessionSummary,
-    SessionTurn, TopicAiContext,
+    split_wording_clarifications, AdoptedKeyQuestionRecord, AiSessionReadPort, AiSessionView,
+    AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, ClarifiedField,
+    CoverageFinding, CoverageLevel, ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord,
+    FollowUpQuestion, KeyQuestionSetRecord, MeaningChangePoint, MissingPerspective, ModelAnswer,
+    ModelError, ModelPort, ModelRequest, PartialPerspective, ParticipantExpertExchanges,
+    PerspectiveKind, PerspectiveTarget, ProposedKeyQuestion, RecordsUsed, SessionInsight,
+    SessionProvenance, SessionSummary, SessionTurn, TopicAiContext, WordingClarificationOutput,
+    WordingClarificationProposal, WordingClarificationRequest,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -182,6 +183,8 @@ pub use services::breadth_depth::{
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
+    WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
+    WORDING_CLARIFICATION_PROMPT_PREFIX,
 };
 pub use services::execution::{
     fold_executions, record_execution_progress, register_execution, state_execution_judgment,
@@ -241,6 +244,10 @@ pub use services::sharing::{
 };
 pub use services::understanding::{
     handle_understanding, TopicUnderstandingService, UnderstandingReads,
+};
+pub use services::wording_clarification::{
+    present_wording_clarifications, suggest_wording_clarification,
+    SuggestWordingClarificationRequest, WordingClarificationView,
 };
 pub use services::workbench::{
     handle_workbench, TopicWorkbenchService, WorkbenchCommandPorts, WorkbenchError,

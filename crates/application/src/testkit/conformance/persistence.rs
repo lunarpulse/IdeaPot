@@ -1092,6 +1092,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     material_attachment(h, owner, &mut transcript).await;
     ai_session_provenance(h, owner, &mut transcript).await;
     breadth_depth_check_partition(h, owner, &mut transcript).await;
+    wording_clarification_partition(h, owner, &mut transcript).await;
     key_question_set_fold(h, owner, second_principal, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
@@ -1654,6 +1655,236 @@ async fn breadth_depth_check_partition(
     );
     transcript.push_str(
         "breadth_depth_check_partition: checks_split_from_turns order_and_bodies purpose_in_provenance legacy_stays_turn repeated_read\n",
+    );
+}
+
+/// An AI wording clarification is recorded with the question events; every
+/// backend must move it from `turns` into `wording_clarifications` using the
+/// recorded `EvidenceUsed.purpose`, keep ledger order, bodies and provenance,
+/// leave breadth and depth checks in `breadth_depth_checks` and a turn without
+/// provenance (legacy) a plain turn, whatever the interleaving.
+async fn wording_clarification_partition(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{
+        AiSessionEvent, SessionProvenance, BREADTH_DEPTH_CHECK_PURPOSE,
+        WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let p = h.fresh().await;
+    let session_id = Uuid::from_u128(560);
+    let topic_id = Uuid::from_u128(561);
+    let reference = |id, version| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version,
+    };
+    let first_request = reference(562, 1);
+    let first_output = reference(563, 1);
+    let legacy_question = reference(564, 1);
+    let legacy_answer = reference(565, 1);
+    let check_request = reference(566, 1);
+    let check_output = reference(567, 1);
+    let question = reference(568, 1);
+    let answer = reference(569, 1);
+    let second_request = reference(570, 1);
+    let second_output = reference(571, 1);
+    let first_content = vec![reference(572, 1), reference(573, 2)];
+    let first_events = vec![fixture_uuid(574), fixture_uuid(575)];
+    let second_content = vec![reference(576, 3)];
+    let second_events = vec![fixture_uuid(577)];
+    let evidence =
+        |output_id: ContentRef, purpose: &str, content, event_ids| AiSessionEvent::EvidenceUsed {
+            output_id,
+            purpose: purpose.into(),
+            facilitation_mode: None,
+            recipient_id: owner,
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            used_content: content,
+            used_event_ids: event_ids,
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        };
+    let asked = |question: &ContentRef, answer: &ContentRef| AiSessionEvent::QuestionAnswered {
+        session_id,
+        owner_id: owner,
+        question: question.clone(),
+        answer: answer.clone(),
+    };
+    // Ledger order: clarification 1, legacy turn, check, question,
+    // clarification 2 — each recorded output followed by its evidence.
+    let events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id,
+            topic_id,
+            owner_id: owner,
+            title: legacy_question.clone(),
+            purpose: legacy_question.clone(),
+            question_limit: 10,
+        },
+        asked(&first_request, &first_output),
+        evidence(
+            first_output.clone(),
+            WORDING_CLARIFICATION_PURPOSE,
+            first_content.clone(),
+            first_events.clone(),
+        ),
+        asked(&legacy_question, &legacy_answer),
+        asked(&check_request, &check_output),
+        evidence(
+            check_output.clone(),
+            BREADTH_DEPTH_CHECK_PURPOSE,
+            Vec::new(),
+            Vec::new(),
+        ),
+        asked(&question, &answer),
+        evidence(answer.clone(), "private-question", Vec::new(), Vec::new()),
+        asked(&second_request, &second_output),
+        evidence(
+            second_output.clone(),
+            WORDING_CLARIFICATION_PURPOSE,
+            second_content.clone(),
+            second_events.clone(),
+        ),
+    ];
+    let mut candidate = batch(owner, 560, &[(session_id, 0, events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let command_id = candidate.events[0].header.causation_id;
+    let first_event_id = candidate.events[1].header.event_id;
+    let legacy_event_id = candidate.events[3].header.event_id;
+    let check_event_id = candidate.events[4].header.event_id;
+    let question_event_id = candidate.events[6].header.event_id;
+    let second_event_id = candidate.events[8].header.event_id;
+    let bodies = [
+        (first_request.clone(), "clarification request 1"),
+        (first_output.clone(), "clarification output 1"),
+        (legacy_question.clone(), "legacy question"),
+        (legacy_answer.clone(), "legacy answer"),
+        (check_request.clone(), "check request"),
+        (check_output.clone(), "check output"),
+        (question.clone(), "asked question"),
+        (answer.clone(), "asked answer"),
+        (second_request.clone(), "clarification request 2"),
+        (second_output.clone(), "clarification output 2"),
+    ];
+    candidate.content_writes = bodies
+        .iter()
+        .map(|(reference, body)| ContentWrite {
+            reference: reference.clone(),
+            body: (*body).into(),
+        })
+        .collect();
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("wording clarification commit");
+    let view = p
+        .sessions
+        .session_content(session_id)
+        .await
+        .expect("wording clarification read")
+        .expect("session exists");
+
+    // turns: the legacy turn and the ordinary question only, in ledger order.
+    assert_eq!(
+        view.turns
+            .iter()
+            .map(|turn| (turn.question.as_str(), turn.answer.as_str(), turn.event_id))
+            .collect::<Vec<_>>(),
+        vec![
+            ("legacy question", "legacy answer", legacy_event_id),
+            ("asked question", "asked answer", question_event_id),
+        ],
+        "clarifications and checks never appear among the Q&A turns"
+    );
+    assert_eq!(view.turns[0].provenance, None, "legacy turn stays a turn");
+    assert_eq!(
+        view.turns[1]
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.purpose.as_str()),
+        Some("private-question")
+    );
+
+    // breadth_depth: the check only.
+    assert_eq!(
+        view.breadth_depth_checks
+            .iter()
+            .map(|check| (
+                check.question.as_str(),
+                check.answer.as_str(),
+                check.event_id
+            ))
+            .collect::<Vec<_>>(),
+        vec![("check request", "check output", check_event_id)],
+        "a check is never a clarification"
+    );
+    assert_eq!(
+        view.breadth_depth_checks[0]
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.purpose.as_str()),
+        Some(BREADTH_DEPTH_CHECK_PURPOSE)
+    );
+
+    // wording_clarification: both clarifications, ledger order, bodies,
+    // references and provenance.
+    assert_eq!(view.wording_clarifications.len(), 2);
+    for (clarification, (question_ref, answer_ref, question, answer, event_id, content, ids)) in
+        view.wording_clarifications.iter().zip([
+            (
+                &first_request,
+                &first_output,
+                "clarification request 1",
+                "clarification output 1",
+                first_event_id,
+                &first_content,
+                &first_events,
+            ),
+            (
+                &second_request,
+                &second_output,
+                "clarification request 2",
+                "clarification output 2",
+                second_event_id,
+                &second_content,
+                &second_events,
+            ),
+        ])
+    {
+        assert_eq!(clarification.question, question);
+        assert_eq!(clarification.answer, answer);
+        assert_eq!(clarification.event_id, event_id);
+        assert_eq!(&clarification.question_ref, question_ref);
+        assert_eq!(&clarification.answer_ref, answer_ref);
+        assert_eq!(
+            clarification.provenance,
+            Some(SessionProvenance {
+                output_id: answer_ref.clone(),
+                command_id,
+                used_content: content.clone(),
+                used_event_ids: ids.clone(),
+                facilitation_mode: None,
+                purpose: WORDING_CLARIFICATION_PURPOSE.into(),
+            })
+        );
+    }
+
+    // legacy: a turn without provenance stays in `turns` on a repeated read.
+    assert_eq!(
+        p.sessions.session_content(session_id).await.unwrap(),
+        Some(view),
+        "repeated verified reads retain identical facts"
+    );
+    transcript.push_str(
+        "wording_clarification_partition: turns breadth_depth wording_clarification legacy\n",
     );
 }
 

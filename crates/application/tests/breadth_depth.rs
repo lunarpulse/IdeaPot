@@ -240,6 +240,7 @@ impl ModelPort for Recorder {
             follow_up: None,
             coverage: findings,
             key_questions: Vec::new(),
+            clarification: None,
         })
     }
 }

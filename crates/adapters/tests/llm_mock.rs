@@ -178,10 +178,18 @@ struct Instructions {
     instructions: String,
 }
 
+/// The purpose-specific schema additions a request body carries.
+#[derive(Clone, Copy)]
+enum Extra {
+    Plain,
+    Check,
+    Clarification,
+}
+
 /// The exact request body for `prompt`, with the given extra schema
 /// properties and required list. Built with the same JSON map ordering as the
 /// adapter, so equal content means equal bytes.
-fn expected_body(body: &str, check: bool) -> String {
+fn expected_body(body: &str, extra: Extra) -> String {
     let instructions = serde_json::from_str::<Instructions>(body)
         .expect("request body has instructions")
         .instructions;
@@ -192,7 +200,36 @@ fn expected_body(body: &str, check: bool) -> String {
         "follow_up": {"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"properties":{"question":{"type":"string"},"reason":{"type":"string"}},"required":["question","reason"]}]}
     });
     let mut required = serde_json::json!(["evidence", "hypotheses", "unknowns", "follow_up"]);
-    if check {
+    if let Extra::Clarification = extra {
+        properties["clarification"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "wording": {"type": "string"},
+                "conditions": {"type": "string"},
+                "uncertainty": {"type": "string"},
+                "change_points": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "field": {"type": "string", "enum": ["wording", "conditions", "uncertainty"]},
+                            "point": {"type": "string"}
+                        },
+                        "required": ["field", "point"]
+                    }
+                }
+            },
+            "required": ["wording", "conditions", "uncertainty", "change_points"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "clarification"
+        ]);
+    }
+    if let Extra::Check = extra {
         properties["coverage"] = serde_json::json!({
             "type": "array",
             "items": {
@@ -254,7 +291,7 @@ async fn only_the_breadth_depth_check_asks_for_and_parses_key_questions() {
     let (endpoint, server) = serve_once(checked).await;
     let answer = ask(endpoint, BREADTH_DEPTH_CHECK_PURPOSE).await;
     let check_body = server.await.expect("mock server");
-    assert_eq!(check_body, expected_body(&check_body, true));
+    assert_eq!(check_body, expected_body(&check_body, Extra::Check));
     assert_eq!(
         answer.key_questions,
         vec![
@@ -275,9 +312,80 @@ async fn only_the_breadth_depth_check_asks_for_and_parses_key_questions() {
         let (endpoint, server) = serve_once(plain).await;
         let answer = ask(endpoint, purpose).await;
         let body = server.await.expect("mock server");
-        assert_eq!(body, expected_body(&body, false), "{purpose}");
+        assert_eq!(body, expected_body(&body, Extra::Plain), "{purpose}");
         assert!(!body.contains("key_questions"), "{purpose}");
         assert!(!body.contains("misunderstandings"), "{purpose}");
         assert!(answer.key_questions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn only_the_wording_clarification_asks_for_and_parses_a_clarification() {
+    use ideapot_application::{
+        ClarifiedField, MeaningChangePoint, WordingClarificationProposal,
+        BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let clarified = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"clarification":{"wording":"W","conditions":"C","uncertainty":"","change_points":[{"field":"wording","point":"P1"},{"field":"conditions","point":"P2"},{"field":"uncertainty","point":"P3"}]}}"#;
+
+    // The clarification's strict schema adds an object with four required
+    // fields (change points: a required field enum and point string) and
+    // requires it at the top level; it adds no coverage or key questions.
+    let (endpoint, server) = serve_once(clarified).await;
+    let answer = ask(endpoint, WORDING_CLARIFICATION_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::Clarification));
+    assert!(!body.contains("coverage"));
+    assert!(!body.contains("key_questions"));
+    assert_eq!(
+        answer.clarification,
+        Some(WordingClarificationProposal {
+            wording: "W".into(),
+            conditions: "C".into(),
+            uncertainty: String::new(),
+            change_points: vec![
+                MeaningChangePoint {
+                    field: ClarifiedField::Wording,
+                    point: "P1".into(),
+                },
+                MeaningChangePoint {
+                    field: ClarifiedField::Conditions,
+                    point: "P2".into(),
+                },
+                MeaningChangePoint {
+                    field: ClarifiedField::Uncertainty,
+                    point: "P3".into(),
+                },
+            ],
+        })
+    );
+    assert!(answer.coverage.is_empty());
+    assert!(answer.key_questions.is_empty());
+
+    // A clarification response without the object still parses; the service,
+    // not the adapter, rejects it.
+    let (endpoint, server) = serve_once(plain).await;
+    let answer = ask(endpoint, WORDING_CLARIFICATION_PURPOSE).await;
+    server.await.expect("mock server");
+    assert_eq!(answer.clarification, None);
+
+    // The check keeps exactly its own body, and every other purpose sends the
+    // body it sent before clarifications existed, byte for byte.
+    let (endpoint, server) = serve_once(plain).await;
+    let answer = ask(endpoint, BREADTH_DEPTH_CHECK_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::Check));
+    assert!(!body.contains("clarification"));
+    assert!(!body.contains("change_points"));
+    assert_eq!(answer.clarification, None);
+    for purpose in ["private-question", "share-summary", "expert-request"] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, Extra::Plain), "{purpose}");
+        assert!(!body.contains("clarification"), "{purpose}");
+        assert!(!body.contains("change_points"), "{purpose}");
+        assert_eq!(answer.clarification, None);
     }
 }

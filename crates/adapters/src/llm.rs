@@ -185,6 +185,35 @@ impl OpenAiModel {
                 "key_questions"
             ]);
         }
+        if request.purpose == ideapot_application::WORDING_CLARIFICATION_PURPOSE {
+            schema["properties"]["clarification"] = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "wording": {"type": "string"},
+                    "conditions": {"type": "string"},
+                    "uncertainty": {"type": "string"},
+                    "change_points": {
+                        "type": "array",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "field": {"type": "string", "enum": ["wording", "conditions", "uncertainty"]},
+                                "point": {"type": "string"}
+                            },
+                            "required": ["field", "point"]
+                        }
+                    }
+                },
+                "required": ["wording", "conditions", "uncertainty", "change_points"]
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "clarification"
+            ]);
+        }
         let body = serde_json::json!({
             "model": request.model_id,
             "store": false,

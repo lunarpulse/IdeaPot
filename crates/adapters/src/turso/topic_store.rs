@@ -1112,6 +1112,8 @@ impl AiSessionReadPort for TursoTopicStore {
                     provenance.remove(&(summary.output.content_id, summary.output.version));
             }
             let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
+            let wording_clarifications =
+                ideapot_application::split_wording_clarifications(&mut turns);
             Ok(Some(AiSessionView {
                 state,
                 version,
@@ -1119,6 +1121,7 @@ impl AiSessionReadPort for TursoTopicStore {
                     .map_err(storage_error)?,
                 turns,
                 breadth_depth_checks,
+                wording_clarifications,
                 insights,
                 summaries,
                 key_question_sets,
