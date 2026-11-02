@@ -845,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 33 spec files and 82 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 34 spec files and 85 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -866,7 +866,8 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
 `officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines),
 `premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons and the premise change under the current official version while an unrelated material adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
-`execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member), and
+`execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
+`wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing **Reload decision**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -875,7 +876,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 32 baseline specifications first;
+The `existing` Playwright project runs the 33 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1526,6 +1527,32 @@ unlinked claims, citation-only reviews, new relations and **Only me** materials
 never advance the topic. Members who still need to review the change get an
 attention item **A premise of the decision changed — review needed.**
 
+A related member can also start from the open preview with **Refine wording**.
+The **Refine official wording** editor opens after the preview, prefilled with
+the previewed wording, conditions and uncertainty, and keeps its draft when live
+updates invalidate or close the preview. Any difference from the previewed
+wording version — a typo fix, a trailing space, a letter case or a Unicode
+normal form — changes meaning or conditions: the editor compares the exact text
+a revision would store (an optional field holding only spaces counts as empty)
+and, while anything differs, the preview cannot be officialized. There is no
+"wording only" mark or exemption. **Submit as new wording version** sends an
+ordinary revision of the previewed version with a required reason and the
+current premises; every related member must then state on the new version
+before it can be officialized, and earlier versions, statements and official
+versions stay. An unchanged refinement is not sent (officialize the preview
+instead), and **Discard refinement** restores the preview's officialization. A
+conflict keeps the draft; **Reload decision** then rebases it on the current
+wording and topic version. An outcome-unknown submission keeps the draft and
+its exact request across live updates and **Reload decision**, and **Recover
+wording refinement** resends that request, which returns the first receipt
+without a second version. Officializing never accepts text: an officialize
+request with any field besides its command, topic and versions is refused.
+Once a decision has an earlier wording version, every member sees **Changes
+from decision wording v…** under the current wording, with each changed field's
+before and after text (premises included), **Review needed** and the related
+members who have not yet stated on the current version, or that every related
+member has stated on it.
+
 `withdrawal.spec.ts` covers registrant withdrawal and a member's original-location
 access-loss report, including the S-05 reasons, citing claims' distinct review
 markers, caused understanding/consensus changes and invalidation of an open
@@ -1593,6 +1620,17 @@ between two of them. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/premise-links.spec.ts --repeat-each=3
+```
+
+`wording-refinement.spec.ts` is a configured Playwright specification. Each of
+its three scenarios seeds its own topic with `tracer_owner` (the topic owner)
+and `tracer_observer` as related members and `tracer_consultant` as a member who
+is not related; the topic-changing fence is a CLI revision of a **Topic
+members** material. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/wording-refinement.spec.ts --repeat-each=3
 ```
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and

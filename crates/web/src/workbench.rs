@@ -1131,6 +1131,7 @@ pub(crate) fn TextField(
     errors: Signal<Fields>,
     scope: String,
     #[props(default)] multiline: bool,
+    #[props(default)] onedit: EventHandler<&'static str>,
 ) -> Element {
     let current = value(&fields.read(), name);
     let error = errors.read().get(name).cloned();
@@ -1142,14 +1143,14 @@ pub(crate) fn TextField(
                     class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
                     "aria-invalid": error.as_ref().map(|_| "true"),
                     "aria-describedby": error.as_ref().map(|_| error_id.clone()),
-                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); }
+                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); onedit.call(name); }
                 }
             } else {
                 input {
                     class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
                     "aria-invalid": error.as_ref().map(|_| "true"),
                     "aria-describedby": error.as_ref().map(|_| error_id.clone()),
-                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); }
+                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); onedit.call(name); }
                 }
             }
         }

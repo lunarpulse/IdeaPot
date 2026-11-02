@@ -1418,6 +1418,29 @@ fn officialization_request_and_result_round_trip_with_exact_keys() {
     );
 }
 
+#[test]
+fn officialization_request_rejects_any_unknown_key_such_as_wording() {
+    use ideapot_wire::OfficializeDecisionWire;
+    let base = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","topic_version":7,"wording_version":3"#;
+    let exact = format!("{{{base}}}");
+    let parsed = serde_json::from_str::<OfficializeDecisionWire>(&exact).unwrap();
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), exact);
+    for extra in [
+        r#""wording":"Injected official text""#,
+        r#""conditions":"Injected conditions""#,
+        r#""uncertainty":null"#,
+        r#""premises":[]"#,
+        r#""reason":"r""#,
+    ] {
+        let text = format!("{{{base},{extra}}}");
+        let error = serde_json::from_str::<OfficializeDecisionWire>(&text)
+            .expect_err("an officialization request carries no wording or other keys");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+        let leading = format!("{{{extra},{base}}}");
+        assert!(serde_json::from_str::<OfficializeDecisionWire>(&leading).is_err());
+    }
+}
+
 fn official_record(official_version: u64) -> ideapot_wire::OfficialRecordWire {
     ideapot_wire::OfficialRecordWire {
         official_version,

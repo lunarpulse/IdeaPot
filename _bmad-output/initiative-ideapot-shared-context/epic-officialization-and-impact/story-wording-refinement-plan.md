@@ -3,8 +3,8 @@ title: '공식 표현 다듬기와 의미·조건 변경의 재검토'
 type: 'feature'
 ticket: '5'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '74ae271e3dd0f73cc7a65dd78fb88e1eaf397627'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
@@ -129,13 +129,13 @@ deferred: []
 
 **Execution:**
 
-- [ ] `crates/web/src/wording_refinement.rs` -- 순수 함수와 컴포넌트 3개를 위 Always 문구·id 그대로 구현하고 `agreement.rs`에서 쓴다 -- 차이 판정·표시를 한 곳에 두어 S-08 변경 절과 편집기가 같은 규칙을 쓰고 5.6이 같은 편집기를 연다. 단위 테스트: `field_changes`(같음 → 빈 Vec; 한 글자·끝 공백·앞 공백·대소문자·`é`(U+00E9) vs `e\u{301}`·`\r\n` vs `\n` → 변경; 선택 필드 `""`·`"  "` vs `None` → 같음; `"  x"` vs `Some("x")` → 변경; `Some` → `""` → 변경; 순서 Wording·Conditions·Uncertainty), `premises_changed`(순서 포함 비교), `pending_statements`(statement 없는 관련 구성원만, `related_members` 순서), `refinement_failure`(Conflict 문구 → (안내, true), `not found`, 그 밖 서버 문구, 전송 실패·`Topic workbench unavailable` → 미확인); 렌더 테스트: 변경 절 — `earlier_versions` 비었으면 없음, 문구만 바뀐 v2 → li 1개 `data-field="wording"`과 `Before (v1): …`·`After (v2): …`, 조건 제거 → `After (v2): None stated`, 전제만 → `Premises changed`·`None linked`, 아무것도 안 바뀜 → `#wording-change-none`, 대기자 2명 → Review needed + li 2개, 대기자 0 → 해소 문구; 편집기 — 변경 없음·변경 두 상태 문구, 변경 목록 `After (refined)`, base 줄의 버전, 라벨 4개, 버튼 2개, 처리 중 `Submitting…`·`disabled`; 모두 `<article` 없음, 기본 상태에 `role="status"`·`role="alert"` 없음, UUID 정규식 0
-- [ ] `crates/web/src/agreement.rs` -- 미리보기·편집기·성공 줄·변경 절 연결과 상태 전이(열기·제출·성공·Conflict·Reload 재기준·Discard·공식화 성공 시 닫기) -- 기존 5.1 동작·문구는 새 prop 거짓일 때 바이트 동일. `officialization_tests`에 `refinement_changed: true` → `#officialize-blocked`만, 버튼·already-official 줄 없음; 비관련 + `true`여도 5.1 비관련 줄(편집기는 관련 구성원만 열 수 있으므로 방어적 규칙: `!viewer_related`가 먼저)
-- [ ] `crates/wire/src/agreement.rs` -- `deny_unknown_fields` 한 줄과 wire 테스트 -- 문구를 실은 공식화 요청이 조용히 무시되어 "내 문구가 공식화됐다"고 오해하는 경로를 닫는다(CLI 알 수 없는 플래그 무시 결함과 같은 부류)
-- [ ] `crates/domain/tests/officialization.rs` -- 관련 2명 Agree v1 → `decide_revise_decision`(문구 ref만 다른 v2) → evolve 뒤 `decide_officialize_decision(wording_version 1)` `Conflict`, `(2)` `NotConsensus`, `consensus` = `AgreementMissing`·`not_stated 2`; 공식 v1 → 개정 → 두 Agree v2 → `official_version 2`이고 `records[0]`(v1 ref·agreements) 그대로; 개정 이벤트 canonical 키 집합이 기존과 같음(표시 필드 없음) -- 사용자 결정의 도메인 근거 고정
-- [ ] `crates/application/tests/wording_refinement.rs` -- memory(`handle_agreement`·`officialize_decision`·`TopicAgreementService`·`OfficialContentService`): (a) 합의 v1 뒤 한 글자 다른 개정 → ledger 새 이벤트가 `DecisionRevised` 1개뿐·expected(topic + decision stream)·guard All이 1.10 그대로, S-08 읽기 `consensus` `NotConsensus/AgreementMissing`·`related_members[].statement` 모두 `None`·`earlier_versions[0]` = v1 본문 바이트·history에 v1 표명 2개 (b) v1 공식화 `Conflict`, v2 공식화 `Invalid(NotConsensus)`·공식 이벤트 0 (c) 공식 v1 → 개정 v2 → 공식 읽기 현재 = v1·`current_wording_version 2` → 두 Agree v2 → 공식화 → 현재 v2·과거 [v1] 본문 바이트 동일 (d) 정규화 없음 고정: 끝 공백·NFD 문구 개정이 그대로 저장되어 읽힘, 조건 `"   "` 개정 → `conditions None` (e) 같은 내용 개정(일반 경로)도 새 버전·표명 리셋(서버에 면제 없음) (f) 같은 command·같은 요청 재시도 → 첫 receipt replay·개정 1개, 같은 command·다른 문구 → `Conflict` (g) 5.4 전제: v1 전제 [P]에 현재 전제를 실은 개정 → v2 전제 [P] (h) attention: 문구만 바뀐 개정 전후 세 구성원 항목 종류 집합에 새 kind 없음, 조건 변경 개정은 기존 D5만
-- [ ] `crates/server/tests/wording_refinement_access.rs` -- 관련 A·관련 B·비관련 C·비구성원 D(5.1 `officialization_access.rs`와 같은 setup·`with_request_principal`): C의 `submit_agreement` ReviseDecision → `Only related members can propose wording or state on this decision.`·쓰기 0; D의 개정·공식화·읽기 == 무작위 사안 응답; B의 한 글자 개정 뒤 A·B·C `read_topic_agreement` JSON 키 집합이 개정 전과 같은 구조(새 키 없음), `decision.earlier_versions[0].wording` = v1 바이트, 응답의 UUID는 `topic_id`뿐; A의 v1 공식화 → Conflict 문구, v2 공식화 → NotConsensus 문구, 공식 읽기 `current == null`
-- [ ] e2e·README -- 아래 Verification의 spec 3개 시나리오, `e2e/support.ts` helper, config 등록, README(S-08 절에 다듬기 문단, spec 목록 항목, 수)
+- [x] `crates/web/src/wording_refinement.rs` -- 순수 함수와 컴포넌트 3개를 위 Always 문구·id 그대로 구현하고 `agreement.rs`에서 쓴다 -- 차이 판정·표시를 한 곳에 두어 S-08 변경 절과 편집기가 같은 규칙을 쓰고 5.6이 같은 편집기를 연다. 단위 테스트: `field_changes`(같음 → 빈 Vec; 한 글자·끝 공백·앞 공백·대소문자·`é`(U+00E9) vs `e\u{301}`·`\r\n` vs `\n` → 변경; 선택 필드 `""`·`"  "` vs `None` → 같음; `"  x"` vs `Some("x")` → 변경; `Some` → `""` → 변경; 순서 Wording·Conditions·Uncertainty), `premises_changed`(순서 포함 비교), `pending_statements`(statement 없는 관련 구성원만, `related_members` 순서), `refinement_failure`(Conflict 문구 → (안내, true), `not found`, 그 밖 서버 문구, 전송 실패·`Topic workbench unavailable` → 미확인); 렌더 테스트: 변경 절 — `earlier_versions` 비었으면 없음, 문구만 바뀐 v2 → li 1개 `data-field="wording"`과 `Before (v1): …`·`After (v2): …`, 조건 제거 → `After (v2): None stated`, 전제만 → `Premises changed`·`None linked`, 아무것도 안 바뀜 → `#wording-change-none`, 대기자 2명 → Review needed + li 2개, 대기자 0 → 해소 문구; 편집기 — 변경 없음·변경 두 상태 문구, 변경 목록 `After (refined)`, base 줄의 버전, 라벨 4개, 버튼 2개, 처리 중 `Submitting…`·`disabled`; 모두 `<article` 없음, 기본 상태에 `role="status"`·`role="alert"` 없음, UUID 정규식 0
+- [x] `crates/web/src/agreement.rs` -- 미리보기·편집기·성공 줄·변경 절 연결과 상태 전이(열기·제출·성공·Conflict·Reload 재기준·Discard·공식화 성공 시 닫기) -- 기존 5.1 동작·문구는 새 prop 거짓일 때 바이트 동일. `officialization_tests`에 `refinement_changed: true` → `#officialize-blocked`만, 버튼·already-official 줄 없음; 비관련 + `true`여도 5.1 비관련 줄(편집기는 관련 구성원만 열 수 있으므로 방어적 규칙: `!viewer_related`가 먼저)
+- [x] `crates/wire/src/agreement.rs` -- `deny_unknown_fields` 한 줄과 wire 테스트 -- 문구를 실은 공식화 요청이 조용히 무시되어 "내 문구가 공식화됐다"고 오해하는 경로를 닫는다(CLI 알 수 없는 플래그 무시 결함과 같은 부류)
+- [x] `crates/domain/tests/officialization.rs` -- 관련 2명 Agree v1 → `decide_revise_decision`(문구 ref만 다른 v2) → evolve 뒤 `decide_officialize_decision(wording_version 1)` `Conflict`, `(2)` `NotConsensus`, `consensus` = `AgreementMissing`·`not_stated 2`; 공식 v1 → 개정 → 두 Agree v2 → `official_version 2`이고 `records[0]`(v1 ref·agreements) 그대로; 개정 이벤트 canonical 키 집합이 기존과 같음(표시 필드 없음) -- 사용자 결정의 도메인 근거 고정
+- [x] `crates/application/tests/wording_refinement.rs` -- memory(`handle_agreement`·`officialize_decision`·`TopicAgreementService`·`OfficialContentService`): (a) 합의 v1 뒤 한 글자 다른 개정 → ledger 새 이벤트가 `DecisionRevised` 1개뿐·expected(topic + decision stream)·guard All이 1.10 그대로, S-08 읽기 `consensus` `NotConsensus/AgreementMissing`·`related_members[].statement` 모두 `None`·`earlier_versions[0]` = v1 본문 바이트·history에 v1 표명 2개 (b) v1 공식화 `Conflict`, v2 공식화 `Invalid(NotConsensus)`·공식 이벤트 0 (c) 공식 v1 → 개정 v2 → 공식 읽기 현재 = v1·`current_wording_version 2` → 두 Agree v2 → 공식화 → 현재 v2·과거 [v1] 본문 바이트 동일 (d) 정규화 없음 고정: 끝 공백·NFD 문구 개정이 그대로 저장되어 읽힘, 조건 `"   "` 개정 → `conditions None` (e) 같은 내용 개정(일반 경로)도 새 버전·표명 리셋(서버에 면제 없음) (f) 같은 command·같은 요청 재시도 → 첫 receipt replay·개정 1개, 같은 command·다른 문구 → `Conflict` (g) 5.4 전제: v1 전제 [P]에 현재 전제를 실은 개정 → v2 전제 [P] (h) attention: 문구만 바뀐 개정 전후 세 구성원 항목 종류 집합에 새 kind 없음, 조건 변경 개정은 기존 D5만
+- [x] `crates/server/tests/wording_refinement_access.rs` -- 관련 A·관련 B·비관련 C·비구성원 D(5.1 `officialization_access.rs`와 같은 setup·`with_request_principal`): C의 `submit_agreement` ReviseDecision → `Only related members can propose wording or state on this decision.`·쓰기 0; D의 개정·공식화·읽기 == 무작위 사안 응답; B의 한 글자 개정 뒤 A·B·C `read_topic_agreement` JSON 키 집합이 개정 전과 같은 구조(새 키 없음), `decision.earlier_versions[0].wording` = v1 바이트, 응답의 UUID는 `topic_id`뿐; A의 v1 공식화 → Conflict 문구, v2 공식화 → NotConsensus 문구, 공식 읽기 `current == null`
+- [x] e2e·README -- 아래 Verification의 spec 3개 시나리오, `e2e/support.ts` helper, config 등록, README(S-08 절에 다듬기 문단, spec 목록 항목, 수)
 
 **Acceptance Criteria:**
 
@@ -148,9 +148,37 @@ deferred: []
 
 ## Implementation Notes
 
+- 기본 결정 6개를 모두 유지했다. 본문은 저장될 바이트 그대로 비교하고 선택 필드의 공백뿐인 값만 없음으로 취급한다. 변경 절은 직전 문구 버전과 비교하며, 현재 관련 구성원 모두가 현재 문구에 어떤 입장이든 표명하면 `Review needed`를 해소한다. 동일 내용의 일반 개정은 계속 허용하고 새 attention 항목을 만들지 않았다.
+- `wording_refinement` 모듈에 비교·전제 순서 비교·미표명자 계산·필드별 이전/새 표시·편집기·변경 절을 구현했다. `RefinementBase::from_decision`, `Refinement::start`, `Refinement::adopt(base, fields)`는 5.6이 같은 사람 검토·이유 입력·제출 경로를 쓰도록 crate 내부 계약으로 제공한다. 기준 본문 세 필드는 중복을 피하기 위해 `RefinementBase.snapshot: WordingSnapshot`으로 묶었다.
+- S-08 미리보기의 `Refine wording`으로 시작하되 편집기는 미리보기 밖에 있다. 초안·기준·전제·재시도 요청의 소유자는 안정적으로 유지되는 `TopicAgreement`이고, `TextField`의 선택적 `onedit` 콜백으로 부모 초안에 입력값을 즉시 반영한다. 기존 `TextField` 호출과 HTML은 그대로다.
+- 제출은 실제 코드의 기존 `submit_agreement` → `handle_agreement` 경로를 사용한다. 공개 `handle_agreement`는 여전히 7개 인자를 받고 내부에서 `AgreementCommandPorts`를 구성한다. 공식화 테스트는 실제 `OfficializationPorts`·`OfficializeDecisionRequest`를 사용했다. 새 서버 함수·명령·이벤트·저장소 변경은 없다.
+- 5.4의 현재 전제 `claim_id` 목록을 기준에 표시 순서대로 보관하고 모든 다듬기 요청에 명시적으로 싣는다. 전제 편집은 추가하지 않았다. 공식화 wire에는 `deny_unknown_fields`만 추가하고 기존 4키 직렬화 바이트를 테스트로 고정했다.
+- 결과 미확인 요청은 부모 제출 경로가 정확한 요청과 command id를 계속 보유한다. live 변경으로 미리보기가 사라져도 유지되며 Reload는 이를 초기화하지 않는다. 편집기 form 밖의 `Recover wording refinement`는 보유한 요청을 그대로 재전송한다. Conflict 뒤 명시적 Reload만 새 기준으로 재설정하며 초안은 보존한다. 성공 시 편집기를 닫고 성공 줄로 초점을 옮긴다.
+- domain 4개, application 8개, server 접근 회귀 1개, wire 알 수 없는 키 거부 1개, web 비교·렌더·공식화 차단 회귀 및 Playwright 3개 시나리오를 추가했다. 브라우저 세 번째 시나리오는 서버가 처리한 응답을 `route.fetch()` 뒤 유실시키고 Reload 뒤 정확한 요청 replay로 개정이 1개뿐임을 확인한다.
+- 공통 미리보기·합의 helper를 `e2e/support.ts`로 옮겨 기존 `officialization.spec.ts`도 같은 구현을 사용한다. 새 변경 절은 이미 읽은 데이터로 동기 렌더하므로 새 Loading 상태·서버 읽기·live 종류를 추가하지 않았다. README와 등록 수는 34 spec / existing 33 / stack당 85 test로 갱신했다.
+- Rust 검증: workspace all-target check, domain officialization 17개, wire 83개, application agreement/attention/officialization/wording_refinement 74개, web server-feature 169개, server 접근 3개, workspace clippy `-D warnings`, wasm clippy `-D warnings`, fmt check가 통과했다. 최초 check의 테스트 transport 오류 생성자를 실제 `StreamError`로 바로잡았고, 새 spec 첫 실행(2개 통과·1개 실패)에서 Discard 뒤 아직 mount되지 않은 버튼으로 동기 focus를 시도하는 결함을 발견해 버튼 `onmounted`에서 복원하도록 수정했다. 수정 뒤 web 테스트·native/wasm clippy·fmt가 다시 통과했다.
+- 최종 PG compose 검증: `wording-refinement.spec.ts --project=existing --reporter=list --repeat-each=3`가 9/9 통과했다(브라우저 실행 33.4초, 기동 포함 47.6초). 최종 이미지 build 뒤 각각 별도 Playwright 컨테이너 호출로 `consensus` 3/3, `officialization` 3/3, `premise-links` 3/3, `s07-reasons` 3/3, `ai-stale` 4/4, `private-revision` 1/1, `invariant-impact` 1/1, `topic-workbench` 1/1, `execution-records` 3/3, `attention-list` 3/3, `stale` 7/7, `kf2-demo` 1/1이 모두 통과했다. `stale.spec.ts` 인자가 `ai-stale.spec.ts`도 매칭하므로 그 호출의 7개 중 4개는 의도보다 넓게 재실행된 AI 회귀이며 실제 stale 3개도 통과했다.
+- 로그는 `/tmp/ideapot-55-wording-20261102/`의 `check[-fixed].log`, `domain.log`, `wire.log`, `application.log`, `web.log`, `server.log`, `clippy.log`, `wasm-clippy.log`, `fmt-check.log`, `focus-fix-rust.log`, `final-web-rust.log`, `compose-build*.log`, `e2e-*.log`, `compose-down-*.log`에 보존했다. 최초 build 493.6초, focus 수정 build 496.3초, 최종 입력 동기화 포함 build 456.4초였고, 모든 build는 exit 0이었다. 최종 입력 동기화는 변경된 필드만 기존 String 용량을 재사용해 부모에 반영하며 web 단위 7개·native/wasm clippy·fmt 재검증도 통과했다.
+- 저장 경로·golden은 수정하지 않아 conformance는 실행하지 않았다. implementer 규칙에 따라 workspace 전체 test와 PG·Turso 전체 85개 e2e는 실행하지 않았으며 orchestrator 전체 gate에 남긴다. PG targeted stack은 검증 후 `docker compose --profile e2e down -v`로 정리했다(다른 컨테이너가 쓰는 네트워크는 compose가 보존).
+- 리뷰 수정: 전송 중이거나 결과 미확인인 다듬기는 4개 입력·일반 Submit·Discard를 하나의 disabled fieldset으로 잠근다. 정확한 요청을 재전송하는 복구 버튼은 fieldset과 form 밖에 유지한다. 지연 응답·응답 유실 중 입력이 바뀌어 성공 receipt 뒤 미제출 초안이 사라지는 경로를 없앴다. 렌더 테스트 1개를 더해 pending/unknown 4가지 조합과 복구 위치를 고정했고, 기존 세 번째 브라우저 시나리오에 지연 응답 동안 및 Reload 뒤의 입력/일반 Submit 비활성 검사를 넣었다.
+- 리뷰 수정: Discard의 초점 복원은 현재 관련 여부·합의·유효한 미리보기 버전·공식화 pending/unknown까지 실제 Refine 버튼 표시 조건을 확인한다. 버튼이 다시 mount되지 않으면 deferred 플래그를 지우고 이미 존재하는 미리보기 opener로 즉시 복원한다. 두 번째 브라우저 시나리오에 변경 없는 편집기에서 공식화 응답 유실 → Discard → opener 초점 → 공식화 recovery를 추가했다.
+- 리뷰 재검증 완료: fmt/check(PG·Turso all-target)/web server-feature 테스트 170개/wasm clippy/workspace clippy `-D warnings`가 exit 0(합계 41.2초). PG compose 이미지를 재빌드(exit 0, 418.0초)한 뒤 별도 호출로 `wording-refinement.spec.ts --repeat-each=2` 6/6(브라우저 23.5초), `officialization.spec.ts` 3/3(12.7초), `consensus.spec.ts` 3/3(7.9초)이 통과했다. 실행 전후 `down -v`로 정리했고 로그는 `/tmp/ideapot-55-wording-20261102/review/{rust,compose-build,e2e-wording-refinement,e2e-officialization,e2e-consensus,compose-down-before,compose-down-after}.log`에 있다.
+
+
 ## Plan Change Log
 
+- 2026-11-02: 승인 후 5.2·5.4가 반영된 실제 API 이름과 전제 필드를 확인해 테스트·제출을 구현했다. 고정 `<intent-contract>`와 front matter 상태·baseline은 바꾸지 않았다.
+- 2026-11-02: 결과 미확인 요청을 버리지 않는 추가 교훈에 따라 미확인 중에는 Discard도 비활성화하고, 편집기 form 밖에 정확한 요청 복구 버튼을 더했다. Reload는 Conflict에만 재기준하며 결과 미확인 요청은 보존한다.
+- 2026-11-02: 기존 `TextField`를 그대로 재사용하면서 부모 초안에 즉시 입력을 반영하도록 기본 no-op인 선택적 `onedit` 콜백을 추가했다. 새 wire 키·영속성·golden·서버 판정 변경은 없다.
+- 2026-11-02: 새 브라우저 회귀가 Discard focus 타이밍 결함을 잡아, 재등장하는 Refine 버튼의 mount 완료 시 초점을 복원하도록 고쳤다. 실제 Rust 변경을 브라우저 이미지에 반영해야 하므로 최초 단일 build 후 실패 수정용 이미지 재빌드가 필요했다.
+- 2026-11-02 리뷰: pending/unknown 중 편집을 허용하지 않고 일반 제출을 막되 정확한 요청 recovery만 열어두도록 보강했다. Discard는 실제 Refine 버튼이 재등장할 때만 mount 후 복원을 기다리며, 그 외에는 opener로 돌아간다. frozen 계약 문구·서버·저장소는 변경하지 않았다.
+
+
 ## Review Triage Log
+
+- [수정 완료 / medium] 전송·결과 미확인 중 입력 변경이 성공 시 소실됨: 기존 일반 개정 폼과 같은 disabled fieldset을 적용하고 recovery를 밖에 뒀다. 렌더 4상태 검사와 지연 응답/응답 유실 브라우저 회귀를 추가했다.
+- [수정 완료 / low] 공식화 pending/unknown으로 Refine 버튼이 없는 상태에서 Discard 초점이 유실됨: 실제 표시 조건을 만족할 때만 deferred 복원하고 그렇지 않으면 플래그를 초기화하며 opener로 복원한다. 변경 없는 편집기 + 공식화 응답 유실 브라우저 회귀를 추가했다.
+
 
 ## Design Notes
 
@@ -201,3 +229,11 @@ deferred-work 항목은 더하지 않는다(위 대안은 승인 대상이고 �
 **Manual checks (if no CLI):**
 - 다듬기 제출의 commit batch를 테스트 출력으로 열어 이벤트가 `DecisionRevised` 하나이고 expected가 사안·decision stream, guard가 All인지(1.10과 같음) 확인한다.
 - 개정이 없는 결정의 S-08 HTML이 이 엔트리 전과 같은지(새 줄 없음), 비관련 구성원의 미리보기 HTML이 5.1과 같은지 확인한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-02.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1378 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 85 passed, e2e_turso 85 passed.
+- e2e 첫 두 실행은 공유 호스트의 부하(load average 70~150, IO 압력 full avg10 최대 60%대; 다른 프로젝트 빌드)로 서로 무관한 spec 수십 개가 15 s timeout으로 실패했다(실패 spec이 실행마다 달랐고 Turso·PG가 번갈아 실패). 부하가 가라앉은 뒤(load 21, IO 0%) 같은 코드로 두 스택 전체 e2e를 다시 실행해 통과했다. 코드 변경 없음.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 1건(제출·복구 중 편집 손실)·low 1건(Discard 포커스) 패치.
+- 새 이벤트·golden·마이그레이션 없음(기존 revise 명령 재사용). 공식화 요청은 `deny_unknown_fields`.

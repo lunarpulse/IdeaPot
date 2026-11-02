@@ -183,7 +183,10 @@ pub struct ConsensusWire {
 }
 
 /// Request to record the current wording as the decision's official content.
+/// It carries no wording: a request with any other key (for example `wording`)
+/// is rejected, never silently ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OfficializeDecisionWire {
     pub command_id: Uuid,
     pub topic_id: Uuid,

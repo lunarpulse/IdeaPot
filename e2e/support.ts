@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import type { Locator, Page, Request, Response } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 
 type ProbeNotification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 declare global {
@@ -37,11 +38,16 @@ export function disclosure(scope: Page | Locator, name: string): Locator {
   return scope.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
 }
 
-export async function form(scope: Page | Locator, name: string): Promise<Locator> {
-  // A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
+/** The `<details>` whose own summary is exactly `name`, opened if it was closed. */
+export async function openDisclosure(scope: Page | Locator, name: string): Promise<Locator> {
   const details = disclosure(scope, name);
   if (!(await details.evaluate(element => (element as HTMLDetailsElement).open))) await details.locator(":scope > summary").click();
-  return details.getByRole("form", { name, exact: true });
+  return details;
+}
+
+export async function form(scope: Page | Locator, name: string): Promise<Locator> {
+  // A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
+  return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
 }
 
 export async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
@@ -694,6 +700,124 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   };
 }
 
+// Decision preview and officialization fixtures (5.1; shared by officialization and wording refinement).
+export type DecisionFixture = { directory: string; unique: string; topic: string; pages: Page[]; workbenchRequest: Request; close: () => Promise<void> };
+export type AgreedWording = {
+  question: string; wording: string; conditions: string; uncertainty: string; topicVersion: number;
+  ownerReason: string; observerReason: string; ownerAnswer: string; ownerCheckReason: string; observerAnswer: string; observerCheckReason: string;
+};
+export type OfficializePayload = { request: { command_id: string; topic_id: string; topic_version: number; wording_version: number } };
+
+const decisionHandles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
+const decisionPasswordEnv = ["TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PASSWORD", "TRACER_CONSULTANT_PASSWORD"] as const;
+const officializeDescription = "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open.";
+const previewNotice = "This preview does not formalize the decision.";
+
+/**
+ * Seeds `tracer_owner` and `tracer_observer` as related members and `tracer_consultant` as a member who is not related, runs `prepare`'s
+ * CLI commands before anyone signs in, and opens the topic in three pages (owner, observer, consultant) with the S-08 read applied.
+ */
+export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void): Promise<DecisionFixture> {
+  const passwords = decisionPasswordEnv.map(name => process.env[name]);
+  if (passwords.some(value => !value)) throw new Error("Set all three TRACER account passwords");
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-officialization-${label}-`));
+  const contexts = await Promise.all(decisionHandles.map(() => browser.newContext()));
+  try {
+    const unique = randomUUID();
+    const topic = seedTopic(directory, `officialization-${label}-${unique}`, {
+      owner: decisionHandles[0], title: `Officialization ${label} ${unique}`, purpose: "Officialize an agreed pilot decision", members: [decisionHandles[1], decisionHandles[2]],
+      related: [{ handle: decisionHandles[0], reason: `Owns pilot scope ${unique}` }, { handle: decisionHandles[1], reason: `Reviews pilot evidence ${unique}` }],
+    });
+    prepare(directory, topic, unique);
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    const requests: Request[] = [];
+    for (const [index, page] of pages.entries()) {
+      await signIn(page, decisionHandles[index], passwords[index]!);
+      // Capture the real workbench read request rather than guessing its URL and encoding.
+      const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
+      await page.goto(`/topic/${topic}`);
+      requests.push((await loaded).request());
+      await readyUnderstanding(page);
+      await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
+      await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    }
+    return {
+      directory, unique, topic, pages, workbenchRequest: requests[0],
+      close: async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); },
+    };
+  } catch (error) {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** The shared flow: a key question, both related members aligned, a proposed wording, the owner's Agree and the observer's first statement. */
+export async function agreeOnWording(fixture: DecisionFixture, observerPosition: "Agree" | "Hold"): Promise<AgreedWording> {
+  const [owner, observer] = fixture.pages;
+  const { unique } = fixture;
+  const flow = {
+    question: `What does the bounded pilot include ${unique}?`,
+    wording: `Officialize a bounded pilot ${unique}`,
+    conditions: `Only reversible operations ${unique}`,
+    uncertainty: `Pilot duration under review ${unique}`,
+    ownerReason: `Owner agrees to the bounded pilot ${unique}`,
+    observerReason: `Observer private reason ${unique}`,
+    ownerAnswer: `Owner understands the pilot scope ${unique}`,
+    ownerCheckReason: `Owner checked the pilot scope ${unique}`,
+    observerAnswer: `Observer understands the pilot evidence ${unique}`,
+    observerCheckReason: `Observer checked the pilot evidence ${unique}`,
+  };
+  const add = await form(understanding(owner), "Add key question");
+  await add.getByLabel("Key question", { exact: true }).fill(flow.question);
+  await submitTo(owner, add, "Add key question", "understanding");
+  for (const page of fixture.pages) await expect(understanding(page).getByRole("article").getByText(flow.question, { exact: true })).toBeVisible();
+  for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
+  for (const page of fixture.pages) await expectTopicVersionOf(decisionPanel(page), understanding(owner));
+  await checkUnderstanding(owner, flow.question, flow.ownerAnswer, flow.ownerCheckReason);
+  await checkUnderstanding(observer, flow.question, flow.observerAnswer, flow.observerCheckReason);
+  const propose = await form(decisionPanel(owner), "Propose decision wording");
+  await propose.getByLabel("Decision wording", { exact: true }).fill(flow.wording);
+  await propose.getByLabel("Conditions (optional)", { exact: true }).fill(flow.conditions);
+  await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(flow.uncertainty);
+  await submitTo(owner, propose, "Propose decision wording", "agreement");
+  const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
+  await stateDecision(owner, "Agree", "RelatedMembers", flow.ownerReason);
+  if (observerPosition === "Agree") {
+    await stateDecision(observer, "Agree", "Holder", flow.observerReason);
+    for (const page of fixture.pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible();
+  } else {
+    await stateDecision(observer, "Hold", "Holder", `Observer hold reason ${unique}`);
+  }
+  return { ...flow, topicVersion };
+}
+
+export const previewOpener = (page: Page) => decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true });
+export const previewRegion = (page: Page) => decisionPanel(page).getByRole("region", { name: "Official content preview", exact: true });
+
+export async function openPreview(page: Page): Promise<Locator> {
+  const opener = previewOpener(page);
+  await expect(opener).toHaveAttribute("aria-disabled", "false");
+  await opener.click();
+  const region = previewRegion(page);
+  await expect(region).toBeFocused();
+  await expect(region.getByText(previewNotice, { exact: true })).toBeVisible();
+  return region;
+}
+
+/** Presses "Officialize decision" in the open preview and returns the request the browser sent and its response. */
+export async function officialize(page: Page) {
+  const button = previewRegion(page).getByRole("button", { name: "Officialize decision", exact: true });
+  await expect(button).toBeEnabled();
+  await expect(button).toHaveAccessibleDescription(officializeDescription);
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("officialize_decision")),
+    button.click(),
+  ]);
+  return { response, request: response.request(), payload: response.request().postDataJSON() as OfficializePayload };
+}
+
 // Decision premises (5.4).
 export type PremiseClaims = {
   material: string; p: string; q: string; u: string;
@@ -748,4 +872,37 @@ export function seedPremiseClaims(directory: string, topic: string, unique: stri
   const u = claim(text.u, text.uCondition, []);
   as({ RelateClaim: { claim_id: p, related_claim_id: q, kind: "Depends on" } });
   return { material, p, q, u, text };
+}
+
+// Wording refinement (5.5).
+export type RefinementPayload = {
+  request: {
+    command_id: string; topic_id: string;
+    action: { ReviseDecision: { topic_version: number; wording_version: number; wording: string; conditions: string | null; uncertainty: string | null; reason: string; premises?: string[] } };
+  };
+};
+
+/** The S-08 refinement editor, rendered after the preview so it outlives the preview. */
+export const refinementRegion = (page: Page) => decisionPanel(page).getByRole("region", { name: "Refine official wording", exact: true });
+/** The S-08 change section of the current wording against the previous wording version. */
+export const wordingChange = (page: Page) => decisionPanel(page).locator("#wording-change");
+
+/** Presses "Refine wording" in the open preview and returns the editor once it has focus. */
+export async function openRefinement(page: Page): Promise<Locator> {
+  const button = previewRegion(page).getByRole("button", { name: "Refine wording", exact: true });
+  await expect(button).toBeEnabled();
+  await button.click();
+  const region = refinementRegion(page);
+  await expect(region).toBeFocused();
+  await expect(previewRegion(page).getByRole("button", { name: "Refine wording", exact: true })).toHaveCount(0);
+  return region;
+}
+
+/** Presses "Submit as new wording version" and returns the request body the browser sent and the server's response, whatever it is. */
+export async function submitRefinement(page: Page): Promise<{ payload: RefinementPayload; response: Response; request: Request }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_agreement")),
+    refinementRegion(page).getByRole("button", { name: "Submit as new wording version", exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as RefinementPayload, response, request: response.request() };
 }

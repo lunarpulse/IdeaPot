@@ -640,3 +640,244 @@ fn canonical_payload_keys_are_in_name_order() -> Result<(), AgreementError> {
     ));
     Ok(())
 }
+
+/// Story 5.5: every refinement is the ordinary revision of the observed
+/// wording; nothing marks it as wording-only.
+fn refine(by: u128, decision: &DecisionState) -> Result<DecisionRevised, AgreementError> {
+    decide_revise_decision(
+        &facts(),
+        decision,
+        &[],
+        ReviseDecision {
+            decision_id: decision_id(),
+            topic_id: id(TOPIC),
+            topic_version: 7,
+            wording_version: 1,
+            // Only the wording reference differs from v1 (a typo fix).
+            wording: r(30, 1),
+            conditions: Some(r(11, 1)),
+            uncertainty: None,
+            reason: r(31, 1),
+            revised_by: id(by),
+            premises: Vec::new(),
+        },
+    )
+}
+
+/// The sorted top-level map keys of canonical bytes holding one map.
+fn canonical_keys(bytes: &[u8]) -> Option<Vec<String>> {
+    fn length(bytes: &[u8]) -> Option<(usize, &[u8])> {
+        let (head, rest) = bytes.split_first_chunk::<8>()?;
+        Some((usize::try_from(u64::from_be_bytes(*head)).ok()?, rest))
+    }
+    let (_version, rest) = bytes.split_first()?;
+    let (tag, rest) = rest.split_first()?;
+    if *tag != b'm' {
+        return None;
+    }
+    let (count, mut rest) = length(rest)?;
+    let mut keys = Vec::new();
+    for _ in 0..count {
+        let (key_length, after) = length(rest)?;
+        let (key, after) = after.split_at_checked(key_length)?;
+        let (value_length, after) = length(after)?;
+        let (_value, after) = after.split_at_checked(value_length)?;
+        keys.push(String::from_utf8(key.to_vec()).ok()?);
+        rest = after;
+    }
+    rest.is_empty().then_some(keys)
+}
+
+#[test]
+fn a_refinement_replaces_the_agreed_wording_and_voids_its_consensus() -> Result<(), AgreementError>
+{
+    let agreed = proposed();
+    let statements = both_agree(1, 7);
+    let related = facts().related;
+    assert_eq!(
+        consensus(&related, Some(1), 7, &statements).outcome,
+        ConsensusOutcome::Consensus
+    );
+    let revision = refine(BORIS, &agreed)?;
+    assert_eq!(revision.wording_version, 2);
+    assert_eq!(revision.wording, r(30, 1));
+    assert_eq!(revision.premises, None);
+    let mut decision = agreed.clone();
+    evolve(&mut decision, &DomainEvent::DecisionRevised(revision));
+    // The agreed version stays as the earlier version, untouched.
+    assert_eq!(
+        decision.earlier_versions,
+        agreed.current.clone().into_iter().collect::<Vec<_>>()
+    );
+    let official = OfficialState::default();
+    // The agreed (now earlier) wording can no longer be officialized ...
+    assert_eq!(
+        decide_officialize_decision(&facts(), &decision, &official, &statements, command(ALICE)),
+        Err(AgreementError::Conflict)
+    );
+    // ... and the refinement cannot be officialized before restatement.
+    let mut on_refinement = command(ALICE);
+    on_refinement.wording_version = 2;
+    assert_eq!(
+        decide_officialize_decision(&facts(), &decision, &official, &statements, on_refinement),
+        Err(AgreementError::NotConsensus)
+    );
+    let tally = consensus(&related, Some(2), 7, &statements);
+    assert_eq!(
+        tally.outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::AgreementMissing)
+    );
+    assert_eq!((tally.agree, tally.not_stated), (0, 2));
+    Ok(())
+}
+
+#[test]
+fn identical_content_is_still_a_new_version_that_needs_restatement() -> Result<(), AgreementError> {
+    let agreed = proposed();
+    let current = agreed.current.clone().ok_or(AgreementError::NoDecision)?;
+    // The domain has no same-content exemption: the observed refs again are v2.
+    let revision = decide_revise_decision(
+        &facts(),
+        &agreed,
+        &[],
+        ReviseDecision {
+            decision_id: decision_id(),
+            topic_id: id(TOPIC),
+            topic_version: 7,
+            wording_version: 1,
+            wording: current.wording.clone(),
+            conditions: current.conditions.clone(),
+            uncertainty: current.uncertainty.clone(),
+            reason: r(31, 1),
+            revised_by: id(ALICE),
+            premises: Vec::new(),
+        },
+    )?;
+    assert_eq!(revision.wording_version, 2);
+    let tally = consensus(&facts().related, Some(2), 7, &both_agree(1, 7));
+    assert_eq!(
+        tally.outcome,
+        ConsensusOutcome::NotConsensus(ConsensusBlockReason::AgreementMissing)
+    );
+    assert_eq!(tally.not_stated, 2);
+    Ok(())
+}
+
+#[test]
+fn a_restated_refinement_becomes_the_next_official_version_and_the_first_stays(
+) -> Result<(), AgreementError> {
+    let agreed = proposed();
+    let mut official = OfficialState::default();
+    let first = decide_officialize_decision(
+        &facts(),
+        &agreed,
+        &official,
+        &both_agree(1, 7),
+        command(ALICE),
+    )?;
+    evolve_official(
+        &mut official,
+        &DomainEvent::DecisionOfficialized(first.clone()),
+    );
+    let revision = refine(ALICE, &agreed)?;
+    let mut decision = agreed;
+    evolve(&mut decision, &DomainEvent::DecisionRevised(revision));
+    let mut on_refinement = command(BORIS);
+    on_refinement.wording_version = 2;
+    // Before restatement the official record stays the only one.
+    assert_eq!(
+        decide_officialize_decision(
+            &facts(),
+            &decision,
+            &official,
+            &both_agree(1, 7),
+            on_refinement.clone()
+        ),
+        Err(AgreementError::NotConsensus)
+    );
+    let mut statements = both_agree(1, 7);
+    statements.extend([
+        stated(80, ALICE, 2, 7, DecisionPosition::Agree),
+        stated(81, BORIS, 2, 7, DecisionPosition::Agree),
+    ]);
+    let second =
+        decide_officialize_decision(&facts(), &decision, &official, &statements, on_refinement)?;
+    assert_eq!(second.official_version, 2);
+    assert_eq!(second.wording_version, 2);
+    assert_eq!(second.wording, r(30, 1));
+    assert_eq!(second.conditions, Some(r(11, 1)));
+    assert_eq!(
+        second.agreements,
+        vec![
+            OfficialAgreement {
+                member: id(ALICE),
+                statement_id: id(80),
+            },
+            OfficialAgreement {
+                member: id(BORIS),
+                statement_id: id(81),
+            },
+        ]
+    );
+    evolve_official(
+        &mut official,
+        &DomainEvent::DecisionOfficialized(second.clone()),
+    );
+    // The first official version keeps the v1 references and v1 agreements.
+    assert_eq!(official.records, vec![first.clone(), second]);
+    assert_eq!(first.wording_version, 1);
+    assert_eq!(first.wording, r(10, 1));
+    assert_eq!(
+        first
+            .agreements
+            .iter()
+            .map(|agreement| agreement.statement_id)
+            .collect::<Vec<_>>(),
+        vec![id(40), id(41)]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_refinement_event_has_exactly_the_revision_keys_and_no_marker() -> Result<(), AgreementError> {
+    let revision = refine(BORIS, &proposed())?;
+    let bytes = canonicalize(&revision);
+    // Absent options (`uncertainty`, `premises`) are omitted, as for any revision.
+    assert_eq!(
+        canonical_keys(bytes.as_bytes()).unwrap_or_default(),
+        [
+            "conditions",
+            "decision_id",
+            "reason",
+            "revised_by",
+            "schema_version",
+            "topic_id",
+            "topic_version",
+            "wording",
+            "wording_version",
+        ]
+    );
+    // A revision with every option present names only the frozen field set.
+    let full = DecisionRevised {
+        uncertainty: Some(r(32, 1)),
+        premises: Some(vec![id(33)]),
+        ..revision
+    };
+    assert_eq!(
+        canonical_keys(canonicalize(&full).as_bytes()).unwrap_or_default(),
+        [
+            "conditions",
+            "decision_id",
+            "premises",
+            "reason",
+            "revised_by",
+            "schema_version",
+            "topic_id",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version",
+        ]
+    );
+    Ok(())
+}

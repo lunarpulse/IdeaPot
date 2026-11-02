@@ -1,5 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-08 records explicit decision statements independently of understanding.
+use crate::wording_refinement::{
+    Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
+};
 use crate::workbench::{submission_failure, utc, Choice, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -195,6 +198,10 @@ pub fn TopicAgreement(topic_id: String) -> Element {
     let mut official_success = use_signal(|| None::<u64>);
     let mut official_error = use_signal(|| None::<String>);
     let mut official_unknown = use_signal(|| false);
+    let mut refinement = use_signal(|| None::<Refinement>);
+    let mut refinement_success = use_signal(|| None::<u64>);
+    let mut rebase_refinement = use_signal(|| false);
+    let mut refinement_restore_focus = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
@@ -204,6 +211,22 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                 read_topic_agreement_reflected(topic_id.clone(), minimum.clone())
             })
             .await;
+            if let Ok((data, _)) = &result {
+                if *rebase_refinement.peek() {
+                    if let Some(state) =
+                        refinement.write().as_mut().filter(|state| state.conflicted)
+                    {
+                        if let Some(decision) = &data.decision {
+                            state.base =
+                                RefinementBase::from_decision(data.topic_version, decision);
+                            state.retry = None;
+                            state.error = None;
+                            state.conflicted = false;
+                        }
+                    }
+                    rebase_refinement.set(false);
+                }
+            }
             if let Ok((_, cursor)) = &result {
                 if minimum.is_some() {
                     live.applied.set(Some(cursor.clone()));
@@ -222,6 +245,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
         official_pending.set(true);
         official_error.set(None);
         official_success.set(None);
+        refinement_success.set(None);
         spawn(async move {
             match crate::official::officialize_decision(request).await {
                 Ok(result) => {
@@ -229,6 +253,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                     official_unknown.set(false);
                     official_success.set(Some(result.official_version));
                     preview.set(None);
+                    refinement.set(None);
                     resource.restart();
                     crate::workbench::restore_focus("officialization-status");
                 }
@@ -239,6 +264,45 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                 }
             }
             official_pending.set(false);
+        });
+    };
+    // Spawn from the stable TopicAgreement scope, never from the volatile preview
+    // or editor: live updates must not cancel an in-flight retained request.
+    let mut submit_refinement = move |request: AgreementCommandWire| {
+        let Some(mut state) = refinement() else {
+            return;
+        };
+        if state.pending {
+            return;
+        }
+        let next_version = state.base.wording_version + 1;
+        state.retry = Some(request.clone());
+        state.pending = true;
+        state.conflicted = false;
+        state.error = None;
+        refinement.set(Some(state));
+        spawn(async move {
+            match submit_agreement(request).await {
+                Ok(_) => {
+                    preview.set(None);
+                    refinement.set(None);
+                    refinement_success.set(Some(next_version));
+                    resource.restart();
+                    crate::workbench::restore_focus("wording-refinement-status");
+                }
+                Err(error) => {
+                    let (message, conflict) = crate::wording_refinement::refinement_failure(&error);
+                    if let Some(state) = refinement.write().as_mut() {
+                        state.pending = false;
+                        state.conflicted = conflict;
+                        state.unknown = message == crate::wording_refinement::UNKNOWN;
+                        state.error = Some(message);
+                        if conflict {
+                            state.retry = None;
+                        }
+                    }
+                }
+            }
         });
     };
     let response = resource.read();
@@ -295,7 +359,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         }
                     }
                     if failed { p { role: "alert", "Agreement updates could not be loaded. Your inputs are retained." } }
-                    button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload decision" }
+                    button { r#type: "button", onclick: move |_| { rebase_refinement.set(true); reload += 1; resource.restart(); }, "Reload decision" }
                     if let Some(decision) = &data.decision {
                         h3 { class: "mt-5 font-semibold", "Decision wording v{decision.wording_version} · Topic v{decision.topic_version}" }
                         p { class: "whitespace-pre-wrap", "{decision.wording}" }
@@ -303,6 +367,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         DecisionPremises { wording_version: decision.wording_version, premises: decision.premises.clone(), review: decision.premise_review.clone(), truncated: decision.premise_chain_truncated }
                         p { "{decision.recorded_by} · {utc(decision.recorded_at_micros)}" }
                         if let Some(reason) = &decision.revision_reason { p { "Reason for revision: {reason}" } }
+                        WordingChangeSection { data: data.clone() }
                         if !decision.earlier_versions.is_empty() { details { summary { "Earlier wording versions" }
                             for earlier in &decision.earlier_versions { article { key: "{earlier.wording_version}",
                                 h4 { "Decision wording v{earlier.wording_version} · Topic v{earlier.topic_version}" }
@@ -355,6 +420,12 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                             "Officialized as official version {version}. Read it in the Official view of the topic workbench."
                         }
                     }
+                    if let Some(version) = refinement_success() {
+                        p { id: "wording-refinement-status", role: "status", tabindex: "-1",
+                            onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+                            "Submitted as decision wording v{version}. It is not official: every related member must state on it again before it can be officialized."
+                        }
+                    }
                     if let Some(error) = official_error() { p { id: "officialization-error", role: "alert", "{error}" } }
                     if official_unknown() {
                         if let Some(request) = official_retry() {
@@ -389,6 +460,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                                         official: data.official.clone(), viewer_related: data.viewer_related,
                                         topic_version: data.topic_version, wording_version: decision.wording_version,
                                         pending: official_pending(), recovering: official_unknown(),
+                                        refinement_changed: refinement().as_ref().is_some_and(Refinement::changed),
                                         onofficialize: {
                                                 let topic_id = data.topic_id;
                                                 let topic_version = data.topic_version;
@@ -400,9 +472,43 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                                                 }
                                             },
                                     }
+                                    if data.viewer_related && refinement().is_none() && !official_pending() && !official_unknown() {
+                                        button { id: "refine-wording", r#type: "button", "aria-describedby": "refine-wording-help", "aria-controls": "wording-refinement",
+                                            onmounted: move |event| {
+                                                if *refinement_restore_focus.peek() {
+                                                    refinement_restore_focus.set(false);
+                                                    spawn(async move { let _ = event.set_focus(true).await; });
+                                                }
+                                            },
+                                            onclick: { let base = RefinementBase::from_decision(data.topic_version, decision); move |_| { refinement_success.set(None); refinement.set(Some(Refinement::start(base.clone()))); } },
+                                            "Refine wording"
+                                        }
+                                        p { id: "refine-wording-help", "Refining starts from this wording. Any change to the wording, conditions or uncertainty, even a typo fix, becomes a new wording version that every related member states on again; it cannot be officialized directly." }
+                                    }
                                     button { r#type: "button", onclick: move |_| { preview.set(None); crate::workbench::restore_focus("agreement-preview-opener"); }, "Close preview" }
                                 }
                             }
+                        }
+                    }
+                    if refinement().is_some() {
+                        RefinementEditor {
+                            refinement,
+                            onsubmit: { let topic_id = data.topic_id; move |_| {
+                                if let Some(state) = refinement() {
+                                    let request = if state.unknown { state.retry.clone().expect("unknown request retained") } else { state.request(topic_id) };
+                                    submit_refinement(request);
+                                }
+                            } },
+                            ondiscard: {
+                                let valid_preview = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) };
+                                let viewer_can_refine = data.viewer_related && data.consensus.outcome == "Consensus";
+                                move |_| {
+                                    refinement.set(None);
+                                    let restore_to_refine = viewer_can_refine && preview() == Some(valid_preview) && !official_pending() && !official_unknown();
+                                    refinement_restore_focus.set(restore_to_refine);
+                                    if !restore_to_refine { crate::workbench::restore_focus("agreement-preview-opener"); }
+                                }
+                            },
                         }
                     }
                     details { summary { "Statement history" }
@@ -452,8 +558,15 @@ fn OfficializeControls(
     wording_version: u64,
     pending: bool,
     #[props(default)] recovering: bool,
+    #[props(default)] refinement_changed: bool,
     onofficialize: EventHandler<MouseEvent>,
 ) -> Element {
+    if refinement_changed {
+        if !viewer_related {
+            return rsx! { p { "Only related members can officialize this decision." } };
+        }
+        return rsx! { p { id: "officialize-blocked", "Your refinement changes the agreed wording, conditions or uncertainty, so this preview cannot be officialized. Submit the refinement as a new wording version, or discard it to officialize the preview as it is." } };
+    }
     if let Some(official) = official.filter(|official| {
         official.wording_version == wording_version && official.topic_version == topic_version
     }) {
@@ -917,8 +1030,9 @@ mod officialization_tests {
         viewer_related: bool,
         official: Option<OfficialStatusWire>,
         pending: bool,
+        #[props(default)] refinement_changed: bool,
     ) -> Element {
-        rsx! { OfficializeControls { official, viewer_related, topic_version: 7, wording_version: 2, pending, onofficialize: move |_| {} } }
+        rsx! { OfficializeControls { official, viewer_related, topic_version: 7, wording_version: 2, pending, refinement_changed, onofficialize: move |_| {} } }
     }
 
     fn render(viewer_related: bool, official: Option<OfficialStatusWire>, pending: bool) -> String {
@@ -928,10 +1042,39 @@ mod officialization_tests {
                 official,
                 viewer_related,
                 pending,
+                refinement_changed: false,
             },
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn changed_refinement_blocks_even_already_official_and_keeps_unrelated_notice() {
+        for viewer_related in [false, true] {
+            let mut dom = VirtualDom::new_with_props(
+                ControlsHarness,
+                ControlsHarnessProps {
+                    official: Some(OfficialStatusWire {
+                        official_version: 1,
+                        topic_version: 7,
+                        wording_version: 2,
+                    }),
+                    viewer_related,
+                    pending: false,
+                    refinement_changed: true,
+                },
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains("officialize-blocked"), viewer_related);
+            assert_eq!(
+                html.contains("Only related members can officialize"),
+                !viewer_related
+            );
+            assert!(!html.contains("<button"));
+            assert!(!html.contains("already official"));
+        }
     }
 
     #[test]
