@@ -26,14 +26,14 @@ use ideapot_application::{
         extraction_stub::StubExtractionPort,
     },
     AccessReadPort, Actor, ActorKind, ClockPort, CommandExecutionGuard, CommentAdded,
-    CommentVisibility, CommitBatch, CommitPort, CommitReceipt, DecisionOfficialized,
-    DecisionPosition, DomainEvent, EventHeader, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, MembershipAction, MembershipRequest, OfficialAgreement,
-    OfficialContent, OfficialContentService, OfficialMemberRecord, OfficializationPorts,
-    OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
-    RecordedDomainEvent, TopicAccessSnapshot, TopicSnapshotGuard, TopicUnderstandingService,
-    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    CommentVisibility, CommitBatch, CommitPort, CommitReceipt, ContentRef, ContentStorePort,
+    DecisionOfficialized, DecisionPosition, DomainEvent, EventHeader, ExpectedStreamVersion,
+    IdPort, IdempotencyKey, IdempotencyRecord, LedgerPosition, MembershipAction, MembershipRequest,
+    OfficialAgreement, OfficialContent, OfficialContentService, OfficialMemberRecord,
+    OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest,
+    PortError, Principal, RecordedDomainEvent, TopicAccessSnapshot, TopicSnapshotGuard,
+    TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -312,6 +312,7 @@ impl Fixture {
             wording: WORDING.into(),
             conditions: CONDITIONS.into(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         };
         self.agreement(A, action).await.expect("proposal");
     }
@@ -325,6 +326,7 @@ impl Fixture {
             conditions: String::new(),
             uncertainty: REVISED_UNCERTAINTY.into(),
             reason: "Scope grew".into(),
+            premises: Vec::new(),
         };
         self.agreement(who, action).await.expect("revision");
     }
@@ -621,6 +623,58 @@ impl AccessReadPort for DuringRecheck {
         principal: Uuid,
     ) -> Result<Vec<TopicAccessSnapshot>, PortError> {
         self.fixture.store.topic_access_snapshots(principal).await
+    }
+}
+
+/// Pauses precisely the wire-only premise hydration, not the official bodies.
+struct PremiseContentGate {
+    store: Arc<MemoryCommitPort>,
+    premise: ContentRef,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    hits: AtomicUsize,
+}
+
+#[async_trait]
+impl ContentStorePort for PremiseContentGate {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if reference == &self.premise {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.store.get(reference).await
+    }
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<ideapot_application::MaterialAttachment>, PortError> {
+        self.store.attachment(material_id, version).await
+    }
+    async fn reserve_attachment(
+        &self,
+        reservation: &ideapot_application::AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.store.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<ideapot_application::AttachmentReservation>, PortError> {
+        self.store
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &ideapot_application::BlobKey) -> Result<(), PortError> {
+        self.store.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &ideapot_application::BlobKey,
+    ) -> Result<Option<ideapot_application::AttachmentReservation>, PortError> {
+        self.store.reservation(key).await
     }
 }
 
@@ -1343,4 +1397,85 @@ async fn the_access_recheck_refuses_removed_viewers_and_moved_topics_and_keeps_t
             .await,
         Err(WorkbenchError::Conflict)
     );
+}
+
+#[tokio::test]
+async fn official_wire_rechecks_access_after_a_paused_premise_body_fetch() {
+    for remove_viewer in [true, false] {
+        let f = Fixture::new().await;
+        let claim = f
+            .workbench(
+                A,
+                WorkbenchActionWire::RecordClaim {
+                    body: "The pilot needs a recorded decision".into(),
+                    form: "Claim".into(),
+                    state: "Uncertainty".into(),
+                    evidence: Vec::new(),
+                    condition: None,
+                    scope: None,
+                    review_result: None,
+                },
+            )
+            .await
+            .unwrap();
+        f.agreement(
+            A,
+            AgreementActionWire::ProposeDecision {
+                topic_version: f.version().await,
+                wording: WORDING.into(),
+                conditions: CONDITIONS.into(),
+                uncertainty: String::new(),
+                premises: vec![claim],
+            },
+        )
+        .await
+        .unwrap();
+        f.agree_all(1).await;
+        f.officialize_now(A).await.unwrap();
+        let premise = f
+            .store
+            .events()
+            .into_iter()
+            .find_map(|record| match record.event {
+                DomainEvent::ClaimRecorded(event) if event.claim_id == claim => Some(event.body),
+                _ => None,
+            })
+            .unwrap();
+        let gate = Arc::new(PremiseContentGate {
+            store: f.store.clone(),
+            premise,
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            hits: AtomicUsize::new(0),
+        });
+        let service = OfficialContentService::new(
+            f.store.clone(),
+            f.store.clone(),
+            gate.clone(),
+            f.clock.clone(),
+        );
+        let mutate = async {
+            gate.entered.notified().await;
+            if remove_viewer {
+                f.member(C, MembershipAction::Remove).await;
+            } else {
+                f.advance().await;
+            }
+            gate.release.notify_one();
+        };
+        let (result, ()) = tokio::join!(service.read_reflected(id(C), f.topic), mutate);
+        assert_eq!(
+            gate.hits.load(Ordering::SeqCst),
+            1,
+            "wire premise was fetched"
+        );
+        assert_eq!(
+            result,
+            Err(if remove_viewer {
+                WorkbenchError::NotFound
+            } else {
+                WorkbenchError::Conflict
+            })
+        );
+    }
 }

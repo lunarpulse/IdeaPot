@@ -225,6 +225,8 @@ impl TopicUnderstandingService {
                 _ => {}
             }
         }
+        // Verified premise changes, folded once for every check of this read.
+        let premise_changes = super::premise::recorded_changes(&snapshot);
         for recorded in snapshot.events.iter().rev() {
             match &recorded.event {
                 DomainEvent::AlignmentRecorded(event)
@@ -258,6 +260,7 @@ impl TopicUnderstandingService {
                             !super::context_reason::valid_cause(
                                 principal,
                                 &snapshot,
+                                &premise_changes,
                                 cause,
                                 invalidated.material_id,
                                 invalidated.material_version,
@@ -303,6 +306,7 @@ impl TopicUnderstandingService {
                     let causes = super::context_reason::causes_since(
                         principal,
                         &snapshot,
+                        &premise_changes,
                         event.topic_version,
                         Some(event.alignment_id),
                     );

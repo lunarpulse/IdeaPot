@@ -13,12 +13,14 @@ pub enum ChangeCauseKind {
     MaterialAccessLost,
     ClaimCorrected,
     InvariantRevised,
+    PremiseChanged,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
     Material { id: Uuid },
     Claim { id: Uuid },
     Invariant { id: Uuid },
+    Decision { id: Uuid },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCause {
@@ -34,6 +36,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::MaterialAccessLost => "MaterialAccessLost",
             Self::ClaimCorrected => "ClaimCorrected",
             Self::InvariantRevised => "InvariantRevised",
+            Self::PremiseChanged => "PremiseChanged",
         });
     }
 }
@@ -44,6 +47,7 @@ impl CanonicalEncode for ChangeTarget {
             Self::Material { id } => ("Material", id),
             Self::Claim { id } => ("Claim", id),
             Self::Invariant { id } => ("Invariant", id),
+            Self::Decision { id } => ("Decision", id),
         };
         enc.field("id", id);
         enc.field("kind", kind);
@@ -89,6 +93,9 @@ pub fn valid_context_change(
                 id.is_none() && version.is_none()
             }
             ChangeTarget::Invariant { .. } if cause.kind == ChangeCauseKind::InvariantRevised => {
+                id.is_none() && version.is_none()
+            }
+            ChangeTarget::Decision { .. } if cause.kind == ChangeCauseKind::PremiseChanged => {
                 id.is_none() && version.is_none()
             }
             _ => false,

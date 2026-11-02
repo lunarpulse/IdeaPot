@@ -731,6 +731,7 @@ async fn racing_alignment_revision_preserves_topic_version_safety_in_both_orders
                     wording: "Proceed with pilot".into(),
                     conditions: String::new(),
                     uncertainty: String::new(),
+                    premises: Vec::new(),
                 },
             },
         )
@@ -831,6 +832,7 @@ async fn revision_first_rejects_old_topic_statements_and_write_first_preserves_h
                 wording: "Pilot".into(),
                 conditions: String::new(),
                 uncertainty: String::new(),
+                premises: Vec::new(),
             },
         };
         handle_agreement(

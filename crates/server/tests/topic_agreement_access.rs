@@ -141,6 +141,7 @@ fn propose(version: u64, wording: &str) -> AgreementActionWire {
         wording: wording.into(),
         conditions: String::new(),
         uncertainty: String::new(),
+        premises: Vec::new(),
     }
 }
 fn statement(
@@ -410,6 +411,10 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
     assert!(!observer_view.viewer_related);
     let observer_json = serde_json::to_string(&observer_view).expect("non-related member DTO");
     assert!(!observer_json.contains("SECRET_"));
+    // A decision without premises in a topic without claims keeps the pre-premise keys.
+    for json in [&own_json, &observer_json] {
+        assert!(!json.contains("premise"), "{json}");
+    }
     assert!(!observer_json.contains("Shared decision reason"));
     assert!(observer_view.related_members.iter().all(|row| row
         .statement
@@ -561,6 +566,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
             conditions: String::new(),
             uncertainty: String::new(),
             reason: "Forbidden reason".into(),
+            premises: Vec::new(),
         },
         statement(version, 1, "Forbidden statement", "RelatedMembers"),
     ] {
@@ -593,6 +599,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
             conditions: String::new(),
             uncertainty: String::new(),
             reason: "New evidence".into(),
+            premises: Vec::new(),
         },
     });
     for request in retry_requests.iter().cloned() {
@@ -672,6 +679,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
             conditions: String::new(),
             uncertainty: String::new(),
             reason: "Compare again".into(),
+            premises: Vec::new(),
         },
     )
     .await

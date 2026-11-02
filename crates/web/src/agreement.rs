@@ -34,8 +34,9 @@ pub async fn read_topic_agreement(topic_id: String) -> Result<TopicAgreementWire
     let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
     service()?
-        .read(actor_id, topic_id)
+        .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
+        .map(|(value, _)| value)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]
@@ -47,7 +48,7 @@ pub async fn read_topic_agreement_reflected(
     let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
     let (value, position) = service()?
-        .read_reflected(actor_id, topic_id)
+        .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     crate::live_updates::reflected(value, position, minimum)
@@ -299,6 +300,7 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                         h3 { class: "mt-5 font-semibold", "Decision wording v{decision.wording_version} · Topic v{decision.topic_version}" }
                         p { class: "whitespace-pre-wrap", "{decision.wording}" }
                         WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                        DecisionPremises { wording_version: decision.wording_version, premises: decision.premises.clone(), review: decision.premise_review.clone(), truncated: decision.premise_chain_truncated }
                         p { "{decision.recorded_by} · {utc(decision.recorded_at_micros)}" }
                         if let Some(reason) = &decision.revision_reason { p { "Reason for revision: {reason}" } }
                         if !decision.earlier_versions.is_empty() { details { summary { "Earlier wording versions" }
@@ -306,13 +308,14 @@ pub fn TopicAgreement(topic_id: String) -> Element {
                                 h4 { "Decision wording v{earlier.wording_version} · Topic v{earlier.topic_version}" }
                                 p { "{earlier.wording}" }
                                 WordingContext { conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
+                                if !earlier.premises.is_empty() { p { "{premises_line(&earlier.premises)}" } }
                                 p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros)}" }
                                 if let Some(reason) = &earlier.revision_reason { p { "Reason for revision: {reason}" } }
                             } }
                         } }
                     } else { p { "No decision wording yet." } }
                     if data.viewer_related {
-                        AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), initial_fields: data.decision.as_ref().map_or_else(BTreeMap::new, |decision| BTreeMap::from([("Decision wording".into(), decision.wording.clone()), ("Conditions (optional)".into(), decision.conditions.clone().unwrap_or_default()), ("Known uncertainty (optional)".into(), decision.uncertainty.clone().unwrap_or_default())])), oncommitted: move |_| resource.restart() }
+                        AgreementForm { mode: wording_mode(data.decision.is_some()), topic_id: data.topic_id, viewed_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version), reload_generation: reload(), initial_fields: data.decision.as_ref().map_or_else(BTreeMap::new, |decision| BTreeMap::from([("Decision wording".into(), decision.wording.clone()), ("Conditions (optional)".into(), decision.conditions.clone().unwrap_or_default()), ("Known uncertainty (optional)".into(), decision.uncertainty.clone().unwrap_or_default())])), premise_candidates: data.premise_candidates.clone(), initial_premises: data.decision.as_ref().map_or_else(Vec::new, |decision| decision.premises.iter().map(|premise| premise.claim_id).collect()), oncommitted: move |_| resource.restart() }
                     } else { p { "Only related members can propose wording or state on this decision." } }
                     h3 { class: "mt-5 font-semibold", "Related members and participation reasons" }
                     table { caption { "Related members and participation reasons" }
@@ -475,6 +478,107 @@ fn WordingContext(conditions: Option<String>, uncertainty: Option<String>) -> El
     rsx! { h4 { "Conditions" } p { "{conditions.as_deref().unwrap_or(\"None stated\")}" } h4 { "Uncertainty" } p { "{uncertainty.as_deref().unwrap_or(\"None stated\")}" } }
 }
 
+pub(crate) fn premises_line(premises: &[DecisionPremiseWire]) -> String {
+    let claims = premises
+        .iter()
+        .map(|premise| format!("“{}”", premise.claim))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("Premises: {claims}")
+}
+
+fn chain_line(path: &[String]) -> String {
+    let claims = path
+        .iter()
+        .map(|claim| format!("“{claim}”"))
+        .collect::<Vec<_>>()
+        .join(" → ");
+    format!("Chain: {claims}")
+}
+
+fn premise_status_text(wording_version: u64, review: &PremiseReviewWire) -> Option<String> {
+    let last = review.changes.last()?.topic_version;
+    Some(if review.review_needed {
+        format!("Premise changed — review needed. A premise of decision wording v{wording_version} changed at Topic v{last}.")
+    } else {
+        format!("Premise changed at Topic v{last}. Every related member stated on decision wording v{wording_version} again since.")
+    })
+}
+
+#[component]
+fn DecisionPremises(
+    wording_version: u64,
+    premises: Vec<DecisionPremiseWire>,
+    review: Option<PremiseReviewWire>,
+    truncated: bool,
+) -> Element {
+    rsx! {
+        h4 { "Premises" }
+        if premises.is_empty() { p { "No premises linked." } }
+        else {
+            ul { id: "decision-premises", for premise in &premises { li { key: "{premise.claim_id}", "data-premise-state": "{premise.state}",
+                "{premise.state}: “{premise.claim}”"
+                if let Some(condition) = &premise.condition { " Condition: {condition}" }
+                " "
+                a { href: "#claim-{premise.claim_id}", "Open premise" }
+            } } }
+        }
+        if truncated { p { id: "decision-premise-truncated", "Dependencies more than 8 steps away or beyond 64 claims are not followed for this wording." } }
+        if let Some(review) = &review {
+            if let Some(status) = premise_status_text(wording_version, review) {
+                p { id: "decision-premise-status", "{status}" }
+                ol { id: "decision-premise-changes", for (index, change) in review.changes.iter().enumerate() { li { key: "{index}",
+                    "{change.text}"
+                    if change.path.len() >= 2 { p { "{chain_line(&change.path)}" } }
+                } } }
+            }
+        }
+    }
+}
+
+const TOO_MANY_PREMISES: &str = "Link at most 8 premises to a decision wording.";
+
+/// Checked claim ids in candidate (recorded) order, independent of click order;
+/// more than 8 are refused in the browser before any server call.
+fn requested_premises(
+    candidates: &[PremiseCandidateWire],
+    selected: &[Uuid],
+) -> Result<Vec<Uuid>, &'static str> {
+    let premises: Vec<Uuid> = candidates
+        .iter()
+        .map(|candidate| candidate.claim_id)
+        .filter(|claim_id| selected.contains(claim_id))
+        .collect();
+    if premises.len() > 8 {
+        return Err(TOO_MANY_PREMISES);
+    }
+    Ok(premises)
+}
+
+#[component]
+fn PremiseChoices(
+    candidates: Vec<PremiseCandidateWire>,
+    selected: Vec<Uuid>,
+    ontoggle: EventHandler<(Uuid, bool)>,
+) -> Element {
+    rsx! {
+        fieldset { "aria-describedby": "premise-help",
+            legend { "Premises (optional)" }
+            p { id: "premise-help", "Link the claims this wording depends on. If a linked claim, a claim it depends on, or a source they cite changes, the decision is marked for review." }
+            if candidates.is_empty() { p { "No claims to link yet." } }
+            for candidate in &candidates {
+                label { key: "{candidate.claim_id}", class: "block",
+                    input { r#type: "checkbox", checked: selected.contains(&candidate.claim_id), onchange: {
+                        let claim_id = candidate.claim_id;
+                        move |event: Event<FormData>| ontoggle.call((claim_id, event.checked()))
+                    } }
+                    "{candidate.state}: “{candidate.claim}”"
+                }
+            }
+        }
+    }
+}
+
 fn agreement_field_errors(mode: &str, fields: &Fields) -> Fields {
     let required: &[(&str, &str)] = match mode {
         "Your statement" => &[
@@ -512,6 +616,10 @@ fn AgreementForm(
     reload_generation: u64,
     oncommitted: EventHandler<()>,
     #[props(default)] initial_fields: BTreeMap<String, String>,
+    #[props(default)] premise_candidates: Vec<PremiseCandidateWire>,
+    /// Current premises pre-checked for a revision; a revision carries the full set.
+    #[props(default)]
+    initial_premises: Vec<Uuid>,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
     let mut field_errors = use_signal(Fields::new);
@@ -524,6 +632,9 @@ fn AgreementForm(
     let mut message = use_signal(|| None::<String>);
     let mut conflicted = use_signal(|| false);
     let mut applied_reload = use_signal(|| reload_generation);
+    // `None` follows the current premises; a toggle or submission freezes the selection.
+    let mut premise_selection = use_signal(|| None::<Vec<Uuid>>);
+    let selected_premises = premise_selection().unwrap_or_else(|| initial_premises.clone());
     use_effect(use_reactive!(|initial_fields| {
         if !dirty() {
             fields.set(initial_fields);
@@ -542,6 +653,8 @@ fn AgreementForm(
     }));
     let mode = draft_mode().unwrap_or(mode);
     let feedback_id = format!("agreement-{}", mode.replace(' ', "-"));
+    let submit_initial = initial_premises.clone();
+    let submit_candidates = premise_candidates.clone();
     rsx! { details { class: "mt-4 rounded border border-rule p-4", summary { "{mode}" }
         form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
             oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some((viewed_version, wording_version))); draft_mode.set(Some(mode)); } },
@@ -551,6 +664,8 @@ fn AgreementForm(
                 dirty.set(true);
                 let (topic_version, wording_version) = *draft_version.write().get_or_insert((viewed_version, wording_version));
                 draft_mode.set(Some(mode));
+                let selected = (*premise_selection.peek()).clone().unwrap_or_else(|| submit_initial.clone());
+                premise_selection.set(Some(selected.clone()));
                 let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
                 field_errors.set(agreement_field_errors(mode, &f));
                 let action = if mode == "Your statement" {
@@ -560,14 +675,19 @@ fn AgreementForm(
                 } else {
                     let wording = get("Decision wording"); let conditions = get("Conditions (optional)"); let uncertainty = get("Known uncertainty (optional)");
                     if wording.trim().is_empty() { message.set(Some("Enter decision wording. Your inputs are retained.".into())); return; }
-                    if mode == "Revise wording" { let reason = get("Reason for revision"); if reason.trim().is_empty() { message.set(Some("Enter a reason for revision. Your inputs are retained.".into())); return; } AgreementActionWire::ReviseDecision { topic_version, wording_version, wording, conditions, uncertainty, reason } }
-                    else { AgreementActionWire::ProposeDecision { topic_version, wording, conditions, uncertainty } }
+                    let reason = (mode == "Revise wording").then(|| get("Reason for revision"));
+                    if reason.as_ref().is_some_and(|reason| reason.trim().is_empty()) { message.set(Some("Enter a reason for revision. Your inputs are retained.".into())); return; }
+                    let premises = match requested_premises(&submit_candidates, &selected) { Ok(premises) => premises, Err(error) => { message.set(Some(error.into())); return; } };
+                    match reason {
+                        Some(reason) => AgreementActionWire::ReviseDecision { topic_version, wording_version, wording, conditions, uncertainty, reason, premises },
+                        None => AgreementActionWire::ProposeDecision { topic_version, wording, conditions, uncertainty, premises },
+                    }
                 };
                 let request = retry().filter(|request| request.action == action).unwrap_or_else(|| AgreementCommandWire { command_id: Uuid::now_v7(), topic_id, action });
                 retry.set(Some(request.clone())); pending.set(true); message.set(None);
                 spawn(async move {
                     match submit_agreement(request).await {
-                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); dirty.set(false); field_errors.write().clear(); fields.write().clear(); message.set(Some("Committed.".into())); oncommitted.call(()); }
+                        Ok(_) => { retry.set(None); draft_version.set(None); draft_mode.set(None); conflicted.set(false); dirty.set(false); field_errors.write().clear(); fields.write().clear(); premise_selection.set(None); message.set(Some("Committed.".into())); oncommitted.call(()); }
                         Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
                     }
                     pending.set(false);
@@ -583,6 +703,15 @@ fn AgreementForm(
                     TextField { name: "Decision wording", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                     TextField { name: "Conditions (optional)", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                     TextField { name: "Known uncertainty (optional)", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
+                    PremiseChoices { candidates: premise_candidates.clone(), selected: selected_premises.clone(), ontoggle: {
+                        let initial_premises = initial_premises.clone();
+                        move |(claim_id, checked): (Uuid, bool)| {
+                            let mut next = (*premise_selection.peek()).clone().unwrap_or_else(|| initial_premises.clone());
+                            next.retain(|id| *id != claim_id);
+                            if checked { next.push(claim_id); }
+                            premise_selection.set(Some(next));
+                        }
+                    } }
                     if mode == "Revise wording" { TextField { name: "Reason for revision", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                 }
                 button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else if mode == "Your statement" { "Submit statement" } else { "{mode}" } }
@@ -904,5 +1033,206 @@ mod officialization_tests {
         ] {
             assert!(officialization_failure(&ServerFnError::new(error)).contains(expected));
         }
+    }
+}
+
+#[cfg(test)]
+mod premise_tests {
+    use super::*;
+
+    const P: &str = "Most decisions are written down";
+    const Q: &str = "Teams keep meeting notes";
+
+    fn premise(id: u128, claim: &str, condition: Option<&str>) -> DecisionPremiseWire {
+        DecisionPremiseWire {
+            claim_id: Uuid::from_u128(id),
+            claim: claim.into(),
+            state: "Conditional assumption".into(),
+            condition: condition.map(Into::into),
+        }
+    }
+
+    fn candidate(id: u128, claim: &str) -> PremiseCandidateWire {
+        PremiseCandidateWire {
+            claim_id: Uuid::from_u128(id),
+            claim: claim.into(),
+            state: "Conditional assumption".into(),
+        }
+    }
+
+    fn change(topic_version: u64, path: &[&str]) -> PremiseChangeWire {
+        PremiseChangeWire {
+            topic_version,
+            premise_claim_id: Uuid::from_u128(10),
+            text: format!("Premise changed — review needed: “{Q}”, on which decision premise “{P}” depends, changed from Conditional assumption to Uncertainty at Topic v{topic_version}."),
+            path: path.iter().map(|claim| (*claim).into()).collect(),
+        }
+    }
+
+    #[component]
+    fn PremisesHarness(
+        premises: Vec<DecisionPremiseWire>,
+        review: Option<PremiseReviewWire>,
+        truncated: bool,
+    ) -> Element {
+        rsx! { DecisionPremises { wording_version: 2, premises, review, truncated } }
+    }
+
+    fn render(
+        premises: Vec<DecisionPremiseWire>,
+        review: Option<PremiseReviewWire>,
+        truncated: bool,
+    ) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            PremisesHarness,
+            PremisesHarnessProps {
+                premises,
+                review,
+                truncated,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn wording_without_premises_says_none_linked_only() {
+        let html = render(Vec::new(), None, false);
+        assert!(html.contains("<h4>Premises</h4>"));
+        assert!(html.contains("<p>No premises linked.</p>"));
+        for absent in [
+            "decision-premises",
+            "decision-premise-truncated",
+            "decision-premise-status",
+            "decision-premise-changes",
+            "role=\"status\"",
+            "role=\"alert\"",
+            "<article",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn linked_premises_show_state_condition_and_claim_anchor() {
+        let html = render(
+            vec![premise(10, P, Some("Audit first")), premise(11, Q, None)],
+            None,
+            true,
+        );
+        assert!(html.contains("<ul id=\"decision-premises\">"));
+        assert!(html.contains("data-premise-state=\"Conditional assumption\""));
+        assert!(html.contains(&format!(
+            "Conditional assumption: “{P}” Condition: Audit first"
+        )));
+        assert!(html.contains(&format!("Conditional assumption: “{Q}”")));
+        assert!(!html.contains(&format!("“{Q}” Condition:")));
+        assert!(html.contains(&format!("href=\"#claim-{}\"", Uuid::from_u128(10))));
+        assert_eq!(html.matches("Open premise").count(), 2);
+        assert!(html.contains("<p id=\"decision-premise-truncated\">Dependencies more than 8 steps away or beyond 64 claims are not followed for this wording.</p>"));
+        assert!(!html.contains("No premises linked."));
+        assert!(!html.contains("decision-premise-status"));
+        assert!(!html.contains("role=\"status\""));
+        assert!(!html.contains("role=\"alert\""));
+        assert!(!html.contains("<article"));
+    }
+
+    #[test]
+    fn premise_review_states_need_and_resolution_with_chain_lines() {
+        let changes = vec![change(5, &[P]), change(7, &[P, Q])];
+        let html = render(
+            vec![premise(10, P, None)],
+            Some(PremiseReviewWire {
+                review_needed: true,
+                changes: changes.clone(),
+            }),
+            false,
+        );
+        assert!(html.contains("<p id=\"decision-premise-status\">Premise changed — review needed. A premise of decision wording v2 changed at Topic v7.</p>"));
+        assert!(html.contains("<ol id=\"decision-premise-changes\">"));
+        assert!(html.contains(&changes[0].text));
+        assert!(html.contains(&changes[1].text));
+        assert_eq!(html.matches("Chain: ").count(), 1);
+        assert!(html.contains(&format!("<p>Chain: “{P}” → “{Q}”</p>")));
+        let resolved = render(
+            vec![premise(10, P, None)],
+            Some(PremiseReviewWire {
+                review_needed: false,
+                changes,
+            }),
+            false,
+        );
+        assert!(resolved.contains("Premise changed at Topic v7. Every related member stated on decision wording v2 again since."));
+        assert!(!resolved.contains("review needed. A premise"));
+        assert!(!resolved.contains("role=\"status\""));
+        assert!(!resolved.contains("role=\"alert\""));
+    }
+
+    #[component]
+    fn ChoicesHarness(candidates: Vec<PremiseCandidateWire>, selected: Vec<Uuid>) -> Element {
+        rsx! { PremiseChoices { candidates, selected, ontoggle: move |_| {} } }
+    }
+
+    fn render_choices(candidates: Vec<PremiseCandidateWire>, selected: Vec<Uuid>) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            ChoicesHarness,
+            ChoicesHarnessProps {
+                candidates,
+                selected,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn premise_choices_label_candidates_and_precheck_current_premises() {
+        let html = render_choices(
+            vec![candidate(10, P), candidate(11, Q)],
+            vec![Uuid::from_u128(11)],
+        );
+        assert!(html.contains("<legend>Premises (optional)</legend>"));
+        assert!(html.contains("<p id=\"premise-help\">Link the claims this wording depends on. If a linked claim, a claim it depends on, or a source they cite changes, the decision is marked for review.</p>"));
+        assert_eq!(html.matches("type=\"checkbox\"").count(), 2);
+        assert_eq!(html.matches("checked").count(), 1);
+        assert!(html.find("checked").unwrap() > html.find(&format!("“{P}”")).unwrap());
+        assert!(html.contains(&format!("Conditional assumption: “{Q}”")));
+        assert!(!html.contains("No claims to link yet."));
+        assert!(!html.contains(&Uuid::from_u128(10).to_string()));
+        let empty = render_choices(Vec::new(), Vec::new());
+        assert!(empty.contains("<p>No claims to link yet.</p>"));
+        assert!(!empty.contains("checkbox"));
+        assert!(!empty.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn requested_premises_follow_candidate_order_and_lines_quote_claims() {
+        let candidates = vec![candidate(10, P), candidate(11, Q), candidate(12, "Lunch")];
+        assert_eq!(
+            requested_premises(&candidates, &[Uuid::from_u128(12), Uuid::from_u128(10)]),
+            Ok(vec![Uuid::from_u128(10), Uuid::from_u128(12)])
+        );
+        assert_eq!(
+            requested_premises(&candidates, &[Uuid::from_u128(99)]),
+            Ok(Vec::new())
+        );
+        let nine: Vec<PremiseCandidateWire> = (20..29).map(|id| candidate(id, "Claim")).collect();
+        let checked: Vec<Uuid> = nine.iter().map(|candidate| candidate.claim_id).collect();
+        assert_eq!(
+            requested_premises(&nine[..8], &checked).map(|premises| premises.len()),
+            Ok(8)
+        );
+        assert_eq!(
+            requested_premises(&nine, &checked),
+            Err("Link at most 8 premises to a decision wording.")
+        );
+        assert_eq!(
+            premises_line(&[premise(10, P, None), premise(11, Q, Some("c"))]),
+            format!("Premises: “{P}”; “{Q}”")
+        );
+        assert_eq!(
+            chain_line(&[P.into(), Q.into()]),
+            format!("Chain: “{P}” → “{Q}”")
+        );
     }
 }

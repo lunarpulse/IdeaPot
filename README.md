@@ -845,7 +845,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 32 spec files and 79 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 33 spec files and 82 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -865,6 +865,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
 `officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines),
+`premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons and the premise change under the current official version while an unrelated material adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
 `execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member), and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
@@ -874,7 +875,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 31 baseline specifications first;
+The `existing` Playwright project runs the 32 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1261,6 +1262,12 @@ its decision wording and topic versions, wording, conditions, uncertainty,
 agreeing members, who officialized it and when, the line **Officializing is not
 verification.**, past official versions, and the topic's unresolved objections,
 disputes and conditional claims with links back to the exploration view.
+When the officialized wording has linked premises, the current official version
+lists them (**Premises**, state and claim) and, after a premise change at a
+later topic version, states **Premise changed — review needed. A premise of this
+official content changed after it was officialized at Topic v…** with each
+change; the official content itself is unchanged. Past official versions list
+their premises in one line. Without premises nothing new is shown.
 Agreeing members and the officializing member appear by handle, or as **a former
 member** once removed. Every current topic member sees the same official
 content; a nonmember gets the same `not found` as an unknown topic. Switching
@@ -1496,6 +1503,29 @@ becomes the next official version, and earlier versions stay readable.
 Conditional consensus, reconsideration and withdrawing an officialization are
 not available.
 
+Related members can link the claims a wording depends on: the proposal and
+revision forms list this topic's claims under **Premises (optional)** (a
+revision pre-checks the current premises and records the full set; nothing is
+inherited). At most 8 premises can be linked; checking more is refused in the
+browser. Only people can link premises, and an id that is not one of this
+topic's claims is refused with the same message whether it exists elsewhere or
+not. The current wording lists its **Premises** (state, claim, condition and an
+**Open premise** link) for every member, or **No premises linked.** Earlier
+wording versions show their premises when they had any. A premise's chain is the
+premise plus the claims it **Depends on** (up to 8 steps and 64 claims; the
+section says so when the chain is cut). When a person's review changes the state
+or condition of a chain claim, an objection corrects one, or a **Topic members**
+material a chain claim cites is revised, withdrawn or reported unavailable, the
+same commit advances the topic context with a `PremiseChanged` cause (a material
+change or correction keeps its own cause too, so the topic advances twice).
+The section then states **Premise changed — review needed. A premise of decision
+wording v… changed at Topic v…** with each change and its **Chain**, and the
+**Not current** reasons include the same sentence; once every related member
+has stated again on that wording, it says the change was reviewed. Reviews of
+unlinked claims, citation-only reviews, new relations and **Only me** materials
+never advance the topic. Members who still need to review the change get an
+attention item **A premise of the decision changed — review needed.**
+
 `withdrawal.spec.ts` covers registrant withdrawal and a member's original-location
 access-loss report, including the S-05 reasons, citing claims' distinct review
 markers, caused understanding/consensus changes and invalidation of an open
@@ -1551,6 +1581,18 @@ and removes `tracer_consultant` through the CLI. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/execution-records.spec.ts --repeat-each=3
+```
+
+`premise-links.spec.ts` is a configured Playwright specification. Each of its
+three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related, and records through the CLI a **Topic members** material, three
+conditional claims (one citing the material) and a **Depends on** relation
+between two of them. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/premise-links.spec.ts --repeat-each=3
 ```
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and

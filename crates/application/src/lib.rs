@@ -15,10 +15,12 @@ pub mod testkit;
 pub use ideapot_domain::{
     access::{decide_access, evolve_topic_access, AccessDecision, AccessTarget, TopicAccessFacts},
     agreement::{
-        self, official_stream_id, AgreementError, ConsensusBlockReason, ConsensusOutcome,
-        ConsensusTally, DecisionOfficialized, DecisionPosition, DecisionProposed, DecisionRevised,
-        DecisionState, DecisionStatementRecorded, DecisionVersion, OfficialAgreement,
-        OfficialState, ProposeDecision, RecordDecisionStatement, ReviseDecision, StatementAudience,
+        self, official_stream_id,
+        premise::{PremiseGraph, PremiseHit},
+        AgreementError, ConsensusBlockReason, ConsensusOutcome, ConsensusTally,
+        DecisionOfficialized, DecisionPosition, DecisionProposed, DecisionRevised, DecisionState,
+        DecisionStatementRecorded, DecisionVersion, OfficialAgreement, OfficialState,
+        ProposeDecision, RecordDecisionStatement, ReviseDecision, StatementAudience,
         StatementState,
     },
     ai_session::{
@@ -209,6 +211,7 @@ pub use services::official::{
     officialize_decision, OfficialContent, OfficialContentService, OfficialMemberRecord,
     OfficialRecord, OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest,
 };
+pub use services::premise::{PremiseSourceKind, RecordedPremiseChange};
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,

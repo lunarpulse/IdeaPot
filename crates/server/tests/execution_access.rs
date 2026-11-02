@@ -325,6 +325,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
             wording: "Run a bounded pilot".into(),
             conditions: "Only reversible operations".into(),
             uncertainty: "Adoption rate is unknown".into(),
+            premises: Vec::new(),
         },
     )
     .await;

@@ -86,6 +86,12 @@ impl TopicAgreementService {
             recorded_by: handle(snapshot, version.recorded_by),
             recorded_at_micros,
             revision_reason: self.optional_body(version.revision_reason.as_ref()).await?,
+            premises: super::premise::premises_wire(
+                snapshot,
+                self.content.as_ref(),
+                &version.premises,
+            )
+            .await?,
         })
     }
     async fn statement(
@@ -132,7 +138,17 @@ impl TopicAgreementService {
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<(TopicAgreementWire, crate::LedgerPosition), WorkbenchError> {
-        self.read_internal::<false>(principal, topic_id)
+        self.read_internal::<false, false>(principal, topic_id)
+            .await
+            .map(|(read, position)| (read.view, position))
+    }
+
+    pub async fn read_reflected_with_premise_candidates(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(TopicAgreementWire, crate::LedgerPosition), WorkbenchError> {
+        self.read_internal::<false, true>(principal, topic_id)
             .await
             .map(|(read, position)| (read.view, position))
     }
@@ -142,10 +158,10 @@ impl TopicAgreementService {
         principal: Uuid,
         topic_id: Uuid,
     ) -> Result<(AgreementRead, crate::LedgerPosition), WorkbenchError> {
-        self.read_internal::<true>(principal, topic_id).await
+        self.read_internal::<true, false>(principal, topic_id).await
     }
 
-    async fn read_internal<const INCLUDE_MEMBER_IDS: bool>(
+    async fn read_internal<const INCLUDE_MEMBER_IDS: bool, const INCLUDE_CANDIDATES: bool>(
         &self,
         principal: Uuid,
         topic_id: Uuid,
@@ -189,6 +205,11 @@ impl TopicAgreementService {
                 _ => {}
             }
         }
+        let mut premise_graph = agreement::premise::PremiseGraph::default();
+        for recorded in &snapshot.events {
+            premise_graph.evolve(&recorded.event);
+        }
+        let premise_changes = super::premise::recorded_changes(&snapshot);
         let current_version = state
             .current
             .as_ref()
@@ -215,6 +236,7 @@ impl TopicAgreementService {
             let causes = super::context_reason::causes_since(
                 principal,
                 &snapshot,
+                &premise_changes,
                 since_topic_version,
                 None,
             );
@@ -252,6 +274,7 @@ impl TopicAgreementService {
                         !super::context_reason::valid_cause(
                             principal,
                             &snapshot,
+                            &premise_changes,
                             cause,
                             event.material_id,
                             event.material_version,
@@ -383,6 +406,36 @@ impl TopicAgreementService {
                         .await?,
                     );
                 }
+                let changes: Vec<_> = premise_changes
+                    .iter()
+                    .filter(|change| {
+                        change
+                            .hit
+                            .wording_versions
+                            .contains(&current.wording_version)
+                    })
+                    .cloned()
+                    .collect();
+                let premise_review = if let Some(last) = changes.last() {
+                    Some(PremiseReviewWire {
+                        review_needed: snapshot.access.facts.related.iter().any(|member| {
+                            latest_statements
+                                .get(&(*member, current.wording_version))
+                                .is_none_or(|(statement, _)| {
+                                    statement.topic_version < last.topic_version
+                                })
+                        }),
+                        changes: super::premise::changes_wire(
+                            principal,
+                            &snapshot,
+                            self.content.as_ref(),
+                            &changes,
+                        )
+                        .await?,
+                    })
+                } else {
+                    None
+                };
                 Some(DecisionWordingWire {
                     wording_version: current_wire.wording_version,
                     topic_version: current_wire.topic_version,
@@ -393,6 +446,9 @@ impl TopicAgreementService {
                     recorded_at_micros: current_wire.recorded_at_micros,
                     revision_reason: current_wire.revision_reason,
                     earlier_versions,
+                    premises: current_wire.premises,
+                    premise_review,
+                    premise_chain_truncated: premise_graph.chain(&current.premises).truncated,
                 })
             }
         };
@@ -477,6 +533,25 @@ impl TopicAgreementService {
                 wording_version: record.wording_version,
                 topic_version: record.topic_version,
             }),
+            premise_candidates: if INCLUDE_CANDIDATES
+                && snapshot.access.facts.related.contains(&principal)
+            {
+                super::premise::premises_wire(
+                    &snapshot,
+                    self.content.as_ref(),
+                    &premise_graph.topic_claims(),
+                )
+                .await?
+                .into_iter()
+                .map(|premise| PremiseCandidateWire {
+                    claim_id: premise.claim_id,
+                    claim: premise.claim,
+                    state: premise.state,
+                })
+                .collect()
+            } else {
+                Vec::new()
+            },
         };
         let decision = AccessService::new(self.access.clone())
             .topic_access(principal, topic_id)
@@ -551,6 +626,15 @@ async fn handle_agreement_inner(
         ids,
         clock,
     } = ports;
+    if principal.actor.kind != crate::ActorKind::Human
+        && matches!(&request.action,
+            AgreementActionWire::ProposeDecision { premises, .. }
+            | AgreementActionWire::ReviseDecision { premises, .. } if !premises.is_empty())
+    {
+        return Err(WorkbenchError::Invalid(
+            "Only a person can link premises to a decision.".into(),
+        ));
+    }
     let principal_id = principal
         .actor
         .id
@@ -595,6 +679,11 @@ async fn handle_agreement_inner(
     for recorded in &snapshot.events {
         agreement::evolve(&mut state, &recorded.event);
     }
+    let mut premise_graph = agreement::premise::PremiseGraph::default();
+    for recorded in &snapshot.events {
+        premise_graph.evolve(&recorded.event);
+    }
+    let topic_claims = premise_graph.topic_claims();
     let decision_id = agreement::decision_stream_id(request.topic_id);
     let mut expected = vec![ExpectedStreamVersion {
         stream_id: request.topic_id,
@@ -607,6 +696,7 @@ async fn handle_agreement_inner(
             wording,
             conditions,
             uncertainty,
+            premises,
         } => {
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
@@ -615,6 +705,7 @@ async fn handle_agreement_inner(
             let event = agreement::decide_propose_decision(
                 &snapshot.access.facts,
                 &state,
+                &topic_claims,
                 agreement::ProposeDecision {
                     decision_id,
                     topic_id: request.topic_id,
@@ -623,6 +714,7 @@ async fn handle_agreement_inner(
                     conditions: optional_content(&mut writes, ids, conditions),
                     uncertainty: optional_content(&mut writes, ids, uncertainty),
                     proposed_by: principal_id,
+                    premises,
                 },
             )
             .map_err(agreement_error)?;
@@ -643,6 +735,7 @@ async fn handle_agreement_inner(
             conditions,
             uncertainty,
             reason,
+            premises,
         } => {
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
@@ -652,6 +745,7 @@ async fn handle_agreement_inner(
             let event = agreement::decide_revise_decision(
                 &snapshot.access.facts,
                 &state,
+                &topic_claims,
                 agreement::ReviseDecision {
                     decision_id,
                     topic_id: request.topic_id,
@@ -662,6 +756,7 @@ async fn handle_agreement_inner(
                     uncertainty: optional_content(&mut writes, ids, uncertainty),
                     reason: content(&mut writes, ids, reason),
                     revised_by: principal_id,
+                    premises,
                 },
             )
             .map_err(agreement_error)?;

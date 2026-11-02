@@ -463,6 +463,7 @@ pub enum ChangeTargetWire {
     Material { id: Uuid },
     Claim { id: Uuid },
     Invariant { id: Uuid },
+    Decision { id: Uuid },
 }
 
 #[cfg(test)]

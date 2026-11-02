@@ -453,6 +453,7 @@ impl Fixture {
             wording: "Run the bounded pilot".into(),
             conditions: "Only reversible steps".into(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         };
         self.agreement(A, action).await;
         for member in [OWNER, A] {
@@ -474,6 +475,7 @@ impl Fixture {
             conditions: String::new(),
             uncertainty: "Demand is unknown".into(),
             reason: "Scope grew".into(),
+            premises: Vec::new(),
         };
         self.agreement(A, action).await;
         for member in [OWNER, A] {

@@ -693,3 +693,59 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
     secrets: { owner: [owned.answer, owned.check], observer: [observed.answer, observed.check, observed.reason] },
   };
 }
+
+// Decision premises (5.4).
+export type PremiseClaims = {
+  material: string; p: string; q: string; u: string;
+  text: { material: string; p: string; pCondition: string; q: string; qCondition: string; u: string; uCondition: string };
+};
+
+/** The S-08 proposal or revision checkbox that links one candidate claim, by its accessible name `{state}: “{claim}”`. */
+export const premiseBox = (scope: Page | Locator, state: string, claim: string) => scope.getByRole("checkbox", { name: `${state}: “${claim}”`, exact: true });
+
+/** The S-08 status line of the current wording's premise changes. */
+export const premiseStatus = (page: Page) => decisionPanel(page).locator("#decision-premise-status");
+
+/**
+ * Submits an S-08 form whose server commit succeeds but whose response is lost (`route.fetch()` then abort), waits for the
+ * form's outcome-unknown status and returns the exact request body and the committed result the browser never saw.
+ */
+export async function loseAgreementAcknowledgement(page: Page, target: Locator, name: string): Promise<{ body: string; result: { target_id: string } }> {
+  let body: string | null = null;
+  let result: { target_id: string } | undefined;
+  await page.route("**/*submit_agreement*", async route => {
+    body = route.request().postData();
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    result = await response.json();
+    await route.abort("failed");
+  }, { times: 1 });
+  await target.getByRole("button", { name, exact: true }).click();
+  await expect(target.getByRole("status")).toContainText("Outcome unknown:");
+  expect(body).not.toBeNull();
+  expect(result).toBeDefined();
+  expect(JSON.parse(body!).request.command_id).toMatch(/^[0-9a-f-]{36}$/);
+  return { body: body!, result: result! };
+}
+
+/**
+ * As `tracer_owner`, records a Topic members material `Pilot log`, three conditional assumptions P, Q (citing the material)
+ * and U, each with its own condition, and `P Depends on Q`; returns their ids and texts.
+ */
+export function seedPremiseClaims(directory: string, topic: string, unique: string): PremiseClaims {
+  const as = (action: unknown) => workbench(directory, topic, "tracer_owner", action).target_id;
+  const text = {
+    material: `Pilot log ${unique}`,
+    p: `Most decisions are written down ${unique}`, pCondition: `Confirm with the decision log audit ${unique}`,
+    q: `Teams keep meeting notes ${unique}`, qCondition: `Check three team folders ${unique}`,
+    u: `Lunch moved to noon ${unique}`, uCondition: `Confirm the noon slot ${unique}`,
+  };
+  const material = as({ RegisterMaterial: { filename: "pilot-log.md", title: text.material, body: `# ${text.material}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+  const claim = (body: string, condition: string, evidence: { material_id: string; version: number }[]) =>
+    as({ RecordClaim: { body, form: "Claim", state: "Conditional assumption", evidence, condition, scope: null, review_result: null } });
+  const p = claim(text.p, text.pCondition, []);
+  const q = claim(text.q, text.qCondition, [{ material_id: material, version: 1 }]);
+  const u = claim(text.u, text.uCondition, []);
+  as({ RelateClaim: { claim_id: p, related_claim_id: q, kind: "Depends on" } });
+  return { material, p, q, u, text };
+}

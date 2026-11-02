@@ -294,6 +294,7 @@ fn propose(topic_version: u64) -> AgreementActionWire {
         wording: "Ship the pilot".into(),
         conditions: "After review".into(),
         uncertainty: String::new(),
+        premises: Vec::new(),
     }
 }
 fn revise(topic_version: u64, wording_version: u64) -> AgreementActionWire {
@@ -304,6 +305,7 @@ fn revise(topic_version: u64, wording_version: u64) -> AgreementActionWire {
         conditions: String::new(),
         uncertainty: "Demand is unknown".into(),
         reason: "Clarify review requirement".into(),
+        premises: Vec::new(),
     }
 }
 fn statement(

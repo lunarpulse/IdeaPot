@@ -1159,6 +1159,7 @@ impl World {
             wording: "SECRET-WORDING".into(),
             conditions: conditions.into(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         };
         self.agree(OWNER, action).await;
     }
@@ -1172,6 +1173,7 @@ impl World {
             conditions: conditions.into(),
             uncertainty: String::new(),
             reason: "SECRET-DECISION-REASON".into(),
+            premises: Vec::new(),
         };
         self.agree(OWNER, action).await;
     }

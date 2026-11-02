@@ -949,3 +949,173 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
             .expect("canonical payload preserved");
     }
 }
+
+fn premise_decision_proposed(premises: Option<Vec<Uuid>>) -> ideapot_application::DecisionProposed {
+    let id = Uuid::from_u128;
+    ideapot_application::DecisionProposed {
+        schema_version: 1,
+        decision_id: id(2),
+        topic_id: id(1),
+        topic_version: 7,
+        wording: ideapot_application::ContentRef {
+            content_id: id(3),
+            version: 1,
+        },
+        conditions: Some(ideapot_application::ContentRef {
+            content_id: id(4),
+            version: 2,
+        }),
+        uncertainty: None,
+        proposed_by: id(5),
+        premises,
+    }
+}
+
+fn premise_decision_revised(premises: Option<Vec<Uuid>>) -> ideapot_application::DecisionRevised {
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ideapot_application::ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    ideapot_application::DecisionRevised {
+        schema_version: 1,
+        decision_id: id(2),
+        topic_id: id(1),
+        topic_version: 8,
+        wording_version: 2,
+        wording: reference(6),
+        conditions: None,
+        uncertainty: Some(reference(7)),
+        reason: reference(8),
+        revised_by: id(5),
+        premises,
+    }
+}
+
+#[test]
+fn premise_links_and_premise_carriers_roundtrip_the_ledger_codec() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        agreement::decision_stream_id, AlignmentInvalidated, ChangeCause, ChangeCauseKind,
+        ChangeTarget, TopicContextAdvanced,
+    };
+    let id = Uuid::from_u128;
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::PremiseChanged,
+        target: ChangeTarget::Decision {
+            id: decision_stream_id(id(1)),
+        },
+        event_id: id(9),
+    };
+    let cases = [
+        (
+            DomainEvent::DecisionProposed(premise_decision_proposed(Some(vec![id(13), id(14)]))),
+            decision_stream_id(id(1)),
+            include_str!(
+                "../../domain/tests/golden/agreement_decision_proposed_premises.canonical.hex"
+            ),
+        ),
+        (
+            DomainEvent::DecisionRevised(premise_decision_revised(Some(vec![id(14), id(15)]))),
+            decision_stream_id(id(1)),
+            include_str!(
+                "../../domain/tests/golden/agreement_decision_revised_premises.canonical.hex"
+            ),
+        ),
+        (
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: id(8),
+            }),
+            id(1),
+            include_str!("../../domain/tests/golden/premise_changed_topic.canonical.hex"),
+        ),
+        (
+            DomainEvent::AlignmentInvalidated(AlignmentInvalidated {
+                schema_version: 1,
+                alignment_id: id(11),
+                topic_id: id(1),
+                member: id(8),
+                topic_version: 4,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause),
+            }),
+            id(11),
+            include_str!("../../domain/tests/golden/premise_changed_alignment.canonical.hex"),
+        ),
+    ];
+    for (domain, stream, golden) in cases {
+        let recorded = record_of(&domain, stream);
+        assert_eq!(recorded.header.payload, golden_bytes(golden));
+        let wire = recorded_event_to_wire(&recorded).expect("premise event wire");
+        let fields = wire.payload.as_object().expect("payload fields");
+        match &domain {
+            DomainEvent::DecisionProposed(_) | DomainEvent::DecisionRevised(_) => {
+                assert_eq!(fields["premises"].as_array().expect("premise ids").len(), 2);
+            }
+            _ => {
+                assert!(!fields.contains_key("material_id"));
+                assert!(!fields.contains_key("material_version"));
+                let target = fields["cause"]["target"]
+                    .as_object()
+                    .expect("externally tagged target");
+                assert!(target.contains_key("Decision"));
+                assert_eq!(fields["cause"]["kind"].as_str(), Some("PremiseChanged"));
+            }
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("premise codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}
+
+#[test]
+fn decision_json_without_premises_decodes_and_keeps_its_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    let proposed = r#"{"schema_version":1,"decision_id":"00000000-0000-0000-0000-000000000002","topic_id":"00000000-0000-0000-0000-000000000001","topic_version":7,"wording":{"content_id":"00000000-0000-0000-0000-000000000003","version":1},"conditions":{"content_id":"00000000-0000-0000-0000-000000000004","version":2},"uncertainty":null,"proposed_by":"00000000-0000-0000-0000-000000000005"}"#;
+    let revised = r#"{"schema_version":1,"decision_id":"00000000-0000-0000-0000-000000000002","topic_id":"00000000-0000-0000-0000-000000000001","topic_version":8,"wording_version":2,"wording":{"content_id":"00000000-0000-0000-0000-000000000006","version":1},"conditions":null,"uncertainty":{"content_id":"00000000-0000-0000-0000-000000000007","version":1},"reason":{"content_id":"00000000-0000-0000-0000-000000000008","version":1},"revised_by":"00000000-0000-0000-0000-000000000005"}"#;
+    for (kind, legacy, golden) in [
+        (
+            "DecisionProposed",
+            proposed,
+            include_str!("../../domain/tests/golden/agreement_decision_proposed.canonical.hex"),
+        ),
+        (
+            "DecisionRevised",
+            revised,
+            include_str!("../../domain/tests/golden/agreement_decision_revised.canonical.hex"),
+        ),
+    ] {
+        let metadata = serde_json::from_str(&format!(r#"{{"event":{legacy}}}"#)).expect("JSON");
+        let event = reconstruct_event(kind, &metadata).expect("old decision metadata decodes");
+        let reencoded = match &event {
+            DomainEvent::DecisionProposed(event) => {
+                assert_eq!(event, &premise_decision_proposed(None));
+                serde_json::to_string(event)
+            }
+            DomainEvent::DecisionRevised(event) => {
+                assert_eq!(event, &premise_decision_revised(None));
+                serde_json::to_string(event)
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        .expect("serialize");
+        assert_eq!(reencoded, legacy);
+        verify_reconstructed_event_payload(kind, &event, &golden_bytes(golden))
+            .expect("old canonical bytes remain unchanged");
+        let wire = recorded_event_to_wire(&record_of(&event, Uuid::from_u128(2)))
+            .expect("old decision wire");
+        assert!(!wire
+            .payload
+            .as_object()
+            .expect("payload fields")
+            .contains_key("premises"));
+    }
+}

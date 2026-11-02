@@ -1529,6 +1529,7 @@ mod tests {
                 conditions: None,
                 uncertainty: None,
                 proposed_by: owner,
+                premises: None,
             }),
             DomainEvent::DecisionRevised(DecisionRevised {
                 schema_version: 1,
@@ -1541,6 +1542,7 @@ mod tests {
                 uncertainty: None,
                 reason: reason.clone(),
                 revised_by: owner,
+                premises: None,
             }),
             DomainEvent::DecisionStatementRecorded(DecisionStatementRecorded {
                 schema_version: 1,

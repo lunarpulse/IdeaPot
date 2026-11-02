@@ -863,3 +863,69 @@ async fn execution_events_notify_current_members_only_with_execution() {
         member_view
     );
 }
+
+#[tokio::test]
+async fn premise_changes_notify_current_members_only_with_topic() {
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let event = DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: topic,
+        material_id: None,
+        material_version: None,
+        cause: Some(ideapot_domain::cause::ChangeCause {
+            kind: ideapot_domain::cause::ChangeCauseKind::PremiseChanged,
+            target: ideapot_domain::cause::ChangeTarget::Decision {
+                id: decision_stream_id(topic),
+            },
+            event_id: Uuid::from_u128(700),
+        }),
+        advanced_by: owner,
+    });
+    let page = vec![sequenced(1, topic, event)];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(1),
+            },
+            events: vec![page[0].recorded.clone()],
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            vec![Some((N::Topic, topic))]
+        );
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None]
+    );
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None]
+    );
+}

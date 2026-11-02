@@ -312,6 +312,7 @@ async fn officialization_is_recorded_by_related_members_and_read_alike_by_every_
             wording: "Run a bounded pilot".into(),
             conditions: "Only reversible operations".into(),
             uncertainty: "Adoption rate is unknown".into(),
+            premises: Vec::new(),
         },
     )
     .await;

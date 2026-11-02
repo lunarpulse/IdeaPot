@@ -339,6 +339,8 @@ impl AiImpact {
                     }
                     ChangeTarget::Claim { id } => deps.corrected_claims.contains(id),
                     ChangeTarget::Invariant { id } => deps.revised_invariants.contains(id),
+                    // AI derivatives never depend on a decision (AD-5).
+                    ChangeTarget::Decision { .. } => false,
                 };
                 direct.then_some(*id)
             })

@@ -1328,6 +1328,7 @@ fn topic_agreement(
         history: Vec::new(),
         context_change: None,
         official,
+        premise_candidates: Vec::new(),
     }
 }
 
@@ -1428,6 +1429,8 @@ fn official_record(official_version: u64) -> ideapot_wire::OfficialRecordWire {
         agreed_by: vec!["a former member".into(), "junho".into()],
         officialized_by: "junho".into(),
         officialized_at_micros: 8,
+        premises: Vec::new(),
+        premise_changes: Vec::new(),
     }
 }
 
@@ -1489,6 +1492,217 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
     assert_eq!(
         serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
         full
+    );
+}
+
+fn decision_wording() -> ideapot_wire::DecisionWordingWire {
+    ideapot_wire::DecisionWordingWire {
+        wording_version: 2,
+        topic_version: 7,
+        wording: "W".into(),
+        conditions: None,
+        uncertainty: None,
+        recorded_by: "junho".into(),
+        recorded_at_micros: 8,
+        revision_reason: Some("R".into()),
+        earlier_versions: vec![ideapot_wire::EarlierDecisionWordingWire {
+            wording_version: 1,
+            topic_version: 6,
+            wording: "V".into(),
+            conditions: None,
+            uncertainty: None,
+            recorded_by: "junho".into(),
+            recorded_at_micros: 7,
+            revision_reason: None,
+            premises: Vec::new(),
+        }],
+        premises: Vec::new(),
+        premise_review: None,
+        premise_chain_truncated: false,
+    }
+}
+
+#[test]
+fn premise_free_agreement_requests_keep_their_bytes_and_premises_round_trip() {
+    use ideapot_wire::AgreementActionWire;
+    let propose = AgreementActionWire::ProposeDecision {
+        topic_version: 3,
+        wording: "W".into(),
+        conditions: String::new(),
+        uncertainty: String::new(),
+        premises: Vec::new(),
+    };
+    let legacy =
+        r#"{"ProposeDecision":{"topic_version":3,"wording":"W","conditions":"","uncertainty":""}}"#;
+    assert_eq!(serde_json::to_string(&propose).unwrap(), legacy);
+    assert_eq!(
+        serde_json::from_str::<AgreementActionWire>(legacy).unwrap(),
+        propose
+    );
+    let revise = AgreementActionWire::ReviseDecision {
+        topic_version: 3,
+        wording_version: 1,
+        wording: "W".into(),
+        conditions: String::new(),
+        uncertainty: String::new(),
+        reason: "R".into(),
+        premises: Vec::new(),
+    };
+    let legacy = r#"{"ReviseDecision":{"topic_version":3,"wording_version":1,"wording":"W","conditions":"","uncertainty":"","reason":"R"}}"#;
+    assert_eq!(serde_json::to_string(&revise).unwrap(), legacy);
+    assert_eq!(
+        serde_json::from_str::<AgreementActionWire>(legacy).unwrap(),
+        revise
+    );
+
+    let linked = AgreementActionWire::ReviseDecision {
+        topic_version: 3,
+        wording_version: 1,
+        wording: "W".into(),
+        conditions: String::new(),
+        uncertainty: String::new(),
+        reason: "R".into(),
+        premises: vec![Uuid::from_u128(5), Uuid::from_u128(4)],
+    };
+    let text = serde_json::to_string(&linked).unwrap();
+    assert!(
+        text.ends_with(r#","reason":"R","premises":["00000000-0000-0000-0000-000000000005","00000000-0000-0000-0000-000000000004"]}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AgreementActionWire>(&text).unwrap(),
+        linked
+    );
+}
+
+#[test]
+fn premise_dtos_are_absent_without_premises_and_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        DecisionPremiseWire, DecisionWordingWire, OfficialRecordWire, PremiseCandidateWire,
+        PremiseChangeWire, PremiseReviewWire, TopicAgreementWire,
+    };
+    let legacy_wording_keys = [
+        "conditions",
+        "earlier_versions",
+        "recorded_at_micros",
+        "recorded_by",
+        "revision_reason",
+        "topic_version",
+        "uncertainty",
+        "wording",
+        "wording_version",
+    ];
+    let without = decision_wording();
+    assert_eq!(keys(&without), legacy_wording_keys);
+    assert_eq!(
+        keys(&without.earlier_versions[0]),
+        [
+            "conditions",
+            "recorded_at_micros",
+            "recorded_by",
+            "revision_reason",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version",
+        ]
+    );
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("premise"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<DecisionWordingWire>(&text).unwrap(),
+        without
+    );
+    assert_eq!(keys(&topic_agreement(None)).len(), 10);
+    assert_eq!(keys(&official_record(1)).len(), 9);
+
+    let premise = DecisionPremiseWire {
+        claim_id: Uuid::from_u128(5),
+        claim: "P".into(),
+        state: "Conditional assumption".into(),
+        condition: None,
+    };
+    assert_eq!(keys(&premise), ["claim", "claim_id", "condition", "state"]);
+    let change = PremiseChangeWire {
+        topic_version: 9,
+        premise_claim_id: Uuid::from_u128(5),
+        text: "T".into(),
+        path: vec!["P".into(), "Q".into()],
+    };
+    assert_eq!(
+        keys(&change),
+        ["path", "premise_claim_id", "text", "topic_version"]
+    );
+    let review = PremiseReviewWire {
+        review_needed: true,
+        changes: vec![change.clone()],
+    };
+    assert_eq!(keys(&review), ["changes", "review_needed"]);
+    let candidate = PremiseCandidateWire {
+        claim_id: Uuid::from_u128(5),
+        claim: "P".into(),
+        state: "Uncertainty".into(),
+    };
+    assert_eq!(keys(&candidate), ["claim", "claim_id", "state"]);
+
+    let mut with = decision_wording();
+    with.premises = vec![premise.clone()];
+    with.premise_review = Some(review);
+    with.premise_chain_truncated = true;
+    with.earlier_versions[0].premises = vec![premise.clone()];
+    let mut expected = legacy_wording_keys.to_vec();
+    expected.extend(["premise_chain_truncated", "premise_review", "premises"]);
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    assert!(keys(&with.earlier_versions[0]).contains(&"premises".to_string()));
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(
+        serde_json::from_str::<DecisionWordingWire>(&text).unwrap(),
+        with
+    );
+
+    let mut agreement = topic_agreement(None);
+    agreement.decision = Some(with);
+    agreement.premise_candidates = vec![candidate];
+    assert!(keys(&agreement).contains(&"premise_candidates".to_string()));
+    let text = serde_json::to_string(&agreement).unwrap();
+    assert_eq!(
+        serde_json::from_str::<TopicAgreementWire>(&text).unwrap(),
+        agreement
+    );
+
+    let mut record = official_record(2);
+    record.premises = vec![premise];
+    record.premise_changes = vec![change];
+    let mut record_keys = keys(&official_record(2));
+    record_keys.extend(["premise_changes".to_string(), "premises".to_string()]);
+    record_keys.sort_unstable();
+    assert_eq!(keys(&record), record_keys);
+    let text = serde_json::to_string(&record).unwrap();
+    assert_eq!(
+        serde_json::from_str::<OfficialRecordWire>(&text).unwrap(),
+        record
+    );
+}
+
+#[test]
+fn decision_change_target_keeps_the_external_tag_shape() {
+    use ideapot_wire::workbench::{ChangeCauseWire, ChangeTargetWire};
+    let cause = ChangeCauseWire {
+        kind: "PremiseChanged".into(),
+        target: ChangeTargetWire::Decision {
+            id: Uuid::from_u128(3),
+        },
+        event_id: Uuid::from_u128(4),
+    };
+    let text = serde_json::to_string(&cause).unwrap();
+    assert_eq!(
+        text,
+        r#"{"kind":"PremiseChanged","target":{"Decision":{"id":"00000000-0000-0000-0000-000000000003"}},"event_id":"00000000-0000-0000-0000-000000000004"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeCauseWire>(&text).unwrap(),
+        cause
     );
 }
 

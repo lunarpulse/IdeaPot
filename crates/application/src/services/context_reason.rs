@@ -1,11 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Read-only, viewer-authorized explanations of existing context-change causes.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::workbench::{state_label, WorkbenchError};
 use crate::{
     AccessReadPort, AccessService, ChangeCause, ChangeCauseKind, ChangeTarget, ContentStorePort,
-    DomainEvent, Uuid, WorkbenchSnapshot,
+    DomainEvent, RecordedPremiseChange, Uuid, WorkbenchSnapshot,
 };
 
 pub(crate) const GENERIC_REASON: &str = "Topic context changed — review your understanding again.";
@@ -14,6 +14,8 @@ pub(crate) struct ContextCause {
     cause: ChangeCause,
     pub(crate) topic_version: u64,
     valid: bool,
+    /// The verified premise change a `PremiseChanged` cause explains.
+    premise: Option<RecordedPremiseChange>,
 }
 
 impl ContextCause {
@@ -25,16 +27,22 @@ impl ContextCause {
 
 /// Topic context advances cover changes after the first invalidation, whose
 /// alignment stream deliberately does not receive repeated invalidations.
+/// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
+/// folded once per read by the caller.
 pub(crate) fn causes_since(
     viewer: Uuid,
     snapshot: &WorkbenchSnapshot,
+    premise_changes: &[RecordedPremiseChange],
     since: u64,
     alignment: Option<Uuid>,
 ) -> Vec<ContextCause> {
     let topic = snapshot.access.facts.topic_id;
     let mut version = 0;
-    let mut seen = BTreeMap::new();
-    let mut causes = Vec::new();
+    // One cause per (source event, kind): a premise advance and the direct
+    // cause of the same source event are separate reasons. `ChangeCauseKind`
+    // has no order, so each source event keeps its causes' indices.
+    let mut seen: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
+    let mut causes: Vec<ContextCause> = Vec::new();
     for record in &snapshot.events {
         if record.header.stream_id == topic {
             version += 1;
@@ -87,21 +95,71 @@ pub(crate) fn causes_since(
             _ => None,
         };
         if let Some((cause, material_id, material_version, topic_version)) = cause {
-            let valid = valid_cause(viewer, snapshot, &cause, material_id, material_version);
-            if let Some(&index) = seen.get(&cause.event_id) {
+            let premise = premise_change(
+                viewer,
+                snapshot,
+                premise_changes,
+                &cause,
+                material_id,
+                material_version,
+            )
+            .cloned();
+            let valid = if cause.kind == ChangeCauseKind::PremiseChanged {
+                premise.is_some()
+            } else {
+                valid_cause(
+                    viewer,
+                    snapshot,
+                    premise_changes,
+                    &cause,
+                    material_id,
+                    material_version,
+                )
+            };
+            let indices = seen.entry(cause.event_id).or_default();
+            if let Some(&index) = indices
+                .iter()
+                .find(|&&index| causes[index].cause.kind == cause.kind)
+            {
                 // Every explicit carrier must verify; a valid duplicate cannot
                 // turn a malformed topic/alignment reaction into a specific reason.
                 let entry: &mut ContextCause = &mut causes[index];
                 entry.valid &= valid;
             } else {
-                seen.insert(cause.event_id, causes.len());
+                indices.push(causes.len());
                 causes.push(ContextCause {
                     cause,
                     topic_version,
                     valid,
+                    premise,
                 });
             }
         }
+    }
+    // A source event has at most one direct (non-premise) cause kind.
+    // Carriers naming several direct kinds for one source are malformed:
+    // they coalesce into the earliest one, which falls back to the generic
+    // reason. A premise cause of the same source stays its own reason.
+    let mut dropped = BTreeSet::new();
+    for indices in seen.values() {
+        let direct: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&index| causes[index].cause.kind != ChangeCauseKind::PremiseChanged)
+            .collect();
+        if let [first, second, rest @ ..] = direct.as_slice() {
+            causes[*first].valid = false;
+            dropped.insert(*second);
+            dropped.extend(rest.iter().copied());
+        }
+    }
+    if !dropped.is_empty() {
+        let mut index = 0;
+        causes.retain(|_| {
+            let keep = !dropped.contains(&index);
+            index += 1;
+            keep
+        });
     }
     causes
 }
@@ -155,9 +213,12 @@ pub(crate) fn material_source<'a>(
     Some((material, source))
 }
 
+/// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
+/// folded once per read by the caller.
 pub(crate) fn valid_cause(
     viewer: Uuid,
     snapshot: &WorkbenchSnapshot,
+    premise_changes: &[RecordedPremiseChange],
     cause: &ChangeCause,
     material_id: Option<Uuid>,
     material_version: Option<u64>,
@@ -200,10 +261,40 @@ pub(crate) fn valid_cause(
                 && super::ai_impact::authorized_invariant_revision(viewer, snapshot, cause)
                     .is_some()
         }
+        ChangeCauseKind::PremiseChanged => premise_change(
+            viewer,
+            snapshot,
+            premise_changes,
+            cause,
+            material_id,
+            material_version,
+        )
+        .is_some(),
     }
 }
 
-fn excerpt(body: &str) -> String {
+/// A premise cause carries no material and must match a verified premise
+/// change of this topic; only current members get a premise reason. Any
+/// other cause has no premise change.
+fn premise_change<'a>(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    changes: &'a [RecordedPremiseChange],
+    cause: &ChangeCause,
+    material_id: Option<Uuid>,
+    material_version: Option<u64>,
+) -> Option<&'a RecordedPremiseChange> {
+    if cause.kind != ChangeCauseKind::PremiseChanged
+        || material_id.is_some()
+        || material_version.is_some()
+        || !snapshot.access.facts.members.contains(&viewer)
+    {
+        return None;
+    }
+    changes.iter().find(|change| &change.cause == cause)
+}
+
+pub(crate) fn excerpt(body: &str) -> String {
     let mut chars = body.chars();
     let mut text: String = chars.by_ref().take(160).collect();
     if chars.next().is_some() {
@@ -216,8 +307,9 @@ async fn resolve(
     viewer: Uuid,
     snapshot: &WorkbenchSnapshot,
     content: &dyn ContentStorePort,
-    cause: &ChangeCause,
+    context: &ContextCause,
 ) -> Result<Option<String>, WorkbenchError> {
+    let cause = &context.cause;
     match cause.kind {
         ChangeCauseKind::MaterialRevised
         | ChangeCauseKind::MaterialWithdrawn
@@ -359,6 +451,10 @@ async fn resolve(
                 excerpt(&statement)
             )))
         }
+        ChangeCauseKind::PremiseChanged => match &context.premise {
+            Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,
+            None => Ok(None),
+        },
     }
 }
 
@@ -371,7 +467,7 @@ pub(crate) async fn reasons(
     let mut result = Vec::with_capacity(causes.len());
     for cause in causes {
         let reason = if cause.valid {
-            resolve(viewer, snapshot, content, &cause.cause).await?
+            resolve(viewer, snapshot, content, cause).await?
         } else {
             None
         };

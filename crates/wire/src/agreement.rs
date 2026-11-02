@@ -16,6 +16,9 @@ pub enum AgreementActionWire {
         wording: String,
         conditions: String,
         uncertainty: String,
+        /// Claim ids this wording depends on; empty keeps the pre-premise request bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        premises: Vec<Uuid>,
     },
     ReviseDecision {
         topic_version: u64,
@@ -24,6 +27,9 @@ pub enum AgreementActionWire {
         conditions: String,
         uncertainty: String,
         reason: String,
+        /// The full premise set of the new wording version; nothing is inherited.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        premises: Vec<Uuid>,
     },
     RecordDecisionStatement {
         topic_version: u64,
@@ -49,6 +55,10 @@ pub struct TopicAgreementWire {
     /// Current official record; absent keeps the pre-officialization key set and bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official: Option<OfficialStatusWire>,
+    /// Topic claims a related member may link as premises, in recorded order; only the
+    /// S-08 server read for related members fills it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub premise_candidates: Vec<PremiseCandidateWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionContextChangeWire {
@@ -81,6 +91,12 @@ pub struct DecisionWordingWire {
     pub recorded_at_micros: i64,
     pub revision_reason: Option<String>,
     pub earlier_versions: Vec<EarlierDecisionWordingWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub premises: Vec<DecisionPremiseWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premise_review: Option<PremiseReviewWire>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub premise_chain_truncated: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarlierDecisionWordingWire {
@@ -92,6 +108,37 @@ pub struct EarlierDecisionWordingWire {
     pub recorded_by: String,
     pub recorded_at_micros: i64,
     pub revision_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub premises: Vec<DecisionPremiseWire>,
+}
+/// A linked premise claim with its current state and condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionPremiseWire {
+    pub claim_id: Uuid,
+    /// Claim excerpt.
+    pub claim: String,
+    pub state: String,
+    pub condition: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiseReviewWire {
+    pub review_needed: bool,
+    /// Verified premise changes in topic order.
+    pub changes: Vec<PremiseChangeWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiseChangeWire {
+    pub topic_version: u64,
+    pub premise_claim_id: Uuid,
+    pub text: String,
+    /// Claim excerpts from the premise to the changed (or citing) claim.
+    pub path: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiseCandidateWire {
+    pub claim_id: Uuid,
+    pub claim: String,
+    pub state: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedDecisionMemberWire {
@@ -178,4 +225,9 @@ pub struct OfficialRecordWire {
     pub agreed_by: Vec<String>,
     pub officialized_by: String,
     pub officialized_at_micros: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub premises: Vec<DecisionPremiseWire>,
+    /// Premise changes after this record; only the current record carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub premise_changes: Vec<PremiseChangeWire>,
 }

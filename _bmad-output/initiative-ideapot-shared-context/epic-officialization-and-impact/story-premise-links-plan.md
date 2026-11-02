@@ -3,8 +3,8 @@ title: '결정 전제 연결과 전제 변경에서 의존 합의 찾기'
 type: 'feature'
 ticket: '4'
 created: '2026-11-01'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'd7df3b31bcb00d314ea47aef244d42294815d10c'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -166,12 +166,12 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- `cause` 변형 2·canonical·`valid_context_change`; `agreement::premise` 전부; `premises` 필드·`evolve`·decide 인자·오류; 결정 표 테스트(`premise_links.rs`): `normalize_premises` 4단계 순서·기록 순서 정렬·빈 목록 None, propose/revise가 기존 판정 뒤 검증(비관련은 `NotRelated`가 먼저), 개정이 상속하지 않음, `chain`(BFS 순서·깊이 8/주장 64 절단·`truncated`·순환·`Disputes` 제외·materials = 현재 인용), `targets`(현재만/공식만/둘/같은 버전 하나), `claim_hit`·`material_hit`(첫 전제 최단 경로, 사슬 밖 None), `valid_context_change` 전체 kind×target 행렬(새 조합 포함); golden 새 4개(전제 2개 제안·개정, PremiseChanged 사안·정렬 carrier), 기존 golden 무변경(literal에 `premises: None`만 추가)
-- [ ] application·persistence -- `premise.rs`, workbench 반응·선언, agreement 명령·읽기, `context_reason`, `ai_impact` arm, official·attention; conformance `decision_premise_change`(owner·`second_principal`, PG 계정 FK: 사안·구성원·관련 지정, 자료 M(Topic members), 주장 P(조건부 가정, M 인용)·Q·U, `P DependsOn Q`, 정렬 1개를 raw batch로 → `handle_agreement` 제안 premises [P] → U 검토: 사안 버전·이벤트 수 불변 → Q 검토(상태 변경): 사안 +1, `TopicContextAdvanced` cause 필드 전부·material None·`causation_id`, 정렬 무효화 1, expected에 decision stream·P·Q stream → M 개정: 사안 +2, 자료 전진 뒤 PremiseChanged 전진 → s1 고정 wrapping reader로 판단 뒤 `RelateClaim(P DependsOn U)` commit → Q 검토 `Conflict`·이벤트 0 → 같은 command replay; `recorded_changes` 결과가 세 backend 같음; transcript `decision_premise_change: unlinked_no_advance premise_advance material_double_advance chain_conflict replay`)
-- [ ] tests(application `premise_links.rs`, memory) -- I/O 표 전 행; batch 고정(ReviewClaim 반응 = 원천·전진·무효화, 선언 정확히 기존 + decision + 사슬 주장, `topic_guard` 기존값); 정정·자료 겹침 = 기존 이벤트 바이트 동일 + 전진 1개; Only-me 자료(공유 포함) 변경 무반응; 위조·숨은 자료 원인(raw 주입) 표시 규칙; 공식만 대상·재표명 해소·`review_needed` 계산; AI 주체 port 호출 0; S-07(`TopicUnderstandingService`) 무효화 사유에 전제 문장, S-08 `context_change.reasons`에 직접 원인 문장과 전제 문장이 사안 순서로 둘 다; `ai_impact`가 PremiseChanged에 반응하지 않음(3.10 정정 stale은 그대로); attention D6(관련 재표명 전·후, 비관련, 공식만 대상 없음, 키 결정성), 기존 D4·D5·C4 결과 불변; `notifications.rs` -- 전진 알림이 현재 구성원 `topic`만
-- [ ] adapters·server -- `event_wire.rs` 테스트; `sse/tests.rs` `premise_change_replays_topic_to_current_members_only`(resume(0) → 구성원 `topic`, 한 명 제거 뒤 replay에 없음); `premise_links_access.rs`(관련 A·관련 B·비관련 C·비구성원 D: D의 읽기·제안 == 무작위 사안 응답; C 읽기에 `premise_candidates` 없음·폼 없음, A·B에만 후보; A·B·C의 `decision.premises`·`premise_review` 동일; 응답의 모든 UUID ∈ {topic id, 사안 claim id}; 표명 이유(Holder)·정렬 문자열 없음; 다른 사안 claim id 제안 → `Choose premises from this topic's claims.`이고 없는 id와 같은 문구)
-- [ ] wire·web -- DTO·`ChangeTargetWire::Decision`; S-08 목록·상태 2종·변경 목록·Chain 줄·truncated·이전 버전 줄, 폼(후보·미리 체크·없음 문구·9개 클라이언트 오류·요청 premises 순서), 공식 뷰 현재·과거 전제·변경; 렌더 테스트(전제 없음이면 공식 뷰·이전 버전 DOM이 기존과 같음, `article` 새로 없음, status/alert 기본 부재)
-- [ ] e2e·README -- 아래 Verification spec 3개, `e2e/support.ts` helper(`premiseBox(scope, state, claim)`, `premiseStatus(page)`, `seedPremiseClaims(directory, topic, unique)`; 5.1·5.3 helper가 있으면 재사용), config 등록, README
+- [x] domain -- `cause` 변형 2·canonical·`valid_context_change`; `agreement::premise` 전부; `premises` 필드·`evolve`·decide 인자·오류; 결정 표 테스트(`premise_links.rs`): `normalize_premises` 4단계 순서·기록 순서 정렬·빈 목록 None, propose/revise가 기존 판정 뒤 검증(비관련은 `NotRelated`가 먼저), 개정이 상속하지 않음, `chain`(BFS 순서·깊이 8/주장 64 절단·`truncated`·순환·`Disputes` 제외·materials = 현재 인용), `targets`(현재만/공식만/둘/같은 버전 하나), `claim_hit`·`material_hit`(첫 전제 최단 경로, 사슬 밖 None), `valid_context_change` 전체 kind×target 행렬(새 조합 포함); golden 새 4개(전제 2개 제안·개정, PremiseChanged 사안·정렬 carrier), 기존 golden 무변경(literal에 `premises: None`만 추가)
+- [x] application·persistence -- `premise.rs`, workbench 반응·선언, agreement 명령·읽기, `context_reason`, `ai_impact` arm, official·attention; conformance `decision_premise_change`(owner·`second_principal`, PG 계정 FK: 사안·구성원·관련 지정, 자료 M(Topic members), 주장 P(조건부 가정, M 인용)·Q·U, `P DependsOn Q`, 정렬 1개를 raw batch로 → `handle_agreement` 제안 premises [P] → U 검토: 사안 버전·이벤트 수 불변 → Q 검토(상태 변경): 사안 +1, `TopicContextAdvanced` cause 필드 전부·material None·`causation_id`, 정렬 무효화 1, expected에 decision stream·P·Q stream → M 개정: 사안 +2, 자료 전진 뒤 PremiseChanged 전진 → s1 고정 wrapping reader로 판단 뒤 `RelateClaim(P DependsOn U)` commit → Q 검토 `Conflict`·이벤트 0 → 같은 command replay; `recorded_changes` 결과가 세 backend 같음; transcript `decision_premise_change: unlinked_no_advance premise_advance material_double_advance chain_conflict replay`)
+- [x] tests(application `premise_links.rs`, memory) -- I/O 표 전 행; batch 고정(ReviewClaim 반응 = 원천·전진·무효화, 선언 정확히 기존 + decision + 사슬 주장, `topic_guard` 기존값); 정정·자료 겹침 = 기존 이벤트 바이트 동일 + 전진 1개; Only-me 자료(공유 포함) 변경 무반응; 위조·숨은 자료 원인(raw 주입) 표시 규칙; 공식만 대상·재표명 해소·`review_needed` 계산; AI 주체 port 호출 0; S-07(`TopicUnderstandingService`) 무효화 사유에 전제 문장, S-08 `context_change.reasons`에 직접 원인 문장과 전제 문장이 사안 순서로 둘 다; `ai_impact`가 PremiseChanged에 반응하지 않음(3.10 정정 stale은 그대로); attention D6(관련 재표명 전·후, 비관련, 공식만 대상 없음, 키 결정성), 기존 D4·D5·C4 결과 불변; `notifications.rs` -- 전진 알림이 현재 구성원 `topic`만
+- [x] adapters·server -- `event_wire.rs` 테스트; `sse/tests.rs` `premise_change_replays_topic_to_current_members_only`(resume(0) → 구성원 `topic`, 한 명 제거 뒤 replay에 없음); `premise_links_access.rs`(관련 A·관련 B·비관련 C·비구성원 D: D의 읽기·제안 == 무작위 사안 응답; C 읽기에 `premise_candidates` 없음·폼 없음, A·B에만 후보; A·B·C의 `decision.premises`·`premise_review` 동일; 응답의 모든 UUID ∈ {topic id, 사안 claim id}; 표명 이유(Holder)·정렬 문자열 없음; 다른 사안 claim id 제안 → `Choose premises from this topic's claims.`이고 없는 id와 같은 문구)
+- [x] wire·web -- DTO·`ChangeTargetWire::Decision`; S-08 목록·상태 2종·변경 목록·Chain 줄·truncated·이전 버전 줄, 폼(후보·미리 체크·없음 문구·9개 클라이언트 오류·요청 premises 순서), 공식 뷰 현재·과거 전제·변경; 렌더 테스트(전제 없음이면 공식 뷰·이전 버전 DOM이 기존과 같음, `article` 새로 없음, status/alert 기본 부재)
+- [x] e2e·README -- 아래 Verification spec 3개, `e2e/support.ts` helper(`premiseBox(scope, state, claim)`, `premiseStatus(page)`, `seedPremiseClaims(directory, topic, unique)`; 5.1·5.3 helper가 있으면 재사용), config 등록, README
 
 **Acceptance Criteria:**
 
@@ -184,9 +184,39 @@ deferred: []
 
 ## Implementation Notes
 
+- 2026-11-02 구현: `DecisionProposed`·`DecisionRevised`의 생략 가능한 전제 필드, 기록 순서 정규화·오류 우선순위, `PremiseGraph`의 현재/공식 문구 대상·BFS 깊이 8/주장 64 제한·현재 인용을 구현했다. hit 설명은 전체 사슬의 다중 시작점 BFS 순서를 바꾸지 않고 **저장 순서상 첫 전제에서의 최단 경로**를 선택한다.
+- 실제 5.2/5.3 코드의 `AgreementCommandPorts`와 workbench 요청 묶음 규약을 재사용했다. 트리거 5종은 반응 여부와 무관하게 decision + 대상 사슬 주장 stream을 선언하며, 기존 guard는 그대로이고 공식 stream은 선언하지 않는다(결정 8). 공식화·실행 경로의 `OfficialState.version` 의미는 변경하지 않았다.
+- 일반 검토의 상태/유효 조건 변경은 원천과 같은 batch에서 전제 원인으로 전진·정렬 무효화한다. 이의 Accepted 정정·공개 인용 자료 변경의 기존 직접 원인은 그대로 보존하고 전제 전진만 하나 추가한다(+2). Only-me·근거만 변경·비연결 주장·관계 추가는 트리거가 아니다. 이전 조건이나 보이는 전제/자료 본문이 없으면 숨은 자료로 가장하거나 기록을 누락하지 않고 `Unavailable`로 실패한다.
+- S-08·공식 뷰·S-07 사유·attention D6는 기존 snapshot을 공유한다. 검증된 전제 변경 목록을 읽기당 한 번 계산해 사유 소비자에게 전달한다. `RecordedPremiseChange.recorded_at`은 attention의 원천 시각을 보존하기 위한 application 내부 필드이며 wire 식별자는 주장 id뿐이다. 전제 후보는 관련 구성원의 S-08 서버 읽기에만 포함한다.
+- 전제 없는 canonical/요청 JSON은 생략 규칙으로 기존 바이트를 유지했다. 기존 golden 파일 수정은 없고 새 golden 4개만 추가했다. domain 전체(새 전제 결정표 16개·golden 검사 5개 포함), application 대상 174개, server 대상 34개, web 렌더/단위 156개, wire 58개, adapter event-wire 14개가 통과했다. memory·PG·Turso 공용 `decision_premise_change` conformance가 모두 통과했다.
+- 검증 로그는 `/tmp/ideapot-premise54-20261102/`에 저장했다. workspace check, fmt, workspace clippy 및 wasm clippy가 통과했다. 처음 검증에서 발견한 잘못된 테스트의 누락 본문/키 순서 fixture와 기존 잘못된 carrier 회귀를 수정한 뒤 관련 대상을 재실행해 통과했다. domain/application/wire/web/server를 묶은 첫 test는 기존 malformed-carrier 회귀에서 중단되었고, 수정 후 위 대상 테스트를 실행했다. 지시대로 전체 workspace test·repo-wide gate는 실행하지 않았다.
+- PG compose: 새 `premise-links` 3개와 `officialization`, `consensus`, `s07-reasons`, `ai-stale`, `objection`, `withdrawal`, `attention-list`, `execution-records`, `invariant-impact`, `private-revision`, `topic-workbench`를 같은 대상 캠페인으로 실행해 **29/29 통과**했다. 이미지 build 406.57초, browser 보고 3.7분(기동/seed/npm 포함 run 명령 229.37초), 종료 `down -v` 11.47초. 전체 Turso compose e2e·대상 외 spec은 실행하지 않았다.
+- 추가 리뷰 수정: 공식 뷰의 전제/조건/자료 제목 wire hydration을 모두 마친 **뒤** 최종 접근·사안 버전을 재확인하도록 `recheck_access`를 공통화했다. `official_content()`와 `read_reflected()` 모두 snapshot 1개를 유지하며, 전제 본문 get을 실제 gate로 멈춘 동안 구성원 제거/사안 전진을 넣는 회귀가 각각 `NotFound`/`Conflict`를 확인했다.
+- 겹치는 대상 설명은 `claim_hit_in`·`material_hit_in` 및 `official_changes`로 원천 직전 공식 문구의 전제 경로를 선택한다. 공식 W1=P→Q, 현재 W2=U→Q의 Q 변경에서 공식 뷰/내부 공식 기록은 P→Q, S-08은 U→Q를 보이는 회귀가 통과했다. 기본 `recorded_changes`의 최신 문구 설명은 유지하고 추가 snapshot·변경별 ledger 재탐색은 없다.
+- 자료 트리거 통합 행렬을 개정/철회/접근 상실 3종으로 확장해 직접 원인·전제 원인·+2·causation·선언·기존 guard를 모두 검사했다. Only-me는 미공유/직접 공유 상태의 철회·접근 상실, 미공유 개정 무반응과 공유 중 개정 거부를 검사한다. 후속 검증은 fmt/check, application 대상 100개, domain 전체, web/server 대상 189개, workspace/wasm clippy 모두 통과했다. persistence 쓰기/codec 변경은 없으므로 지시대로 conformance는 재실행하지 않았다.
+- 추가 리뷰 PG compose 재검증: build 494.05초 후 `premise-links.spec.ts` + `officialization.spec.ts` **6/6 통과**(browser 28.4초, 기동/seed/npm 포함 run 38.12초), 전후 `down -v` 수행(종료 11.26초). 로그는 같은 디렉터리의 `review-*.log`다.
+
+
 ## Plan Change Log
 
+- 2026-11-02 — 승인된 14개 기본값·`<intent-contract>`·baseline·`in-progress` 상태는 그대로 유지했다. 이름은 계획의 옛 호출 모양 대신 이미 반영된 5.2/5.3 port/request struct를 따랐다.
+- 2026-11-02 — `(event_id, kind)` 중복 제거를 유지하면서 같은 원천의 **서로 모순되는 직접 원인**은 하나의 generic 사유로 합쳐 무효화하는 일관성 검사를 추가했다. 정상 직접 원인 + `PremiseChanged` 두 사유는 분리하고 기존 S-07 malformed-carrier 검증 동작은 보존하기 위한 보완이다.
+- 2026-11-02 — 현재 정책상 검증된 Topic members 원천은 모든 현재 구성원에게 보이므로 숨은 자료 문장 분기는 실제 Only-me 자료를 참조한 `RecordedPremiseChange`를 읽기 helper에 직접 주입해 검사했다. 읽을 수 없는 공개 본문을 숨은 자료로 처리하는 가짜 fallback은 사용하지 않았다.
+- 2026-11-02 — 응답 유실 후 전제를 포함한 개정 요청의 정확한 바이트 재전송·live 갱신·명시적 Reload 보존 회귀를 새 e2e의 세 번째 시나리오 안에 포함했다. 새 spec 1개/테스트 3개 및 README 기준 33 spec·82 test는 유지한다. 전체 compose 두 backend 실행 대신 위임 지시의 대상 PG compose 묶음만 실행 범위로 삼았다.
+- 2026-11-02 — 추가 리뷰의 공식 읽기 경합을 수정하기 위해 snapshot 생성과 최종 접근 재확인을 분리했다. 모든 wire 본문 읽기 이후 재확인한다는 기존 AD-8 규칙을 복구했으며 snapshot 수/port/저장 형식은 늘리지 않았다.
+- 2026-11-02 — 하나의 전제 변경이 현재/공식 문구 모두에 닿을 때도 각 화면이 자기 문구 버전의 전제·경로로 설명하도록 문구 지정 hit API와 공식 전용 재구성을 추가했다. 승인된 대상 범위·원천·표시 문장 자체는 변경하지 않았다.
+- 2026-11-02 — 철회·접근 상실 material-source 할당 누락을 잡도록 공개 3종 및 Only-me 공유/미공유 통합 행렬의 이벤트 수·+2·원인을 직접 검증한다. 별도 mutation 실행은 하지 않았고 행렬의 해당 assertion으로 누락 시 실패하도록 고정했다.
+
+
 ## Review Triage Log
+
+- medium → 수정: 다중 시작점 BFS만으로 hit 경로를 고르면 더 가까운 후순위 전제가 선택되었다. 첫 저장 전제의 최단 경로를 우선하는 검색과 거리 차이가 있는 claim/material 회귀 테스트를 추가했다.
+- medium → 수정: e2e 누출 검사가 사용자 입력의 unique UUID까지 시스템 식별자로 오인했다. 해당 입력 토큰만 제거하고 허용 식별자 집합은 topic·claim 그대로 유지했다.
+- medium → 수정: 전제를 포함한 미확정 명령의 응답 유실 browser 회귀가 없었다. 기존 세 번째 시나리오에 정확한 요청/command id/premises 재전송 및 단일 commit 검사를 추가했다.
+- high → 수정: `official.rs` 최종 재확인 뒤 wire hydration의 await 동안 접근 취소/사안 전진이 가능했다. 모든 hydration 뒤 재확인하도록 옮기고 content-store gate로 두 경합을 실제 재현하는 테스트를 추가해 통과했다.
+- medium → 수정: 공식 W1과 새 W2가 같은 변경 주장에 닿으면 공식 설명까지 W2의 전제를 가리켰다. 원천 시점 공식 문구 버전으로 hit 경로를 선택하고 W1=P→Q/W2=U→Q 회귀를 통과했다.
+- medium → 수정: 자료 반응 통합 테스트가 개정에만 한정되어 철회·접근 상실/Only-me 공유 경계를 고정하지 못했다. 공개 3종 및 Only-me 미공유/직접 공유 행렬로 직접·전제 원인, 버전, causation, 선언, guard, 무전진을 고정해 통과했다.
+
 
 ## Design Notes
 
@@ -246,3 +276,10 @@ deferred: []
 14. 사람만 연결 — 기본값: premises가 있는 요청을 non-Human 주체가 보내면 읽기 전에 거부. 대안: 없음(AD-5 결정).
 
 deferred-work 항목은 더하지 않는다(AI 추론 전제와 결정별 무효화 정밀도는 이미 기록되어 있고, 위 대안은 승인 대상이며 실제 미룸이 아니다).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-02.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1355 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 82 passed, e2e_turso 82 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, high 1건(공식 읽기의 premise 본문 hydration이 마지막 접근 재확인 뒤에 일어남)·medium 2건(공식 뷰 설명이 더 새로운 문구의 전제를 가리킬 수 있음, 철회·접근 상실 통합 테스트 누락)을 모두 패치하고 회귀 테스트 추가.
+- 새 golden 4개(기존 golden 변경 없음), 마이그레이션·의존성 없음.

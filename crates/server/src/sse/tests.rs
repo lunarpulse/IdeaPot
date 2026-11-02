@@ -1582,3 +1582,90 @@ async fn execution_replays_to_current_members_only() {
         }
     }
 }
+
+/// Topic 100's context advanced because a decision premise changed; the
+/// carrier names only the decision target and the source review event.
+fn premise_change_event(position: u64) -> SequencedEvent {
+    use ideapot_application::{ChangeCause, ChangeCauseKind, ChangeTarget, TopicContextAdvanced};
+    let topic = Uuid::from_u128(100);
+    let mut sequenced = material(position, false);
+    sequenced.recorded.header.stream_id = topic;
+    sequenced.recorded.header.causation_id = Uuid::from_u128(540);
+    sequenced.recorded.event = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: topic,
+        material_id: None,
+        material_version: None,
+        cause: Some(ChangeCause {
+            kind: ChangeCauseKind::PremiseChanged,
+            target: ChangeTarget::Decision {
+                id: ideapot_application::agreement::decision_stream_id(topic),
+            },
+            event_id: Uuid::from_u128(540),
+        }),
+        advanced_by: Uuid::from_u128(2),
+    });
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+#[tokio::test]
+async fn premise_change_replays_topic_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2] {
+            let (state, _, reads) = fixture_as(
+                vec![premise_change_event(1), other_topic_sentinel(2)],
+                2,
+                viewer,
+            );
+            {
+                let mut topics = reads.topics.lock();
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                topics.insert(Uuid::from_u128(101), other);
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.related.insert(Uuid::from_u128(2));
+                if removed {
+                    facts.members.remove(&Uuid::from_u128(1));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !removed || viewer == 2 {
+                // A content-free existing `topic` change naming only the topic,
+                // for related and non-related current members alike.
+                let change = next_exact_notification(&mut body).await;
+                assert_eq!(
+                    (decoded(&change), change.kind, change.topic_id),
+                    (
+                        LedgerPosition(1),
+                        ChangeKind::Topic,
+                        Some(Uuid::from_u128(100))
+                    ),
+                    "viewer {viewer}, removed {removed}"
+                );
+                assert_eq!(change.schema_version, 1);
+            }
+            // A removed member's very next frame is the other topic's material.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(2),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}

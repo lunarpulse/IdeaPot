@@ -8,6 +8,8 @@ use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod premise;
+
 /// Stable namespace for the one decision stream owned by each topic.
 const DECISION_NAMESPACE: Uuid = Uuid::from_bytes([
     0x26, 0x96, 0x99, 0xd6, 0xc2, 0xc2, 0x51, 0x36, 0x8d, 0x41, 0x69, 0x64, 0x65, 0x61, 0x70, 0x6f,
@@ -66,6 +68,9 @@ pub struct ProposeDecision {
     pub conditions: Option<ContentRef>,
     pub uncertainty: Option<ContentRef>,
     pub proposed_by: Uuid,
+    /// Claims of this topic the wording depends on, in any order; normalized
+    /// to topic claim record order.
+    pub premises: Vec<Uuid>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviseDecision {
@@ -79,6 +84,9 @@ pub struct ReviseDecision {
     pub uncertainty: Option<ContentRef>,
     pub reason: ContentRef,
     pub revised_by: Uuid,
+    /// The complete premise set of the new wording version; nothing is
+    /// inherited from the observed version.
+    pub premises: Vec<Uuid>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordDecisionStatement {
@@ -113,12 +121,17 @@ pub struct DecisionProposed {
     pub conditions: Option<ContentRef>,
     pub uncertainty: Option<ContentRef>,
     pub proposed_by: Uuid,
+    /// `None` = no linked premises (including every event recorded before
+    /// premises existed); `Some` = 1..=8 distinct topic claims in record order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premises: Option<Vec<Uuid>>,
 }
 impl CanonicalEncode for DecisionProposed {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("conditions", &self.conditions);
         enc.field("decision_id", &self.decision_id);
+        enc.field("premises", &self.premises);
         enc.field("proposed_by", &self.proposed_by);
         enc.field("schema_version", &self.schema_version);
         enc.field("topic_id", &self.topic_id);
@@ -140,12 +153,16 @@ pub struct DecisionRevised {
     pub uncertainty: Option<ContentRef>,
     pub reason: ContentRef,
     pub revised_by: Uuid,
+    /// Same meaning as `DecisionProposed::premises`, for the new wording version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premises: Option<Vec<Uuid>>,
 }
 impl CanonicalEncode for DecisionRevised {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("conditions", &self.conditions);
         enc.field("decision_id", &self.decision_id);
+        enc.field("premises", &self.premises);
         enc.field("reason", &self.reason);
         enc.field("revised_by", &self.revised_by);
         enc.field("schema_version", &self.schema_version);
@@ -246,6 +263,8 @@ pub struct DecisionVersion {
     pub uncertainty: Option<ContentRef>,
     pub recorded_by: Uuid,
     pub revision_reason: Option<ContentRef>,
+    /// Linked premises of this wording version in topic claim record order.
+    pub premises: Vec<Uuid>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DecisionState {
@@ -277,6 +296,9 @@ pub enum AgreementError {
     AlignRequired { topic_version: u64 },
     NotConsensus,
     AlreadyOfficial,
+    InvalidPremise,
+    TooManyPremises,
+    DuplicatePremise,
 }
 impl core::fmt::Display for AgreementError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -308,6 +330,11 @@ impl core::fmt::Display for AgreementError {
             Self::AlreadyOfficial => {
                 f.write_str("This wording is already official at the current topic version.")
             }
+            Self::InvalidPremise => f.write_str("Choose premises from this topic's claims."),
+            Self::TooManyPremises => {
+                f.write_str("Link at most 8 premises to a decision wording.")
+            }
+            Self::DuplicatePremise => f.write_str("Link each premise only once."),
         }
     }
 }
@@ -364,6 +391,7 @@ fn require_decision(
 pub fn decide_propose_decision(
     topic: &TopicAccessFacts,
     state: &DecisionState,
+    topic_claims: &[Uuid],
     command: ProposeDecision,
 ) -> Result<DecisionProposed, AgreementError> {
     require_related(
@@ -381,6 +409,7 @@ pub fn decide_propose_decision(
         command.conditions.as_ref(),
         command.uncertainty.as_ref(),
     )?;
+    let premises = premise::normalize_premises(&command.premises, topic_claims)?;
     Ok(DecisionProposed {
         schema_version: 1,
         decision_id: command.decision_id,
@@ -390,12 +419,14 @@ pub fn decide_propose_decision(
         conditions: command.conditions,
         uncertainty: command.uncertainty,
         proposed_by: command.proposed_by,
+        premises,
     })
 }
 
 pub fn decide_revise_decision(
     topic: &TopicAccessFacts,
     state: &DecisionState,
+    topic_claims: &[Uuid],
     command: ReviseDecision,
 ) -> Result<DecisionRevised, AgreementError> {
     require_related(
@@ -419,6 +450,7 @@ pub fn decide_revise_decision(
     if command.reason.version == 0 {
         return Err(AgreementError::InvalidContentReference);
     }
+    let premises = premise::normalize_premises(&command.premises, topic_claims)?;
     let wording_version = command
         .wording_version
         .checked_add(1)
@@ -434,6 +466,7 @@ pub fn decide_revise_decision(
         uncertainty: command.uncertainty,
         reason: command.reason,
         revised_by: command.revised_by,
+        premises,
     })
 }
 
@@ -579,6 +612,7 @@ pub fn evolve(state: &mut DecisionState, event: &crate::DomainEvent) {
             uncertainty: e.uncertainty.clone(),
             recorded_by: e.proposed_by,
             revision_reason: None,
+            premises: e.premises.clone().unwrap_or_default(),
         },
         crate::DomainEvent::DecisionRevised(e) => DecisionVersion {
             decision_id: e.decision_id,
@@ -590,6 +624,7 @@ pub fn evolve(state: &mut DecisionState, event: &crate::DomainEvent) {
             uncertainty: e.uncertainty.clone(),
             recorded_by: e.revised_by,
             revision_reason: Some(e.reason.clone()),
+            premises: e.premises.clone().unwrap_or_default(),
         },
         _ => return,
     };
@@ -726,6 +761,7 @@ mod tests {
             conditions: None,
             uncertainty: None,
             proposed_by: Uuid::from_u128(2),
+            premises: Vec::new(),
         }
     }
     fn revision() -> ReviseDecision {
@@ -740,6 +776,7 @@ mod tests {
             uncertainty: Some(content()),
             reason: content(),
             revised_by: proposal.proposed_by,
+            premises: Vec::new(),
         }
     }
     fn statement(position: DecisionPosition) -> RecordDecisionStatement {
@@ -770,7 +807,7 @@ mod tests {
     }
     fn proposed() -> Result<DecisionState, AgreementError> {
         let mut state = DecisionState::default();
-        let event = decide_propose_decision(&facts(), &state, proposal())?;
+        let event = decide_propose_decision(&facts(), &state, &[], proposal())?;
         evolve(&mut state, &DomainEvent::DecisionProposed(event));
         Ok(state)
     }
@@ -806,10 +843,10 @@ mod tests {
         let mut state = proposed()?;
         assert_eq!(state.current.as_ref().map(|v| v.wording_version), Some(1));
         assert_eq!(
-            decide_propose_decision(&facts(), &state, proposal()),
+            decide_propose_decision(&facts(), &state, &[], proposal()),
             Err(AgreementError::DecisionAlreadyExists)
         );
-        let event = decide_revise_decision(&facts(), &state, revision())?;
+        let event = decide_revise_decision(&facts(), &state, &[], revision())?;
         assert_eq!(event.wording_version, 2);
         assert_eq!(event.schema_version, 1);
         evolve(&mut state, &DomainEvent::DecisionRevised(event));
@@ -831,7 +868,7 @@ mod tests {
     fn revision_and_statement_require_a_decision() {
         let state = DecisionState::default();
         assert_eq!(
-            decide_revise_decision(&facts(), &state, revision()),
+            decide_revise_decision(&facts(), &state, &[], revision()),
             Err(AgreementError::NoDecision)
         );
         assert_eq!(
@@ -858,11 +895,11 @@ mod tests {
                 topic.related.remove(&proposal().proposed_by);
             }
             assert_eq!(
-                decide_propose_decision(&topic, &DecisionState::default(), proposal()),
+                decide_propose_decision(&topic, &DecisionState::default(), &[], proposal()),
                 Err(AgreementError::NotRelated)
             );
             assert_eq!(
-                decide_revise_decision(&topic, &state, revision()),
+                decide_revise_decision(&topic, &state, &[], revision()),
                 Err(AgreementError::NotRelated)
             );
             assert_eq!(
@@ -885,11 +922,11 @@ mod tests {
         let mut topic = facts();
         topic.version += 1;
         assert_eq!(
-            decide_propose_decision(&topic, &DecisionState::default(), proposal()),
+            decide_propose_decision(&topic, &DecisionState::default(), &[], proposal()),
             Err(AgreementError::Conflict)
         );
         assert_eq!(
-            decide_revise_decision(&topic, &state, revision()),
+            decide_revise_decision(&topic, &state, &[], revision()),
             Err(AgreementError::Conflict)
         );
         assert_eq!(
@@ -906,7 +943,7 @@ mod tests {
             let mut command = revision();
             command.wording_version = version;
             assert_eq!(
-                decide_revise_decision(&facts(), &state, command),
+                decide_revise_decision(&facts(), &state, &[], command),
                 Err(AgreementError::Conflict)
             );
             let mut command = statement(DecisionPosition::Dissent);
@@ -1033,7 +1070,7 @@ mod tests {
                 _ => command.uncertainty = Some(invalid),
             }
             assert_eq!(
-                decide_propose_decision(&facts(), &DecisionState::default(), command),
+                decide_propose_decision(&facts(), &DecisionState::default(), &[], command),
                 Err(AgreementError::InvalidContentReference)
             );
         }
@@ -1050,7 +1087,7 @@ mod tests {
                 _ => command.reason = invalid,
             }
             assert_eq!(
-                decide_revise_decision(&facts(), &state, command),
+                decide_revise_decision(&facts(), &state, &[], command),
                 Err(AgreementError::InvalidContentReference)
             );
         }
@@ -1069,13 +1106,13 @@ mod tests {
         let mut command = proposal();
         command.decision_id = Uuid::from_u128(99);
         assert_eq!(
-            decide_propose_decision(&facts(), &DecisionState::default(), command),
+            decide_propose_decision(&facts(), &DecisionState::default(), &[], command),
             Err(AgreementError::InvalidDecisionId)
         );
         let mut command = revision();
         command.topic_id = Uuid::from_u128(99);
         assert_eq!(
-            decide_revise_decision(&facts(), &state, command),
+            decide_revise_decision(&facts(), &state, &[], command),
             Err(AgreementError::InvalidDecisionId)
         );
         let mut command = statement(DecisionPosition::Hold);

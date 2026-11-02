@@ -726,6 +726,7 @@ async fn correction_causes_mark_understanding_and_agreement_without_material_det
             wording: "Proceed on the reviewed claim".into(),
             conditions: String::new(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         },
     )
     .await;
@@ -2039,6 +2040,7 @@ impl Fixture {
                 wording: "Proceed with human review".into(),
                 conditions: String::new(),
                 uncertainty: String::new(),
+                premises: Vec::new(),
             },
         )
         .await;

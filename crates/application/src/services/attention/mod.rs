@@ -42,9 +42,9 @@ mod pinned;
 mod settings;
 
 use items::{
-    claim_review_items, conditions_item, dispute_items, dissent_items, expert_items,
-    objection_items, premise_items, statement_item, understanding_item, Draft, ExpertInputs,
-    TopicRead,
+    claim_review_items, conditions_item, decision_premise_item, dispute_items, dissent_items,
+    expert_items, objection_items, premise_items, statement_item, understanding_item, Draft,
+    ExpertInputs, TopicRead,
 };
 use pinned::{Pinned, PinnedSessions};
 use settings::delivery_wire;
@@ -497,6 +497,7 @@ impl AttentionService<'_> {
                     history: Vec::new(),
                     context_change: None,
                     official: None,
+                    premise_candidates: Vec::new(),
                 },
                 Vec::new(),
             )
@@ -569,12 +570,15 @@ impl AttentionService<'_> {
                     .ok_or(AttentionError::Storage)?
             }
         };
+        // Verified premise changes of s0, folded once for this topic read.
+        let premise_changes = crate::services::premise::recorded_changes(&s0);
         let read = TopicRead {
             viewer: person,
             topic_id,
             title: topic_title,
             s0: &s0,
             s2: &s2,
+            premise_changes: &premise_changes,
             workbench: &workbench_view,
             understanding: &understanding_view,
             agreement: &agreement_view,
@@ -590,6 +594,7 @@ impl AttentionService<'_> {
         items.extend(dispute_items(&read, &fold));
         items.extend(dissent_items(&read));
         items.extend(conditions_item(&read));
+        items.extend(decision_premise_item(&read));
         items.extend(premise_items(&read, ports.content.as_ref()).await?);
         Ok(TopicResult { items, position })
     }

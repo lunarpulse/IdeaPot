@@ -279,6 +279,8 @@ pub struct OfficialRecord {
     pub conditions: Option<String>,
     pub uncertainty_ref: Option<ContentRef>,
     pub uncertainty: Option<String>,
+    pub premises: Vec<Uuid>,
+    pub premise_changes: Vec<super::premise::RecordedPremiseChange>,
     /// Ascending by handle.
     pub agreements: Vec<OfficialMemberRecord>,
     pub officialized_by: OfficialMemberRecord,
@@ -296,8 +298,13 @@ pub struct OfficialContent {
     pub records: Vec<OfficialRecord>,
 }
 
-fn record_wire(record: OfficialRecord) -> OfficialRecordWire {
-    OfficialRecordWire {
+async fn record_wire(
+    record: OfficialRecord,
+    viewer: Uuid,
+    snapshot: &crate::WorkbenchSnapshot,
+    content: &dyn ContentStorePort,
+) -> Result<OfficialRecordWire, WorkbenchError> {
+    Ok(OfficialRecordWire {
         official_version: record.official_version,
         wording_version: record.wording_version,
         topic_version: record.topic_version,
@@ -311,7 +318,15 @@ fn record_wire(record: OfficialRecord) -> OfficialRecordWire {
             .collect(),
         officialized_by: record.officialized_by.handle,
         officialized_at_micros: record.officialized_at_micros,
-    }
+        premises: super::premise::premises_wire(snapshot, content, &record.premises).await?,
+        premise_changes: super::premise::changes_wire(
+            viewer,
+            snapshot,
+            content,
+            &record.premise_changes,
+        )
+        .await?,
+    })
 }
 
 /// Official content reads for current topic members, related or not.
@@ -364,6 +379,16 @@ impl OfficialContentService {
         viewer: Uuid,
         topic_id: Uuid,
     ) -> Result<(OfficialContent, LedgerPosition), WorkbenchError> {
+        let (content, snapshot) = self.official_content_snapshot(viewer, topic_id).await?;
+        self.recheck_access(viewer, &snapshot).await?;
+        Ok((content, snapshot.access.authorization_position))
+    }
+
+    async fn official_content_snapshot(
+        &self,
+        viewer: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(OfficialContent, crate::WorkbenchSnapshot), WorkbenchError> {
         let snapshot = self
             .reads
             .workbench_snapshot(topic_id)
@@ -383,6 +408,9 @@ impl OfficialContentService {
                 headers.push((recorded.header.event_id, recorded.header.recorded_at));
             }
         }
+        // Explained by the official wording at each source; only changes
+        // after the newest record are its own, so that wording is this record's.
+        let premise_changes = super::premise::official_changes(&snapshot);
         let mut records = Vec::with_capacity(official.records.len());
         for (event, (event_id, recorded_at)) in official.records.iter().zip(headers).rev() {
             let mut agreements: Vec<OfficialMemberRecord> = event
@@ -407,6 +435,25 @@ impl OfficialContentService {
                 conditions: self.optional_body(event.conditions.as_ref()).await?,
                 uncertainty_ref: event.uncertainty.clone(),
                 uncertainty: self.optional_body(event.uncertainty.as_ref()).await?,
+                premises: decision
+                    .current
+                    .iter()
+                    .chain(decision.earlier_versions.iter())
+                    .find(|wording| wording.wording_version == event.wording_version)
+                    .map(|wording| wording.premises.clone())
+                    .unwrap_or_default(),
+                premise_changes: if records.is_empty() {
+                    premise_changes
+                        .iter()
+                        .filter(|change| {
+                            change.topic_version > event.topic_version
+                                && change.hit.wording_versions.contains(&event.wording_version)
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 agreements,
                 officialized_by: OfficialMemberRecord {
                     member_id: event.officialized_by,
@@ -425,8 +472,16 @@ impl OfficialContentService {
                 .map(|current| current.wording_version),
             records,
         };
+        Ok((content, snapshot))
+    }
+
+    async fn recheck_access(
+        &self,
+        viewer: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+    ) -> Result<(), WorkbenchError> {
         let recheck = AccessService::new(self.access.clone())
-            .topic_access(viewer, topic_id)
+            .topic_access(viewer, snapshot.access.facts.topic_id)
             .await?
             .ok_or(WorkbenchError::NotFound)?;
         if !recheck.allowed {
@@ -435,7 +490,7 @@ impl OfficialContentService {
         if recheck.topic_version != snapshot.access.facts.version {
             return Err(WorkbenchError::Conflict);
         }
-        Ok((content, snapshot.access.authorization_position))
+        Ok(())
     }
 
     /// The S-02 official view: current and past official versions by handle,
@@ -445,8 +500,13 @@ impl OfficialContentService {
         viewer: Uuid,
         topic_id: Uuid,
     ) -> Result<(OfficialContentWire, LedgerPosition), WorkbenchError> {
-        let (content, position) = self.official_content(viewer, topic_id).await?;
-        let mut records = content.records.into_iter().map(record_wire);
+        let (content, snapshot) = self.official_content_snapshot(viewer, topic_id).await?;
+        let mut records = Vec::with_capacity(content.records.len());
+        for record in content.records {
+            records.push(record_wire(record, viewer, &snapshot, self.content.as_ref()).await?);
+        }
+        self.recheck_access(viewer, &snapshot).await?;
+        let mut records = records.into_iter();
         let current = records.next();
         Ok((
             OfficialContentWire {
@@ -457,7 +517,7 @@ impl OfficialContentService {
                 current,
                 past: records.collect(),
             },
-            position,
+            snapshot.access.authorization_position,
         ))
     }
 }

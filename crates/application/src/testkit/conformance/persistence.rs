@@ -1105,6 +1105,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     notification_preferences_stream(h, owner, &mut transcript).await;
     decision_officialization(h, owner, second_principal, &mut transcript).await;
     execution_records(h, owner, second_principal, &mut transcript).await;
+    decision_premise_change(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -6730,6 +6731,7 @@ async fn officialization_fixture(p: &PersistencePorts, owner: Uuid, member: Uuid
             conditions: Some(OFFICIALIZATION_CONDITIONS),
             uncertainty: None,
             proposed_by: owner,
+            premises: None,
         })],
     );
     p.commit
@@ -7487,6 +7489,725 @@ async fn execution_records(
         .validate_gap_free()
         .unwrap();
     transcript.push_str("execution_records: registered progress joint_stop refused attributed replay stream_conflict rollback\n");
+}
+
+/// Story 5.4: a person links premise P (citing Topic members material M,
+/// `P DependsOn Q`) to wording v1. Reviewing unlinked U leaves the topic as
+/// it is; changing Q advances it once with a `PremiseChanged` cause and
+/// invalidates the current alignment; revising M keeps the direct material
+/// advance and adds a premise advance (+2). Every review declares the decision
+/// stream and every chain claim stream, so a `DependsOn` committed after the
+/// judged snapshot conflicts; the retried command replays its receipt. The
+/// recorded premise changes and their S-08 texts fold the same on every backend.
+async fn decision_premise_change(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    use crate::agreement::decision_stream_id;
+    use crate::services::premise::recorded_changes;
+    use crate::services::workbench::WorkbenchError;
+    use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::{PremiseHit, PremiseSourceKind, RecordedPremiseChange};
+    use ideapot_wire::agreement::{AgreementActionWire, AgreementCommandWire};
+    use ideapot_wire::{WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire};
+
+    const TOPIC: Uuid = Uuid::from_u128(0x54000);
+    const MATERIAL: Uuid = Uuid::from_u128(0x54001);
+    const PREMISE: Uuid = Uuid::from_u128(0x54002);
+    const DEPENDENCY: Uuid = Uuid::from_u128(0x54003);
+    const UNLINKED: Uuid = Uuid::from_u128(0x54004);
+    const ALIGNMENT: Uuid = Uuid::from_u128(0x54005);
+
+    fn human(id: Uuid) -> crate::Principal {
+        crate::Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id.to_string(),
+            },
+        }
+    }
+    /// Hands a command the snapshot taken before a competing commit.
+    struct PinnedWorkbench(WorkbenchSnapshot);
+    #[async_trait]
+    impl WorkbenchReadPort for PinnedWorkbench {
+        async fn workbench_snapshot(
+            &self,
+            topic_id: Uuid,
+        ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+            Ok((self.0.access.facts.topic_id == topic_id).then(|| self.0.clone()))
+        }
+    }
+    /// Records every candidate batch so declarations and reactions are exact.
+    struct ObservedCommit {
+        inner: Arc<dyn CommitPort>,
+        batches: std::sync::Mutex<Vec<CommitBatch>>,
+    }
+    #[async_trait]
+    impl CommitPort for ObservedCommit {
+        async fn acquire_command_guard(
+            &self,
+            key: &IdempotencyKey,
+        ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+            self.inner.acquire_command_guard(key).await
+        }
+        async fn lookup_idempotent(
+            &self,
+            key: &IdempotencyKey,
+            digest: [u8; 32],
+        ) -> Result<Option<CommitReceipt>, PortError> {
+            self.inner.lookup_idempotent(key, digest).await
+        }
+        async fn commit(&self, candidate: CommitBatch) -> Result<CommitReceipt, PortError> {
+            self.batches.lock().unwrap().push(candidate.clone());
+            self.inner.commit(candidate).await
+        }
+    }
+    impl ObservedCommit {
+        fn last(&self) -> CommitBatch {
+            self.batches.lock().unwrap().last().unwrap().clone()
+        }
+        fn count(&self) -> usize {
+            self.batches.lock().unwrap().len()
+        }
+    }
+    fn declarations(candidate: &CommitBatch) -> BTreeMap<Uuid, u64> {
+        candidate
+            .expected_versions
+            .iter()
+            .map(|expected| (expected.stream_id, expected.version))
+            .collect()
+    }
+    /// One workbench command through the real service and the observed commit.
+    struct Commands<'a> {
+        p: &'a PersistencePorts,
+        commit: &'a ObservedCommit,
+        ids: &'a FakeId,
+        clock: &'a FakeClock,
+    }
+    impl Commands<'_> {
+        async fn workbench(
+            &self,
+            reads: Arc<dyn WorkbenchReadPort>,
+            who: Uuid,
+            command: u128,
+            action: WorkbenchActionWire,
+        ) -> Result<WorkbenchResultWire, WorkbenchError> {
+            crate::handle_workbench(
+                crate::WorkbenchCommandPorts {
+                    commit: self.commit,
+                    reads,
+                    access: self.p.access.clone(),
+                    blobs: &crate::testkit::blob_memory::MemoryBlobStore::new(),
+                    content_store: self.p.content.as_ref(),
+                    extraction: &crate::testkit::extraction_stub::StubExtractionPort::new(),
+                    ids: self.ids,
+                    clock: self.clock,
+                },
+                &human(who),
+                WorkbenchCommandWire {
+                    command_id: fixture_uuid(command),
+                    topic_id: TOPIC,
+                    action,
+                },
+            )
+            .await
+        }
+    }
+    let review = |claim_id: Uuid, version: u64, state: &str, result: &str| {
+        WorkbenchActionWire::ReviewClaim {
+            claim_id,
+            version,
+            condition: None,
+            state: state.into(),
+            evidence: Vec::new(),
+            result: result.into(),
+        }
+    };
+    let reference = |counter: u128| ContentRef {
+        content_id: Uuid::from_u128(0x54020 + counter),
+        version: 1,
+    };
+    let decision = decision_stream_id(TOPIC);
+    let premise_cause = |event_id: Uuid| crate::ChangeCause {
+        kind: crate::ChangeCauseKind::PremiseChanged,
+        target: crate::ChangeTarget::Decision { id: decision },
+        event_id,
+    };
+
+    // Raw fixture at topic version 4 (account-backed principals only): both
+    // members related, Topic members material M, claims Q, U and P (a
+    // conditional assumption citing M, `P DependsOn Q`) and one alignment.
+    let p = h.fresh().await;
+    let mut seed = batch(
+        owner,
+        0x54050,
+        &[
+            (TOPIC, 0, 4),
+            (MATERIAL, 0, 1),
+            (DEPENDENCY, 0, 1),
+            (UNLINKED, 0, 1),
+            (PREMISE, 0, 2),
+            (ALIGNMENT, 0, 1),
+        ],
+    );
+    seed.content_writes = [
+        "Premise pilot",
+        "Decide the pilot",
+        "Owns the pilot",
+        "Pilot log",
+        "Day one notes",
+        "Teams keep meeting notes",
+        "The office has two floors",
+        "Most decisions are written down",
+        "Confirm with the decision log audit",
+        "Understood the pilot",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(counter, body)| ContentWrite {
+        reference: reference(counter as u128),
+        body: body.into(),
+    })
+    .collect();
+    let claim = |claim_id: Uuid, body: ContentRef| crate::ClaimRecorded {
+        schema_version: 1,
+        claim_id,
+        topic_id: TOPIC,
+        body,
+        form: crate::ContributionForm::Claim,
+        state: crate::EpistemicState::Uncertainty,
+        evidence: vec![],
+        condition: None,
+        scope: None,
+        review_result: None,
+        contributor: owner,
+    };
+    officialization_events(
+        &mut seed,
+        vec![
+            DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: TOPIC,
+                owner_id: owner,
+                title: reference(0),
+                purpose: reference(1),
+            })),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: member,
+            }),
+            DomainEvent::TopicMemberRelated(crate::TopicMemberRelated {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: owner,
+                reason: reference(2),
+            }),
+            DomainEvent::TopicMemberRelated(crate::TopicMemberRelated {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: member,
+                reason: reference(2),
+            }),
+            DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                schema_version: 1,
+                material_id: MATERIAL,
+                topic_id: TOPIC,
+                title: reference(3),
+                body: reference(4),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: crate::MaterialAudience::TopicMembers,
+                registered_by: owner,
+                attachment: None,
+                offline: None,
+            }),
+            DomainEvent::ClaimRecorded(claim(DEPENDENCY, reference(5))),
+            DomainEvent::ClaimRecorded(claim(UNLINKED, reference(6))),
+            DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+                state: crate::EpistemicState::ConditionalAssumption,
+                evidence: vec![crate::MaterialCitation {
+                    material_id: MATERIAL,
+                    version: 1,
+                }],
+                condition: Some(reference(8)),
+                ..claim(PREMISE, reference(7))
+            }),
+            DomainEvent::ClaimRelated(crate::ClaimRelated {
+                schema_version: 1,
+                claim_id: PREMISE,
+                topic_id: TOPIC,
+                related_claim_id: DEPENDENCY,
+                kind: crate::RelationKind::DependsOn,
+                recorded_by: owner,
+            }),
+            DomainEvent::AlignmentRecorded(crate::AlignmentRecorded {
+                schema_version: 1,
+                alignment_id: ALIGNMENT,
+                topic_id: TOPIC,
+                member: owner,
+                topic_version: 4,
+                answers: vec![],
+                reason: reference(9),
+                outcome: crate::AlignmentOutcome::Aligned,
+                personal: None,
+            }),
+        ],
+    );
+    p.commit
+        .commit(seed)
+        .await
+        .expect("decision_premise_change: seed");
+    let clock = Arc::new(FakeClock::new(54));
+    let ids = FakeId::new(0x54100, 0x54100);
+    let observed = ObservedCommit {
+        inner: p.commit.clone(),
+        batches: std::sync::Mutex::new(Vec::new()),
+    };
+    let commands = Commands {
+        p: &p,
+        commit: &observed,
+        ids: &ids,
+        clock: clock.as_ref(),
+    };
+    let topic_reader = p.reader.clone();
+    let topic_events = || {
+        let reader = topic_reader.clone();
+        async move { reader.load_events(TOPIC).await.unwrap() }
+    };
+
+    // A person links P; the stored wording carries exactly that premise.
+    crate::handle_agreement(
+        &observed,
+        p.workbench.clone(),
+        p.access.clone(),
+        &ids,
+        clock.as_ref(),
+        &human(owner),
+        AgreementCommandWire {
+            command_id: fixture_uuid(0x54011),
+            topic_id: TOPIC,
+            action: AgreementActionWire::ProposeDecision {
+                topic_version: 4,
+                wording: "Adopt a written-decision pilot".into(),
+                conditions: String::new(),
+                uncertainty: String::new(),
+                premises: vec![PREMISE],
+            },
+        },
+    )
+    .await
+    .expect("decision_premise_change: propose");
+    let proposed = p.reader.load_events(decision).await.unwrap();
+    assert_eq!(proposed.len(), 1);
+    let DomainEvent::DecisionProposed(proposal) = &proposed[0].event else {
+        panic!("decision_premise_change: proposal")
+    };
+    assert_eq!(proposal.premises, Some(vec![PREMISE]));
+    assert_eq!(proposed[0].header.payload, canonicalize(&proposed[0].event));
+    assert_eq!(workbench_topic_of(&proposed[0].event), Some(TOPIC));
+
+    // Unlinked U: only the review is written, yet the judged decision and
+    // chain claim streams are declared; no topic-wide guard.
+    let before = replay(&p, "decision_premise_change: unlinked").await;
+    commands
+        .workbench(
+            p.workbench.clone(),
+            member,
+            0x54012,
+            review(UNLINKED, 1, "If premise", "The floors were counted"),
+        )
+        .await
+        .expect("decision_premise_change: unlinked review");
+    let unlinked = observed.last();
+    assert!(unlinked.topic_guard.is_none());
+    assert_eq!(unlinked.events.len(), 1);
+    assert!(matches!(
+        unlinked.events[0].event,
+        DomainEvent::ClaimReviewed(_)
+    ));
+    assert_eq!(
+        declarations(&unlinked),
+        [
+            (TOPIC, 4),
+            (UNLINKED, 1),
+            (decision, 1),
+            (PREMISE, 2),
+            (DEPENDENCY, 1)
+        ]
+        .into()
+    );
+    assert_eq!(
+        replay(&p, "decision_premise_change: unlinked")
+            .await
+            .events
+            .len(),
+        before.events.len() + 1
+    );
+    assert_eq!(topic_events().await.len(), 4);
+    assert_eq!(p.reader.load_events(ALIGNMENT).await.unwrap().len(), 1);
+
+    // Q changes state: the review, one `PremiseChanged` advance and the
+    // current alignment's invalidation, all caused by the review.
+    commands
+        .workbench(
+            p.workbench.clone(),
+            member,
+            0x54013,
+            review(DEPENDENCY, 1, "If premise", "Notes are kept only sometimes"),
+        )
+        .await
+        .expect("decision_premise_change: chain review");
+    let advanced = observed.last();
+    assert!(advanced.topic_guard.is_none());
+    assert_eq!(
+        declarations(&advanced),
+        [
+            (TOPIC, 4),
+            (DEPENDENCY, 1),
+            (decision, 1),
+            (PREMISE, 2),
+            (ALIGNMENT, 1)
+        ]
+        .into()
+    );
+    assert_eq!(advanced.events.len(), 3);
+    let review_id = advanced.events[0].header.event_id;
+    assert!(matches!(
+        &advanced.events[0].event,
+        DomainEvent::ClaimReviewed(event) if event.claim_id == DEPENDENCY
+    ));
+    assert_eq!(
+        advanced.events[1].event,
+        DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+            schema_version: 1,
+            topic_id: TOPIC,
+            material_id: None,
+            material_version: None,
+            cause: Some(premise_cause(review_id)),
+            advanced_by: member,
+        })
+    );
+    assert_eq!(
+        advanced.events[2].event,
+        DomainEvent::AlignmentInvalidated(crate::AlignmentInvalidated {
+            schema_version: 1,
+            alignment_id: ALIGNMENT,
+            topic_id: TOPIC,
+            member: owner,
+            topic_version: 5,
+            material_id: None,
+            material_version: None,
+            cause: Some(premise_cause(review_id)),
+        })
+    );
+    for (stream, recorded) in [DEPENDENCY, TOPIC, ALIGNMENT]
+        .into_iter()
+        .zip(&advanced.events)
+    {
+        assert_eq!(recorded.header.stream_id, stream);
+        assert_eq!(
+            p.reader.load_events(stream).await.unwrap().last(),
+            Some(recorded),
+            "decision_premise_change: stored reaction round-trips"
+        );
+    }
+    for reaction in &advanced.events[1..] {
+        assert_eq!(reaction.header.causation_id, review_id);
+    }
+    assert_eq!(topic_events().await.len(), 5);
+
+    // M is cited by P: the direct material advance stays, then one premise
+    // advance; the alignment is already invalidated.
+    commands
+        .workbench(
+            p.workbench.clone(),
+            owner,
+            0x54014,
+            WorkbenchActionWire::ReviseMaterial {
+                material_id: MATERIAL,
+                version: 1,
+                filename: "pilot-log.md".into(),
+                body: "Day two notes".into(),
+                reason: "Added day two".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            },
+        )
+        .await
+        .expect("decision_premise_change: material revision");
+    let revised = observed.last();
+    assert!(revised.topic_guard.is_none());
+    assert_eq!(
+        declarations(&revised),
+        [
+            (TOPIC, 5),
+            (MATERIAL, 1),
+            (decision, 1),
+            (PREMISE, 2),
+            (DEPENDENCY, 2)
+        ]
+        .into()
+    );
+    assert_eq!(revised.events.len(), 3);
+    let revision_id = revised.events[0].header.event_id;
+    assert!(matches!(
+        &revised.events[0].event,
+        DomainEvent::MaterialRevised(event) if event.material_id == MATERIAL && event.version == 2
+    ));
+    assert_eq!(
+        revised.events[1].event,
+        DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+            schema_version: 1,
+            topic_id: TOPIC,
+            material_id: Some(MATERIAL),
+            material_version: Some(2),
+            cause: Some(crate::ChangeCause {
+                kind: crate::ChangeCauseKind::MaterialRevised,
+                target: crate::ChangeTarget::Material { id: MATERIAL },
+                event_id: revision_id,
+            }),
+            advanced_by: owner,
+        })
+    );
+    assert_eq!(
+        revised.events[2].event,
+        DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+            schema_version: 1,
+            topic_id: TOPIC,
+            material_id: None,
+            material_version: None,
+            cause: Some(premise_cause(revision_id)),
+            advanced_by: owner,
+        })
+    );
+    for reaction in &revised.events[1..] {
+        assert_eq!(reaction.header.causation_id, revision_id);
+    }
+    let stored_topic = topic_events().await;
+    assert_eq!(stored_topic.len(), 7);
+    assert_eq!(stored_topic[5..], revised.events[1..]);
+    assert_eq!(p.reader.load_events(ALIGNMENT).await.unwrap().len(), 2);
+
+    // Every backend re-derives the same verified changes from its ledger.
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(TOPIC)
+        .await
+        .unwrap()
+        .unwrap();
+    let review_change = RecordedPremiseChange {
+        cause: premise_cause(review_id),
+        topic_version: 5,
+        hit: PremiseHit {
+            wording_versions: vec![1],
+            premise: PREMISE,
+            path: vec![PREMISE, DEPENDENCY],
+            material: None,
+        },
+        previous_state: Some(crate::EpistemicState::Uncertainty),
+        state: Some(crate::EpistemicState::IfPremise),
+        corrected: false,
+        source: PremiseSourceKind::Review,
+        recorded_at: advanced.events[0].header.recorded_at,
+    };
+    let material_change = RecordedPremiseChange {
+        cause: premise_cause(revision_id),
+        topic_version: 7,
+        hit: PremiseHit {
+            wording_versions: vec![1],
+            premise: PREMISE,
+            path: vec![PREMISE],
+            material: Some(MATERIAL),
+        },
+        previous_state: None,
+        state: None,
+        corrected: false,
+        source: PremiseSourceKind::MaterialRevised { version: 2 },
+        recorded_at: revised.events[0].header.recorded_at,
+    };
+    assert_eq!(
+        recorded_changes(&snapshot),
+        vec![review_change.clone(), material_change.clone()]
+    );
+    let agreement = crate::TopicAgreementService::new(
+        p.workbench.clone(),
+        p.access.clone(),
+        p.content.clone(),
+        clock.clone(),
+    );
+    let wording = agreement
+        .read(owner, TOPIC)
+        .await
+        .unwrap()
+        .decision
+        .expect("decision_premise_change: current wording");
+    assert_eq!(
+        wording
+            .premises
+            .iter()
+            .map(|premise| premise.claim_id)
+            .collect::<Vec<_>>(),
+        [PREMISE]
+    );
+    let premise_review = wording
+        .premise_review
+        .clone()
+        .expect("decision_premise_change: premise review");
+    assert!(premise_review.review_needed);
+    assert_eq!(
+        premise_review
+            .changes
+            .iter()
+            .map(|change| (
+                change.topic_version,
+                change.premise_claim_id,
+                change.text.as_str(),
+                change.path.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                5,
+                PREMISE,
+                "Premise changed — review needed: “Teams keep meeting notes”, on which decision premise “Most decisions are written down” depends, changed from Uncertainty to If premise at Topic v5.",
+                vec![
+                    "Most decisions are written down".to_string(),
+                    "Teams keep meeting notes".to_string()
+                ]
+            ),
+            (
+                7,
+                PREMISE,
+                "Premise changed — review needed: “Pilot log” changed from v1 to v2 at Topic v7; it is cited by decision premise “Most decisions are written down”.",
+                vec!["Most decisions are written down".to_string()]
+            ),
+        ]
+    );
+    assert_eq!(
+        agreement.read(member, TOPIC).await.unwrap().decision,
+        Some(wording),
+        "decision_premise_change: every member reads the same premises"
+    );
+
+    // A `DependsOn` from P committed after the judged snapshot moves P's
+    // stream: the pinned review conflicts with nothing written.
+    let pinned: Arc<dyn WorkbenchReadPort> = Arc::new(PinnedWorkbench(snapshot));
+    commands
+        .workbench(
+            p.workbench.clone(),
+            owner,
+            0x54015,
+            WorkbenchActionWire::RelateClaim {
+                claim_id: PREMISE,
+                related_claim_id: UNLINKED,
+                kind: "Depends on".into(),
+            },
+        )
+        .await
+        .expect("decision_premise_change: relate");
+    let before = replay(&p, "decision_premise_change: conflict").await;
+    let retried = review(DEPENDENCY, 2, "Uncertainty", "Notes are kept again");
+    assert_eq!(
+        commands
+            .workbench(pinned, member, 0x54016, retried.clone())
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    let failed = observed.last();
+    assert_eq!(declarations(&failed)[&PREMISE], 2);
+    assert_eq!(
+        replay(&p, "decision_premise_change: conflict").await.events,
+        before.events
+    );
+    for write in &failed.content_writes {
+        assert!(p.content.get(&write.reference).await.unwrap().is_none());
+    }
+    assert!(p
+        .commit
+        .lookup_idempotent(&failed.idempotency.key, failed.idempotency.request_digest)
+        .await
+        .unwrap()
+        .is_none());
+
+    // The same command judged again on the new chain commits, then replays.
+    let result = commands
+        .workbench(p.workbench.clone(), member, 0x54016, retried.clone())
+        .await
+        .expect("decision_premise_change: retried review");
+    let committed = observed.last();
+    assert_eq!(
+        declarations(&committed),
+        [
+            (TOPIC, 7),
+            (DEPENDENCY, 2),
+            (decision, 1),
+            (PREMISE, 3),
+            (UNLINKED, 2)
+        ]
+        .into()
+    );
+    assert_eq!(committed.events.len(), 2);
+    let retried_id = committed.events[0].header.event_id;
+    assert_eq!(
+        committed.events[1].event,
+        DomainEvent::TopicContextAdvanced(crate::TopicContextAdvanced {
+            schema_version: 1,
+            topic_id: TOPIC,
+            material_id: None,
+            material_version: None,
+            cause: Some(premise_cause(retried_id)),
+            advanced_by: member,
+        })
+    );
+    let batches = observed.count();
+    let ledger = replay(&p, "decision_premise_change: replay").await;
+    assert_eq!(
+        commands
+            .workbench(p.workbench.clone(), member, 0x54016, retried)
+            .await,
+        Ok(result),
+        "decision_premise_change: the same command replays its receipt"
+    );
+    assert_eq!(observed.count(), batches);
+    assert_eq!(
+        replay(&p, "decision_premise_change: replay").await.events,
+        ledger.events
+    );
+    assert_eq!(topic_events().await.len(), 8);
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(TOPIC)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        recorded_changes(&snapshot),
+        vec![
+            review_change,
+            material_change,
+            RecordedPremiseChange {
+                cause: premise_cause(retried_id),
+                topic_version: 8,
+                hit: PremiseHit {
+                    wording_versions: vec![1],
+                    premise: PREMISE,
+                    path: vec![PREMISE, DEPENDENCY],
+                    material: None,
+                },
+                previous_state: Some(crate::EpistemicState::IfPremise),
+                state: Some(crate::EpistemicState::Uncertainty),
+                corrected: false,
+                source: PremiseSourceKind::Review,
+                recorded_at: committed.events[0].header.recorded_at,
+            },
+        ]
+    );
+    ledger.validate_gap_free().unwrap();
+    transcript.push_str("decision_premise_change: unlinked_no_advance premise_advance material_double_advance chain_conflict replay\n");
 }
 
 /// Responses and withdrawals live on one exchange stream per request; the

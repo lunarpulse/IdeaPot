@@ -179,6 +179,7 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
         wording: "Run the constrained pilot".into(),
         conditions: "Keep rollback available".into(),
         uncertainty: String::new(),
+        premises: Vec::new(),
     });
     let proposed = handle_agreement(
         store.as_ref(),
@@ -246,6 +247,7 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
             wording: "Competing first proposal".into(),
             conditions: String::new(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         })
     )
     .await
@@ -331,6 +333,7 @@ async fn pg_agreement_roundtrip_visibility_idempotency_and_rebuild() {
             conditions: "Keep rollback available".into(),
             uncertainty: "Recruitment timing".into(),
             reason: "Reduce exposure".into(),
+            premises: Vec::new(),
         }),
     )
     .await

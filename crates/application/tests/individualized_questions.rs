@@ -1057,6 +1057,7 @@ impl World {
             wording: "Ship the pilot".into(),
             conditions: "After review".into(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         })
         .await
         .expect("decision proposed");

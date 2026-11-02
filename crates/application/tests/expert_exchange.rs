@@ -1307,6 +1307,7 @@ async fn responses_create_no_understanding_stance_or_agreement_records() {
             wording: "Keep the pilot cohort".into(),
             conditions: String::new(),
             uncertainty: String::new(),
+            premises: Vec::new(),
         },
     )
     .await;

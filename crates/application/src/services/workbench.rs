@@ -1935,6 +1935,23 @@ async fn handle_workbench_inner(
     let source_event_id = ids.next_event_id();
     let mut corrected_claim = None;
     let mut objection_command = false;
+    // Story 5.4: the five commands that can change a decision premise chain
+    // judge it on the s1 graph and declare what they read, whether or not
+    // they trigger.
+    let premise_graph = matches!(
+        request.action,
+        WorkbenchActionWire::ReviewClaim { .. }
+            | WorkbenchActionWire::ResolveObjection { .. }
+            | WorkbenchActionWire::ReviseMaterial { .. }
+            | WorkbenchActionWire::WithdrawMaterial { .. }
+            | WorkbenchActionWire::ReportMaterialAccessLost { .. }
+    )
+    .then(|| super::premise::premise_graph(&snapshot));
+    let premise_claims = premise_graph
+        .as_ref()
+        .map(crate::PremiseGraph::target_claims)
+        .unwrap_or_default();
+    let mut premise_source = None;
     let (target_id, event) = match request.action {
         WorkbenchActionWire::RevisePurpose {
             purpose_version,
@@ -2296,6 +2313,10 @@ async fn handle_workbench_inner(
                 material_id,
                 fold.versions.get(&material_id).copied().unwrap_or_default(),
             );
+            premise_source = Some(super::premise::PremiseSource::Material {
+                material_id,
+                audience: material.registration.audience,
+            });
             (material_id, DomainEvent::MaterialRevised(revised))
         }
         WorkbenchActionWire::WithdrawMaterial {
@@ -2350,6 +2371,15 @@ async fn handle_workbench_inner(
                 material_id,
                 fold.versions.get(&material_id).copied().unwrap_or_default(),
             );
+            premise_source = Some(super::premise::PremiseSource::Material {
+                material_id,
+                audience: fold
+                    .materials
+                    .get(&material_id)
+                    .ok_or(WorkbenchError::NotFound)?
+                    .registration
+                    .audience,
+            });
             (material_id, event)
         }
         WorkbenchActionWire::RecordClaim {
@@ -2439,6 +2469,31 @@ async fn handle_workbench_inner(
                     evidence.push(citation.clone());
                 }
             }
+            // A review that states no condition keeps the earlier one; the
+            // earlier condition text is read only for a chain claim.
+            let condition_changed = match condition
+                .as_deref()
+                .filter(|condition| !condition.trim().is_empty())
+            {
+                Some(text) if premise_claims.contains(&claim_id) => {
+                    let previous = match &claim.current.condition {
+                        Some(reference) => Some(
+                            content_store
+                                .get(reference)
+                                .await?
+                                .ok_or(WorkbenchError::Unavailable)?,
+                        ),
+                        None => None,
+                    };
+                    previous.as_deref() != Some(text)
+                }
+                _ => false,
+            };
+            premise_source = Some(super::premise::PremiseSource::Review {
+                claim_id,
+                state,
+                condition_changed,
+            });
             let event = claim::decide_review(
                 &claim_state(&snapshot, claim_id),
                 claim::ReviewClaim {
@@ -2656,6 +2711,7 @@ async fn handle_workbench_inner(
                 )
                 .map_err(domain_error)?;
                 corrected_claim = Some(claim_id);
+                premise_source = Some(super::premise::PremiseSource::Correction { claim_id });
                 additional_events.push((objection_id, DomainEvent::ObjectionResolved(resolution)));
                 (claim_id, DomainEvent::ClaimReviewed(review))
             } else {
@@ -2663,6 +2719,13 @@ async fn handle_workbench_inner(
             }
         }
     };
+    if premise_graph.is_some() {
+        expected.extend(super::premise::premise_declarations(
+            request.topic_id,
+            &premise_claims,
+            &fold.versions,
+        ));
+    }
     let changed_material = match &event {
         DomainEvent::MaterialRevised(e) => Some((
             e.material_id,
@@ -2721,6 +2784,27 @@ async fn handle_workbench_inner(
                     },
                 )
             })
+    };
+    let premise = premise_graph
+        .as_ref()
+        .zip(premise_source)
+        .and_then(|(graph, source)| {
+            super::premise::premise_reaction(&super::premise::PremiseReactionRequest {
+                topic_id: request.topic_id,
+                graph,
+                source,
+                source_event_id,
+            })
+        });
+    // Without a direct cause the premise cause takes the existing reaction
+    // path; with one, the direct reaction stays as is and one premise advance
+    // follows it.
+    let (reaction, premise_advance) = match (reaction, &premise) {
+        (None, Some(premise)) => (Some((None, None, premise.cause.clone())), None),
+        (reaction, premise) => (
+            reaction,
+            premise.as_ref().map(|premise| premise.cause.clone()),
+        ),
     };
     if let Some((material_id, material_version, cause)) = reaction {
         // The invariant revision itself advances the topic stream exactly once.
@@ -2809,6 +2893,23 @@ async fn handle_workbench_inner(
             )?);
         }
     }
+    if let Some(cause) = premise_advance {
+        let advanced = topic::decide_advance_context(
+            &topic_state,
+            topic::AdvanceTopicContext {
+                topic_id: request.topic_id,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause),
+                advanced_by: principal_id,
+            },
+        )
+        .map_err(domain_error)?;
+        additional_events.push((
+            request.topic_id,
+            DomainEvent::TopicContextAdvanced(advanced),
+        ));
+    }
     let result = WorkbenchResultWire {
         target_id: match &event {
             DomainEvent::TopicInvariantProposed(event) => event.invariant_id,
@@ -2840,7 +2941,8 @@ async fn handle_workbench_inner(
                 causation_id: if index == 0
                     || (changed_material.is_none()
                         && corrected_claim.is_none()
-                        && revised_invariant.is_none())
+                        && revised_invariant.is_none()
+                        && premise.is_none())
                 {
                     key.key
                 } else {
@@ -2938,12 +3040,15 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::MaterialAccessLost => "MaterialAccessLost",
             K::ClaimCorrected => "ClaimCorrected",
             K::InvariantRevised => "InvariantRevised",
+            K::PremiseChanged => "PremiseChanged",
         }
         .into(),
         target: match cause.target {
             T::Material { id } => ChangeTargetWire::Material { id },
             T::Claim { id } => ChangeTargetWire::Claim { id },
             T::Invariant { id } => ChangeTargetWire::Invariant { id },
+            // A premise carrier has no material, so it never reaches a material DTO.
+            T::Decision { id } => ChangeTargetWire::Decision { id },
         },
         event_id: cause.event_id,
     }

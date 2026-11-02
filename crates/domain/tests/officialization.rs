@@ -47,6 +47,7 @@ fn proposed() -> DecisionState {
             conditions: Some(r(11, 1)),
             uncertainty: None,
             proposed_by: id(ALICE),
+            premises: None,
         }),
     );
     state
@@ -66,6 +67,7 @@ fn revised() -> DecisionState {
             uncertainty: Some(r(21, 1)),
             reason: r(22, 1),
             revised_by: id(BORIS),
+            premises: None,
         }),
     );
     state

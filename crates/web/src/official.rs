@@ -223,6 +223,14 @@ fn OfficialRecords(
         p { class: "whitespace-pre-wrap", "{current.wording}" }
         h4 { "Conditions" } p { class: "whitespace-pre-wrap", "{current.conditions.as_deref().unwrap_or(\"None stated\")}" }
         h4 { "Uncertainty" } p { class: "whitespace-pre-wrap", "{current.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
+        if !current.premises.is_empty() {
+            h4 { "Premises" }
+            ul { id: "official-premises", for premise in &current.premises { li { key: "{premise.claim_id}", "{premise.state}: “{premise.claim}”" } } }
+        }
+        if !current.premise_changes.is_empty() {
+            p { id: "official-premise-status", "Premise changed — review needed. A premise of this official content changed after it was officialized at Topic v{current.topic_version}." }
+            ol { id: "official-premise-changes", for change in &current.premise_changes { li { "{change.text}" } } }
+        }
         h4 { "Agreed by" } ul { id: "official-agreed-by", for handle in &current.agreed_by { li { "{handle}" } } }
         p { "Officialized by {current.officialized_by} · {crate::workbench::utc(current.officialized_at_micros)}" }
         p { id: "official-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
@@ -246,6 +254,7 @@ fn OfficialRecords(
                         p { class: "whitespace-pre-wrap", "{record.wording}" }
                         p { "Conditions: {record.conditions.as_deref().unwrap_or(\"None stated\")}" }
                         p { "Uncertainty: {record.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
+                        if !record.premises.is_empty() { p { "{crate::agreement::premises_line(&record.premises)}" } }
                         p { "Agreed by: {record.agreed_by.join(\", \")}" }
                         p { "Officialized by {record.officialized_by} · {crate::workbench::utc(record.officialized_at_micros)}" }
                     }
@@ -336,6 +345,17 @@ mod tests {
             agreed_by: vec!["a former member".into(), "observer".into()],
             officialized_by: "a former member".into(),
             officialized_at_micros: 0,
+            premises: Vec::new(),
+            premise_changes: Vec::new(),
+        }
+    }
+
+    fn premise(id: u128, claim: &str) -> DecisionPremiseWire {
+        DecisionPremiseWire {
+            claim_id: Uuid::from_u128(id),
+            claim: claim.into(),
+            state: "Conditional assumption".into(),
+            condition: Some("Audit first".into()),
         }
     }
 
@@ -346,14 +366,17 @@ mod tests {
     }
 
     fn render(current: bool) -> String {
-        let data = OfficialContentWire {
+        render_data(OfficialContentWire {
             schema_version: 1,
             topic_version: 8,
             read_at_micros: 0,
             current_wording_version: Some(3),
             current: current.then(|| record(2)),
             past: if current { vec![record(1)] } else { vec![] },
-        };
+        })
+    }
+
+    fn render_data(data: OfficialContentWire) -> String {
         let mut dom = VirtualDom::new_with_props(
             Harness,
             HarnessProps {
@@ -391,6 +414,55 @@ mod tests {
         ] { assert!(html.contains(text), "missing {text}: {html}"); }
         assert!(html.contains("href=\"#claim-"));
         assert!(!html.contains("Reason not used in official view"));
+        assert!(!html.contains("<article"));
+        assert!(!html.contains("role=\"status\""));
+        assert!(!html.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn records_without_premises_render_no_premise_lines() {
+        let html = render(true);
+        assert!(!html.contains("Premises"));
+        assert!(!html.contains("official-premises"));
+        assert!(!html.contains("official-premise-status"));
+        assert!(!html.contains("official-premise-changes"));
+    }
+
+    #[test]
+    fn current_and_past_records_show_premises_and_current_premise_changes() {
+        let change = "Premise changed — review needed: “Pilot log” changed from v1 to v2 at Topic v8; it is cited by decision premise “Most decisions are written down”.";
+        let mut current = record(2);
+        current.premises = vec![premise(10, "Most decisions are written down")];
+        current.premise_changes = vec![PremiseChangeWire {
+            topic_version: 8,
+            premise_claim_id: Uuid::from_u128(10),
+            text: change.into(),
+            path: vec!["Most decisions are written down".into()],
+        }];
+        let mut past = record(1);
+        past.premises = vec![
+            premise(10, "Most decisions are written down"),
+            premise(11, "Teams keep notes"),
+        ];
+        let html = render_data(OfficialContentWire {
+            schema_version: 1,
+            topic_version: 8,
+            read_at_micros: 0,
+            current_wording_version: Some(2),
+            current: Some(current),
+            past: vec![past],
+        });
+        assert!(html.contains("<h4>Premises</h4>"));
+        assert!(html.contains("<ul id=\"official-premises\">"));
+        assert!(html.contains("<li>Conditional assumption: “Most decisions are written down”</li>"));
+        assert!(html.contains("id=\"official-premise-status\""));
+        assert!(html.contains("Premise changed — review needed. A premise of this official content changed after it was officialized at Topic v6."));
+        assert!(html.contains("<ol id=\"official-premise-changes\">"));
+        assert!(html.contains(&format!("<li>{change}</li>")));
+        assert!(html.contains("Premises: “Most decisions are written down”; “Teams keep notes”"));
+        assert!(html.find("Uncertainty").unwrap() < html.find("official-premises").unwrap());
+        assert!(html.find("official-premises").unwrap() < html.find("official-agreed-by").unwrap());
+        assert!(!html.contains(&Uuid::from_u128(10).to_string()));
         assert!(!html.contains("<article"));
         assert!(!html.contains("role=\"status\""));
         assert!(!html.contains("role=\"alert\""));

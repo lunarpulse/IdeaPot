@@ -1063,6 +1063,7 @@ async fn real_alignment_stance_and_agreement_records_do_not_influence_reuse_outp
                 wording: "Keep the person's decision separate".into(),
                 conditions: String::new(),
                 uncertainty: String::new(),
+                premises: Vec::new(),
             },
         },
     )

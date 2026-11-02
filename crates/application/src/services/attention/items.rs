@@ -88,6 +88,8 @@ pub(super) struct TopicRead<'a> {
     pub(super) s0: &'a WorkbenchSnapshot,
     /// The topic as last read; the final authorization.
     pub(super) s2: &'a crate::TopicAccessSnapshot,
+    /// Verified premise changes of `s0`, folded once per topic read.
+    pub(super) premise_changes: &'a [crate::RecordedPremiseChange],
     pub(super) workbench: &'a TopicWorkbenchWire,
     pub(super) understanding: &'a TopicUnderstandingWire,
     pub(super) agreement: &'a TopicAgreementWire,
@@ -272,6 +274,7 @@ pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
     let causes = context_reason::causes_since(
         read.viewer,
         read.s0,
+        read.premise_changes,
         check.topic_version,
         Some(check.alignment_id),
     );
@@ -706,6 +709,93 @@ pub(super) fn conditions_item(read: &TopicRead<'_>) -> Option<Draft> {
     // An empty string means the current wording has no conditions.
     item.conditions = Some(decision.conditions.clone().unwrap_or_default());
     item.links = vec![link("Open decision and consensus", "decision".into())];
+    Some(item)
+}
+
+/// D6: a linked premise changed and this viewer has not restated since.
+pub(super) fn decision_premise_item(read: &TopicRead<'_>) -> Option<Draft> {
+    let decision = read.agreement.decision.as_ref()?;
+    let review = decision.premise_review.as_ref()?;
+    if !review.review_needed {
+        return None;
+    }
+    let last = review.changes.last()?;
+    if read.agreement.viewer_related
+        && read.agreement.related_members.iter().any(|member| {
+            member.is_viewer
+                && member.statement.as_ref().is_some_and(|statement| {
+                    statement.wording_version == decision.wording_version
+                        && statement.topic_version >= last.topic_version
+                })
+        })
+    {
+        return None;
+    }
+    let premise = decision
+        .premises
+        .iter()
+        .find(|premise| premise.claim_id == last.premise_claim_id)?;
+    let mut topic_version = 0;
+    let cause = read.s0.events.iter().find_map(|record| {
+        if record.header.stream_id != read.topic_id {
+            return None;
+        }
+        topic_version += 1;
+        match &record.event {
+            DomainEvent::TopicContextAdvanced(event) if topic_version == last.topic_version => {
+                event.cause.as_ref().filter(|cause| {
+                    cause.kind == ideapot_domain::cause::ChangeCauseKind::PremiseChanged
+                })
+            }
+            _ => None,
+        }
+    })?;
+    let source_index = read
+        .s0
+        .events
+        .iter()
+        .position(|record| record.header.event_id == cause.event_id)?;
+    let source = &read.s0.events[source_index];
+    let previous_state = match &source.event {
+        DomainEvent::ClaimReviewed(event) if event.claim_id == premise.claim_id => read.s0.events
+            [..source_index]
+            .iter()
+            .rev()
+            .find_map(|record| match &record.event {
+                DomainEvent::ClaimReviewed(event) if event.claim_id == premise.claim_id => {
+                    Some(state_label(event.state).to_owned())
+                }
+                DomainEvent::ClaimRecorded(event) if event.claim_id == premise.claim_id => {
+                    Some(state_label(event.state).to_owned())
+                }
+                _ => None,
+            }),
+        _ => None,
+    };
+    let mut item = read.draft(
+        "decision_premise_changed",
+        AttentionCategory::DissentAndPremises,
+        ideapot_domain::agreement::decision_stream_id(read.topic_id),
+        cause.event_id,
+        source.header.recorded_at,
+        [
+            "A premise of the decision changed — review needed.".into(),
+            format!("Decision wording v{} depends on “{}”. Statements recorded before Topic v{} do not count.",
+                decision.wording_version, premise.claim, last.topic_version),
+            if read.agreement.viewer_related {
+                "Review the premise change and state your position again.".into()
+            } else { "Review the premise change.".into() },
+        ],
+    );
+    item.premise = Some(AttentionPremiseWire {
+        state: premise.state.clone(),
+        previous_state,
+        condition: premise.condition.clone(),
+    });
+    item.links = vec![
+        link("Open decision and consensus", "decision".into()),
+        link("Open the premise", format!("claim-{}", premise.claim_id)),
+    ];
     Some(item)
 }
 
