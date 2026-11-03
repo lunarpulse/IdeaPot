@@ -1,0 +1,1232 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-09 impact review: the changes with a recorded cause in one topic, newest
+//! first, each followed by what it affects. Read only; the screen has no
+//! command and renders only what exists in the viewer's authorized read.
+use crate::execution::{kind as judgment_kind, reversibility_text, state_attr, state_text};
+use crate::workbench::utc;
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::impact::*;
+use ideapot_wire::{ChangeKind, RoundStatusWire};
+
+/// Only these change a cause, an affected record or the viewer's own check.
+const IMPACT_KINDS: &[ChangeKind] = &[
+    ChangeKind::Topic,
+    ChangeKind::Claim,
+    ChangeKind::Agreement,
+    ChangeKind::Understanding,
+    ChangeKind::Execution,
+];
+
+/// The label of every S-09 link on other screens and in attention items.
+pub(crate) const REVIEW_IMPACT: &str = "Review the impact (S-09)";
+
+/// The S-09 screen head of a topic; other screens link here.
+pub(crate) fn impact_href(topic_id: impl std::fmt::Display) -> String {
+    format!("/topics/{topic_id}/impact")
+}
+
+#[cfg(feature = "server")]
+fn service() -> Result<ideapot_application::ImpactReviewService, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(ideapot_application::ImpactReviewService::new(
+        state
+            .workbench_read
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_access
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state
+            .topic_content
+            .clone()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        state.clock_port.clone(),
+    ))
+}
+
+/// A missing principal and an unparseable account id are the same "not found".
+#[cfg(feature = "server")]
+async fn viewer() -> Result<Uuid, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+}
+
+/// Unreflected read for server tests.
+#[cfg(feature = "server")]
+pub async fn read_impact_review(topic_id: String) -> Result<ImpactReviewWire, ServerFnError> {
+    let viewer = viewer().await?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    service()?
+        .read_reflected(viewer, topic)
+        .await
+        .map(|(value, _)| value)
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A non-member topic, an unknown one and an unparseable id are the same "not found".
+#[server]
+pub async fn read_impact_review_reflected(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<ImpactReviewWire>, ServerFnError> {
+    let viewer = viewer().await?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (value, position) = service()?
+        .read_reflected(viewer, topic)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
+// ── Wording ────────────────────────────────────────────────────────────────
+
+const SCOPE: &str = "Changes with a recorded cause in this topic, newest first, each followed by what it affects. You see only what your access allows; other members' understanding checks are never shown.";
+const UNCAUSED: &str = "Topic changes without a recorded cause (purpose, key questions, members and relatedness) also make earlier statements and understanding checks not current. They are not listed here.";
+const EMPTY: &str = "No changes with a recorded cause in this topic yet. Material revisions, withdrawals and lost original locations, corrected claims, invariant revisions and premise changes appear here.";
+
+fn kind_attr(kind: ImpactCauseKindWire) -> &'static str {
+    match kind {
+        ImpactCauseKindWire::MaterialRevised => "material_revised",
+        ImpactCauseKindWire::MaterialWithdrawn => "material_withdrawn",
+        ImpactCauseKindWire::MaterialAccessLost => "material_access_lost",
+        ImpactCauseKindWire::ClaimCorrected => "claim_corrected",
+        ImpactCauseKindWire::InvariantRevised => "invariant_revised",
+        ImpactCauseKindWire::PremiseChanged => "premise_changed",
+        ImpactCauseKindWire::Unverified => "unverified",
+    }
+}
+
+fn kinds_attr(kinds: &[ImpactCauseKindWire]) -> String {
+    kinds
+        .iter()
+        .map(|kind| kind_attr(*kind))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn heading(change: &ImpactChangeWire) -> String {
+    match change.topic_versions.last() {
+        Some(last) if change.topic_versions.len() >= 2 => {
+            format!("Change at Topic v{}–v{last}", change.topic_version)
+        }
+        _ => format!("Change at Topic v{}", change.topic_version),
+    }
+}
+
+fn agreed_by(agreement: &ImpactAgreementWire) -> Option<String> {
+    (agreement.outcome == ImpactAgreementOutcomeWire::Agreement)
+        .then(|| format!("Agreed by: {}", agreement.agreed_by.join(", ")))
+}
+
+/// The agreement now, at the current topic version.
+fn new_agreement_text(agreement: &ImpactAgreementWire) -> String {
+    let (w, n) = (agreement.wording_version, agreement.topic_version);
+    match agreement.outcome {
+        ImpactAgreementOutcomeWire::Agreement => {
+            format!("New agreement: every related member agreed on decision wording v{w} at Topic v{n}.")
+        }
+        ImpactAgreementOutcomeWire::NoAgreement => format!(
+            "No agreement at Topic v{n} yet: {} of {} related members agreed on decision wording v{w}.",
+            agreement.agree, agreement.related
+        ),
+        ImpactAgreementOutcomeWire::TooFewRelatedMembers => format!(
+            "No agreement at Topic v{n} yet: a decision needs at least two related members."
+        ),
+    }
+}
+
+/// The agreement just before a change, at the topic version before it.
+fn past_agreement_text(agreement: &ImpactAgreementWire) -> String {
+    let (w, b) = (agreement.wording_version, agreement.topic_version);
+    match agreement.outcome {
+        ImpactAgreementOutcomeWire::Agreement => format!(
+            "Past agreement: every related member agreed on decision wording v{w} at Topic v{b}. It does not count after this change."
+        ),
+        ImpactAgreementOutcomeWire::NoAgreement => format!(
+            "Before this change there was no agreement on decision wording v{w} at Topic v{b}: {} of {} related members agreed.",
+            agreement.agree, agreement.related
+        ),
+        ImpactAgreementOutcomeWire::TooFewRelatedMembers => format!(
+            "Before this change there was no agreement on decision wording v{w} at Topic v{b}: a decision needs at least two related members."
+        ),
+    }
+}
+
+fn current_official_text(official: Option<&ImpactOfficialRecordWire>) -> String {
+    match official {
+        Some(record) => format!(
+            "Current official version {}: decision wording v{}, officialized at Topic v{}.",
+            record.official_version, record.wording_version, record.topic_version
+        ),
+        None => "No official content yet.".into(),
+    }
+}
+
+fn claim_text(claim: &ImpactClaimWire) -> String {
+    let role = match claim.role {
+        ImpactClaimRoleWire::CitesSource => {
+            format!(
+                "“{}” — {}. Cites the changed source.",
+                claim.claim, claim.state
+            )
+        }
+        ImpactClaimRoleWire::Corrected => format!(
+            "“{}” — corrected from {} to {}.",
+            claim.claim,
+            claim.previous_state.as_deref().unwrap_or("Recorded"),
+            claim.state
+        ),
+        ImpactClaimRoleWire::DependsOnCorrected => format!(
+            "“{}” — {}. Depends on the corrected claim.",
+            claim.claim, claim.state
+        ),
+        ImpactClaimRoleWire::Premise => {
+            format!("“{}” — {}. Decision premise.", claim.claim, claim.state)
+        }
+        ImpactClaimRoleWire::PremiseChain => format!(
+            "“{}” — {}. In the premise chain of the decision.",
+            claim.claim, claim.state
+        ),
+    };
+    match claim.review {
+        ImpactClaimReviewWire::ReviewNeeded => format!("{role} Review needed."),
+        ImpactClaimReviewWire::ReviewedSince => format!("{role} Reviewed since this change."),
+        ImpactClaimReviewWire::NotApplicable => role,
+    }
+}
+
+fn role_attr(role: ImpactClaimRoleWire) -> &'static str {
+    match role {
+        ImpactClaimRoleWire::CitesSource => "cites_source",
+        ImpactClaimRoleWire::Corrected => "corrected",
+        ImpactClaimRoleWire::DependsOnCorrected => "depends_on_corrected",
+        ImpactClaimRoleWire::Premise => "premise",
+        ImpactClaimRoleWire::PremiseChain => "premise_chain",
+    }
+}
+
+fn status_attr(status: ImpactObjectionStatusWire) -> &'static str {
+    match status {
+        ImpactObjectionStatusWire::Reviewing => "reviewing",
+        ImpactObjectionStatusWire::Accepted => "accepted",
+        ImpactObjectionStatusWire::Unresolved => "unresolved",
+        ImpactObjectionStatusWire::Rejected => "rejected",
+    }
+}
+
+fn objection_text(objection: &ImpactObjectionWire) -> String {
+    let status = match objection.status {
+        ImpactObjectionStatusWire::Reviewing => "under review",
+        ImpactObjectionStatusWire::Accepted => "accepted",
+        ImpactObjectionStatusWire::Unresolved => "unresolved",
+        ImpactObjectionStatusWire::Rejected => "rejected",
+    };
+    format!(
+        "Objection by {} to “{}”: {} — {status}.",
+        objection.raised_by, objection.claim, objection.reason
+    )
+}
+
+fn resolution_text(resolution: &ImpactResolutionWire) -> String {
+    let status = match resolution.status {
+        ImpactObjectionStatusWire::Reviewing => "Reviewing",
+        ImpactObjectionStatusWire::Accepted => "Accepted",
+        ImpactObjectionStatusWire::Unresolved => "Unresolved",
+        ImpactObjectionStatusWire::Rejected => "Rejected",
+    };
+    match &resolution.reason {
+        Some(reason) => format!("{status} by {}: {reason}.", resolution.resolved_by),
+        None => format!(
+            "{status} by {}. No reason recorded.",
+            resolution.resolved_by
+        ),
+    }
+}
+
+fn understanding_text(understanding: &ImpactUnderstandingWire, topic_version: u64) -> String {
+    let again = match understanding.checked_again_at_topic_version {
+        Some(again) => format!("You checked again at Topic v{again}."),
+        None => format!("Check your understanding again at Topic v{topic_version}."),
+    };
+    format!(
+        "Your understanding check at Topic v{} no longer counts after this change. {again}",
+        understanding.checked_at_topic_version
+    )
+}
+
+fn decision_impact_text(decision: &ImpactDecisionWire, topic_version: u64) -> String {
+    let w = decision.wording_version;
+    if decision.determined {
+        format!("Determined: this change reaches a premise of decision wording v{w}.")
+    } else {
+        format!("Undetermined: no premise of decision wording v{w} is linked to this change. Statements and understanding checks from before Topic v{topic_version} no longer count because the topic context changed.")
+    }
+}
+
+fn official_lines(official: &ImpactOfficialWire) -> [String; 3] {
+    let now = match (official.current, official.replaced_by) {
+        (true, _) => "It is still the current official version.".to_owned(),
+        (false, Some(next)) => {
+            format!("It is a past official version now; official version {next} replaced it.")
+        }
+        (false, None) => "It is a past official version now.".to_owned(),
+    };
+    let impact = if official.determined {
+        "Determined: this change reaches a premise of its decision wording."
+    } else {
+        "Undetermined: no premise of its decision wording is linked to this change."
+    };
+    [
+        format!(
+            "Official version {} was the current official content when this change happened: decision wording v{}, officialized at Topic v{}.",
+            official.official_version, official.wording_version, official.topic_version
+        ),
+        now,
+        impact.to_owned(),
+    ]
+}
+
+/// The holding judgment and whether the current round is pending; "No
+/// judgment recorded." only when neither exists (the 5.3 rule).
+fn judgment_lines(execution: &ImpactExecutionWire) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(judgment) = execution.held {
+        lines.push(format!("Judgment holds: {}.", judgment_kind(judgment)));
+    }
+    if execution.round_status == RoundStatusWire::Pending {
+        lines.push("Judgment pending.".into());
+    }
+    if lines.is_empty() {
+        lines.push("No judgment recorded.".into());
+    }
+    lines
+}
+
+fn person_text(person: &ImpactPersonWire, topic_version: u64) -> String {
+    let mut roles = Vec::new();
+    if person.owner {
+        roles.push("topic owner and required judge for the affected executions".to_owned());
+    }
+    if person.related {
+        roles.push(format!(
+            "related member: statements and understanding checks before Topic v{topic_version} do not count"
+        ));
+    }
+    match person.assignee_of.as_slice() {
+        [] => {}
+        [number] => roles.push(format!("assignee of Execution {number}")),
+        numbers => roles.push(format!(
+            "assignee of Executions {}",
+            numbers
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+    format!("{} — {}", person.handle, roles.join("; "))
+}
+
+// ── Components ─────────────────────────────────────────────────────────────
+
+/// The S-09 route. Mounted only while the route is open, so its live
+/// re-reads cost nothing on the topic screen.
+#[component]
+pub fn ImpactReview(topic_id: String) -> Element {
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), IMPACT_KINDS);
+    let mut reload = use_signal(|| 0_u64);
+    let mut hydrated = use_signal(|| false);
+    use_effect(move || hydrated.set(true));
+    let mut snapshot = use_signal(|| None::<(ImpactReviewWire, String)>);
+    let topic = Uuid::parse_str(&topic_id).ok();
+    let mut resource = use_resource(use_reactive!(|topic_id| {
+        let _ = reload();
+        let minimum = minimum();
+        async move {
+            // A burst of changes restarts this read; waiting briefly first lets
+            // only the last one of the burst reach the server.
+            #[cfg(feature = "web")]
+            if minimum.is_some() {
+                gloo_timers::future::TimeoutFuture::new(300).await;
+            }
+            let result = crate::live_updates::read_reflected(|| {
+                read_impact_review_reflected(topic_id.clone(), minimum.clone())
+            })
+            .await;
+            if let Ok((_, cursor)) = &result {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+            }
+            result
+        }
+    }));
+    let response = resource.read();
+    let denied = matches!(
+        &*response,
+        Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found"
+    );
+    if denied {
+        if snapshot.peek().is_some() {
+            snapshot.set(None);
+        }
+    } else if let Some(Ok(value)) = &*response {
+        if snapshot.peek().as_ref() != Some(value) {
+            snapshot.set(Some(value.clone()));
+        }
+    }
+    let failed = matches!(&*response, Some(Err(_)));
+    drop(response);
+    // The first successful render consumes a row fragment once; live
+    // re-reads never scroll.
+    #[cfg(feature = "web")]
+    {
+        let mut scroll_pending = use_signal(|| true);
+        use_effect(move || {
+            if snapshot.read().is_none() || !*scroll_pending.peek() {
+                return;
+            }
+            scroll_pending.set(false);
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            let Some(target) = document
+                .url()
+                .ok()
+                .and_then(|url| url.split_once('#').map(|(_, fragment)| fragment.to_owned()))
+            else {
+                return;
+            };
+            if !target.starts_with("impact-change-v") {
+                return;
+            }
+            if let Some(element) = document.get_element_by_id(&target) {
+                element.scroll_into_view();
+            }
+        });
+    }
+    rsx! {
+        main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
+            div { class: "mx-auto w-full max-w-4xl px-4 py-8",
+                Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
+                section { id: "impact-review", "data-component": "impact-review", "data-hydrated": "{hydrated}", "aria-labelledby": "impact-review-heading", class: "mt-4",
+                    h1 { id: "impact-review-heading", class: "text-display", "Impact review" }
+                    p { id: "impact-review-scope", "{SCOPE}" }
+                    if denied {
+                        p { role: "alert", "Topic unavailable" }
+                    } else if let (Some((data, cursor)), Some(topic)) = (snapshot(), topic) {
+                        div { "data-reflected-cursor": "{cursor}",
+                            button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2", onclick: move |_| reload += 1, "Reload impact review" }
+                            ImpactRecords { topic_id: topic, data }
+                            if failed {
+                                p { role: "alert", "Impact review could not be loaded." }
+                                button { r#type: "button", onclick: move |_| resource.restart(), "Retry impact review" }
+                            }
+                        }
+                    } else if failed {
+                        p { role: "alert", "Impact review could not be loaded." }
+                        button { r#type: "button", onclick: move |_| resource.restart(), "Retry impact review" }
+                    } else {
+                        p { role: "status", "Loading impact review…" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ImpactRecords(topic_id: Uuid, data: ImpactReviewWire) -> Element {
+    rsx! {
+        p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
+        p { id: "impact-review-uncaused", "{UNCAUSED}" }
+        if data.changes.is_empty() {
+            p { id: "impact-review-empty", "{EMPTY}" }
+        }
+        if let Some(current) = &data.current {
+            section { id: "impact-current", "aria-labelledby": "impact-current-heading", class: "mt-5 rounded border border-rule p-5",
+                h2 { id: "impact-current-heading", class: "text-doc-h3", "Current decision state" }
+                match &current.agreement {
+                    Some(agreement) => rsx! {
+                        p { id: "impact-current-agreement", "{new_agreement_text(agreement)}" }
+                        if let Some(line) = agreed_by(agreement) { p { "{line}" } }
+                    },
+                    None => rsx! { p { id: "impact-current-agreement", "No decision wording yet." } },
+                }
+                p { id: "impact-current-official", "{current_official_text(current.official.as_ref())}" }
+                a { class: "underline", href: "/topic/{topic_id}#decision", "Open decision and consensus (S-08)" }
+            }
+        }
+        if !data.changes.is_empty() {
+            ol { id: "impact-changes", class: "mt-5 flex flex-col gap-5",
+                for change in data.changes.iter() {
+                    ChangeRow { key: "{change.topic_version}", topic_id, change: change.clone(), topic_version: data.topic_version }
+                }
+            }
+        }
+    }
+}
+
+/// One source event: cause, then what it affects. Empty parts render
+/// nothing, not even their heading.
+#[component]
+fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> Element {
+    let id = format!("impact-change-v{}", change.topic_version);
+    let t = change.topic_version;
+    rsx! {
+        li { id: "{id}", "data-change-kinds": "{kinds_attr(&change.kinds)}", class: "rounded border border-rule p-5",
+            h2 { class: "text-doc-h3", "{heading(&change)}" }
+            ul { id: "{id}-causes", for (index, cause) in change.causes.iter().enumerate() { li { key: "{index}", "{cause}" } } }
+            if let Some(reason) = &change.reason { p { id: "{id}-reason", class: "whitespace-pre-wrap", "Reason: {reason}" } }
+            if let Some(by) = &change.changed_by { p { id: "{id}-by", "Changed by {by} · {utc(change.recorded_at_micros)}" } }
+            if let Some(material_id) = change.material_id {
+                a { class: "block underline", href: "/topic/{topic_id}#material-{material_id}", "Open the source in the topic workbench" }
+            }
+            if !change.claims.is_empty() {
+                h3 { class: "mt-3 font-semibold", "Affected claims" }
+                ul { id: "{id}-claims",
+                    for claim in change.claims.iter() {
+                        li { key: "{claim.claim_id}", "data-claim-role": role_attr(claim.role),
+                            "{claim_text(claim)} "
+                            a { class: "underline", href: "/topic/{topic_id}#claim-{claim.claim_id}", "Open claim" }
+                        }
+                    }
+                }
+            }
+            if !change.objections.is_empty() {
+                h3 { class: "mt-3 font-semibold", "Objections on these claims" }
+                ul { id: "{id}-objections",
+                    for (index, objection) in change.objections.iter().enumerate() {
+                        li { key: "{index}", "data-objection-status": status_attr(objection.status),
+                            "{objection_text(objection)}"
+                            if let Some(resolution) = &objection.resolution { p { "{resolution_text(resolution)}" } }
+                            if objection.made_this_change { p { "Accepting this objection made this change." } }
+                        }
+                    }
+                }
+            }
+            if let Some(understanding) = &change.my_understanding {
+                h3 { class: "mt-3 font-semibold", "Your understanding" }
+                p { id: "{id}-my-understanding", "{understanding_text(understanding, topic_version)}" }
+                a { class: "underline", href: "/topic/{topic_id}#understanding", "Open understanding and stance (S-07)" }
+            }
+            if let Some(decision) = &change.decision {
+                h3 { class: "mt-3 font-semibold", "Decision" }
+                div { id: "{id}-decision",
+                    p { id: "{id}-decision-impact", "{decision_impact_text(decision, t)}" }
+                    if decision.determined && !decision.premise_changes.is_empty() {
+                        ul { for (index, text) in decision.premise_changes.iter().enumerate() { li { key: "{index}", "{text}" } } }
+                    }
+                    if decision.determined && decision.chain.len() >= 2 {
+                        p { "{crate::agreement::chain_line(&decision.chain)}" }
+                    }
+                    p { id: "{id}-past-agreement", "{past_agreement_text(&decision.before)}" }
+                    if let Some(line) = agreed_by(&decision.before) { p { "{line}" } }
+                }
+            }
+            if let Some(official) = &change.official {
+                h3 { class: "mt-3 font-semibold", "Official content" }
+                ul { id: "{id}-official",
+                    li { id: "{id}-official-{official.official_version}", "data-official-state": if official.current { "current" } else { "past" },
+                        for (index, line) in official_lines(official).into_iter().enumerate() { p { key: "{index}", "{line}" } }
+                    }
+                }
+            }
+            if !change.executions.is_empty() {
+                h3 { class: "mt-3 font-semibold", "Executions" }
+                p { "Execution states are separate from agreement and official content." }
+                ul { id: "{id}-executions",
+                    for execution in change.executions.iter() {
+                        li { key: "{execution.number}", id: "{id}-execution-{execution.number}", "data-execution-state": state_attr(execution.state),
+                            p { "Execution {execution.number}: {execution.name}" }
+                            p { "{state_text(execution.state)}" }
+                            p { "{reversibility_text(execution.reversibility)}" }
+                            for (index, line) in judgment_lines(execution).into_iter().enumerate() { p { key: "{index}", "{line}" } }
+                            if execution.completed { p { "Progress: Completed" } }
+                            p { "Assignee: {execution.assignee}" }
+                            a { class: "underline", href: "/topic/{topic_id}#execution-{execution.number}", "Open execution (S-02)" }
+                        }
+                    }
+                }
+            }
+            if !change.artifacts.is_empty() {
+                h3 { class: "mt-3 font-semibold", "Linked artifacts" }
+                ul { id: "{id}-artifacts",
+                    for artifact in change.artifacts.iter() {
+                        li { key: "{artifact.number}", "Linked artifact {artifact.number}, version {artifact.artifact_version}: marked affected by this change. The artifact itself is unchanged." }
+                    }
+                }
+            }
+            if !change.people.is_empty() {
+                h3 { class: "mt-3 font-semibold", "Affected people" }
+                ul { id: "{id}-people",
+                    for person in change.people.iter() { li { key: "{person.handle}", "{person_text(person, t)}" } }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ideapot_wire::{ExecutionJudgmentWire, ExecutionStateWire, ReversibilityWire};
+
+    const TOPIC: u128 = 7;
+
+    fn topic() -> Uuid {
+        Uuid::from_u128(TOPIC)
+    }
+
+    fn agreement(outcome: ImpactAgreementOutcomeWire, topic_version: u64) -> ImpactAgreementWire {
+        ImpactAgreementWire {
+            wording_version: 1,
+            topic_version,
+            outcome,
+            related: 2,
+            agree: if outcome == ImpactAgreementOutcomeWire::Agreement {
+                2
+            } else {
+                1
+            },
+            agreed_by: if outcome == ImpactAgreementOutcomeWire::Agreement {
+                vec!["observer".into(), "owner".into()]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn bare(topic_version: u64, kind: ImpactCauseKindWire, cause: &str) -> ImpactChangeWire {
+        ImpactChangeWire {
+            topic_version,
+            topic_versions: vec![topic_version],
+            recorded_at_micros: 2_000_000,
+            kinds: vec![kind],
+            causes: vec![cause.into()],
+            reason: None,
+            changed_by: None,
+            material_id: None,
+            claims: vec![],
+            objections: vec![],
+            my_understanding: None,
+            decision: None,
+            official: None,
+            executions: vec![],
+            artifacts: vec![],
+            people: vec![],
+        }
+    }
+
+    fn claim(
+        id: u128,
+        role: ImpactClaimRoleWire,
+        review: ImpactClaimReviewWire,
+    ) -> ImpactClaimWire {
+        ImpactClaimWire {
+            claim_id: Uuid::from_u128(id),
+            claim: format!("Claim {id}"),
+            state: "Verified fact".into(),
+            previous_state: (role == ImpactClaimRoleWire::Corrected)
+                .then(|| "Conditional assumption".into()),
+            role,
+            review,
+        }
+    }
+
+    fn objection(
+        status: ImpactObjectionStatusWire,
+        resolution: Option<(ImpactObjectionStatusWire, Option<&str>)>,
+        made_this_change: bool,
+    ) -> ImpactObjectionWire {
+        ImpactObjectionWire {
+            claim_id: Uuid::from_u128(20),
+            claim: "Claim 20".into(),
+            raised_by: "a former member".into(),
+            reason: format!("Reason {}", status_attr(status)),
+            status,
+            resolution: resolution.map(|(status, reason)| ImpactResolutionWire {
+                status,
+                resolved_by: "owner".into(),
+                reason: reason.map(Into::into),
+            }),
+            made_this_change,
+        }
+    }
+
+    fn execution(
+        number: u64,
+        state: ExecutionStateWire,
+        reversibility: ReversibilityWire,
+        round_status: RoundStatusWire,
+        held: Option<ExecutionJudgmentWire>,
+        completed: bool,
+    ) -> ImpactExecutionWire {
+        ImpactExecutionWire {
+            number,
+            name: format!("Rollout {number}"),
+            assignee: "observer".into(),
+            state,
+            reversibility,
+            treated_as_irreversible: reversibility != ReversibilityWire::Reversible,
+            round_status,
+            held,
+            completed,
+        }
+    }
+
+    fn person(handle: &str, owner: bool, related: bool, assignee_of: Vec<u64>) -> ImpactPersonWire {
+        ImpactPersonWire {
+            handle: handle.into(),
+            owner,
+            related,
+            assignee_of,
+        }
+    }
+
+    /// Every part of a row is present.
+    fn full(topic_version: u64) -> ImpactChangeWire {
+        let mut change = bare(
+            topic_version,
+            ImpactCauseKindWire::MaterialRevised,
+            "“Pilot log” changed from v1 to v2.",
+        );
+        change.topic_versions = vec![topic_version, topic_version + 1];
+        change.kinds = vec![
+            ImpactCauseKindWire::MaterialRevised,
+            ImpactCauseKindWire::PremiseChanged,
+        ];
+        change
+            .causes
+            .push("Premise changed — review needed: “Pilot log” changed.".into());
+        change.reason = Some("Second team dropped".into());
+        change.changed_by = Some("owner".into());
+        change.material_id = Some(Uuid::from_u128(30));
+        change.claims = vec![
+            claim(
+                10,
+                ImpactClaimRoleWire::CitesSource,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+            claim(
+                11,
+                ImpactClaimRoleWire::Corrected,
+                ImpactClaimReviewWire::NotApplicable,
+            ),
+            claim(
+                12,
+                ImpactClaimRoleWire::DependsOnCorrected,
+                ImpactClaimReviewWire::ReviewedSince,
+            ),
+            claim(
+                13,
+                ImpactClaimRoleWire::Premise,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+            claim(
+                14,
+                ImpactClaimRoleWire::PremiseChain,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+        ];
+        change.objections = vec![
+            objection(ImpactObjectionStatusWire::Reviewing, None, false),
+            objection(
+                ImpactObjectionStatusWire::Accepted,
+                Some((ImpactObjectionStatusWire::Accepted, Some("Audit found it"))),
+                true,
+            ),
+            objection(
+                ImpactObjectionStatusWire::Unresolved,
+                Some((ImpactObjectionStatusWire::Unresolved, None)),
+                false,
+            ),
+            objection(
+                ImpactObjectionStatusWire::Rejected,
+                Some((ImpactObjectionStatusWire::Rejected, Some("Not supported"))),
+                false,
+            ),
+        ];
+        change.my_understanding = Some(ImpactUnderstandingWire {
+            checked_at_topic_version: topic_version - 1,
+            checked_again_at_topic_version: None,
+        });
+        change.decision = Some(ImpactDecisionWire {
+            wording_version: 1,
+            determined: true,
+            premise_changes: vec!["Premise changed — review needed: “Pilot log” changed.".into()],
+            chain: vec![
+                "Most decisions are written down".into(),
+                "Teams keep notes".into(),
+            ],
+            before: agreement(ImpactAgreementOutcomeWire::Agreement, topic_version - 1),
+        });
+        change.official = Some(ImpactOfficialWire {
+            official_version: 1,
+            wording_version: 1,
+            topic_version: topic_version - 1,
+            current: true,
+            replaced_by: None,
+            determined: true,
+        });
+        change.executions = vec![
+            execution(
+                1,
+                ExecutionStateWire::NotJudged,
+                ReversibilityWire::Irreversible,
+                RoundStatusWire::NotStated,
+                None,
+                false,
+            ),
+            execution(
+                2,
+                ExecutionStateWire::Maintained,
+                ReversibilityWire::Reversible,
+                RoundStatusWire::NotStated,
+                Some(ExecutionJudgmentWire::Maintain),
+                true,
+            ),
+            execution(
+                3,
+                ExecutionStateWire::NotJudged,
+                ReversibilityWire::Unclassified,
+                RoundStatusWire::Pending,
+                None,
+                false,
+            ),
+        ];
+        change.artifacts = vec![ImpactArtifactWire {
+            number: 1,
+            artifact_version: 1,
+        }];
+        change.people = vec![
+            person("observer", false, true, vec![1, 3]),
+            person("owner", true, true, vec![]),
+            person("solo", false, false, vec![2]),
+        ];
+        change
+    }
+
+    fn review(
+        current: Option<ImpactCurrentWire>,
+        changes: Vec<ImpactChangeWire>,
+    ) -> ImpactReviewWire {
+        ImpactReviewWire {
+            schema_version: 1,
+            topic_version: 9,
+            read_at_micros: 1_000_000,
+            current,
+            changes,
+        }
+    }
+
+    fn render(data: ImpactReviewWire) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            ImpactRecords,
+            ImpactRecordsProps {
+                topic_id: topic(),
+                data,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    fn current(official: bool) -> ImpactCurrentWire {
+        ImpactCurrentWire {
+            agreement: Some(agreement(ImpactAgreementOutcomeWire::NoAgreement, 9)),
+            official: official.then_some(ImpactOfficialRecordWire {
+                official_version: 2,
+                wording_version: 1,
+                topic_version: 8,
+            }),
+        }
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
+    }
+
+    fn assert_quiet(html: &str) {
+        for absent in [
+            "<article",
+            "role=\"status\"",
+            "role=\"alert\"",
+            "Reconsideration",
+            "Stopped pending",
+            "Participation objection",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn empty_review_shows_only_the_head_lines() {
+        let html = render(review(None, vec![]));
+        assert_in_order(
+            &html,
+            &[
+                "Topic v9 · Read at 1970-01-01 00:00:01 UTC",
+                &format!("<p id=\"impact-review-uncaused\">{UNCAUSED}</p>"),
+                &format!("<p id=\"impact-review-empty\">{EMPTY}</p>"),
+            ],
+        );
+        for absent in ["impact-current", "impact-changes", "<li", "<h2", "<h3"] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn current_decision_state_shows_new_agreement_and_current_official_version() {
+        let mut state = current(true);
+        state.agreement = Some(agreement(ImpactAgreementOutcomeWire::Agreement, 9));
+        let html = render(review(Some(state), vec![full(5)]));
+        assert_in_order(
+            &html,
+            &[
+                "<section id=\"impact-current\" aria-labelledby=\"impact-current-heading\"",
+                "<h2 id=\"impact-current-heading\"",
+                "Current decision state",
+                "<p id=\"impact-current-agreement\">New agreement: every related member agreed on decision wording v1 at Topic v9.</p>",
+                "<p>Agreed by: observer, owner</p>",
+                "<p id=\"impact-current-official\">Current official version 2: decision wording v1, officialized at Topic v8.</p>",
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#decision\"",
+                "Open decision and consensus (S-08)",
+                "<ol id=\"impact-changes\"",
+            ],
+        );
+        assert!(!html.contains("impact-review-empty"), "{html}");
+    }
+
+    #[test]
+    fn current_decision_state_covers_no_agreement_too_few_no_wording_and_no_official() {
+        let html = render(review(Some(current(false)), vec![full(5)]));
+        assert!(html.contains("No agreement at Topic v9 yet: 1 of 2 related members agreed on decision wording v1."), "{html}");
+        assert!(
+            html.contains("<p id=\"impact-current-official\">No official content yet.</p>"),
+            "{html}"
+        );
+        assert_eq!(
+            new_agreement_text(&agreement(
+                ImpactAgreementOutcomeWire::TooFewRelatedMembers,
+                4
+            )),
+            "No agreement at Topic v4 yet: a decision needs at least two related members."
+        );
+        let html = render(review(
+            Some(ImpactCurrentWire {
+                agreement: None,
+                official: None,
+            }),
+            vec![bare(
+                3,
+                ImpactCauseKindWire::Unverified,
+                "The topic context changed at Topic v3.",
+            )],
+        ));
+        assert!(
+            html.contains("<p id=\"impact-current-agreement\">No decision wording yet.</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("Agreed by"), "{html}");
+    }
+
+    #[test]
+    fn a_full_row_renders_cause_then_every_affected_part_in_order() {
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        let row = "impact-change-v5";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"material_revised premise_changed\""),
+                "Change at Topic v5–v6",
+                &format!("<ul id=\"{row}-causes\"><li>“Pilot log” changed from v1 to v2.</li><li>Premise changed — review needed: “Pilot log” changed.</li></ul>"),
+                &format!("<p id=\"{row}-reason\""),
+                "Reason: Second team dropped",
+                &format!("<p id=\"{row}-by\">Changed by owner · 1970-01-01 00:00:02 UTC</p>"),
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#material-00000000-0000-0000-0000-00000000001e\"",
+                "Open the source in the topic workbench",
+                "Affected claims",
+                &format!("<ul id=\"{row}-claims\">"),
+                "data-claim-role=\"cites_source\"",
+                "“Claim 10” — Verified fact. Cites the changed source. Review needed. ",
+                "#claim-00000000-0000-0000-0000-00000000000a\"",
+                "Open claim",
+                "data-claim-role=\"corrected\"",
+                "“Claim 11” — corrected from Conditional assumption to Verified fact. ",
+                "data-claim-role=\"depends_on_corrected\"",
+                "“Claim 12” — Verified fact. Depends on the corrected claim. Reviewed since this change. ",
+                "data-claim-role=\"premise\"",
+                "“Claim 13” — Verified fact. Decision premise. Review needed. ",
+                "data-claim-role=\"premise_chain\"",
+                "“Claim 14” — Verified fact. In the premise chain of the decision. Review needed. ",
+                "Objections on these claims",
+                &format!("<ul id=\"{row}-objections\">"),
+                "data-objection-status=\"reviewing\"",
+                "Objection by a former member to “Claim 20”: Reason reviewing — under review.",
+                "data-objection-status=\"accepted\"",
+                "— accepted.",
+                "<p>Accepted by owner: Audit found it.</p>",
+                "<p>Accepting this objection made this change.</p>",
+                "data-objection-status=\"unresolved\"",
+                "— unresolved.",
+                "<p>Unresolved by owner. No reason recorded.</p>",
+                "data-objection-status=\"rejected\"",
+                "— rejected.",
+                "<p>Rejected by owner: Not supported.</p>",
+                "Your understanding",
+                &format!("<p id=\"{row}-my-understanding\">Your understanding check at Topic v4 no longer counts after this change. Check your understanding again at Topic v9.</p>"),
+                "#understanding\"",
+                "Open understanding and stance (S-07)",
+                "<h3",
+                "Decision",
+                &format!("<div id=\"{row}-decision\">"),
+                &format!("<p id=\"{row}-decision-impact\">Determined: this change reaches a premise of decision wording v1.</p>"),
+                "<ul><li>Premise changed — review needed: “Pilot log” changed.</li></ul>",
+                "<p>Chain: “Most decisions are written down” → “Teams keep notes”</p>",
+                &format!("<p id=\"{row}-past-agreement\">Past agreement: every related member agreed on decision wording v1 at Topic v4. It does not count after this change.</p>"),
+                "<p>Agreed by: observer, owner</p>",
+                "Official content",
+                &format!("<ul id=\"{row}-official\"><li id=\"{row}-official-1\" data-official-state=\"current\">"),
+                "Official version 1 was the current official content when this change happened: decision wording v1, officialized at Topic v4.",
+                "It is still the current official version.",
+                "Determined: this change reaches a premise of its decision wording.",
+                "Executions",
+                "<p>Execution states are separate from agreement and official content.</p>",
+                &format!("<ul id=\"{row}-executions\">"),
+                &format!("id=\"{row}-execution-1\" data-execution-state=\"not_judged\""),
+                "<p>Execution 1: Rollout 1</p>",
+                "<p>Execution state: Not judged</p>",
+                "<p>Irreversible</p>",
+                "<p>No judgment recorded.</p>",
+                "<p>Assignee: observer</p>",
+                "#execution-1\"",
+                "Open execution (S-02)",
+                &format!("id=\"{row}-execution-2\" data-execution-state=\"maintained\""),
+                "<p>Execution state: Maintained</p>",
+                "<p>Reversible</p>",
+                "<p>Judgment holds: Maintain.</p>",
+                "<p>Progress: Completed</p>",
+                &format!("id=\"{row}-execution-3\""),
+                "<p>Unclassified — treated as irreversible</p>",
+                "<p>Judgment pending.</p>",
+                "Linked artifacts",
+                &format!("<ul id=\"{row}-artifacts\"><li>Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged.</li></ul>"),
+                "Affected people",
+                &format!("<ul id=\"{row}-people\">"),
+                "<li>observer — related member: statements and understanding checks before Topic v5 do not count; assignee of Executions 1, 3</li>",
+                "<li>owner — topic owner and required judge for the affected executions; related member: statements and understanding checks before Topic v5 do not count</li>",
+                "<li>solo — assignee of Execution 2</li>",
+            ],
+        );
+        assert_eq!(html.matches("Progress: Completed").count(), 1, "{html}");
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn a_minimal_row_has_no_empty_sections_or_headings() {
+        let html = render(review(
+            Some(current(false)),
+            vec![bare(
+                3,
+                ImpactCauseKindWire::Unverified,
+                "The topic context changed at Topic v3.",
+            )],
+        ));
+        assert!(
+            html.contains("<li id=\"impact-change-v3\" data-change-kinds=\"unverified\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("<h2 class=\"text-doc-h3\">Change at Topic v3</h2>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<li>The topic context changed at Topic v3.</li>"),
+            "{html}"
+        );
+        assert!(!html.contains("<h3"), "{html}");
+        for absent in [
+            "-reason",
+            "-by\"",
+            "#material-",
+            "-claims",
+            "-objections",
+            "-my-understanding",
+            "-decision",
+            "v3-official",
+            "data-official-state",
+            "-executions",
+            "-artifacts",
+            "-people",
+            "Changed by",
+            "Open the source",
+            "Agreed by",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn rows_keep_their_order_and_every_cause_kind_has_its_attribute() {
+        let kinds = [
+            (ImpactCauseKindWire::MaterialRevised, "material_revised"),
+            (ImpactCauseKindWire::MaterialWithdrawn, "material_withdrawn"),
+            (
+                ImpactCauseKindWire::MaterialAccessLost,
+                "material_access_lost",
+            ),
+            (ImpactCauseKindWire::ClaimCorrected, "claim_corrected"),
+            (ImpactCauseKindWire::InvariantRevised, "invariant_revised"),
+            (ImpactCauseKindWire::PremiseChanged, "premise_changed"),
+            (ImpactCauseKindWire::Unverified, "unverified"),
+        ];
+        let causes = [
+            "“Pilot log” changed from v1 to v2.",
+            "“Pilot log” was withdrawn.",
+            "“Pilot log” has an unavailable original location.",
+            "“Claim” was corrected after an objection: Verified fact → Uncertainty.",
+            "Invariant “Keep an audit trail” was revised to v2.",
+            "Premise changed — review needed: “Q”, on which decision premise “P” depends, changed from Conditional assumption to Uncertainty at Topic v3.",
+            "The topic context changed at Topic v2.",
+        ];
+        let changes = kinds
+            .iter()
+            .zip(causes)
+            .enumerate()
+            .map(|(index, ((kind, _), cause))| bare(9 - index as u64, *kind, cause))
+            .collect();
+        let html = render(review(Some(current(false)), changes));
+        let mut expected = Vec::new();
+        for (index, ((_, attr), cause)) in kinds.iter().zip(causes).enumerate() {
+            expected.push(format!(
+                "<li id=\"impact-change-v{}\" data-change-kinds=\"{attr}\"",
+                9 - index
+            ));
+            expected.push(format!("<li>{cause}</li>"));
+        }
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_in_order(&html, &expected);
+    }
+
+    #[test]
+    fn undetermined_decisions_past_and_replaced_official_versions_and_checked_again() {
+        let mut change = full(5);
+        if let Some(decision) = &mut change.decision {
+            decision.determined = false;
+            decision.before = agreement(ImpactAgreementOutcomeWire::NoAgreement, 4);
+        }
+        if let Some(official) = &mut change.official {
+            official.current = false;
+            official.replaced_by = Some(2);
+            official.determined = false;
+        }
+        change.my_understanding = Some(ImpactUnderstandingWire {
+            checked_at_topic_version: 4,
+            checked_again_at_topic_version: Some(7),
+        });
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v5";
+        for text in [
+            format!("<p id=\"{row}-decision-impact\">Undetermined: no premise of decision wording v1 is linked to this change. Statements and understanding checks from before Topic v5 no longer count because the topic context changed.</p>"),
+            format!("<p id=\"{row}-past-agreement\">Before this change there was no agreement on decision wording v1 at Topic v4: 1 of 2 related members agreed.</p>"),
+            format!("<li id=\"{row}-official-1\" data-official-state=\"past\">"),
+            "It is a past official version now; official version 2 replaced it.".into(),
+            "Undetermined: no premise of its decision wording is linked to this change.".into(),
+            "Your understanding check at Topic v4 no longer counts after this change. You checked again at Topic v7.".into(),
+        ] {
+            assert!(html.contains(&text), "missing {text}: {html}");
+        }
+        for absent in [
+            "Chain:",
+            "Determined:",
+            "Agreed by",
+            "Check your understanding again",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_eq!(
+            past_agreement_text(&agreement(ImpactAgreementOutcomeWire::TooFewRelatedMembers, 4)),
+            "Before this change there was no agreement on decision wording v1 at Topic v4: a decision needs at least two related members."
+        );
+    }
+
+    #[test]
+    fn a_determined_decision_with_a_one_claim_chain_shows_no_chain_line() {
+        let mut change = full(5);
+        if let Some(decision) = &mut change.decision {
+            decision.chain.truncate(1);
+        }
+        let html = render(review(Some(current(true)), vec![change]));
+        assert!(html.contains("Determined: this change reaches a premise of decision wording v1."));
+        assert!(!html.contains("Chain:"), "{html}");
+    }
+
+    #[test]
+    fn judgment_lines_follow_the_execution_rule() {
+        let held_and_pending = execution(
+            1,
+            ExecutionStateWire::Stopped,
+            ReversibilityWire::Reversible,
+            RoundStatusWire::Pending,
+            Some(ExecutionJudgmentWire::Stop),
+            false,
+        );
+        assert_eq!(
+            judgment_lines(&held_and_pending),
+            ["Judgment holds: Stop.", "Judgment pending."]
+        );
+        for (judgment, text) in [
+            (ExecutionJudgmentWire::Restrict, "Judgment holds: Restrict."),
+            (ExecutionJudgmentWire::Resume, "Judgment holds: Resume."),
+        ] {
+            let mut held = held_and_pending.clone();
+            held.round_status = RoundStatusWire::NotStated;
+            held.held = Some(judgment);
+            assert_eq!(judgment_lines(&held), [text]);
+        }
+    }
+
+    #[test]
+    fn the_only_identifiers_are_the_topic_claims_and_the_visible_material() {
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        let allowed: Vec<String> = [TOPIC, 10, 11, 12, 13, 14, 30]
+            .into_iter()
+            .map(|id| Uuid::from_u128(id).to_string())
+            .collect();
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("00000000-0000-0000-0000-") {
+            let id = &rest[at..at + 36];
+            assert!(allowed.iter().any(|allowed| allowed == id), "{id}: {html}");
+            rest = &rest[at + 36..];
+        }
+        // An objection's claim is addressed by text, never its id.
+        assert!(!html.contains(&Uuid::from_u128(20).to_string()), "{html}");
+    }
+
+    #[test]
+    fn impact_links_go_to_the_screen_head() {
+        assert_eq!(
+            impact_href(topic()),
+            "/topics/00000000-0000-0000-0000-000000000007/impact"
+        );
+        assert_eq!(REVIEW_IMPACT, "Review the impact (S-09)");
+        let route = crate::Route::ImpactReview {
+            topic_id: topic().to_string(),
+        };
+        assert_eq!(route.to_string(), impact_href(topic()));
+    }
+}

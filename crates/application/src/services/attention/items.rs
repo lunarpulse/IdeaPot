@@ -10,14 +10,14 @@ use ideapot_domain::{
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
-    AttentionLinkWire, AttentionPremiseWire, ClaimReviewNeedWire, ClaimWire, TopicAgreementWire,
-    TopicUnderstandingWire, TopicWorkbenchWire,
+    AttentionLinkWire, AttentionPremiseWire, AttentionScreenWire, ClaimReviewNeedWire, ClaimWire,
+    TopicAgreementWire, TopicUnderstandingWire, TopicWorkbenchWire,
 };
 
 use super::AttentionError;
 use crate::services::{
     access::AccessService,
-    context_reason,
+    context_reason, impact,
     workbench::{handle, objection_models, state_label, Fold},
 };
 use crate::{AccessReadPort, ContentStorePort, DomainEvent, Uuid, WorkbenchSnapshot};
@@ -55,6 +55,30 @@ fn link(label: &str, anchor: String) -> AttentionLinkWire {
     AttentionLinkWire {
         label: label.into(),
         anchor,
+        screen: AttentionScreenWire::Topic,
+    }
+}
+
+/// The S-09 row anchor (`impact-change-v{t}`) of the change made by `source`,
+/// an event the viewer's `s0` already holds. Computed from `s0`; never an
+/// extra read.
+fn impact_anchor(read: &TopicRead<'_>, source: Option<Uuid>) -> Option<String> {
+    source.and_then(|source| {
+        impact::change_anchor(read.viewer, read.s0, read.premise_changes, source)
+    })
+}
+
+/// The S-09 link appended after an item's own links: the row of the change
+/// made by `source`, else the impact review's heading.
+fn impact_link(read: &TopicRead<'_>, source: Option<Uuid>) -> AttentionLinkWire {
+    impact_link_to(impact_anchor(read, source).unwrap_or_else(|| "impact-review".into()))
+}
+
+fn impact_link_to(anchor: String) -> AttentionLinkWire {
+    AttentionLinkWire {
+        label: "Review the impact (S-09)".into(),
+        anchor,
+        screen: AttentionScreenWire::Impact,
     }
 }
 
@@ -262,6 +286,14 @@ fn topic_event_after(snapshot: &WorkbenchSnapshot, version: u64) -> Option<(Uuid
     latest
 }
 
+/// The source event of the first recorded cause after the viewer's own
+/// statement at `version` (C4's S-09 row), if any.
+fn statement_cause(read: &TopicRead<'_>, version: u64) -> Option<Uuid> {
+    context_reason::causes_since(read.viewer, read.s0, read.premise_changes, version, None)
+        .first()
+        .map(|cause| cause.event_id())
+}
+
 pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
     let check = read
         .understanding
@@ -315,10 +347,10 @@ pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
             ),
         ],
     );
-    item.links = vec![link(
-        "Open understanding and stance",
-        "understanding".into(),
-    )];
+    item.links = vec![
+        link("Open understanding and stance", "understanding".into()),
+        impact_link(read, causes.last().map(|cause| cause.event_id())),
+    ];
     Some(item)
 }
 
@@ -398,6 +430,12 @@ pub(super) fn claim_review_items(
         );
         item.premise = claim_premise(claim);
         item.links = vec![link("Open your claim", format!("claim-{}", claim.claim_id))];
+        // Only a change with an S-09 row links there: Only-me revisions,
+        // withdrawals and lost locations advance no topic version, so they
+        // have no row and get no link (no heading fallback for C2).
+        if let Some(anchor) = impact_anchor(read, change.map(|(event_id, _)| event_id)) {
+            item.links.push(impact_link_to(anchor));
+        }
         items.push(item);
     }
     items
@@ -529,7 +567,10 @@ pub(super) fn statement_item(read: &TopicRead<'_>) -> Option<Draft> {
             ),
         ],
     );
-    item.links = vec![link("Open decision and consensus", "decision".into())];
+    item.links = vec![
+        link("Open decision and consensus", "decision".into()),
+        impact_link(read, statement_cause(read, own.topic_version)),
+    ];
     Some(item)
 }
 
@@ -795,6 +836,7 @@ pub(super) fn decision_premise_item(read: &TopicRead<'_>) -> Option<Draft> {
     item.links = vec![
         link("Open decision and consensus", "decision".into()),
         link("Open the premise", format!("claim-{}", premise.claim_id)),
+        impact_link(read, Some(cause.event_id)),
     ];
     Some(item)
 }

@@ -47,7 +47,7 @@ pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire
 }
 
 #[component]
-fn InvariantHistory(history: Vec<InvariantHistoryWire>) -> Element {
+fn InvariantHistory(topic_id: Uuid, history: Vec<InvariantHistoryWire>) -> Element {
     rsx! {
         section { "aria-label": "Change history", class: "mt-3",
             h3 { class: "font-semibold", "Change history" }
@@ -62,6 +62,9 @@ fn InvariantHistory(history: Vec<InvariantHistoryWire>) -> Element {
                             p { class: "whitespace-pre-wrap", "Reason: {reason}" }
                         }
                         p { "Changed by {change.changed_by} at {utc(change.changed_at_micros)}" }
+                        if change.version >= 2 {
+                            a { class: "block underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
+                        }
                     }
                 }
             }
@@ -328,7 +331,7 @@ pub fn TopicWorkbench(
                             article { key: "{invariant.invariant_id}", id: "invariant-{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
                                 p { "{invariant.statement}" } p { "{invariant.status}" }
                                 p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
-                                InvariantHistory { history: invariant.history.clone() }
+                                InvariantHistory { topic_id: data.topic_id, history: invariant.history.clone() }
                                 WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, reload_generation: *reload, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
                             }
                         }
@@ -372,6 +375,7 @@ pub fn TopicWorkbench(
                                 }
                                 if data.claim_cited_evidence_changed(claim) {
                                     p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
+                                    a { class: "block underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
                                 }
                                 if data.claim_evidence_unavailable(claim) { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
@@ -590,9 +594,11 @@ fn MaterialRecord(
             p { "Channel: {material.channel}" }
             if let Some(change) = &material.withdrawal {
                 p { "Withdrawn by {change.changed_by} on {utc(change.changed_at_micros)}: {change.reason}" }
+                a { class: "block underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
             }
             for change in &material.access_losses {
                 p { "Original location unavailable (reported by {change.changed_by} on {utc(change.changed_at_micros)}): {change.reason}" }
+                a { class: "block underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
             }
             if let Some(digest) = &material.digest {
                 p { title: "{digest}", "Digest: {digest_prefix(digest)}…" }
@@ -3422,6 +3428,7 @@ mod invariant_history_tests {
         let mut vdom = VirtualDom::new(|| {
             rsx! {
                 InvariantHistory {
+                    topic_id: Uuid::from_u128(7),
                     history: vec![
                         InvariantHistoryWire {
                             version: 1,
@@ -3466,6 +3473,11 @@ mod invariant_history_tests {
         assert!(html.contains(&utc(1_700_000_000_000_000)));
         assert!(html.contains(&utc(1_700_000_001_000_000)));
         assert_eq!(html.matches("Reason:").count(), 1);
+        // Only a revision (version 2 and later) links to S-09, after its own lines.
+        let link = "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact\">Review the impact (S-09)</a>";
+        assert_eq!(html.matches(link).count(), 1, "{html}");
+        assert!(html.find("Changed by reviser at").unwrap() < html.find(link).unwrap());
+        assert!(html.find("Version 2").unwrap() < html.find(link).unwrap());
     }
 
     #[test]

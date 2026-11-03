@@ -6,6 +6,7 @@ pub mod breadth_depth;
 pub mod components;
 pub mod execution;
 pub mod expert_request;
+pub mod impact;
 pub(crate) mod key_questions;
 pub(crate) mod live_updates;
 pub mod official;

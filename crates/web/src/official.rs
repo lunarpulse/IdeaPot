@@ -197,7 +197,7 @@ pub fn OfficialContent(
         section { "data-component": "official-content", "data-hydrated": "{hydrated}", "aria-labelledby": "official-content-heading", class: "mt-5 rounded border border-rule p-5",
             button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload official content" }
             match &*resource.read() {
-                Some(Ok((data, cursor))) => rsx! { div { "data-reflected-cursor": "{cursor}", OfficialRecords { data: data.clone(), points, detail_request } } },
+                Some(Ok((data, cursor))) => rsx! { div { "data-reflected-cursor": "{cursor}", OfficialRecords { topic_id: topic_id.clone(), data: data.clone(), points, detail_request } } },
                 Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found" => rsx! { p { role: "alert", "Topic unavailable" } },
                 Some(Err(_)) => rsx! { p { role: "alert", "Official content could not be loaded." } button { onclick: move |_| resource.restart(), "Retry official content" } },
                 None => rsx! { p { role: "status", "Loading official content…" } },
@@ -208,6 +208,7 @@ pub fn OfficialContent(
 
 #[component]
 fn OfficialRecords(
+    topic_id: String,
     data: OfficialContentWire,
     points: Vec<OpenPoint>,
     mut detail_request: Signal<Option<String>>,
@@ -235,6 +236,9 @@ fn OfficialRecords(
         p { "Officialized by {current.officialized_by} · {crate::workbench::utc(current.officialized_at_micros)}" }
         p { id: "official-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
         if current.topic_version != data.topic_version { p { id: "official-topic-fact", "Officialized at Topic v{current.topic_version}. The topic is now at Topic v{data.topic_version}." } }
+        if current.topic_version != data.topic_version || !current.premise_changes.is_empty() {
+            a { id: "official-impact-link", class: "block underline", href: "{crate::impact::impact_href(&topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
+        }
         if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
         a { href: "#decision", "Open decision and consensus (S-08)" }
         section { "aria-labelledby": "official-open-points-heading",
@@ -362,7 +366,7 @@ mod tests {
     #[component]
     fn Harness(data: OfficialContentWire, points: Vec<OpenPoint>) -> Element {
         let detail_request = use_signal(|| None::<String>);
-        rsx! { OfficialRecords { data, points, detail_request } }
+        rsx! { OfficialRecords { topic_id: Uuid::from_u128(1).to_string(), data, points, detail_request } }
     }
 
     fn render(current: bool) -> String {
@@ -417,6 +421,29 @@ mod tests {
         assert!(!html.contains("<article"));
         assert!(!html.contains("role=\"status\""));
         assert!(!html.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn the_impact_review_link_follows_the_topic_fact_only_when_the_context_moved() {
+        let link = "<a id=\"official-impact-link\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000001/impact\">Review the impact (S-09)</a>";
+        let html = render(true);
+        assert!(
+            html.contains(&format!("The topic is now at Topic v8.</p>{link}")),
+            "{html}"
+        );
+        let mut same = record(2);
+        same.topic_version = 8;
+        let html = render_data(OfficialContentWire {
+            schema_version: 1,
+            topic_version: 8,
+            read_at_micros: 0,
+            current_wording_version: Some(2),
+            current: Some(same),
+            past: vec![],
+        });
+        assert!(!html.contains("official-topic-fact"), "{html}");
+        assert!(!html.contains("Review the impact"), "{html}");
+        assert!(!render(false).contains("Review the impact"));
     }
 
     #[test]

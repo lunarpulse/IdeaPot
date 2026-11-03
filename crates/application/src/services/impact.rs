@@ -1,0 +1,1019 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Read-only cause-to-impact review, authorized from one workbench snapshot.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+use super::{
+    context_reason::{self, ContextCause},
+    member_name, premise,
+    workbench::{objection_models, state_label, WorkbenchError},
+};
+use crate::{
+    AccessReadPort, AccessService, ChangeCause, ChangeCauseKind, ChangeTarget, ClockPort,
+    ContentRef, ContentStorePort, DomainEvent, LedgerPosition, RecordedPremiseChange,
+    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+};
+use ideapot_domain::{
+    agreement,
+    claim::{ClaimRecorded, EpistemicState, MaterialCitation, ObjectionStatus, RelationKind},
+    execution,
+};
+use ideapot_wire::*;
+
+pub type ImpactCurrent = ImpactCurrentWire;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactReview {
+    pub topic_id: Uuid,
+    pub topic_version: u64,
+    pub current: Option<ImpactCurrent>,
+    pub changes: Vec<ImpactChange>,
+}
+
+/// Source identities stay in the application layer for subsequent reconsideration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactChange {
+    pub source_event_id: Uuid,
+    pub causes: Vec<ChangeCause>,
+    pub topic_versions: Vec<u64>,
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+    pub kinds: Vec<ImpactCauseKindWire>,
+    pub descriptions: Vec<String>,
+    pub reason: Option<String>,
+    pub changed_by: Option<String>,
+    pub material_id: Option<Uuid>,
+    pub claims: Vec<ImpactClaimWire>,
+    pub objections: Vec<ImpactObjectionWire>,
+    pub my_understanding: Option<ImpactUnderstandingWire>,
+    pub decision: Option<ImpactDecisionWire>,
+    pub official: Option<ImpactOfficialWire>,
+    pub executions: Vec<ImpactExecutionWire>,
+    pub artifacts: Vec<ImpactArtifactWire>,
+    pub people: Vec<ImpactPersonWire>,
+}
+
+impl From<ImpactChange> for ImpactChangeWire {
+    fn from(change: ImpactChange) -> Self {
+        Self {
+            topic_version: change.topic_version,
+            topic_versions: change.topic_versions,
+            recorded_at_micros: change.recorded_at_micros,
+            kinds: change.kinds,
+            causes: change.descriptions,
+            reason: change.reason,
+            changed_by: change.changed_by,
+            material_id: change.material_id,
+            claims: change.claims,
+            objections: change.objections,
+            my_understanding: change.my_understanding,
+            decision: change.decision,
+            official: change.official,
+            executions: change.executions,
+            artifacts: change.artifacts,
+            people: change.people,
+        }
+    }
+}
+
+pub struct ImpactReviewService {
+    reads: Arc<dyn WorkbenchReadPort>,
+    access: Arc<dyn AccessReadPort>,
+    content: Arc<dyn ContentStorePort>,
+    clock: Arc<dyn ClockPort>,
+}
+
+impl ImpactReviewService {
+    pub fn new(
+        reads: Arc<dyn WorkbenchReadPort>,
+        access: Arc<dyn AccessReadPort>,
+        content: Arc<dyn ContentStorePort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            reads,
+            access,
+            content,
+            clock,
+        }
+    }
+
+    pub async fn impact_review(
+        &self,
+        viewer: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(ImpactReview, LedgerPosition), WorkbenchError> {
+        let snapshot = self
+            .reads
+            .workbench_snapshot(topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !AccessService::<dyn AccessReadPort>::topic_decision(viewer, &snapshot.access).allowed {
+            return Err(WorkbenchError::NotFound);
+        }
+        let facts = collect(viewer, &snapshot)?;
+        let content = CachedContent {
+            inner: self.content.as_ref(),
+            bodies: Mutex::new(BTreeMap::new()),
+        };
+        let review = resolve(viewer, &snapshot, facts, &content).await?;
+        let access = AccessService::new(self.access.clone())
+            .topic_access(viewer, topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !access.allowed {
+            return Err(WorkbenchError::NotFound);
+        }
+        if access.topic_version != snapshot.access.facts.version {
+            return Err(WorkbenchError::Conflict);
+        }
+        Ok((review, snapshot.access.authorization_position))
+    }
+
+    pub async fn read_reflected(
+        &self,
+        viewer: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(ImpactReviewWire, LedgerPosition), WorkbenchError> {
+        let (review, position) = self.impact_review(viewer, topic_id).await?;
+        Ok((
+            ImpactReviewWire {
+                schema_version: 1,
+                topic_version: review.topic_version,
+                read_at_micros: self.clock.now_micros(),
+                current: review.current,
+                changes: review.changes.into_iter().map(Into::into).collect(),
+            },
+            position,
+        ))
+    }
+}
+
+/// The caller supplies its already-folded premise changes; this adds no read.
+pub(crate) fn change_anchor(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    changes: &[RecordedPremiseChange],
+    source_event_id: Uuid,
+) -> Option<String> {
+    context_reason::causes_since(viewer, snapshot, changes, 0, None)
+        .into_iter()
+        .filter(|cause| cause.event_id() == source_event_id)
+        .map(|cause| cause.topic_version)
+        .min()
+        .map(|version| format!("impact-change-v{version}"))
+}
+
+struct ClaimFact<'a> {
+    recorded: &'a ClaimRecorded,
+    state: EpistemicState,
+    evidence: &'a [MaterialCitation],
+    last_review: Option<usize>,
+}
+
+struct ChangeFacts<'a> {
+    causes: Vec<ContextCause>,
+    source: Option<(usize, &'a crate::RecordedDomainEvent)>,
+    recorded_at: i64,
+    claims: BTreeMap<Uuid, (ImpactClaimRoleWire, Option<EpistemicState>)>,
+    before: Option<ImpactAgreementWire>,
+    official: Option<agreement::DecisionOfficialized>,
+    understanding: Option<&'a crate::AlignmentRecorded>,
+    invariant_version: u64,
+}
+
+struct ImpactFacts<'a> {
+    groups: Vec<ChangeFacts<'a>>,
+    premises: Vec<RecordedPremiseChange>,
+    claims: BTreeMap<Uuid, ClaimFact<'a>>,
+    claim_order: Vec<Uuid>,
+    own_checks: Vec<&'a crate::AlignmentRecorded>,
+    own_invalidations: Vec<&'a crate::AlignmentInvalidated>,
+    official: agreement::OfficialState,
+    executions: crate::ExecutionsState,
+    artifacts: BTreeMap<Uuid, u64>,
+    impacts: Vec<&'a crate::ArtifactImpactRecorded>,
+    current_agreement: Option<ImpactAgreementWire>,
+}
+
+fn agreement_wire(
+    snapshot: &WorkbenchSnapshot,
+    related: &BTreeSet<Uuid>,
+    wording: u64,
+    topic_version: u64,
+    statements: &[crate::DecisionStatementRecorded],
+) -> ImpactAgreementWire {
+    let tally = agreement::consensus(related, Some(wording), topic_version, statements);
+    let outcome = match tally.outcome {
+        agreement::ConsensusOutcome::Consensus => ImpactAgreementOutcomeWire::Agreement,
+        agreement::ConsensusOutcome::NotConsensus(
+            agreement::ConsensusBlockReason::TooFewRelatedMembers,
+        ) => ImpactAgreementOutcomeWire::TooFewRelatedMembers,
+        agreement::ConsensusOutcome::NotConsensus(_) => ImpactAgreementOutcomeWire::NoAgreement,
+    };
+    let mut agreed_by = if outcome == ImpactAgreementOutcomeWire::Agreement {
+        related
+            .iter()
+            .map(|id| member_name(snapshot, *id))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    agreed_by.sort();
+    ImpactAgreementWire {
+        wording_version: wording,
+        topic_version,
+        outcome,
+        related: tally.related as u64,
+        agree: tally.agree as u64,
+        agreed_by,
+    }
+}
+
+/// Collects structural facts without reading any body or any other member's check.
+fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>, WorkbenchError> {
+    let topic = snapshot.access.facts.topic_id;
+    let premises = premise::recorded_changes(snapshot);
+    let mut grouped = BTreeMap::<Uuid, ChangeFacts<'_>>::new();
+    for cause in context_reason::causes_since(viewer, snapshot, &premises, 0, None) {
+        grouped
+            .entry(cause.event_id())
+            .or_insert_with(|| ChangeFacts {
+                causes: Vec::new(),
+                source: None,
+                recorded_at: 0,
+                claims: BTreeMap::new(),
+                before: None,
+                official: None,
+                understanding: None,
+                invariant_version: 0,
+            })
+            .causes
+            .push(cause);
+    }
+    let first_versions: BTreeMap<_, _> = grouped
+        .iter()
+        .filter_map(|(id, group)| {
+            group
+                .causes
+                .iter()
+                .map(|cause| cause.topic_version)
+                .min()
+                .map(|version| (version, *id))
+        })
+        .collect();
+    let mut claims = BTreeMap::<Uuid, ClaimFact<'_>>::new();
+    let mut claim_order = Vec::new();
+    let mut relations = Vec::new();
+    let mut access = TopicAccessFacts {
+        topic_id: topic,
+        members: BTreeSet::new(),
+        related: BTreeSet::new(),
+        version: 0,
+    };
+    let mut decision = agreement::DecisionState::default();
+    let mut official = agreement::OfficialState::default();
+    let mut statements = Vec::new();
+    let mut own_checks = Vec::new();
+    let mut own_invalidations = Vec::new();
+    let mut artifacts = BTreeMap::new();
+    let mut impacts = Vec::new();
+    let mut invariant_versions = BTreeMap::<Uuid, u64>::new();
+    let mut topic_version = 0;
+    for (index, record) in snapshot.events.iter().enumerate() {
+        if let Some(group) = grouped
+            .get_mut(&record.header.event_id)
+            .filter(|group| group.causes.iter().any(ContextCause::valid))
+        {
+            group.source = Some((index, record));
+            group.recorded_at = record.header.recorded_at;
+            let before_version = group
+                .causes
+                .iter()
+                .map(|cause| cause.topic_version)
+                .min()
+                .unwrap_or(1)
+                .saturating_sub(1);
+            group.before = decision.current.as_ref().map(|wording| {
+                agreement_wire(
+                    snapshot,
+                    &access.related,
+                    wording.wording_version,
+                    before_version,
+                    &statements,
+                )
+            });
+            group.official = official
+                .records
+                .last()
+                .filter(|official| official.topic_version <= before_version)
+                .cloned();
+            group.understanding = own_checks.last().copied();
+            for cause in &group.causes {
+                if !cause.valid() {
+                    continue;
+                }
+                match cause.cause().kind {
+                    ChangeCauseKind::MaterialRevised
+                    | ChangeCauseKind::MaterialWithdrawn
+                    | ChangeCauseKind::MaterialAccessLost => {
+                        if let Some((material, _)) =
+                            context_reason::material_source(viewer, snapshot, cause.cause())
+                        {
+                            for (&id, claim) in &claims {
+                                if claim
+                                    .evidence
+                                    .iter()
+                                    .any(|citation| citation.material_id == material.material_id)
+                                {
+                                    group
+                                        .claims
+                                        .entry(id)
+                                        .or_insert((ImpactClaimRoleWire::CitesSource, None));
+                                }
+                            }
+                        }
+                    }
+                    ChangeCauseKind::ClaimCorrected => {
+                        if let ChangeTarget::Claim { id } = cause.cause().target {
+                            if let Some(claim) = claims.get(&id) {
+                                group
+                                    .claims
+                                    .entry(id)
+                                    .or_insert((ImpactClaimRoleWire::Corrected, Some(claim.state)));
+                            }
+                            for relation in &relations {
+                                let relation: &ideapot_domain::claim::ClaimRelated = relation;
+                                if relation.kind == RelationKind::DependsOn
+                                    && relation.related_claim_id == id
+                                {
+                                    group
+                                        .claims
+                                        .entry(relation.claim_id)
+                                        .or_insert((ImpactClaimRoleWire::DependsOnCorrected, None));
+                                }
+                            }
+                        }
+                    }
+                    ChangeCauseKind::PremiseChanged => {
+                        if let Some(change) = premises
+                            .iter()
+                            .find(|change| change.cause.event_id == record.header.event_id)
+                        {
+                            // A hidden material permits the authorized premise sentence, not its chain.
+                            let visible = change.hit.material.is_none_or(|id| snapshot.events.iter().any(|record| matches!(&record.event, DomainEvent::MaterialRegistered(material) if material.material_id == id && AccessService::<dyn AccessReadPort>::material_visible(viewer, snapshot, material))));
+                            if visible {
+                                for (position, id) in change.hit.path.iter().enumerate() {
+                                    let role = if position == 0 {
+                                        ImpactClaimRoleWire::Premise
+                                    } else {
+                                        ImpactClaimRoleWire::PremiseChain
+                                    };
+                                    group.claims.entry(*id).or_insert((role, None));
+                                }
+                            }
+                        }
+                    }
+                    ChangeCauseKind::InvariantRevised => {
+                        if let ChangeTarget::Invariant { id } = cause.cause().target {
+                            group.invariant_version =
+                                invariant_versions.get(&id).copied().unwrap_or(0) + 1;
+                        }
+                    }
+                }
+            }
+        }
+        if record.header.stream_id == topic {
+            if let Some(group) = first_versions
+                .get(&(topic_version + 1))
+                .and_then(|id| grouped.get_mut(id))
+                .filter(|group| {
+                    group.source.is_none() || !group.causes.iter().any(ContextCause::valid)
+                })
+            {
+                // A forged/missing source still has a real, public topic carrier.
+                group.recorded_at = record.header.recorded_at;
+                group.before = decision.current.as_ref().map(|wording| {
+                    agreement_wire(
+                        snapshot,
+                        &access.related,
+                        wording.wording_version,
+                        topic_version,
+                        &statements,
+                    )
+                });
+                group.official = official
+                    .records
+                    .last()
+                    .filter(|official| official.topic_version <= topic_version)
+                    .cloned();
+                group.understanding = own_checks.last().copied();
+            }
+            topic_version += 1;
+            ideapot_domain::access::evolve_topic_access(&mut access, &record.event, topic_version);
+        }
+        agreement::evolve(&mut decision, &record.event);
+        agreement::evolve_official(&mut official, &record.event);
+        match &record.event {
+            DomainEvent::ClaimRecorded(claim)
+                if claim.topic_id == topic && record.header.stream_id == claim.claim_id =>
+            {
+                claim_order.push(claim.claim_id);
+                claims.insert(
+                    claim.claim_id,
+                    ClaimFact {
+                        recorded: claim,
+                        state: claim.state,
+                        evidence: &claim.evidence,
+                        last_review: None,
+                    },
+                );
+            }
+            DomainEvent::ClaimReviewed(review)
+                if review.topic_id == topic && record.header.stream_id == review.claim_id =>
+            {
+                if let Some(claim) = claims.get_mut(&review.claim_id) {
+                    claim.state = review.state;
+                    claim.evidence = &review.evidence;
+                    claim.last_review = Some(index);
+                }
+            }
+            DomainEvent::ClaimRelated(relation) if relation.topic_id == topic => {
+                relations.push(relation.clone())
+            }
+            DomainEvent::DecisionStatementRecorded(statement) if statement.topic_id == topic => {
+                statements.push(statement.clone())
+            }
+            DomainEvent::AlignmentRecorded(check)
+                if check.topic_id == topic && check.member == viewer =>
+            {
+                own_checks.push(check)
+            }
+            DomainEvent::AlignmentInvalidated(check)
+                if check.topic_id == topic && check.member == viewer =>
+            {
+                own_invalidations.push(check)
+            }
+            DomainEvent::TopicInvariantProposed(invariant)
+                if invariant.topic_id == topic && record.header.stream_id == topic =>
+            {
+                invariant_versions.insert(invariant.invariant_id, 1);
+            }
+            DomainEvent::TopicInvariantRevised(invariant)
+                if invariant.topic_id == topic && record.header.stream_id == topic =>
+            {
+                *invariant_versions
+                    .entry(invariant.invariant_id)
+                    .or_default() += 1;
+            }
+            DomainEvent::ArtifactLinkedToTopic(link) if link.topic_id == topic => {
+                let number = artifacts.len() as u64 + 1;
+                artifacts.entry(link.artifact_id).or_insert(number);
+            }
+            DomainEvent::ArtifactImpactRecorded(impact) if impact.topic_id == topic => {
+                impacts.push(impact)
+            }
+            _ => {}
+        }
+    }
+    let current_agreement = decision.current.as_ref().map(|wording| {
+        agreement_wire(
+            snapshot,
+            &snapshot.access.facts.related,
+            wording.wording_version,
+            snapshot.access.facts.version,
+            &statements,
+        )
+    });
+    let mut groups: Vec<_> = grouped.into_values().collect();
+    groups.sort_by_key(|group| {
+        std::cmp::Reverse(
+            group
+                .causes
+                .iter()
+                .map(|cause| cause.topic_version)
+                .min()
+                .unwrap_or(0),
+        )
+    });
+    Ok(ImpactFacts {
+        groups,
+        premises,
+        claims,
+        claim_order,
+        own_checks,
+        own_invalidations,
+        official,
+        executions: super::execution::fold_executions(snapshot)?,
+        artifacts,
+        impacts,
+        current_agreement,
+    })
+}
+
+/// Request-local cache also covers premise descriptions, so a ref shared between
+/// causes, claims and objections reaches the content port exactly once.
+struct CachedContent<'a> {
+    inner: &'a dyn ContentStorePort,
+    bodies: Mutex<BTreeMap<(Uuid, u64), Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ContentStorePort for CachedContent<'_> {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, crate::PortError> {
+        let key = (reference.content_id, reference.version);
+        if let Some(body) = self
+            .bodies
+            .lock()
+            .expect("content cache poisoned")
+            .get(&key)
+        {
+            return Ok(body.clone());
+        }
+        let body = self.inner.get(reference).await?;
+        self.bodies
+            .lock()
+            .expect("content cache poisoned")
+            .insert(key, body.clone());
+        Ok(body)
+    }
+    async fn attachment(
+        &self,
+        material: Uuid,
+        version: u64,
+    ) -> Result<Option<crate::MaterialAttachment>, crate::PortError> {
+        self.inner.attachment(material, version).await
+    }
+    async fn reserve_attachment(
+        &self,
+        reservation: &crate::AttachmentReservation,
+    ) -> Result<(), crate::PortError> {
+        self.inner.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<crate::AttachmentReservation>, crate::PortError> {
+        self.inner.claim_expired_reservations(now, limit).await
+    }
+    async fn finish_reclaim(&self, key: &crate::BlobKey) -> Result<(), crate::PortError> {
+        self.inner.finish_reclaim(key).await
+    }
+    async fn reservation(
+        &self,
+        key: &crate::BlobKey,
+    ) -> Result<Option<crate::AttachmentReservation>, crate::PortError> {
+        self.inner.reservation(key).await
+    }
+}
+
+async fn body(
+    content: &dyn ContentStorePort,
+    reference: &ContentRef,
+) -> Result<String, WorkbenchError> {
+    content
+        .get(reference)
+        .await?
+        .ok_or(WorkbenchError::Unavailable)
+}
+
+async fn optional_body(
+    content: &dyn ContentStorePort,
+    reference: Option<&ContentRef>,
+) -> Result<Option<String>, WorkbenchError> {
+    match reference {
+        Some(reference) => Ok(Some(body(content, reference).await?)),
+        None => Ok(None),
+    }
+}
+
+fn objection_status(status: ObjectionStatus) -> ImpactObjectionStatusWire {
+    match status {
+        ObjectionStatus::Reviewing => ImpactObjectionStatusWire::Reviewing,
+        ObjectionStatus::Accepted => ImpactObjectionStatusWire::Accepted,
+        ObjectionStatus::Unresolved => ImpactObjectionStatusWire::Unresolved,
+        ObjectionStatus::Rejected => ImpactObjectionStatusWire::Rejected,
+    }
+}
+
+async fn resolve(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    facts: ImpactFacts<'_>,
+    content: &dyn ContentStorePort,
+) -> Result<ImpactReview, WorkbenchError> {
+    let topic = snapshot.access.facts.topic_id;
+    let allowed = snapshot
+        .events
+        .iter()
+        .filter_map(|record| match &record.event {
+            DomainEvent::MaterialRegistered(material)
+                if AccessService::<dyn AccessReadPort>::material_visible(
+                    viewer, snapshot, material,
+                ) =>
+            {
+                Some(material.material_id)
+            }
+            _ => None,
+        })
+        .collect();
+    // The shared fold is keyed by objection id, not by raising order.
+    // Join its authorized models back to their ledger events for S-09.
+    let mut objections_by_event: BTreeMap<_, _> = objection_models(snapshot, &allowed)
+        .into_iter()
+        .map(|objection| (objection.raised_event_id, objection))
+        .collect();
+    let objections: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|record| match &record.event {
+            DomainEvent::ObjectionRaised(_) => objections_by_event.remove(&record.header.event_id),
+            _ => None,
+        })
+        .collect();
+    let current = if facts.groups.is_empty() {
+        None
+    } else {
+        Some(ImpactCurrentWire {
+            agreement: facts.current_agreement,
+            official: facts
+                .official
+                .records
+                .last()
+                .map(|record| ImpactOfficialRecordWire {
+                    official_version: record.official_version,
+                    wording_version: record.wording_version,
+                    topic_version: record.topic_version,
+                }),
+        })
+    };
+    let owner = super::execution::topic_owner(snapshot)?;
+    let required = execution::required_judges(owner, &snapshot.access.facts);
+    let mut changes = Vec::with_capacity(facts.groups.len());
+    for group in facts.groups {
+        let mut topic_versions: Vec<_> = group
+            .causes
+            .iter()
+            .map(|cause| cause.topic_version)
+            .collect();
+        topic_versions.sort_unstable();
+        topic_versions.dedup();
+        let topic_version = topic_versions[0];
+        let source_event_id = group.causes[0].event_id();
+        let source_index = group.source.map(|(index, _)| index);
+        let mut change = ImpactChange {
+            source_event_id,
+            causes: group
+                .causes
+                .iter()
+                .map(|cause| cause.cause().clone())
+                .collect(),
+            topic_versions,
+            topic_version,
+            recorded_at_micros: group.recorded_at,
+            kinds: Vec::new(),
+            descriptions: Vec::new(),
+            reason: None,
+            changed_by: None,
+            material_id: None,
+            claims: Vec::new(),
+            objections: Vec::new(),
+            my_understanding: None,
+            decision: None,
+            official: None,
+            executions: Vec::new(),
+            artifacts: Vec::new(),
+            people: Vec::new(),
+        };
+        for cause in &group.causes {
+            let mut description = None;
+            let mut kind = ImpactCauseKindWire::Unverified;
+            if cause.valid() {
+                match cause.cause().kind {
+                    ChangeCauseKind::MaterialRevised
+                    | ChangeCauseKind::MaterialWithdrawn
+                    | ChangeCauseKind::MaterialAccessLost => {
+                        if let Some((material, source)) =
+                            context_reason::material_source(viewer, snapshot, cause.cause())
+                        {
+                            let title = body(content, &material.title).await?;
+                            let (text, reason, by, source_kind) = match &source.event {
+                                DomainEvent::MaterialRevised(event) => (
+                                    format!(
+                                        "“{title}” changed from v{} to v{}.",
+                                        event.version.saturating_sub(1),
+                                        event.version
+                                    ),
+                                    &event.reason,
+                                    event.revised_by,
+                                    ImpactCauseKindWire::MaterialRevised,
+                                ),
+                                DomainEvent::MaterialWithdrawn(event) => (
+                                    format!("“{title}” was withdrawn."),
+                                    &event.reason,
+                                    event.withdrawn_by,
+                                    ImpactCauseKindWire::MaterialWithdrawn,
+                                ),
+                                DomainEvent::MaterialAccessLost(event) => (
+                                    format!("“{title}” has an unavailable original location."),
+                                    &event.reason,
+                                    event.reported_by,
+                                    ImpactCauseKindWire::MaterialAccessLost,
+                                ),
+                                _ => return Err(WorkbenchError::Unavailable),
+                            };
+                            description = Some(text);
+                            kind = source_kind;
+                            change.reason = Some(body(content, reason).await?);
+                            change.changed_by = Some(member_name(snapshot, by));
+                            change.material_id = Some(material.material_id);
+                        }
+                    }
+                    ChangeCauseKind::ClaimCorrected => {
+                        if let Some((_, source)) = group.source {
+                            if let DomainEvent::ClaimReviewed(review) = &source.event {
+                                if let Some(claim) = facts.claims.get(&review.claim_id) {
+                                    let previous = group
+                                        .claims
+                                        .get(&review.claim_id)
+                                        .and_then(|(_, previous)| *previous)
+                                        .unwrap_or(claim.recorded.state);
+                                    description = Some(format!(
+                                        "“{}” was corrected after an objection: {} → {}.",
+                                        context_reason::excerpt(
+                                            &body(content, &claim.recorded.body).await?
+                                        ),
+                                        state_label(previous),
+                                        state_label(review.state)
+                                    ));
+                                    kind = ImpactCauseKindWire::ClaimCorrected;
+                                    change.reason = Some(body(content, &review.result).await?);
+                                    change.changed_by =
+                                        Some(member_name(snapshot, review.reviewer));
+                                }
+                            }
+                        }
+                    }
+                    ChangeCauseKind::InvariantRevised => {
+                        if let Some((_, source)) = group.source {
+                            if let DomainEvent::TopicInvariantRevised(invariant) = &source.event {
+                                description = Some(format!(
+                                    "Invariant “{}” was revised to v{}.",
+                                    context_reason::excerpt(
+                                        &body(content, &invariant.statement).await?
+                                    ),
+                                    group.invariant_version
+                                ));
+                                kind = ImpactCauseKindWire::InvariantRevised;
+                                change.reason = Some(body(content, &invariant.reason).await?);
+                                change.changed_by =
+                                    Some(member_name(snapshot, invariant.revised_by));
+                            }
+                        }
+                    }
+                    ChangeCauseKind::PremiseChanged => {
+                        if let Some(premise) = facts
+                            .premises
+                            .iter()
+                            .find(|premise| premise.cause.event_id == source_event_id)
+                        {
+                            description =
+                                premise::change_text(viewer, snapshot, content, premise).await?;
+                            kind = ImpactCauseKindWire::PremiseChanged;
+                            // A direct material cause already supplied this; a claim review may
+                            // create only a premise cause, whose actor is equally public.
+                            if let Some((_, source)) = group.source {
+                                if let DomainEvent::ClaimReviewed(review) = &source.event {
+                                    change.changed_by =
+                                        Some(member_name(snapshot, review.reviewer));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            change.kinds.push(kind);
+            change.descriptions.push(description.unwrap_or_else(|| {
+                format!(
+                    "The topic context changed at Topic v{}.",
+                    cause.topic_version
+                )
+            }));
+        }
+        for id in &facts.claim_order {
+            let Some((role, previous)) = group.claims.get(id) else {
+                continue;
+            };
+            let Some(claim) = facts.claims.get(id) else {
+                continue;
+            };
+            let review = if *role == ImpactClaimRoleWire::Corrected {
+                ImpactClaimReviewWire::NotApplicable
+            } else if source_index
+                .zip(claim.last_review)
+                .is_some_and(|(source, review)| review > source)
+            {
+                ImpactClaimReviewWire::ReviewedSince
+            } else {
+                ImpactClaimReviewWire::ReviewNeeded
+            };
+            change.claims.push(ImpactClaimWire {
+                claim_id: *id,
+                claim: context_reason::excerpt(&body(content, &claim.recorded.body).await?),
+                state: state_label(claim.state).into(),
+                previous_state: previous.map(|state| state_label(state).into()),
+                role: *role,
+                review,
+            });
+        }
+        for objection in &objections {
+            let Some(claim) = change
+                .claims
+                .iter()
+                .find(|claim| claim.claim_id == objection.claim_id)
+            else {
+                continue;
+            };
+            let last = objection.resolutions.last();
+            let resolution = match last {
+                Some(resolution) => Some(ImpactResolutionWire {
+                    status: objection_status(resolution.status),
+                    resolved_by: member_name(snapshot, resolution.resolved_by),
+                    reason: optional_body(content, resolution.known_reason.as_ref()).await?,
+                }),
+                None => None,
+            };
+            change.objections.push(ImpactObjectionWire {
+                claim_id: objection.claim_id,
+                claim: claim.claim.clone(),
+                raised_by: member_name(snapshot, objection.raised_by),
+                reason: body(content, &objection.reason).await?,
+                status: objection_status(objection.status),
+                resolution,
+                made_this_change: objection.resolutions.iter().any(|resolution| {
+                    resolution.status == ObjectionStatus::Accepted
+                        && resolution.review_event_id == Some(source_event_id)
+                }),
+            });
+        }
+        if let Some(check) = group.understanding {
+            let invalidated_by_source = facts.own_invalidations.iter().any(|invalidation| {
+                invalidation.alignment_id == check.alignment_id
+                    && invalidation
+                        .cause
+                        .as_ref()
+                        .is_some_and(|cause| cause.event_id == source_event_id)
+            });
+            if check.topic_version == topic_version.saturating_sub(1) || invalidated_by_source {
+                change.my_understanding = Some(ImpactUnderstandingWire {
+                    checked_at_topic_version: check.topic_version,
+                    checked_again_at_topic_version: facts
+                        .own_checks
+                        .iter()
+                        .find(|check| {
+                            check.topic_version
+                                >= *change.topic_versions.last().unwrap_or(&topic_version)
+                        })
+                        .map(|check| check.topic_version),
+                });
+            }
+        }
+        let valid_premise = group
+            .causes
+            .iter()
+            .any(|cause| cause.valid() && cause.cause().kind == ChangeCauseKind::PremiseChanged);
+        let premise = valid_premise
+            .then(|| {
+                facts
+                    .premises
+                    .iter()
+                    .find(|premise| premise.cause.event_id == source_event_id)
+            })
+            .flatten();
+        if let Some(before) = group.before {
+            let determined = premise.is_some_and(|premise| {
+                premise
+                    .hit
+                    .wording_versions
+                    .contains(&before.wording_version)
+            });
+            let mut chain = Vec::new();
+            let mut premise_changes = Vec::new();
+            if determined {
+                if let Some(premise) = premise {
+                    let wires = premise::changes_wire(
+                        viewer,
+                        snapshot,
+                        content,
+                        std::slice::from_ref(premise),
+                    )
+                    .await?;
+                    for wire in wires {
+                        premise_changes.push(wire.text);
+                        chain.extend(wire.path);
+                    }
+                }
+            }
+            change.decision = Some(ImpactDecisionWire {
+                wording_version: before.wording_version,
+                determined,
+                premise_changes,
+                chain,
+                before,
+            });
+        }
+        if let Some(official) = group.official {
+            let replaced_by = facts
+                .official
+                .records
+                .iter()
+                .find(|record| record.official_version > official.official_version)
+                .map(|record| record.official_version);
+            change.official = Some(ImpactOfficialWire {
+                official_version: official.official_version,
+                wording_version: official.wording_version,
+                topic_version: official.topic_version,
+                current: replaced_by.is_none(),
+                replaced_by,
+                determined: premise.is_some_and(|premise| {
+                    premise
+                        .hit
+                        .wording_versions
+                        .contains(&official.wording_version)
+                }),
+            });
+            for record in &facts.executions.executions {
+                if record.registered.official_version != official.official_version {
+                    continue;
+                }
+                change.executions.push(ImpactExecutionWire {
+                    number: record.registered.number,
+                    name: body(content, &record.registered.name).await?,
+                    assignee: member_name(snapshot, record.registered.assignee),
+                    state: super::execution::state_wire(execution::operating_state(record)),
+                    reversibility: super::execution::reversibility_wire(
+                        record.registered.reversibility,
+                    ),
+                    treated_as_irreversible: execution::treated_as_irreversible(
+                        record.registered.reversibility,
+                    ),
+                    round_status: match execution::round_status(record, &required) {
+                        execution::RoundStatus::NotStated => RoundStatusWire::NotStated,
+                        execution::RoundStatus::Pending(_) => RoundStatusWire::Pending,
+                    },
+                    held: record
+                        .held
+                        .last()
+                        .map(|(_, held)| super::execution::judgment_wire(held.judgment)),
+                    completed: record.completed.is_some(),
+                });
+            }
+        }
+        for impact in &facts.impacts {
+            if impact.cause.event_id == source_event_id {
+                if let Some(number) = facts.artifacts.get(&impact.artifact_id) {
+                    change.artifacts.push(ImpactArtifactWire {
+                        number: *number,
+                        artifact_version: impact.artifact_version,
+                    });
+                }
+            }
+        }
+        for member in &snapshot.access.facts.members {
+            let assignee_of = facts
+                .executions
+                .executions
+                .iter()
+                .filter(|record| {
+                    record.registered.assignee == *member
+                        && change
+                            .executions
+                            .iter()
+                            .any(|execution| execution.number == record.registered.number)
+                })
+                .map(|record| record.registered.number)
+                .collect::<Vec<_>>();
+            let related = snapshot.access.facts.related.contains(member);
+            let owner = *member == owner && !change.executions.is_empty();
+            if related || owner || !assignee_of.is_empty() {
+                change.people.push(ImpactPersonWire {
+                    handle: member_name(snapshot, *member),
+                    owner,
+                    related,
+                    assignee_of,
+                });
+            }
+        }
+        change.people.sort_by(|a, b| a.handle.cmp(&b.handle));
+        changes.push(change);
+    }
+    Ok(ImpactReview {
+        topic_id: topic,
+        topic_version: snapshot.access.facts.version,
+        current,
+        changes,
+    })
+}

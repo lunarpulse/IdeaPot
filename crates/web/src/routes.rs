@@ -27,6 +27,7 @@ use dioxus::prelude::*;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::shell::{SheetPanel, Shell};
+use crate::impact::ImpactReview;
 use crate::sharing_policy::SharingSettings;
 
 #[cfg(feature = "server")]
@@ -1549,6 +1550,8 @@ pub enum Route {
     Topic { id: String },
     #[route("/topics/:topic_id/sharing-settings")]
     SharingSettings { topic_id: String },
+    #[route("/topics/:topic_id/impact")]
+    ImpactReview { topic_id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -2022,6 +2025,12 @@ fn Topic(id: String) -> Element {
                             to: Route::SharingSettings { topic_id: id.clone() },
                             class: "ml-4 text-ui text-ink-soft underline",
                             "Sharing settings"
+                        }
+                        Link {
+                            to: Route::ImpactReview { topic_id: id.clone() },
+                            id: "impact-review-link",
+                            class: "ml-4 text-ui text-ink-soft underline",
+                            "Impact review (S-09)"
                         }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",

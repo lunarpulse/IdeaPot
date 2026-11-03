@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionLinkWire,
-    AttentionListWire, AttentionPremiseWire, AttentionSummaryWire, ChangeKind,
+    AttentionListWire, AttentionPremiseWire, AttentionScreenWire, AttentionSummaryWire, ChangeKind,
     MarkAttentionReadWire, NotificationDeliveryWire, NotificationSettingsWire,
     SetNotificationSettingsWire,
 };
@@ -208,12 +208,15 @@ fn conditions_line(conditions: &str) -> String {
     format!("Conditions: {conditions}")
 }
 
-/// S-01 links open the item's topic screen; S-02 links stay on it.
+/// S-01 links open the item's topic screen; S-02 links stay on it. Impact
+/// links open that topic's S-09 row from either list.
 fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
-    if home {
-        format!("/topic/{topic_id}#{}", link.anchor)
-    } else {
-        format!("#{}", link.anchor)
+    match link.screen {
+        AttentionScreenWire::Impact => {
+            format!("{}#{}", crate::impact::impact_href(topic_id), link.anchor)
+        }
+        AttentionScreenWire::Topic if home => format!("/topic/{topic_id}#{}", link.anchor),
+        AttentionScreenWire::Topic => format!("#{}", link.anchor),
     }
 }
 
@@ -697,6 +700,7 @@ mod tests {
             links: vec![AttentionLinkWire {
                 label: "Open the request".into(),
                 anchor: "incoming-expert-question-r1".into(),
+                screen: AttentionScreenWire::Topic,
             }],
             since_micros,
             read: false,
@@ -841,6 +845,43 @@ mod tests {
             "{html}"
         );
         assert_quiet(&html);
+    }
+
+    #[test]
+    fn impact_links_open_the_s09_row_from_both_lists_after_the_existing_links() {
+        let mut impact = full_item();
+        impact.links.push(AttentionLinkWire {
+            label: "Review the impact (S-09)".into(),
+            anchor: "impact-change-v5".into(),
+            screen: AttentionScreenWire::Impact,
+        });
+        let href = "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5\"";
+        let home = render_section(true, list(None, immediate(), vec![impact.clone()]));
+        assert_in_order(
+            &home,
+            &[
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#incoming-expert-question-r1\"",
+                "Open the request",
+                href,
+                "Review the impact (S-09)",
+                "Mark as read",
+            ],
+        );
+        let scope = Uuid::from_u128(7);
+        let topic = render_section(false, list(Some(scope), immediate(), vec![impact]));
+        assert_in_order(
+            &topic,
+            &[
+                "href=\"#incoming-expert-question-r1\"",
+                "Open the request",
+                href,
+                "Review the impact (S-09)",
+            ],
+        );
+        assert!(!topic.contains("href=\"#impact-change-v5\""), "{topic}");
+        assert!(!topic.contains("href=\"/topic/"), "{topic}");
+        assert_quiet(&home);
+        assert_quiet(&topic);
     }
 
     #[test]

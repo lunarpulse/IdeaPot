@@ -935,3 +935,69 @@ export async function suggestWording(page: Page): Promise<{ payload: WordingClar
   ]);
   return { payload: response.request().postDataJSON() as WordingClarificationPayload, response, request: response.request() };
 }
+
+// Artifact links (3.13; shared by invariant impact and impact review).
+export type ArtifactImport = { artifact_id: string; artifact_version: number };
+export type ArtifactLink = { artifact_id: string; artifact_version: number; topic_id: string; event_ids: string[] };
+
+/** Imports `body` as a new Markdown artifact through the trusted CLI as `as`; the first import is version 1. */
+export function importArtifact(directory: string, as: string, body: string): ArtifactImport {
+  const path = join(directory, `${randomUUID()}.md`);
+  writeFileSync(path, body);
+  const result = JSON.parse(run(["admin", "artifact", "import", "--as", as, "--file", path])) as ArtifactImport;
+  expect(result.artifact_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(result.artifact_version).toBe(1);
+  return result;
+}
+
+/** Links version 1 of `artifact` to `invariant` of `topic` through the trusted CLI as `as`. */
+export function linkArtifact(as: string, artifact: string, topic: string, invariant: string): ArtifactLink {
+  return JSON.parse(run(["admin", "artifact", "link", "--as", as, "--artifact", artifact, "--version", "1", "--topic", topic, "--invariant", invariant])) as ArtifactLink;
+}
+
+// Impact review (5.7, S-09 at `/topics/{topic}/impact`).
+export const impactReview = (page: Page) => page.locator('[data-component="impact-review"]');
+/** One S-09 change row, keyed by the first topic version of its source event. */
+export const impactChange = (page: Page, version: number) => impactReview(page).locator(`li#impact-change-v${version}`);
+
+export type ImpactRead<T> = { value: T; text: string; cursor: string };
+
+/**
+ * Runs `navigate` (by default a visit to the topic's S-09) and returns the impact review read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow a link to S-09.
+ */
+export async function openImpactReview<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/impact`)): Promise<ImpactRead<T>> {
+  const reads = new Map<string, ImpactRead<T>>();
+  const remember = async (response: Response) => {
+    if (!response.ok() || !response.url().includes("read_impact_review_reflected")) return;
+    if (response.request().postDataJSON()?.topic_id !== topic) return;
+    // A read still in flight when the page closes rejects; that must not fail the test.
+    const dto = await response.json().catch(() => null);
+    if (dto?.status === "ready") reads.set(dto.cursor, { value: dto.value, text: JSON.stringify(dto), cursor: dto.cursor });
+  };
+  page.on("response", remember);
+  try {
+    await navigate();
+    await expect(impactReview(page)).toHaveAttribute("data-hydrated", "true");
+    let applied: ImpactRead<T> | undefined;
+    await expect.poll(async () => {
+      const cursor = await impactReview(page).locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      applied = cursor ? reads.get(cursor) : undefined;
+      return applied !== undefined;
+    }).toBe(true);
+    return applied!;
+  } finally {
+    page.off("response", remember);
+  }
+}
+
+/** Waits for the open S-09's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function impactRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<ImpactRead<T>> {
+  const response: Response = await page.waitForResponse(async candidate => {
+    if (!candidate.url().includes("read_impact_review_reflected") || !candidate.ok()) return false;
+    const body = await candidate.json().catch(() => null);
+    return body?.status === "ready" && accept(body.value);
+  }, { timeout });
+  const dto = await response.json();
+  return { value: dto.value as T, text: JSON.stringify(dto), cursor: dto.cursor };
+}

@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use ideapot_application::{
     answer_expert_request, approve_data_processing, ask_question, decline_expert_request,
     dispatch_expert_request, handle_agreement, handle_membership, handle_open_topic,
-    handle_understanding, handle_workbench, mark_attention_read,
+    handle_share_items, handle_understanding, handle_workbench, mark_attention_read,
     notification_preferences_stream_id, officialize_decision, open_ai_session,
     ports::topic::TopicListSnapshot,
     raise_question_limit, read_notification_settings, record_execution_progress,
@@ -38,9 +38,9 @@ use ideapot_application::{
     ModelRequest, NotificationDelivery, NotificationEvent, OfficializationPorts,
     OfficializeDecisionRequest, OpenTopicRequest, PartialPerspective, PortError, Principal,
     RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
-    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService, TopicListItem,
-    TopicListPort, TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    ShareItemsPorts, SharingService, StateExecutionJudgmentRequest, TopicAccessSnapshot,
+    TopicAgreementService, TopicListItem, TopicListPort, TopicUnderstandingService,
+    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -49,8 +49,9 @@ use ideapot_wire::{
         UnderstandingCommandWire,
     },
     AttentionCategoryWire as Category, AttentionImportanceWire as Importance, AttentionItemWire,
-    AttentionListWire, AttentionPremiseWire, AttentionSummaryWire, ClaimReviewNeedWire,
-    MaterialCitationWire, NotificationDeliveryWire as Delivery, NotificationSettingsWire,
+    AttentionListWire, AttentionPremiseWire, AttentionScreenWire as Screen, AttentionSummaryWire,
+    ClaimReviewNeedWire, MaterialCitationWire, NotificationDeliveryWire as Delivery,
+    NotificationSettingsWire, ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire,
     WorkbenchActionWire, WorkbenchCommandWire,
 };
 use parking_lot::Mutex;
@@ -78,6 +79,11 @@ const CHANGED: &str = "Evidence you cited changed after you recorded this claim.
 const UNAVAILABLE: &str = "Evidence you cited was withdrawn or became unavailable.";
 const PRIVATE_REVISED: &str = "Your Only-me material cited here was revised.";
 const INVALID_KEYS: &str = "Choose an item to mark as read";
+const IMPACT_LINK: &str = "Review the impact (S-09)";
+
+fn impact_anchor(topic_version: u64) -> String {
+    format!("impact-change-v{topic_version}")
+}
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -306,6 +312,9 @@ struct Expect {
     impact: String,
     action: String,
     links: Vec<(&'static str, String)>,
+    /// The row anchor of the `Review the impact (S-09)` link the item's
+    /// topic links are followed by, if it has one.
+    impact_anchor: Option<String>,
     premise: Option<AttentionPremiseWire>,
     conditions: Option<String>,
     since_micros: i64,
@@ -326,6 +335,7 @@ impl Expect {
             impact: impact.into(),
             action: action.into(),
             links,
+            impact_anchor: None,
             premise: None,
             conditions: None,
             since_micros,
@@ -339,6 +349,13 @@ impl Expect {
 
     fn with_conditions(mut self, conditions: &str) -> Self {
         self.conditions = Some(conditions.into());
+        self
+    }
+
+    /// The item ends with the S-09 link to `anchor` (`impact-change-v{t}`,
+    /// else `impact-review`).
+    fn with_impact(mut self, anchor: impl Into<String>) -> Self {
+        self.impact_anchor = Some(anchor.into());
         self
     }
 
@@ -952,6 +969,55 @@ impl World {
         self.wb(who, action).await;
     }
 
+    async fn lose_access(&self, who: u128, material_id: Uuid) {
+        let action = WorkbenchActionWire::ReportMaterialAccessLost {
+            material_id,
+            reason: "SECRET-ACCESS-LOSS-REASON".into(),
+        };
+        self.wb(who, action).await;
+    }
+
+    /// `who` shares their own materials with `recipient` through the real
+    /// preview and share command.
+    async fn share_materials(&self, who: u128, materials: &[Uuid], recipient: u128) {
+        let items: Vec<ShareSelectionWire> = materials
+            .iter()
+            .map(|&material_id| ShareSelectionWire::Material { material_id })
+            .collect();
+        let preview =
+            SharingService::new(self.store.clone(), self.store.clone(), self.store.clone())
+                .preview(
+                    id(who),
+                    SharingPreviewRequestWire {
+                        topic_id: self.topic,
+                        items: items.clone(),
+                        recipients: vec![id(recipient)],
+                    },
+                )
+                .await
+                .expect("share preview");
+        handle_share_items(
+            ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(who),
+            ShareItemsWire {
+                command_id: self.command(),
+                topic_id: self.topic,
+                items,
+                recipients: vec![id(recipient)],
+                expected_versions: preview.expected_versions,
+            },
+        )
+        .await
+        .expect("share");
+    }
+
     fn claim_action(
         state: &str,
         body: &str,
@@ -1323,15 +1389,21 @@ impl World {
                 list.items
             );
             let item = found[0];
-            let links: Vec<(&str, &str)> = item
+            let links: Vec<(&str, &str, Screen)> = item
                 .links
                 .iter()
-                .map(|link| (link.label.as_str(), link.anchor.as_str()))
+                .map(|link| (link.label.as_str(), link.anchor.as_str(), link.screen))
                 .collect();
-            let expected_links: Vec<(&str, &str)> = expect
+            let expected_links: Vec<(&str, &str, Screen)> = expect
                 .links
                 .iter()
-                .map(|(label, anchor)| (*label, anchor.as_str()))
+                .map(|(label, anchor)| (*label, anchor.as_str(), Screen::Topic))
+                .chain(
+                    expect
+                        .impact_anchor
+                        .as_deref()
+                        .map(|anchor| (IMPACT_LINK, anchor, Screen::Impact)),
+                )
                 .collect();
             assert_eq!(
                 (
@@ -1520,12 +1592,9 @@ async fn an_outdated_understanding_check_is_the_checkers_item_and_a_new_cause_is
 
     w.at(BASE_MS + 10_000);
     w.revise_invariant(invariant, 1).await;
-    let first = c1(
-        checked_at,
-        1,
-        w.topic_version().await,
-        micros(BASE_MS + 10_000),
-    );
+    let revised_at = w.topic_version().await;
+    let first = c1(checked_at, 1, revised_at, micros(BASE_MS + 10_000))
+        .with_impact(impact_anchor(revised_at));
     let first_key = w.shows(&[R], &first).await.remove(0);
     w.none_of(&[OWNER, B], "C1").await;
 
@@ -1535,12 +1604,10 @@ async fn an_outdated_understanding_check_is_the_checkers_item_and_a_new_cause_is
         .unwrap();
     w.at(BASE_MS + 20_000);
     w.revise_invariant(invariant, 2).await;
-    let second = c1(
-        checked_at,
-        2,
-        w.topic_version().await,
-        micros(BASE_MS + 20_000),
-    );
+    // The S-09 link follows the last cause.
+    let revised_again_at = w.topic_version().await;
+    let second = c1(checked_at, 2, revised_again_at, micros(BASE_MS + 20_000))
+        .with_impact(impact_anchor(revised_again_at));
     let second_key = w.shows(&[R], &second).await.remove(0);
     assert_ne!(second_key, first_key);
     assert!(!keys(&w.list(R).await).contains(&first_key));
@@ -1569,7 +1636,9 @@ async fn a_claim_whose_cited_evidence_changed_is_its_contributors_item_until_rev
 
     w.at(BASE_MS + 10_000);
     w.revise_material(OWNER, memo, 1).await;
-    let changed = c2(CHANGED, claim, micros(BASE_MS + 10_000)).with_premise(conditional(CONDITION));
+    let changed = c2(CHANGED, claim, micros(BASE_MS + 10_000))
+        .with_premise(conditional(CONDITION))
+        .with_impact(impact_anchor(w.topic_version().await));
     w.shows(&[R], &changed).await;
     w.none_of(&[OWNER, B], "C2").await;
 
@@ -1586,8 +1655,9 @@ async fn a_claim_whose_cited_evidence_changed_is_its_contributors_item_until_rev
 
     w.at(BASE_MS + 20_000);
     w.withdraw_material(OWNER, memo).await;
-    let unavailable =
-        c2(UNAVAILABLE, claim, micros(BASE_MS + 20_000)).with_premise(conditional(CONDITION));
+    let unavailable = c2(UNAVAILABLE, claim, micros(BASE_MS + 20_000))
+        .with_premise(conditional(CONDITION))
+        .with_impact(impact_anchor(w.topic_version().await));
     w.shows(&[R], &unavailable).await;
     w.none_of(&[OWNER, B], "C2").await;
 
@@ -1601,11 +1671,115 @@ async fn a_claim_whose_cited_evidence_changed_is_its_contributors_item_until_rev
             vec![cite(private, 1)],
         )
         .await;
+    // An Only-me revision is no S-09 change: no impact link.
+    let before_private = w.topic_version().await;
     w.at(BASE_MS + 30_000);
     w.revise_material(R, private, 1).await;
+    assert_eq!(w.topic_version().await, before_private);
     w.shows(&[R], &c2(PRIVATE_REVISED, own, micros(BASE_MS + 30_000)))
         .await;
     w.none_of(&[OWNER, B], "C2").await;
+}
+
+#[tokio::test]
+async fn only_me_withdrawals_and_lost_locations_have_no_impact_link_even_when_shared() {
+    let w = World::new(4).await;
+    // Positive control: a Topic members withdrawal has an S-09 row.
+    let topic_memo = w
+        .material(OWNER, "Topic members", "SECRET-MATERIAL-TITLE")
+        .await;
+    let control = w
+        .claim(
+            R,
+            "Uncertainty",
+            "SECRET-CONTROL-CLAIM",
+            None,
+            vec![cite(topic_memo, 1)],
+        )
+        .await;
+    // R's Only-me materials: two kept private, two shared with the owner.
+    let withdrawn = w.material(R, "Only me", "SECRET-PRIVATE-WITHDRAWN").await;
+    let lost = w.material(R, "Only me", "SECRET-PRIVATE-LOST").await;
+    let shared_withdrawn = w.material(R, "Only me", "SECRET-SHARED-WITHDRAWN").await;
+    let shared_lost = w.material(R, "Only me", "SECRET-SHARED-LOST").await;
+    let private_revised = w.material(R, "Only me", "SECRET-PRIVATE-REVISED").await;
+    w.share_materials(R, &[shared_withdrawn, shared_lost], OWNER)
+        .await;
+    let mut claims = Vec::new();
+    for (n, material) in [
+        withdrawn,
+        lost,
+        shared_withdrawn,
+        shared_lost,
+        private_revised,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = format!("SECRET-PRIVATE-CLAIM-{n}");
+        claims.push(
+            w.claim(R, "Uncertainty", &body, None, vec![cite(material, 1)])
+                .await,
+        );
+    }
+    w.none_of(&MEMBERS, "C2").await;
+
+    w.at(BASE_MS + 10_000);
+    w.withdraw_material(OWNER, topic_memo).await;
+    let withdrawn_at = w.topic_version().await;
+    w.shows(
+        &[R],
+        &c2(UNAVAILABLE, control, micros(BASE_MS + 10_000))
+            .with_impact(impact_anchor(withdrawn_at)),
+    )
+    .await;
+
+    // None of these advances the topic, so none has an S-09 row or link.
+    w.at(BASE_MS + 20_000);
+    w.withdraw_material(R, withdrawn).await;
+    w.at(BASE_MS + 30_000);
+    w.lose_access(R, lost).await;
+    w.at(BASE_MS + 40_000);
+    w.withdraw_material(R, shared_withdrawn).await;
+    w.at(BASE_MS + 50_000);
+    w.lose_access(R, shared_lost).await;
+    w.at(BASE_MS + 60_000);
+    w.revise_material(R, private_revised, 1).await;
+    assert_eq!(w.topic_version().await, withdrawn_at);
+
+    for (claim, reason, at) in [
+        (claims[0], UNAVAILABLE, BASE_MS + 20_000),
+        (claims[1], UNAVAILABLE, BASE_MS + 30_000),
+        (claims[2], UNAVAILABLE, BASE_MS + 40_000),
+        (claims[3], UNAVAILABLE, BASE_MS + 50_000),
+        (claims[4], PRIVATE_REVISED, BASE_MS + 60_000),
+    ] {
+        // `shows` compares the full link list: only "Open your claim".
+        w.shows(&[R], &c2(reason, claim, micros(at))).await;
+    }
+    // The control item keeps its S-09 link after the Only-me changes.
+    w.shows(
+        &[R],
+        &c2(UNAVAILABLE, control, micros(BASE_MS + 10_000))
+            .with_impact(impact_anchor(withdrawn_at)),
+    )
+    .await;
+    w.none_of(&[OWNER, B], "C2").await;
+    // No S-09 link anywhere in R's list names a row these changes would key.
+    let list = w.list(R).await;
+    let impact: Vec<&str> = list
+        .items
+        .iter()
+        .flat_map(|item| &item.links)
+        .filter(|link| link.screen == Screen::Impact)
+        .map(|link| link.anchor.as_str())
+        .collect();
+    assert!(
+        impact
+            .iter()
+            .all(|anchor| *anchor == "impact-review" || *anchor == impact_anchor(withdrawn_at)),
+        "{impact:?}"
+    );
 }
 
 #[tokio::test]
@@ -1666,11 +1840,31 @@ async fn a_decision_statement_that_no_longer_counts_is_the_stating_members_item(
     w.none_of(&MEMBERS, "C4").await;
 
     w.at(BASE_MS + 10_000);
-    w.propose_invariant().await;
+    let invariant = w.propose_invariant().await;
     let current = w.topic_version().await;
     assert!(current > stated_at);
-    w.shows(&[R], &c4(stated_at, current, micros(BASE_MS + 10_000)))
-        .await;
+    // A change without a recorded cause has no S-09 row: the link opens the
+    // impact review's heading.
+    w.shows(
+        &[R],
+        &c4(stated_at, current, micros(BASE_MS + 10_000)).with_impact("impact-review"),
+    )
+    .await;
+    w.none_of(&[OWNER, B], "C4").await;
+
+    w.state(R, 1, "Hold").await;
+    w.none_of(&MEMBERS, "C4").await;
+
+    // A recorded cause after the statement: the link opens that change's row.
+    w.at(BASE_MS + 20_000);
+    w.revise_invariant(invariant, 1).await;
+    let revised = w.topic_version().await;
+    assert_eq!(revised, current + 1);
+    w.shows(
+        &[R],
+        &c4(current, revised, micros(BASE_MS + 20_000)).with_impact(impact_anchor(revised)),
+    )
+    .await;
     w.none_of(&[OWNER, B], "C4").await;
 
     w.state(R, 1, "Hold").await;
@@ -2679,6 +2873,7 @@ async fn items_carry_no_bodies_or_ids_beyond_their_own_screen_anchors() {
         ),
         (B, &["D1", "D2", "D3", "D4", "D5"]),
     ];
+    let mut impact_links = 0;
     for (viewer, expected_kinds) in expected {
         let list = w.list(viewer).await;
         assert_eq!(
@@ -2690,6 +2885,32 @@ async fn items_carry_no_bodies_or_ids_beyond_their_own_screen_anchors() {
             let whole = serde_json::to_string(item).unwrap();
             assert!(!whole.contains("SECRET"), "no body or title: {whole}");
             for link in &item.links {
+                if link.screen == Screen::Impact {
+                    // An S-09 link carries a topic version, never an id, and
+                    // only after the item's own S-02 links.
+                    assert_eq!(link.label, IMPACT_LINK);
+                    assert!(
+                        link.anchor == "impact-review"
+                            || link
+                                .anchor
+                                .strip_prefix("impact-change-v")
+                                .is_some_and(|version| version.parse::<u64>().is_ok()),
+                        "an S-09 anchor: {}",
+                        link.anchor
+                    );
+                    assert!(
+                        std::ptr::eq(link, item.links.last().unwrap()) && item.links.len() > 1,
+                        "the S-09 link comes last: {:?}",
+                        item.links
+                    );
+                    assert!(
+                        ["C1", "C2", "C4"].contains(&kind(item)),
+                        "only changes with an S-09 row link there: {:?}",
+                        item
+                    );
+                    impact_links += 1;
+                    continue;
+                }
                 let allowed = [
                     "claim-",
                     "incoming-expert-question-",
@@ -2716,6 +2937,8 @@ async fn items_carry_no_bodies_or_ids_beyond_their_own_screen_anchors() {
         let whole = serde_json::to_string(&list).unwrap();
         assert!(!whole.contains(&w.session.to_string()));
     }
+    // C1 and C4 always end with the S-09 link.
+    assert!(impact_links >= 3, "{impact_links} S-09 links");
     // Requests reach only their two parties, even as anchors.
     let bystander = serde_json::to_string(&w.list(B).await).unwrap();
     for request in &rich.requests {
@@ -2859,8 +3082,11 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
             .await;
     }
     w.revise_material(OWNER, memo, 1).await;
+    let revised_at = w.topic_version().await;
     w.revise_material(R, private, 1).await;
     w.withdraw_material(OWNER, gone).await;
+    let withdrawn_at = w.topic_version().await;
+    assert!(withdrawn_at > revised_at);
 
     let workbench = TopicWorkbenchService::new(
         w.store.clone(),
@@ -2890,12 +3116,29 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
             match need {
                 Some(need) => {
                     assert_eq!(items.len(), 1, "viewer {viewer}: {anchor}");
-                    let reason = match need {
-                        ClaimReviewNeedWire::CitedEvidenceChanged => CHANGED,
-                        ClaimReviewNeedWire::EvidenceUnavailable => UNAVAILABLE,
-                        ClaimReviewNeedWire::PrivateMaterialRevised => PRIVATE_REVISED,
+                    let (reason, impact) = match need {
+                        ClaimReviewNeedWire::CitedEvidenceChanged => {
+                            (CHANGED, Some(impact_anchor(revised_at)))
+                        }
+                        ClaimReviewNeedWire::EvidenceUnavailable => {
+                            (UNAVAILABLE, Some(impact_anchor(withdrawn_at)))
+                        }
+                        // An Only-me revision is no S-09 change.
+                        ClaimReviewNeedWire::PrivateMaterialRevised => (PRIVATE_REVISED, None),
                     };
                     assert_eq!(items[0].reason, reason);
+                    let links: Vec<(&str, &str, Screen)> = items[0]
+                        .links
+                        .iter()
+                        .map(|link| (link.label.as_str(), link.anchor.as_str(), link.screen))
+                        .collect();
+                    let mut expected = vec![("Open your claim", anchor.as_str(), Screen::Topic)];
+                    expected.extend(
+                        impact
+                            .as_deref()
+                            .map(|impact| (IMPACT_LINK, impact, Screen::Impact)),
+                    );
+                    assert_eq!(links, expected, "viewer {viewer}: {need:?}");
                     needs.push(need);
                     matched += 1;
                 }

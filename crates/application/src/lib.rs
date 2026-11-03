@@ -117,6 +117,7 @@ impl From<RecordedDomainEvent> for EventWithMeta {
 // Re-export kernel types adapters need.
 pub use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader, EventId};
 pub use ideapot_kernel::{EpistemicTier, LedgerPosition, Uuid};
+pub use services::impact::{ImpactChange, ImpactCurrent, ImpactReview, ImpactReviewService};
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ideapot_domain::ai_session::{BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE};

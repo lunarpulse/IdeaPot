@@ -1,0 +1,210 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-09 impact review: changes with a recorded cause in one topic, newest
+//! first, each followed by what it affects.
+//!
+//! Every member reads the same rows; only `my_understanding` (the viewer's own
+//! check) differs. The only identifiers are `claim_id` and the `material_id`
+//! of a cause the viewer may see. Members appear as handles, former members as
+//! `a former member`. Optional fields always serialize (as `null`) so the key
+//! set of every type is fixed.
+use ideapot_kernel::Uuid;
+use serde::{Deserialize, Serialize};
+
+use crate::{ExecutionJudgmentWire, ExecutionStateWire, ReversibilityWire, RoundStatusWire};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactReviewWire {
+    pub schema_version: u32,
+    pub topic_version: u64,
+    pub read_at_micros: i64,
+    /// Present exactly when `changes` is not empty.
+    pub current: Option<ImpactCurrentWire>,
+    /// Newest first (descending `topic_version`).
+    pub changes: Vec<ImpactChangeWire>,
+}
+
+/// The decision state now: the new agreement and the current official version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactCurrentWire {
+    pub agreement: Option<ImpactAgreementWire>,
+    pub official: Option<ImpactOfficialRecordWire>,
+}
+
+/// The consensus on one wording at one topic version, recomputed from the
+/// ledger. `agreed_by` is empty unless `outcome` is `agreement`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactAgreementWire {
+    pub wording_version: u64,
+    pub topic_version: u64,
+    pub outcome: ImpactAgreementOutcomeWire,
+    pub related: u64,
+    pub agree: u64,
+    pub agreed_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactAgreementOutcomeWire {
+    Agreement,
+    NoAgreement,
+    TooFewRelatedMembers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactOfficialRecordWire {
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub topic_version: u64,
+}
+
+/// One source event and everything it affects. `topic_version` is the first
+/// of `topic_versions` and keys the row (`impact-change-v{topic_version}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactChangeWire {
+    pub topic_version: u64,
+    pub topic_versions: Vec<u64>,
+    pub recorded_at_micros: i64,
+    pub kinds: Vec<ImpactCauseKindWire>,
+    /// One sentence per cause, in cause order.
+    pub causes: Vec<String>,
+    pub reason: Option<String>,
+    pub changed_by: Option<String>,
+    /// Only when the cause's material is visible to the viewer.
+    pub material_id: Option<Uuid>,
+    pub claims: Vec<ImpactClaimWire>,
+    pub objections: Vec<ImpactObjectionWire>,
+    /// The viewer's own understanding check only; never another member's.
+    pub my_understanding: Option<ImpactUnderstandingWire>,
+    pub decision: Option<ImpactDecisionWire>,
+    pub official: Option<ImpactOfficialWire>,
+    pub executions: Vec<ImpactExecutionWire>,
+    pub artifacts: Vec<ImpactArtifactWire>,
+    pub people: Vec<ImpactPersonWire>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactCauseKindWire {
+    MaterialRevised,
+    MaterialWithdrawn,
+    MaterialAccessLost,
+    ClaimCorrected,
+    InvariantRevised,
+    PremiseChanged,
+    /// A cause the viewer cannot verify; it carries no detail.
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactClaimWire {
+    pub claim_id: Uuid,
+    pub claim: String,
+    pub state: String,
+    pub previous_state: Option<String>,
+    pub role: ImpactClaimRoleWire,
+    pub review: ImpactClaimReviewWire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactClaimRoleWire {
+    CitesSource,
+    Corrected,
+    DependsOnCorrected,
+    Premise,
+    PremiseChain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactClaimReviewWire {
+    ReviewNeeded,
+    ReviewedSince,
+    NotApplicable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactObjectionWire {
+    pub claim_id: Uuid,
+    pub claim: String,
+    pub raised_by: String,
+    pub reason: String,
+    pub status: ImpactObjectionStatusWire,
+    pub resolution: Option<ImpactResolutionWire>,
+    pub made_this_change: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactObjectionStatusWire {
+    Reviewing,
+    Accepted,
+    Unresolved,
+    Rejected,
+}
+
+/// The last resolution of an objection; `status` is never `reviewing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactResolutionWire {
+    pub status: ImpactObjectionStatusWire,
+    pub resolved_by: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactUnderstandingWire {
+    pub checked_at_topic_version: u64,
+    pub checked_again_at_topic_version: Option<u64>,
+}
+
+/// The decision wording current just before the change. `determined` only
+/// when a verified premise change of the same source reaches that wording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactDecisionWire {
+    pub wording_version: u64,
+    pub determined: bool,
+    pub premise_changes: Vec<String>,
+    pub chain: Vec<String>,
+    pub before: ImpactAgreementWire,
+}
+
+/// The official record current just before the change, and where it stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactOfficialWire {
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub topic_version: u64,
+    pub current: bool,
+    pub replaced_by: Option<u64>,
+    pub determined: bool,
+}
+
+/// An execution linked to the affected official version, read only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactExecutionWire {
+    pub number: u64,
+    pub name: String,
+    pub assignee: String,
+    pub state: ExecutionStateWire,
+    pub reversibility: ReversibilityWire,
+    pub treated_as_irreversible: bool,
+    pub round_status: RoundStatusWire,
+    pub held: Option<ExecutionJudgmentWire>,
+    pub completed: bool,
+}
+
+/// A linked artifact marked affected; addressed by its per-topic link number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactArtifactWire {
+    pub number: u64,
+    pub artifact_version: u32,
+}
+
+/// A current member affected by the change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactPersonWire {
+    pub handle: String,
+    pub owner: bool,
+    pub related: bool,
+    pub assignee_of: Vec<u64>,
+}

@@ -160,6 +160,9 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
                         if check.invalidation.is_some() {
                             p { "Check your understanding again at Topic v{data.topic_version}; only this topic's key questions need re-checking." }
                         }
+                        if check_has_change_reason(check) {
+                            a { id: "understanding-impact-link", class: "block underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
+                        }
                         if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
                     } else { p { "None yet" } }
                     if data.my_checks.len() > 1 { details { summary { "Understanding history" } for check in data.my_checks.iter().skip(1) { CheckRecord { key: "{check.alignment_id}", check: check.clone() } } } }
@@ -176,6 +179,11 @@ pub fn TopicUnderstanding(topic_id: String) -> Element {
             else { p { role: "status", "Loading understanding…" } }
         }
     }
+}
+/// The latest check shows a "No longer current" or generic context-change
+/// reason; S-09 lists what changed.
+fn check_has_change_reason(check: &AlignmentCheckWire) -> bool {
+    check.invalidation.is_some() || !check.invalidation_reasons.is_empty() || check.context_changed
 }
 #[component]
 fn CheckRecord(check: AlignmentCheckWire) -> Element {
@@ -706,6 +714,27 @@ mod withdrawal_tests {
             assert!(html.contains("Invalidated at Topic v4"));
             assert!(html.contains("No longer current: “Memo” changed from v1 to v2 at Topic v4. Reason: Corrected evidence."));
         }
+    }
+
+    #[test]
+    fn the_impact_review_link_follows_any_shown_change_reason() {
+        assert!(check_has_change_reason(&check_with_reasons(Vec::new())));
+        let mut quiet =
+            check_with_reasons(vec!["Invariant “Keep evidence” was revised to v2".into()]);
+        assert!(check_has_change_reason(&quiet));
+        quiet.invalidation_reasons.clear();
+        quiet.context_changed = false;
+        assert!(!check_has_change_reason(&quiet));
+        quiet.invalidation = Some(AlignmentInvalidationWire {
+            topic_version: 4,
+            material_id: Uuid::from_u128(2),
+            material_title: "Memo".into(),
+            previous_version: 1,
+            version: 2,
+            reason: "Corrected evidence".into(),
+            cause: None,
+        });
+        assert!(check_has_change_reason(&quiet));
     }
 
     #[test]

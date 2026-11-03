@@ -50,8 +50,8 @@ use ideapot_wire::{
         UnderstandingCommandWire,
     },
     AttentionCategoryWire, AttentionItemWire, AttentionLinkWire, AttentionListWire,
-    AttentionPremiseWire, MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire,
-    WorkbenchResultWire,
+    AttentionPremiseWire, AttentionScreenWire, MaterialCitationWire, WorkbenchActionWire,
+    WorkbenchCommandWire, WorkbenchResultWire,
 };
 
 const OWNER: u128 = 1;
@@ -1225,16 +1225,24 @@ async fn a_chain_change_needs_review_until_every_related_member_states_again() {
         );
         assert_eq!(item.premise, Some(premise_attention.clone()));
         assert_eq!(item.conditions, None);
+        // The existing links stay first; the S-09 row of this change follows.
         assert_eq!(
             item.links,
             [
                 AttentionLinkWire {
                     label: "Open decision and consensus".into(),
                     anchor: "decision".into(),
+                    screen: AttentionScreenWire::Topic,
                 },
                 AttentionLinkWire {
                     label: "Open the premise".into(),
                     anchor: format!("claim-{}", f.premise),
+                    screen: AttentionScreenWire::Topic,
+                },
+                AttentionLinkWire {
+                    label: "Review the impact (S-09)".into(),
+                    anchor: format!("impact-change-v{t}"),
+                    screen: AttentionScreenWire::Impact,
                 },
             ]
         );

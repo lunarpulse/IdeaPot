@@ -479,6 +479,7 @@ pub fn TopicAgreement(
                             {context_change_reasons(change)}
                             p { "Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{data.topic_version}." }
                             p { "Re-check only what changed: confirm your understanding at Topic v{data.topic_version} and state again on this decision." }
+                            a { id: "decision-impact-link", class: "underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
                         }
                     }
                     if failed { p { role: "alert", "Agreement updates could not be loaded. Your inputs are retained." } }
@@ -487,7 +488,7 @@ pub fn TopicAgreement(
                         h3 { class: "mt-5 font-semibold", "Decision wording v{decision.wording_version} · Topic v{decision.topic_version}" }
                         p { class: "whitespace-pre-wrap", "{decision.wording}" }
                         WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
-                        DecisionPremises { wording_version: decision.wording_version, premises: decision.premises.clone(), review: decision.premise_review.clone(), truncated: decision.premise_chain_truncated }
+                        DecisionPremises { topic_id: data.topic_id, wording_version: decision.wording_version, premises: decision.premises.clone(), review: decision.premise_review.clone(), truncated: decision.premise_chain_truncated }
                         p { "{decision.recorded_by} · {utc(decision.recorded_at_micros)}" }
                         if let Some(reason) = &decision.revision_reason { p { "Reason for revision: {reason}" } }
                         WordingChangeSection { data: data.clone() }
@@ -769,7 +770,7 @@ pub(crate) fn premises_line(premises: &[DecisionPremiseWire]) -> String {
     format!("Premises: {claims}")
 }
 
-fn chain_line(path: &[String]) -> String {
+pub(crate) fn chain_line(path: &[String]) -> String {
     let claims = path
         .iter()
         .map(|claim| format!("“{claim}”"))
@@ -789,6 +790,7 @@ fn premise_status_text(wording_version: u64, review: &PremiseReviewWire) -> Opti
 
 #[component]
 fn DecisionPremises(
+    topic_id: Uuid,
     wording_version: u64,
     premises: Vec<DecisionPremiseWire>,
     review: Option<PremiseReviewWire>,
@@ -813,6 +815,7 @@ fn DecisionPremises(
                     "{change.text}"
                     if change.path.len() >= 2 { p { "{chain_line(&change.path)}" } }
                 } } }
+                a { id: "decision-premise-impact-link", class: "underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
             }
         }
     }
@@ -1387,7 +1390,7 @@ mod premise_tests {
         review: Option<PremiseReviewWire>,
         truncated: bool,
     ) -> Element {
-        rsx! { DecisionPremises { wording_version: 2, premises, review, truncated } }
+        rsx! { DecisionPremises { topic_id: Uuid::from_u128(7), wording_version: 2, premises, review, truncated } }
     }
 
     fn render(
@@ -1478,6 +1481,33 @@ mod premise_tests {
         assert!(!resolved.contains("review needed. A premise"));
         assert!(!resolved.contains("role=\"status\""));
         assert!(!resolved.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn premise_changes_are_followed_by_the_impact_review_link_only() {
+        let link = "<a id=\"decision-premise-impact-link\" class=\"underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact\">Review the impact (S-09)</a>";
+        let changes = vec![change(7, &[P, Q])];
+        let html = render(
+            vec![premise(10, P, None)],
+            Some(PremiseReviewWire {
+                review_needed: true,
+                changes: changes.clone(),
+            }),
+            false,
+        );
+        assert!(html.contains(&format!("</ol>{link}")), "{html}");
+        assert!(html.find(&changes[0].text).unwrap() < html.find(link).unwrap());
+        assert_eq!(html.matches("Review the impact (S-09)").count(), 1);
+        for review in [
+            None,
+            Some(PremiseReviewWire {
+                review_needed: false,
+                changes: Vec::new(),
+            }),
+        ] {
+            let html = render(vec![premise(10, P, None)], review, false);
+            assert!(!html.contains("Review the impact"), "{html}");
+        }
     }
 
     #[component]

@@ -23,6 +23,14 @@ impl ContextCause {
     pub(crate) fn event_id(&self) -> Uuid {
         self.cause.event_id
     }
+
+    pub(crate) fn cause(&self) -> &ChangeCause {
+        &self.cause
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.valid
+    }
 }
 
 /// Topic context advances cover changes after the first invalidation, whose

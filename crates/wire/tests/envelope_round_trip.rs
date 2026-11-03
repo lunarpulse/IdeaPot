@@ -2234,3 +2234,511 @@ fn execution_enums_are_snake_case() {
     }
     assert!(serde_json::from_str::<ExecutionJudgmentWire>(r#""Stop""#).is_err());
 }
+
+#[test]
+fn attention_link_keeps_its_bytes_on_the_topic_screen() {
+    use ideapot_wire::{AttentionLinkWire, AttentionScreenWire};
+    assert_eq!(AttentionScreenWire::default(), AttentionScreenWire::Topic);
+    assert!(AttentionScreenWire::Topic.is_topic());
+    assert!(!AttentionScreenWire::Impact.is_topic());
+
+    // A link written before S-09 parses as a topic link and re-serializes to
+    // exactly the same bytes.
+    let legacy = r#"{"label":"Open decision and consensus","anchor":"decision"}"#;
+    let topic = serde_json::from_str::<AttentionLinkWire>(legacy).unwrap();
+    assert_eq!(
+        topic,
+        AttentionLinkWire {
+            label: "Open decision and consensus".into(),
+            anchor: "decision".into(),
+            screen: AttentionScreenWire::Topic,
+        }
+    );
+    assert_eq!(serde_json::to_string(&topic).unwrap(), legacy);
+    assert_eq!(keys(&topic), ["anchor", "label"]);
+
+    let impact = AttentionLinkWire {
+        label: "Review the impact (S-09)".into(),
+        anchor: "impact-change-v3".into(),
+        screen: AttentionScreenWire::Impact,
+    };
+    let text = serde_json::to_string(&impact).unwrap();
+    assert_eq!(
+        text,
+        r#"{"label":"Review the impact (S-09)","anchor":"impact-change-v3","screen":"impact"}"#
+    );
+    assert_eq!(keys(&impact), ["anchor", "label", "screen"]);
+    assert_eq!(
+        serde_json::from_str::<AttentionLinkWire>(&text).unwrap(),
+        impact
+    );
+    // An explicit topic screen is accepted and still serializes without it.
+    let explicit =
+        r#"{"label":"Open decision and consensus","anchor":"decision","screen":"topic"}"#;
+    let parsed = serde_json::from_str::<AttentionLinkWire>(explicit).unwrap();
+    assert_eq!(parsed, topic);
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy);
+    for unknown in [r#""Impact""#, r#""official""#] {
+        let text = format!(r#"{{"label":"L","anchor":"a","screen":{unknown}}}"#);
+        assert!(serde_json::from_str::<AttentionLinkWire>(&text).is_err());
+    }
+}
+
+fn impact_agreement(
+    outcome: ideapot_wire::ImpactAgreementOutcomeWire,
+) -> ideapot_wire::ImpactAgreementWire {
+    ideapot_wire::ImpactAgreementWire {
+        wording_version: 1,
+        topic_version: 4,
+        outcome,
+        related: 2,
+        agree: 2,
+        agreed_by: vec!["tracer_observer".into(), "tracer_owner".into()],
+    }
+}
+
+/// A row whose optional fields are all absent and whose lists are all empty.
+fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
+    use ideapot_wire::{ImpactCauseKindWire, ImpactChangeWire};
+    ImpactChangeWire {
+        topic_version: 6,
+        topic_versions: vec![6],
+        recorded_at_micros: 11,
+        kinds: vec![ImpactCauseKindWire::Unverified],
+        causes: vec!["The topic context changed at Topic v6.".into()],
+        reason: None,
+        changed_by: None,
+        material_id: None,
+        claims: vec![],
+        objections: vec![],
+        my_understanding: None,
+        decision: None,
+        official: None,
+        executions: vec![],
+        artifacts: vec![],
+        people: vec![],
+    }
+}
+
+const IMPACT_CLAIM: Uuid = Uuid::from_u128(0xc1);
+const IMPACT_MATERIAL: Uuid = Uuid::from_u128(0xa1);
+
+/// A row with every section present.
+fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
+    use ideapot_wire::{
+        ExecutionJudgmentWire, ExecutionStateWire, ImpactAgreementOutcomeWire, ImpactArtifactWire,
+        ImpactCauseKindWire, ImpactChangeWire, ImpactClaimReviewWire, ImpactClaimRoleWire,
+        ImpactClaimWire, ImpactDecisionWire, ImpactExecutionWire, ImpactObjectionStatusWire,
+        ImpactObjectionWire, ImpactOfficialWire, ImpactPersonWire, ImpactResolutionWire,
+        ImpactUnderstandingWire, ReversibilityWire, RoundStatusWire,
+    };
+    ImpactChangeWire {
+        topic_version: 5,
+        topic_versions: vec![5, 6],
+        recorded_at_micros: 10,
+        kinds: vec![
+            ImpactCauseKindWire::MaterialRevised,
+            ImpactCauseKindWire::PremiseChanged,
+        ],
+        causes: vec![
+            "“Pilot log” changed from v1 to v2.".into(),
+            "Premise changed — review needed: …".into(),
+        ],
+        reason: Some("Second team dropped".into()),
+        changed_by: Some("tracer_owner".into()),
+        material_id: Some(IMPACT_MATERIAL),
+        claims: vec![ImpactClaimWire {
+            claim_id: IMPACT_CLAIM,
+            claim: "Pilot covers two teams".into(),
+            state: "Verified fact".into(),
+            previous_state: Some("Conditional assumption".into()),
+            role: ImpactClaimRoleWire::CitesSource,
+            review: ImpactClaimReviewWire::ReviewNeeded,
+        }],
+        objections: vec![ImpactObjectionWire {
+            claim_id: IMPACT_CLAIM,
+            claim: "Pilot covers two teams".into(),
+            raised_by: "a former member".into(),
+            reason: "Only one team signed up".into(),
+            status: ImpactObjectionStatusWire::Accepted,
+            resolution: Some(ImpactResolutionWire {
+                status: ImpactObjectionStatusWire::Accepted,
+                resolved_by: "tracer_owner".into(),
+                reason: Some("Audit found it".into()),
+            }),
+            made_this_change: true,
+        }],
+        my_understanding: Some(ImpactUnderstandingWire {
+            checked_at_topic_version: 4,
+            checked_again_at_topic_version: Some(6),
+        }),
+        decision: Some(ImpactDecisionWire {
+            wording_version: 1,
+            determined: true,
+            premise_changes: vec!["Premise changed — review needed: …".into()],
+            chain: vec![
+                "Most decisions are written down".into(),
+                "Teams keep notes".into(),
+            ],
+            before: impact_agreement(ImpactAgreementOutcomeWire::Agreement),
+        }),
+        official: Some(ImpactOfficialWire {
+            official_version: 1,
+            wording_version: 1,
+            topic_version: 3,
+            current: false,
+            replaced_by: Some(2),
+            determined: true,
+        }),
+        executions: vec![ImpactExecutionWire {
+            number: 1,
+            name: "Pilot rollout".into(),
+            assignee: "tracer_observer".into(),
+            state: ExecutionStateWire::NotJudged,
+            reversibility: ReversibilityWire::Unclassified,
+            treated_as_irreversible: true,
+            round_status: RoundStatusWire::Pending,
+            held: Some(ExecutionJudgmentWire::Maintain),
+            completed: false,
+        }],
+        artifacts: vec![ImpactArtifactWire {
+            number: 1,
+            artifact_version: 1,
+        }],
+        people: vec![ImpactPersonWire {
+            handle: "tracer_observer".into(),
+            owner: false,
+            related: true,
+            assignee_of: vec![1],
+        }],
+    }
+}
+
+const IMPACT_CHANGE_KEYS: [&str; 16] = [
+    "artifacts",
+    "causes",
+    "changed_by",
+    "claims",
+    "decision",
+    "executions",
+    "kinds",
+    "material_id",
+    "my_understanding",
+    "objections",
+    "official",
+    "people",
+    "reason",
+    "recorded_at_micros",
+    "topic_version",
+    "topic_versions",
+];
+
+#[test]
+fn impact_review_without_changes_keeps_its_exact_bytes() {
+    use ideapot_wire::ImpactReviewWire;
+    let empty = ImpactReviewWire {
+        schema_version: 1,
+        topic_version: 7,
+        read_at_micros: 9,
+        current: None,
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&empty).unwrap();
+    assert_eq!(
+        text,
+        r#"{"schema_version":1,"topic_version":7,"read_at_micros":9,"current":null,"changes":[]}"#
+    );
+    assert_eq!(
+        keys(&empty),
+        [
+            "changes",
+            "current",
+            "read_at_micros",
+            "schema_version",
+            "topic_version"
+        ]
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactReviewWire>(&text).unwrap(),
+        empty
+    );
+}
+
+#[test]
+fn impact_review_rows_keep_fixed_key_sets_with_null_optional_fields() {
+    use ideapot_wire::{
+        ImpactAgreementOutcomeWire, ImpactChangeWire, ImpactCurrentWire, ImpactOfficialRecordWire,
+        ImpactReviewWire,
+    };
+    let sparse = sparse_impact_change();
+    let full = full_impact_change();
+    // Absent sections serialize as `null` / `[]`: both rows have one key set.
+    assert_eq!(keys(&sparse), IMPACT_CHANGE_KEYS);
+    assert_eq!(keys(&full), IMPACT_CHANGE_KEYS);
+    let sparse_text = serde_json::to_string(&sparse).unwrap();
+    for null in [
+        r#""reason":null"#,
+        r#""changed_by":null"#,
+        r#""material_id":null"#,
+        r#""my_understanding":null"#,
+        r#""decision":null"#,
+        r#""official":null"#,
+    ] {
+        assert!(sparse_text.contains(null), "{null} missing: {sparse_text}");
+    }
+    assert_eq!(
+        sparse_text,
+        r#"{"topic_version":6,"topic_versions":[6],"recorded_at_micros":11,"kinds":["unverified"],"causes":["The topic context changed at Topic v6."],"reason":null,"changed_by":null,"material_id":null,"claims":[],"objections":[],"my_understanding":null,"decision":null,"official":null,"executions":[],"artifacts":[],"people":[]}"#
+    );
+
+    assert_eq!(
+        keys(&full.claims[0]),
+        [
+            "claim",
+            "claim_id",
+            "previous_state",
+            "review",
+            "role",
+            "state"
+        ]
+    );
+    let mut claim = full.claims[0].clone();
+    claim.previous_state = None;
+    assert_eq!(keys(&claim), keys(&full.claims[0]));
+    assert!(serde_json::to_string(&claim)
+        .unwrap()
+        .contains(r#""previous_state":null"#));
+
+    assert_eq!(
+        keys(&full.objections[0]),
+        [
+            "claim",
+            "claim_id",
+            "made_this_change",
+            "raised_by",
+            "reason",
+            "resolution",
+            "status"
+        ]
+    );
+    let resolution = full.objections[0].resolution.clone().unwrap();
+    assert_eq!(keys(&resolution), ["reason", "resolved_by", "status"]);
+    let mut objection = full.objections[0].clone();
+    objection.resolution = None;
+    assert_eq!(keys(&objection), keys(&full.objections[0]));
+    let mut unreasoned = resolution;
+    unreasoned.reason = None;
+    assert_eq!(
+        serde_json::to_string(&unreasoned).unwrap(),
+        r#"{"status":"accepted","resolved_by":"tracer_owner","reason":null}"#
+    );
+
+    let understanding = full.my_understanding.unwrap();
+    assert_eq!(
+        keys(&understanding),
+        ["checked_again_at_topic_version", "checked_at_topic_version"]
+    );
+    let mut unchecked = understanding;
+    unchecked.checked_again_at_topic_version = None;
+    assert_eq!(
+        serde_json::to_string(&unchecked).unwrap(),
+        r#"{"checked_at_topic_version":4,"checked_again_at_topic_version":null}"#
+    );
+
+    let decision = full.decision.clone().unwrap();
+    assert_eq!(
+        keys(&decision),
+        [
+            "before",
+            "chain",
+            "determined",
+            "premise_changes",
+            "wording_version"
+        ]
+    );
+    assert_eq!(
+        keys(&decision.before),
+        [
+            "agree",
+            "agreed_by",
+            "outcome",
+            "related",
+            "topic_version",
+            "wording_version"
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&decision.before).unwrap(),
+        r#"{"wording_version":1,"topic_version":4,"outcome":"agreement","related":2,"agree":2,"agreed_by":["tracer_observer","tracer_owner"]}"#
+    );
+
+    let official = full.official.unwrap();
+    assert_eq!(
+        keys(&official),
+        [
+            "current",
+            "determined",
+            "official_version",
+            "replaced_by",
+            "topic_version",
+            "wording_version"
+        ]
+    );
+    let mut still_current = official;
+    still_current.current = true;
+    still_current.replaced_by = None;
+    assert_eq!(
+        serde_json::to_string(&still_current).unwrap(),
+        r#"{"official_version":1,"wording_version":1,"topic_version":3,"current":true,"replaced_by":null,"determined":true}"#
+    );
+
+    assert_eq!(
+        keys(&full.executions[0]),
+        [
+            "assignee",
+            "completed",
+            "held",
+            "name",
+            "number",
+            "reversibility",
+            "round_status",
+            "state",
+            "treated_as_irreversible"
+        ]
+    );
+    let mut unheld = full.executions[0].clone();
+    unheld.held = None;
+    assert_eq!(keys(&unheld), keys(&full.executions[0]));
+    assert!(serde_json::to_string(&unheld)
+        .unwrap()
+        .contains(r#""held":null"#));
+    assert_eq!(
+        serde_json::to_string(&full.artifacts[0]).unwrap(),
+        r#"{"number":1,"artifact_version":1}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&full.people[0]).unwrap(),
+        r#"{"handle":"tracer_observer","owner":false,"related":true,"assignee_of":[1]}"#
+    );
+
+    let current = ImpactCurrentWire {
+        agreement: Some(impact_agreement(ImpactAgreementOutcomeWire::Agreement)),
+        official: Some(ImpactOfficialRecordWire {
+            official_version: 2,
+            wording_version: 1,
+            topic_version: 6,
+        }),
+    };
+    assert_eq!(keys(&current), ["agreement", "official"]);
+    assert_eq!(
+        keys(&current.official.unwrap()),
+        ["official_version", "topic_version", "wording_version"]
+    );
+    let undecided = ImpactCurrentWire {
+        agreement: None,
+        official: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&undecided).unwrap(),
+        r#"{"agreement":null,"official":null}"#
+    );
+
+    let review = ImpactReviewWire {
+        schema_version: 1,
+        topic_version: 7,
+        read_at_micros: 9,
+        current: Some(current),
+        changes: vec![sparse.clone(), full.clone()],
+    };
+    let text = serde_json::to_string(&review).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ImpactReviewWire>(&text).unwrap(),
+        review
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactChangeWire>(&sparse_text).unwrap(),
+        sparse
+    );
+
+    // The only identifiers on the read are the claim id and the visible
+    // material id; no member, event, decision or content id exists.
+    let uuids: std::collections::BTreeSet<&str> = text
+        .match_indices("00000000-0000-0000-0000-")
+        .map(|(at, _)| &text[at..at + 36])
+        .collect();
+    let allowed = [IMPACT_CLAIM.to_string(), IMPACT_MATERIAL.to_string()];
+    let allowed: std::collections::BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
+    assert_eq!(uuids, allowed, "{text}");
+}
+
+#[test]
+fn impact_enums_are_snake_case() {
+    use ideapot_wire::{
+        AttentionScreenWire, ImpactAgreementOutcomeWire, ImpactCauseKindWire,
+        ImpactClaimReviewWire, ImpactClaimRoleWire, ImpactObjectionStatusWire,
+    };
+    fn check<T>(cases: &[(T, &str)])
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug + Copy,
+    {
+        for (value, text) in cases {
+            assert_eq!(serde_json::to_string(value).unwrap(), *text);
+            assert_eq!(serde_json::from_str::<T>(text).unwrap(), *value);
+        }
+    }
+    check(&[
+        (
+            ImpactCauseKindWire::MaterialRevised,
+            r#""material_revised""#,
+        ),
+        (
+            ImpactCauseKindWire::MaterialWithdrawn,
+            r#""material_withdrawn""#,
+        ),
+        (
+            ImpactCauseKindWire::MaterialAccessLost,
+            r#""material_access_lost""#,
+        ),
+        (ImpactCauseKindWire::ClaimCorrected, r#""claim_corrected""#),
+        (
+            ImpactCauseKindWire::InvariantRevised,
+            r#""invariant_revised""#,
+        ),
+        (ImpactCauseKindWire::PremiseChanged, r#""premise_changed""#),
+        (ImpactCauseKindWire::Unverified, r#""unverified""#),
+    ]);
+    check(&[
+        (ImpactClaimRoleWire::CitesSource, r#""cites_source""#),
+        (ImpactClaimRoleWire::Corrected, r#""corrected""#),
+        (
+            ImpactClaimRoleWire::DependsOnCorrected,
+            r#""depends_on_corrected""#,
+        ),
+        (ImpactClaimRoleWire::Premise, r#""premise""#),
+        (ImpactClaimRoleWire::PremiseChain, r#""premise_chain""#),
+    ]);
+    check(&[
+        (ImpactClaimReviewWire::ReviewNeeded, r#""review_needed""#),
+        (ImpactClaimReviewWire::ReviewedSince, r#""reviewed_since""#),
+        (ImpactClaimReviewWire::NotApplicable, r#""not_applicable""#),
+    ]);
+    check(&[
+        (ImpactObjectionStatusWire::Reviewing, r#""reviewing""#),
+        (ImpactObjectionStatusWire::Accepted, r#""accepted""#),
+        (ImpactObjectionStatusWire::Unresolved, r#""unresolved""#),
+        (ImpactObjectionStatusWire::Rejected, r#""rejected""#),
+    ]);
+    check(&[
+        (ImpactAgreementOutcomeWire::Agreement, r#""agreement""#),
+        (ImpactAgreementOutcomeWire::NoAgreement, r#""no_agreement""#),
+        (
+            ImpactAgreementOutcomeWire::TooFewRelatedMembers,
+            r#""too_few_related_members""#,
+        ),
+    ]);
+    check(&[
+        (AttentionScreenWire::Topic, r#""topic""#),
+        (AttentionScreenWire::Impact, r#""impact""#),
+    ]);
+    assert!(serde_json::from_str::<ImpactCauseKindWire>(r#""MaterialRevised""#).is_err());
+}

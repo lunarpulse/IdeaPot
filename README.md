@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 35 spec files and 88 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 36 spec files and 91 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -878,6 +878,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
 `wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing **Reload decision**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
 `wording-clarification.spec.ts` (requester-only S-08 AI wording suggestions, a lost-response retry retaining the exact command through live updates and Reload with one debit, unchanged Q&A and consensus, nonowner/SSE isolation behind a public-material fence, filling and protecting the human refinement editor before a human-authored revision with retained premises and required restatement; cited evidence staleness, free conflict rejection, last-question exhaustion, processing approval and existence-hiding session ownership),
+`impact-review.spec.ts` (S-09 at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the decision-premise attention link to the row, and the same unknown-topic answer for a topic the member is not in and a random topic),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -886,7 +887,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 34 baseline specifications first;
+The `existing` Playwright project runs the 35 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1657,6 +1658,69 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/wording-refinement.spec.ts --repeat-each=3
 ```
 
+### S-09 impact review
+
+**Impact review** is a read-only screen at `/topics/<topic-uuid>/impact`, linked
+as **Impact review (S-09)** from the topic after **Sharing settings**. It lists,
+newest first, every topic change with a recorded cause: a **Topic members**
+material revised, withdrawn or reported without its original location, a claim
+corrected after an accepted objection, an invariant revision and a decision
+premise change. One row is one source event, keyed by its first topic version
+(`#impact-change-v…`); a source that records both its own cause and a premise
+change advances the topic twice and is one row spanning both versions. Topic
+changes without a recorded cause (purpose, key questions, members and
+relatedness, invariant proposals) are not rows; a fixed note says they also make
+earlier statements and understanding checks not current.
+
+Each row follows the cause to what it affects: the cause sentences, reason and
+who changed it when (with a link to a source you can see); the affected claims
+(claims citing the source at that time, the corrected claim and the conclusions
+that depend on it, or the premise and its chain) with their current state and
+whether they were reviewed since; every objection on those claims with its
+status, who raised it, its reason and the last ruling; your own understanding
+check that the change made not current, and whether you checked again; the
+decision; the official version that was current when the change happened and
+whether it still is or which version replaced it; the executions linked to that
+official version with their 5.3 states and judgments; linked artifacts marked
+affected (by number and version only); and the affected people (current related
+members, the executions' assignees and, when executions are affected, the topic
+owner as their required judge). The decision and its official version read
+**Determined** only when a linked premise (5.4) of that wording is reached by the
+change; otherwise they read **Undetermined**: statements and understanding
+checks from before the change no longer count because the topic context
+changed, and nothing is inferred. **Past agreement** is recomputed for the
+topic version just before the change from the related members, wording and
+statements of that time; **Current decision state** above the rows shows the
+new agreement at the current topic version and the current official version.
+
+Every member reads the same rows by handle (removed people are **a former
+member**); the only difference is their own understanding-check line, and other
+members' checks, invalidations, statement reasons, private materials and AI
+content are never read. The read (`read_impact_review_reflected`) carries no
+identifier but claim ids and the ids of source materials you can see, takes one
+workbench snapshot and one access check, and a nonmember gets the same
+`not found` as an unknown topic. While the screen is open, topic, claim,
+agreement, understanding and execution notifications refresh it (batched for
+300 ms); a first visit with a row anchor scrolls to that row once. The screen
+has no commands. The attention items for an understanding check, a claim review
+need from a recorded change, a statement that is no longer current and a changed
+decision premise end with **Review the impact (S-09)**, which opens the row of
+that change; S-07's change reasons, S-08's **Not current** section and premise
+changes, the official view's topic and premise lines, and S-02's invariant
+history, material withdrawal and access-loss lines and claim **Not current**
+lines link to the top of the screen.
+
+`impact-review.spec.ts` is a configured Playwright specification. Each of its
+three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related, takes it to official version 1 through S-07 and S-08, and changes
+it through the CLI and S-02. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/impact-review.spec.ts --repeat-each=3
+```
+
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and
 `TRACER_OBSERVER_PASSWORD` in `.env`, then seed through the command handler:
 
@@ -1763,7 +1827,7 @@ commits from other processes and missed notifications. An SSE keepalive is sent
 every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
 the presence library remains available pending a separate architecture decision.
 
-S-01 through S-04, S-07, and S-08 requery authorized server reads without navigation. Reads
+S-01 through S-04, S-07, S-08, and S-09 requery authorized server reads without navigation. Reads
 accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.

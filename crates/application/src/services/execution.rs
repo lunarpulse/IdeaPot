@@ -1205,7 +1205,7 @@ impl ExecutionService {
     }
 }
 
-fn reversibility_wire(reversibility: Reversibility) -> ReversibilityWire {
+pub(crate) fn reversibility_wire(reversibility: Reversibility) -> ReversibilityWire {
     match reversibility {
         Reversibility::Reversible => ReversibilityWire::Reversible,
         Reversibility::Irreversible => ReversibilityWire::Irreversible,
@@ -1213,7 +1213,7 @@ fn reversibility_wire(reversibility: Reversibility) -> ReversibilityWire {
     }
 }
 
-fn judgment_wire(judgment: ExecutionJudgment) -> ExecutionJudgmentWire {
+pub(crate) fn judgment_wire(judgment: ExecutionJudgment) -> ExecutionJudgmentWire {
     match judgment {
         ExecutionJudgment::Maintain => ExecutionJudgmentWire::Maintain,
         ExecutionJudgment::Restrict => ExecutionJudgmentWire::Restrict,
@@ -1222,7 +1222,7 @@ fn judgment_wire(judgment: ExecutionJudgment) -> ExecutionJudgmentWire {
     }
 }
 
-fn state_wire(state: ExecutionState) -> ExecutionStateWire {
+pub(crate) fn state_wire(state: ExecutionState) -> ExecutionStateWire {
     match state {
         ExecutionState::NotJudged => ExecutionStateWire::NotJudged,
         ExecutionState::Maintained => ExecutionStateWire::Maintained,

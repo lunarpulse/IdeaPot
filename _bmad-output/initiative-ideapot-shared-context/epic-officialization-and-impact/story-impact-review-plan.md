@@ -3,8 +3,8 @@ title: 'S-09 영향 재검토 화면'
 type: 'feature'
 ticket: '7'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'eb4c0bd20d6c0786da83bf8164d4715acd8cbf5f'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -164,9 +164,39 @@ deferred: []
 
 ## Implementation Notes
 
+- `ImpactReviewService`는 사안 snapshot 하나에서 원천 이벤트별 구조적 사실을 수집하고 요청 범위 본문 캐시로 문장을 해석한 뒤, 가벼운 접근 재확인 하나로 반환 권한과 사안 버전을 확인한다. 원천 식별자는 application 모델에만 남기고 wire에서는 첫 사안 버전과 허용된 주장·자료 식별자만 사용한다.
+- 실제 5.4 구현의 `causes_since`에는 이미 접은 전제 변경 목록 인수가 있으므로 같은 목록을 전달한다. attention anchor 계산도 attention 요청이 이미 보유한 전제 변경 목록과 snapshot을 재사용한다.
+- 본문 캐시는 기존 `ContentStorePort`를 감싸 전제 설명(`change_text`/`changes_wire`)까지 공유한다. 따라서 원인·주장·이의·전제 설명에서 같은 `ContentRef`를 다시 참조해도 하위 content get은 한 번이다.
+- 판정의 `status`는 별도 enum을 늘리지 않고 `ImpactObjectionStatusWire`를 재사용한다. 실제 판정에서 가능한 값은 accepted·unresolved·rejected이며 application 사상은 기존 domain 판정값을 그대로 따른다.
+- 별도 S-09 route에서만 5종 변경 알림을 받아 300 ms 뒤 다시 읽는다. 기존 사안 화면에는 링크만 추가했고 새 상시 읽기·placeholder·저장 이벤트는 없다. 기존 5.3 web의 상태·가역성 문구 함수가 이미 있어 가시성만 열어 공용으로 사용했다.
+- application 영향 검토 18개·attention 27개·전제 연결 17개, wire round-trip 57개, server feature의 web 단위 테스트 193개(+ presence 5개), 서버 접근 테스트 1개가 통과했다. workspace check, fmt check, workspace clippy 및 wasm32 web clippy도 통과했다. 실행 로그는 `/tmp/ideapot-impact57-20261102/`에 보관한다.
+- 검증 중 새 fixture의 Verified fact 생성에 필요한 review result를 보완했다. 공유한 Only-me 자료는 기존 규칙상 공유 중 개정할 수 없어, 공유 상태에서 S-09 불변을 확인하고 공유 중단 후 개정하는 실제 명령 흐름으로 검증했다.
+- PG compose 이미지는 한 번 빌드(578.5초)한 뒤 새 `impact-review` 3개와 요청된 12개 회귀 spec을 각각 별도 실행해 모두 통과했다. 계획에 적힌 추가 `epic-facilitation-depth`·`stale`·`withdrawal`·`kf2-demo`도 같은 이미지로 별도 실행해 통과했다. 총 17회 실행·46개 test 실행(서로 다른 test 42개)이며 `stale.spec.ts` 선택이 `ai-stale.spec.ts` 4개도 함께 선택했다. 기존 spec 단정은 수정하지 않았다.
+- 전용 compose project `ideapot-impact57-pg-20261102`의 컨테이너·볼륨·네트워크는 검증 후 제거했다. 전체 PG/Turso 91개 suite, workspace 전체 test, 라이선스 gate는 implementer의 targeted-only 정책에 따라 실행하지 않았다. 저장·golden·의존성 변경이 없어 persistence conformance는 해당하지 않는다. 계획 상태는 요청대로 `in-progress`를 유지했다.
+- 후속 리뷰 정정: 이의 read model을 `raised_event_id`로 색인한 뒤 snapshot의 `ObjectionRaised` ledger 순서에 결합해 제기 순서를 보존했다. UUID 순서를 역전한 3개 이의 regression을 추가했다. C2 링크는 원천의 실제 S-09 anchor가 있을 때만 추가하며, 공유 여부와 무관한 Only-me 철회·접근 상실에는 추가하지 않는다.
+- 접근 경합 regression은 첫 본문이 아니라 마지막 hydration인 실행 이름 fetch를 중단한 상태에서 실제 구성원 제거·자료 개정을 실행한다. 중단 중 재확인 0회, 반환 전 재확인 1회 및 모든 content fetch 뒤의 최종 접근 읽기 순서를 확인한다. 보완 후 application 영향 검토 19개·attention 28개·전제 연결 17개·서버 접근 1개가 통과했고 fmt·workspace check·workspace/wasm clippy도 통과했다. 후속 로그: `/tmp/ideapot-impact57-review-20261102/`.
+- 후속 attention 동작 변경을 반영해 PG 이미지를 다시 한 번 빌드(441.4초)하고 전용 project에서 `impact-review.spec.ts`(3개, browser 33.1초)·`attention-list.spec.ts`(3개, browser 40.5초)를 별도 실행해 모두 통과했다. 시작 11.6초와 테스트/종료 시간을 분리 기록했고 검증 전·후 `down -v`로 해당 project만 정리했다. 새 저장·golden·의존성 변경은 없다.
+
+
+
 ## Plan Change Log
 
+- 실제 코드의 전제 변경 wire 필드는 `text`·`path`이므로 계획의 전제 문장·사슬 출력에 이를 사용한다. 저장 계약·사용자 표시 계약은 바꾸지 않는다.
+- 5.3 실행의 application wire 변환 함수 3개를 `pub(crate)`로 열어 S-09가 기존 전단사 상태·가역성·판단 사상을 그대로 재사용하게 했다. 새 상태를 추가하면 기존 함수의 exhaustive match가 함께 강제된다.
+- `linkArtifact` helper는 파일을 읽거나 쓰지 않는 CLI link 명령이라 사용하지 않는 directory 인수 없이 `(as, artifact, topic, invariant)`로 두었다. `importArtifact`는 승인된 `(directory, as, body)` 모양으로 추출했으며 기존 invariant spec의 단정은 그대로다.
+- 공식화 전에 불변 조건·전제 setup이 필요한 e2e 시나리오 2·3은 새 사안을 자체 생성하는 `officialTopic` 대신 그 helper가 쓰는 기존 `setupDecisionTopic`·`agreeOnWording`·`openPreview`·`officialize`를 조합했다. Accepted 정정에는 기존 규칙대로 읽을 수 있는 공개 근거를 제공했다.
+- 후속 리뷰의 세 지적은 승인 계약 자체를 바꾸지 않고 구현·회귀 검증을 바로잡았다. 공용 `objection_models`의 기존 UUID 정렬은 다른 화면에 영향을 주지 않도록 유지하고 S-09에서만 ledger 순서로 결합한다. C1·C4·D6의 화면 머리 fallback과 기존 attention item key·기존 링크는 유지한다.
+
+
+
 ## Review Triage Log
+
+- 읽기 모델·wire·attention 검토: 확인된 결함 없음. 숨은 원천 가시성, 전제 사슬 축소, 이전 구성원 이름, 과거 합의·공식 버전, 기존 snapshot 재사용을 확인했다.
+- 표면 검토의 반복 링크 지적 — **false**: `workbench.rs`는 철회 기록과 각 접근 상실 기록 바로 뒤에 링크를 붙인다. 승인 계약이 해당 기록 줄 뒤의 링크를 요구하며, 사안 안 여러 자료·불변 조건·주장에도 같은 이름의 링크가 생기는 구조다. 새 e2e는 행·항목 범위로 찾으므로 기존 exact 이름을 바꾸거나 링크를 한 곳으로 옮기지 않는다.
+- 후속 리뷰 1 — **low / patch**: 공용 `objection_models`의 `BTreeMap` 반환은 UUID 순서여서 승인한 제기 순서와 달랐다. S-09에서 원천 ledger와 결합하도록 수정했고 역순 UUID fixture로 모든 구성원의 동일한 제기 순서를 검증했다.
+- 후속 리뷰 2 — **low / patch**: Only-me 철회·접근 상실은 `EvidenceUnavailable`이지만 사안 carrier가 없어 C2의 화면 머리 fallback은 부적절했다. 실제 anchor가 있는 C2에만 링크를 붙이도록 수정했고 비공유·공유 Only-me 철회/접근 상실 모두 기존 주장 링크만 유지하는 것을 검증했다.
+- 후속 리뷰 3 — **medium / patch**: 첫 content get에서만 변화를 주는 테스트로는 늦은 hydration 뒤의 재확인 위치를 보장하지 못했다. 마지막 실행 이름 fetch를 gate하고 실제 제거/전진을 실행하는 경합 테스트와 모든 port 호출의 순서 단정을 추가해 보완했다.
+
 
 ## Design Notes
 
@@ -230,3 +260,10 @@ deferred: []
 16. 검증 안 된 원인 — 기본값: 위조·숨은 원천은 `Unverified` 행(`The topic context changed at Topic v{t}.`, 세부·변경자 없음, 결정 `Undetermined`)으로 남겨 사안 버전 흐름과 행 수가 구성원 사이에 같게 한다. 대안: 그런 원인은 행에서 뺀다.
 
 deferred-work 항목은 더하지 않는다(결정별 무효화 정밀도는 이미 기록되어 있고, 위 대안은 승인 대상이며 실제 미룸이 아니다).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-03.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1486 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 91 passed, e2e_turso 91 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 1건(늦은 hydration 경쟁 회귀 테스트가 마지막 fetch를 지키지 않음)·low 2건(이의 정렬이 UUID 순, 비공개 자료 철회 attention 항목의 S-09 링크) 모두 패치.
+- 새 이벤트·golden·마이그레이션 없음(읽기 전용 route와 읽기 모델).

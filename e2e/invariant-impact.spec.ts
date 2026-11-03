@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { expectTopicVersionOf, form, settledTopicText } from "./support";
+import { expectTopicVersionOf, form, importArtifact, settledTopicText } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -44,8 +44,8 @@ test("invariant revision preserves history, invalidates current understanding an
 
     const linkedBody = `# Linked imported artifact ${randomUUID()}\n\nDo not rewrite this original when its invariant changes.\n`;
     const unrelatedBody = `# Unrelated imported artifact ${randomUUID()}\n\nThis artifact has no explicit invariant link.\n`;
-    const linked = importArtifact(directory, linkedBody);
-    const unrelated = importArtifact(directory, unrelatedBody);
+    const linked = importArtifact(directory, handles[0], linkedBody);
+    const unrelated = importArtifact(directory, handles[0], unrelatedBody);
     const link = runCli(["admin", "artifact", "link", "--as", handles[0], "--artifact", linked.artifact_id, "--version", "1", "--topic", topic, "--invariant", invariant]);
     expect(link).toMatchObject({ artifact_id: linked.artifact_id, artifact_version: 1, topic_id: topic });
     expect(link.event_ids).toHaveLength(1);
@@ -179,14 +179,6 @@ function seed(directory: string): { topic: string; other: string } {
     topic: seeded.topics.find((entry: { key: string }) => entry.key === `a-${unique}`).topic_id,
     other: seeded.topics.find((entry: { key: string }) => entry.key === `b-${unique}`).topic_id,
   };
-}
-function importArtifact(directory: string, body: string): { artifact_id: string; artifact_version: number } {
-  const path = join(directory, `${randomUUID()}.md`);
-  writeFileSync(path, body);
-  const result = runCli(["admin", "artifact", "import", "--as", handles[0], "--file", path]);
-  expect(result.artifact_id).toMatch(/^[0-9a-f-]{36}$/);
-  expect(result.artifact_version).toBe(1);
-  return result;
 }
 async function signIn(page: Page, index: number) {
   page.setDefaultTimeout(15_000);

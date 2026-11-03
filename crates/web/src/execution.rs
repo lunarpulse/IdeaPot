@@ -200,7 +200,7 @@ pub async fn state_execution_judgment(
 
 // ── Wording ────────────────────────────────────────────────────────────────
 
-fn kind(judgment: ExecutionJudgmentWire) -> &'static str {
+pub(crate) fn kind(judgment: ExecutionJudgmentWire) -> &'static str {
     match judgment {
         ExecutionJudgmentWire::Maintain => "Maintain",
         ExecutionJudgmentWire::Restrict => "Restrict",
@@ -219,7 +219,7 @@ fn judgment_value(judgment: ExecutionJudgmentWire) -> &'static str {
     }
 }
 
-fn state_attr(state: ExecutionStateWire) -> &'static str {
+pub(crate) fn state_attr(state: ExecutionStateWire) -> &'static str {
     match state {
         ExecutionStateWire::NotJudged => "not_judged",
         ExecutionStateWire::Maintained => "maintained",
@@ -229,7 +229,7 @@ fn state_attr(state: ExecutionStateWire) -> &'static str {
     }
 }
 
-fn state_text(state: ExecutionStateWire) -> &'static str {
+pub(crate) fn state_text(state: ExecutionStateWire) -> &'static str {
     match state {
         ExecutionStateWire::NotJudged => "Execution state: Not judged",
         ExecutionStateWire::Maintained => "Execution state: Maintained",
@@ -241,7 +241,7 @@ fn state_text(state: ExecutionStateWire) -> &'static str {
     }
 }
 
-fn reversibility_text(reversibility: ReversibilityWire) -> &'static str {
+pub(crate) fn reversibility_text(reversibility: ReversibilityWire) -> &'static str {
     match reversibility {
         ReversibilityWire::Reversible => "Reversible",
         ReversibilityWire::Irreversible => "Irreversible",

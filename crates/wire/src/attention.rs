@@ -71,11 +71,32 @@ pub struct AttentionPremiseWire {
     pub condition: Option<String>,
 }
 
-/// `anchor` is an element id of the viewer's own topic screen (S-02).
+/// `anchor` is an element id on the link's `screen`: the viewer's own topic
+/// screen (S-02) by default, else the topic's impact review (S-09).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttentionLinkWire {
     pub label: String,
     pub anchor: String,
+    /// Omitted for `topic`, so topic links keep their pre-S-09 bytes.
+    #[serde(default, skip_serializing_if = "AttentionScreenWire::is_topic")]
+    pub screen: AttentionScreenWire,
+}
+
+/// Which screen of the item's topic a link opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionScreenWire {
+    /// The topic screen (S-02).
+    #[default]
+    Topic,
+    /// The topic's impact review (S-09).
+    Impact,
+}
+
+impl AttentionScreenWire {
+    pub fn is_topic(&self) -> bool {
+        matches!(self, Self::Topic)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +171,7 @@ mod tests {
             links: vec![AttentionLinkWire {
                 label: "Open".into(),
                 anchor: "decision".into(),
+                screen: AttentionScreenWire::Topic,
             }],
             since_micros: 1,
             read: false,
