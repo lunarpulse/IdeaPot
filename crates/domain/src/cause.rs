@@ -14,13 +14,28 @@ pub enum ChangeCauseKind {
     ClaimCorrected,
     InvariantRevised,
     PremiseChanged,
+    /// A participation objection was accepted by every required party and its
+    /// objector became a related member in the same batch.
+    ParticipationScopeAccepted,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
-    Material { id: Uuid },
-    Claim { id: Uuid },
-    Invariant { id: Uuid },
-    Decision { id: Uuid },
+    Material {
+        id: Uuid,
+    },
+    Claim {
+        id: Uuid,
+    },
+    Invariant {
+        id: Uuid,
+    },
+    Decision {
+        id: Uuid,
+    },
+    /// The accepted participation objection's entity id (`objection_id`).
+    ScopeObjection {
+        id: Uuid,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCause {
@@ -37,6 +52,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::ClaimCorrected => "ClaimCorrected",
             Self::InvariantRevised => "InvariantRevised",
             Self::PremiseChanged => "PremiseChanged",
+            Self::ParticipationScopeAccepted => "ParticipationScopeAccepted",
         });
     }
 }
@@ -48,6 +64,7 @@ impl CanonicalEncode for ChangeTarget {
             Self::Claim { id } => ("Claim", id),
             Self::Invariant { id } => ("Invariant", id),
             Self::Decision { id } => ("Decision", id),
+            Self::ScopeObjection { id } => ("ScopeObjection", id),
         };
         enc.field("id", id);
         enc.field("kind", kind);
@@ -96,6 +113,11 @@ pub fn valid_context_change(
                 id.is_none() && version.is_none()
             }
             ChangeTarget::Decision { .. } if cause.kind == ChangeCauseKind::PremiseChanged => {
+                id.is_none() && version.is_none()
+            }
+            ChangeTarget::ScopeObjection { .. }
+                if cause.kind == ChangeCauseKind::ParticipationScopeAccepted =>
+            {
                 id.is_none() && version.is_none()
             }
             _ => false,

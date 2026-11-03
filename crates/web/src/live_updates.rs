@@ -238,6 +238,7 @@ mod tests {
             ChangeKind::Understanding,
             ChangeKind::Agreement,
             ChangeKind::Execution,
+            ChangeKind::ParticipationScope,
         ] {
             let input = notification(1, kind);
             assert_eq!(

@@ -1,6 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Topic aggregate for opening the first durable unit of work.
 
+pub mod scope_objection;
+
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};

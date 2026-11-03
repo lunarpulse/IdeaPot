@@ -2107,3 +2107,139 @@ async fn execution_freeze_replays_to_current_members_only() {
         }
     }
 }
+
+/// Topic 100's participation objection 1 on its objection stream: raised by
+/// non-related member 3 (with the objector's own Accept), a related member's
+/// judgment and the resolution, each naming only the topic.
+fn scope_objection_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        scope_objection_stream_id, ScopeJudgment, ScopeJudgmentRef, ScopeObjectionEvent,
+        ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionResolved, ScopeOutcome,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let events = [
+        ScopeObjectionEvent::ScopeObjectionRaised(ScopeObjectionRaised {
+            objection: 1,
+            objection_id: Uuid::from_u128(960),
+            topic_id: topic,
+            topic_version: 1,
+            objector: Uuid::from_u128(3),
+            impact: reference(961),
+            reason: reference(962),
+        }),
+        ScopeObjectionEvent::ScopeObjectionJudged(ScopeObjectionJudged {
+            objection: 1,
+            topic_id: topic,
+            topic_version: 1,
+            party: Uuid::from_u128(1),
+            judgment: ScopeJudgment::Reject,
+            reason: reference(963),
+        }),
+        ScopeObjectionEvent::ScopeObjectionResolved(ScopeObjectionResolved {
+            objection: 1,
+            topic_id: topic,
+            topic_version: 1,
+            outcome: ScopeOutcome::Rejected,
+            judgments: vec![ScopeJudgmentRef {
+                party: Uuid::from_u128(1),
+                judgment_id: Uuid::from_u128(2),
+            }],
+        }),
+    ];
+    events
+        .into_iter()
+        .zip(1u64..)
+        .map(|(event, position)| {
+            let mut sequenced = material(position, false);
+            sequenced.stream_version = position;
+            sequenced.recorded.header.stream_id = scope_objection_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::ScopeObjection(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn scope_objection_replays_participation_scope_to_current_members_only() {
+    // Topic 100: related members 1 and 2 and non-related member 3 (the
+    // objector); principal 4 belongs only to topic 101, whose public material
+    // is the fence. The objector is removed in the second pass: the same
+    // replay is judged on the current facts, so they hear none of it.
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = scope_objection_page();
+            page.push(other_topic_sentinel(4));
+            let (state, _, reads) = fixture_as(page, 4, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                    facts.members.remove(&Uuid::from_u128(3));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None),
+                "viewer {viewer}, removed {removed}"
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                // Every current member, related or not, hears one content-free
+                // `participation_scope` change per event, naming only the topic
+                // (exactly the four notification keys).
+                for position in 1..=3 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::ParticipationScope,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // Outsiders' and removed members' very next frame is the fence.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(4),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn participation_scope_change_kind_is_snake_case_on_the_wire() {
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::ParticipationScope).unwrap(),
+        r#""participation_scope""#
+    );
+}

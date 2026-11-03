@@ -1069,3 +1069,215 @@ async fn premise_changes_notify_current_members_only_with_topic() {
         vec![None]
     );
 }
+
+#[tokio::test]
+async fn participation_objections_notify_current_members_only_with_participation_scope() {
+    use ideapot_application::{
+        scope_objection_stream_id, ScopeJudgment, ScopeJudgmentRef, ScopeObjectionEvent as S,
+        ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionResolved, ScopeOutcome,
+        TopicMemberRelated,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let reason = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let raised = |topic_id: Uuid| {
+        DomainEvent::ScopeObjection(S::ScopeObjectionRaised(ScopeObjectionRaised {
+            objection: 1,
+            objection_id: Uuid::from_u128(800),
+            topic_id,
+            topic_version: 4,
+            objector: consultant,
+            impact: ContentRef {
+                content_id: Uuid::from_u128(901),
+                version: 1,
+            },
+            reason: reason.clone(),
+        }))
+    };
+    let judged = |topic_id: Uuid, party: Uuid| {
+        DomainEvent::ScopeObjection(S::ScopeObjectionJudged(ScopeObjectionJudged {
+            objection: 1,
+            topic_id,
+            topic_version: 4,
+            party,
+            judgment: ScopeJudgment::Accept,
+            reason: reason.clone(),
+        }))
+    };
+    let objections = scope_objection_stream_id(topic);
+    let cause = ideapot_domain::cause::ChangeCause {
+        kind: ideapot_domain::cause::ChangeCauseKind::ParticipationScopeAccepted,
+        target: ideapot_domain::cause::ChangeTarget::ScopeObjection {
+            id: Uuid::from_u128(800),
+        },
+        event_id: Uuid::from_u128(6),
+    };
+    // Raising (objector's own Accept), then the acceptance batch: the last
+    // judgment, the resolution, the new related member, the caused advance,
+    // the opening and the halt of one irreversible execution.
+    let page = vec![
+        sequenced(1, objections, raised(topic)),
+        sequenced(2, objections, judged(topic, consultant)),
+        sequenced(3, objections, judged(topic, owner)),
+        sequenced(4, objections, judged(topic, related)),
+        sequenced(
+            5,
+            objections,
+            DomainEvent::ScopeObjection(S::ScopeObjectionResolved(ScopeObjectionResolved {
+                objection: 1,
+                topic_id: topic,
+                topic_version: 4,
+                outcome: ScopeOutcome::Accepted,
+                judgments: [(owner, 3u128), (related, 4), (consultant, 2)]
+                    .into_iter()
+                    .map(|(party, position)| ScopeJudgmentRef {
+                        party,
+                        judgment_id: Uuid::from_u128(position),
+                    })
+                    .collect(),
+            })),
+        ),
+        sequenced(
+            6,
+            topic,
+            DomainEvent::TopicMemberRelated(TopicMemberRelated {
+                schema_version: 1,
+                topic_id: topic,
+                member_id: consultant,
+                reason: reason.clone(),
+            }),
+        ),
+        sequenced(
+            7,
+            topic,
+            DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: related,
+            }),
+        ),
+        sequenced(
+            8,
+            official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(700),
+                    agreed_topic_version: 4,
+                    topic_version: 6,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        sequenced(
+            9,
+            execution_stream_id(topic),
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(600),
+                    topic_id: topic,
+                    topic_version: 6,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect: JudgmentRequestEffect::Halted,
+                },
+            )),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related, consultant].into(),
+                    version: 6,
+                },
+                authorization_position: LedgerPosition(9),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![
+        Some((N::ParticipationScope, topic)),
+        Some((N::ParticipationScope, topic)),
+        Some((N::ParticipationScope, topic)),
+        Some((N::ParticipationScope, topic)),
+        Some((N::ParticipationScope, topic)),
+        Some((N::Topic, topic)),
+        Some((N::Topic, topic)),
+        Some((N::Agreement, topic)),
+        Some((N::Execution, topic)),
+    ];
+    // Parties or not, every current member is told only which section
+    // changed (no impact, reason or judgment); one page reads facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 9]
+    );
+    // An objection of a topic nobody here belongs to tells nobody, even on
+    // this topic's stream id shape.
+    let elsewhere = vec![
+        sequenced(
+            10,
+            scope_objection_stream_id(other_topic),
+            raised(other_topic),
+        ),
+        sequenced(
+            11,
+            scope_objection_stream_id(other_topic),
+            judged(other_topic, consultant),
+        ),
+    ];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None; 2],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None; 9]
+    );
+    assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
+}

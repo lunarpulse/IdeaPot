@@ -35,6 +35,7 @@ type ImpactReviewRead = {
   schema_version: number; topic_version: number; read_at_micros: number;
   current: { agreement: Agreement | null; official: OfficialRecord | null } | null; changes: ImpactChange[];
   reconsiderations?: { viewer_may_confirm: boolean; viewer_confirmed: boolean }[];
+  scope: { viewer_may_raise: boolean; viewer_open_objection: number | null; objections: { viewer_may_judge: boolean }[] };
 };
 type WorkbenchRead = { claims: { claim_id: string; version: number }[]; invariants: { invariant_id: string; version: number }[] };
 
@@ -71,7 +72,7 @@ const live = { timeout: 30_000 };
 const cliLive = { timeout: 60_000 };
 
 // Fixed key sets: every optional field is serialized as null.
-const readKeys = ["changes", "current", "read_at_micros", "schema_version", "topic_version"].sort();
+const readKeys = ["changes", "current", "read_at_micros", "schema_version", "scope", "topic_version"].sort();
 const changeKeys = [
   "artifacts", "causes", "changed_by", "claims", "decision", "executions", "kinds", "material_id", "my_understanding", "objections", "official", "people", "reason",
   "recorded_at_micros", "topic_version", "topic_versions",
@@ -654,11 +655,12 @@ async function unavailable(page: Page, topic: string): Promise<string> {
   return `${response.status()} ${body}`;
 }
 
-/** The read without the read time and the viewer's own understanding check and reconsideration permissions, to compare what members see. */
+/** The read without the read time and the viewer's own understanding check, reconsideration and participation-scope permissions, to compare what members see. */
 function shared(value: ImpactReviewRead) {
   return {
     ...value, read_at_micros: 0, changes: value.changes.map(change => ({ ...change, my_understanding: null })),
     reconsiderations: value.reconsiderations?.map(item => ({ ...item, viewer_may_confirm: false, viewer_confirmed: false })),
+    scope: { ...value.scope, viewer_may_raise: false, viewer_open_objection: null, objections: value.scope.objections.map(item => ({ ...item, viewer_may_judge: false })) },
   };
 }
 

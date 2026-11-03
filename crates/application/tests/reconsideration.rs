@@ -2434,3 +2434,174 @@ async fn reconsideration_events_notify_current_members_only_with_agreement() {
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
 }
+
+impl Fixture {
+    /// `who` judges participation objection 1 at `version` through `commit`;
+    /// the objection's version after the commit.
+    async fn judge_scope(&self, commit: &dyn CommitPort, who: u128, version: u64) -> u64 {
+        ideapot_application::judge_scope_objection(
+            &ideapot_application::ScopeObjectionPorts {
+                commit,
+                reads: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(who),
+            ideapot_application::JudgeScopeObjectionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                objection: 1,
+                version,
+                judgment: ideapot_application::ScopeJudgment::Accept,
+                reason: "Yuna runs the pilot scripts".into(),
+            },
+        )
+        .await
+        .expect("participation judgment")
+        .version
+    }
+}
+
+/// Story 5.10 as the second caller of the reaction: the last Accept that
+/// accepts a participation objection relates the objector and records the
+/// participation cause, and in that batch opens reconsideration exactly when
+/// there is an official record; the new related member is then required for
+/// "no change needed".
+#[tokio::test]
+async fn a_participation_acceptance_opens_reconsideration_in_its_own_batch() {
+    use ideapot_application::{ScopeObjectionEvent as S, ScopeOutcome};
+    for official in [true, false] {
+        let f = Fixture::new().await;
+        f.propose(Vec::new()).await;
+        f.agree_all().await;
+        if official {
+            assert_eq!(f.officialize(A).await.unwrap().official_version, 1);
+        }
+        let objections = ideapot_application::scope_objection_stream_id(f.topic);
+        ideapot_application::raise_scope_objection(
+            &ideapot_application::ScopeObjectionPorts {
+                commit: f.store.as_ref(),
+                reads: f.store.as_ref(),
+                ids: &f.ids,
+                clock: f.clock.as_ref(),
+            },
+            &human(C),
+            ideapot_application::RaiseScopeObjectionRequest {
+                topic_id: f.topic,
+                command_id: f.command(),
+                impact: "My team runs the pilot".into(),
+                reason: "I operate the pilot scripts".into(),
+            },
+        )
+        .await
+        .expect("participation objection");
+        let mut version = 2;
+        for judge in [OWNER, A] {
+            version = f.judge_scope(f.store.as_ref(), judge, version).await;
+        }
+        // Raising and judging never advance the topic or open anything.
+        assert!(f.openings().is_empty());
+        let s1 = f.snapshot().await;
+        let s1_version = s1.access.facts.version;
+        let recording = Recording::new(f.store.clone());
+        f.judge_scope(&recording, B, version).await;
+        let batch = recording.last();
+        assert!(batch.topic_guard.is_none(), "official {official}");
+        let mut expected = std::collections::BTreeMap::from([
+            (f.topic, s1_version),
+            (objections, version),
+            (official_stream_id(f.topic), u64::from(official)),
+        ]);
+        if official {
+            expected.insert(execution_stream_id(f.topic), 0);
+        }
+        assert_eq!(declarations(&batch), expected, "official {official}");
+        let resolved = &batch.events[1];
+        assert!(matches!(
+            &resolved.event,
+            DomainEvent::ScopeObjection(S::ScopeObjectionResolved(event))
+                if event.outcome == ScopeOutcome::Accepted
+        ));
+        let reaction = &batch.events[2..4];
+        assert!(matches!(
+            &reaction[0].event,
+            DomainEvent::TopicMemberRelated(event) if event.member_id == id(C)
+        ));
+        let causes = batch_causes(reaction);
+        assert_eq!(
+            causes
+                .iter()
+                .map(|cause| (cause.kind, cause.event_id))
+                .collect::<Vec<_>>(),
+            [(
+                ChangeCauseKind::ParticipationScopeAccepted,
+                resolved.header.event_id
+            )],
+            "official {official}"
+        );
+        assert_eq!(f.version().await, s1_version + 2);
+        assert_causes_open_reconsideration(&f.store);
+        if !official {
+            assert_eq!(batch.events.len(), 4);
+            assert!(!batch.events.iter().any(is_reconsideration));
+            assert!(f.official_stream().is_empty());
+            continue;
+        }
+        assert_eq!(batch.events.len(), 5);
+        let opening = &batch.events[4];
+        assert_eq!(
+            opening.event,
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: f.topic,
+                    decision_id: decision_stream_id(f.topic),
+                    official_version: 1,
+                    official_event_id: f.official_event_id(1),
+                    agreed_topic_version: s1_version,
+                    topic_version: s1_version + 2,
+                    causes,
+                }
+            ))
+        );
+        assert_eq!(opening.header.stream_id, official_stream_id(f.topic));
+        assert_eq!(opening.header.causation_id, resolved.header.event_id);
+        assert_eq!(f.official_stream().last(), Some(opening));
+
+        // Every member reads the participation sentence as the opening cause.
+        let sentence = format!(
+            "Participation scope changed: yuna became a related member at Topic v{} after participation objection 1 was accepted.",
+            s1_version + 2
+        );
+        for viewer in [OWNER, A, B, C] {
+            let content = f.content(viewer).await;
+            assert_eq!(
+                content.reconsiderations[0]
+                    .causes
+                    .iter()
+                    .map(|cause| (cause.topic_version, cause.text.as_str(), cause.opened))
+                    .collect::<Vec<_>>(),
+                [(s1_version + 2, sentence.as_str(), true)],
+                "viewer {viewer}"
+            );
+        }
+
+        // The earlier related members alone no longer close it: the new
+        // related member must confirm too.
+        for member in [A, B] {
+            assert!(
+                !f.confirm_now(member, "Nothing changed")
+                    .await
+                    .unwrap()
+                    .closed
+            );
+        }
+        assert!(
+            f.confirm_now(C, "Nothing changed for me")
+                .await
+                .unwrap()
+                .closed
+        );
+        assert_causes_open_reconsideration(&f.store);
+    }
+}

@@ -3090,6 +3090,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::ClaimCorrected => "ClaimCorrected",
             K::InvariantRevised => "InvariantRevised",
             K::PremiseChanged => "PremiseChanged",
+            K::ParticipationScopeAccepted => "ParticipationScopeAccepted",
         }
         .into(),
         target: match cause.target {
@@ -3098,6 +3099,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             T::Invariant { id } => ChangeTargetWire::Invariant { id },
             // A premise carrier has no material, so it never reaches a material DTO.
             T::Decision { id } => ChangeTargetWire::Decision { id },
+            T::ScopeObjection { id } => ChangeTargetWire::ScopeObjection { id },
         },
         event_id: cause.event_id,
     }

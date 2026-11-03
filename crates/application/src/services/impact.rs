@@ -33,6 +33,7 @@ pub struct ImpactReview {
     /// Reconsiderations of the topic's official versions, newest first; rows
     /// join them by cause event id in `ImpactOfficialWire.reconsideration`.
     pub reconsiderations: Vec<super::reconsideration::ReconsiderationView>,
+    pub scope: super::scope_objection::ParticipationScopeView,
 }
 
 /// Source identities stay in the application layer for subsequent reconsideration.
@@ -48,6 +49,7 @@ pub struct ImpactChange {
     pub reason: Option<String>,
     pub changed_by: Option<String>,
     pub material_id: Option<Uuid>,
+    pub scope_objection: Option<u64>,
     pub claims: Vec<ImpactClaimWire>,
     pub objections: Vec<ImpactObjectionWire>,
     pub my_understanding: Option<ImpactUnderstandingWire>,
@@ -69,6 +71,7 @@ impl From<ImpactChange> for ImpactChangeWire {
             reason: change.reason,
             changed_by: change.changed_by,
             material_id: change.material_id,
+            scope_objection: change.scope_objection,
             claims: change.claims,
             objections: change.objections,
             my_understanding: change.my_understanding,
@@ -156,6 +159,7 @@ impl ImpactReviewService {
                 topic_version: review.topic_version,
                 read_at_micros: self.clock.now_micros(),
                 current: review.current,
+                scope: review.scope,
                 changes: review.changes.into_iter().map(Into::into).collect(),
                 reconsiderations: review
                     .reconsiderations
@@ -422,6 +426,7 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                                 invariant_versions.get(&id).copied().unwrap_or(0) + 1;
                         }
                     }
+                    ChangeCauseKind::ParticipationScopeAccepted => {}
                 }
             }
         }
@@ -647,6 +652,7 @@ async fn resolve(
     reconsiderations: &agreement::reconsideration::ReconsiderationState,
 ) -> Result<ImpactReview, WorkbenchError> {
     let topic = snapshot.access.facts.topic_id;
+    let scope = super::scope_objection::participation_scope_view(viewer, snapshot, content).await?;
     let allowed = snapshot
         .events
         .iter()
@@ -731,6 +737,7 @@ async fn resolve(
             reason: None,
             changed_by: None,
             material_id: None,
+            scope_objection: None,
             claims: Vec::new(),
             objections: Vec::new(),
             my_understanding: None,
@@ -824,6 +831,20 @@ async fn resolve(
                                 change.changed_by =
                                     Some(member_name(snapshot, invariant.revised_by));
                             }
+                        }
+                    }
+                    ChangeCauseKind::ParticipationScopeAccepted => {
+                        if let Some((raised, _)) =
+                            context_reason::scope_objection_source(snapshot, cause.cause())
+                        {
+                            description = Some(format!(
+                                "{} became a related member after participation objection {} was accepted by every required party.",
+                                member_name(snapshot, raised.objector),
+                                raised.objection
+                            ));
+                            kind = ImpactCauseKindWire::ParticipationScopeAccepted;
+                            change.reason = Some(body(content, &raised.reason).await?);
+                            change.scope_objection = Some(raised.objection);
                         }
                     }
                     ChangeCauseKind::PremiseChanged => {
@@ -1076,5 +1097,6 @@ async fn resolve(
         current,
         changes,
         reconsiderations: Vec::new(),
+        scope,
     })
 }

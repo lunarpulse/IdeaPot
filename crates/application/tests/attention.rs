@@ -579,6 +579,10 @@ fn kind(item: &AttentionItemWire) -> &'static str {
         "Read the dissent before stating or relying on the decision." => "D3",
         "Review the conclusion." => "D4",
         action if action.starts_with("Review the conditions") => "D5",
+        "Read the objection, then accept or reject it with a reason." => "S1",
+        "Read the other judgments; state your judgment again if your view changed." => "S2",
+        "Check your understanding and state your position on the decision." => "S3 accepted",
+        "Read the judgments and their reasons." => "S3 rejected",
         other => panic!("unknown item action {other:?}"),
     }
 }
@@ -3256,5 +3260,347 @@ async fn executions_and_their_judgments_add_no_item_and_change_no_members_list()
     assert_eq!(w.store.event_count(), events + 5);
     for (viewer, list) in MEMBERS.into_iter().zip(&before) {
         assert_eq!(&w.list(viewer).await, list, "viewer {viewer}");
+    }
+}
+
+// ── Participation objections ────────────────────────────────────────────────
+
+const SCOPE_KINDS: [&str; 4] = ["S1", "S2", "S3 accepted", "S3 rejected"];
+const SCOPE_LINK: &str = "Open the participation objection (S-09)";
+
+impl World {
+    fn scope_ports(&self) -> ideapot_application::ScopeObjectionPorts<'_> {
+        ideapot_application::ScopeObjectionPorts {
+            commit: self.store.as_ref(),
+            reads: self.store.as_ref(),
+            ids: &self.ids,
+            clock: self.clock.as_ref(),
+        }
+    }
+
+    /// `who` objects to being left out; returns the objection number.
+    async fn object(&self, who: u128) -> u64 {
+        ideapot_application::raise_scope_objection(
+            &self.scope_ports(),
+            &human(who),
+            ideapot_application::RaiseScopeObjectionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                impact: "SECRET-SCOPE-IMPACT".into(),
+                reason: "SECRET-SCOPE-REASON".into(),
+            },
+        )
+        .await
+        .expect("objection raised")
+        .objection
+    }
+
+    /// `who` judges objection `objection` at its `version`; returns the
+    /// objection's version after the commit.
+    async fn judge_scope(
+        &self,
+        who: u128,
+        objection: u64,
+        version: u64,
+        judgment: ideapot_application::ScopeJudgment,
+    ) -> u64 {
+        ideapot_application::judge_scope_objection(
+            &self.scope_ports(),
+            &human(who),
+            ideapot_application::JudgeScopeObjectionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                objection,
+                version,
+                judgment,
+                reason: "SECRET-SCOPE-JUDGMENT".into(),
+            },
+        )
+        .await
+        .expect("objection judged")
+        .version
+    }
+
+    /// Exactly one participation item with `reason` for each of `viewers`,
+    /// linking to S-09's objection `objection` (then `extra` topic links).
+    async fn shows_scope(
+        &self,
+        viewers: &[u128],
+        category: Category,
+        objection: u64,
+        [reason, impact, action]: [&str; 3],
+        extra: &[(&str, &str)],
+        since_micros: i64,
+    ) -> Vec<String> {
+        let anchor = format!("impact-scope-objection-{objection}");
+        let mut found_keys = Vec::new();
+        for &viewer in viewers {
+            let list = self.list(viewer).await;
+            let found = find(&list, reason, &anchor);
+            assert_eq!(
+                found.len(),
+                1,
+                "viewer {viewer} sees `{reason}` once: {:#?}",
+                list.items
+            );
+            let item = found[0];
+            assert_eq!(
+                (
+                    item.category,
+                    item.importance,
+                    item.topic_id,
+                    item.topic_title.as_str(),
+                    item.impact.as_str(),
+                    item.action.as_str(),
+                    item.links
+                        .iter()
+                        .map(|link| (link.label.as_str(), link.anchor.as_str(), link.screen))
+                        .collect::<Vec<_>>(),
+                    item.premise.as_ref(),
+                    item.conditions.as_deref(),
+                    item.since_micros,
+                    item.read,
+                ),
+                (
+                    category,
+                    importance_of(category),
+                    self.topic,
+                    TITLE,
+                    impact,
+                    action,
+                    std::iter::once((SCOPE_LINK, anchor.as_str(), Screen::Impact))
+                        .chain(
+                            extra
+                                .iter()
+                                .map(|(label, anchor)| (*label, *anchor, Screen::Topic))
+                        )
+                        .collect::<Vec<_>>(),
+                    None,
+                    None,
+                    since_micros,
+                    false,
+                ),
+                "viewer {viewer}: {reason}"
+            );
+            assert!(is_key(&item.item_key), "{}", item.item_key);
+            found_keys.push(item.item_key.clone());
+        }
+        found_keys
+    }
+
+    /// The kinds of participation items `viewer` has, in any topic.
+    async fn scope_kinds(&self, viewer: u128) -> BTreeSet<&'static str> {
+        kinds(&self.list(viewer).await)
+            .into_iter()
+            .filter(|kind| SCOPE_KINDS.contains(kind))
+            .collect()
+    }
+}
+
+fn scope_judgment_request(objection: u64) -> [String; 3] {
+    [
+        format!("bystander objects to being left out of the related members (participation objection {objection})."),
+        "The participation scope stays unchanged until the topic owner, bystander and every related member state the same judgment.".into(),
+        "Read the objection, then accept or reject it with a reason.".into(),
+    ]
+}
+
+fn scope_unresolved(objection: u64) -> [String; 3] {
+    [
+        format!("Participation objection {objection} by bystander is unresolved: the required parties stated different judgments."),
+        "The participation scope stays unchanged. Silence or a single judgment does not decide it.".into(),
+        "Read the other judgments; state your judgment again if your view changed.".into(),
+    ]
+}
+
+fn texts(texts: &[String; 3]) -> [&str; 3] {
+    [&texts[0], &texts[1], &texts[2]]
+}
+
+#[tokio::test]
+async fn participation_objection_items_follow_the_parties_and_the_result_reaches_the_objector() {
+    use ideapot_application::ScopeJudgment::{Accept, Reject};
+    let w = World::new(4).await;
+    // A member who is not related is no party: it never gets a scope item.
+    w.member(w.topic, OUTSIDER, MembershipAction::Admit).await;
+    let other = w.open_topic("Second topic").await;
+    for member in [R, B] {
+        w.member(other, member, MembershipAction::Admit).await;
+    }
+    for viewer in [OWNER, R, B, OUTSIDER] {
+        assert!(w.scope_kinds(viewer).await.is_empty());
+    }
+
+    // The bystander objects: the owner and zed each have a judgment to
+    // state; the objector's raise is its own judgment.
+    w.at(BASE_MS + 10_000);
+    let objection = w.object(B).await;
+    assert_eq!(objection, 1);
+    let request = scope_judgment_request(1);
+    let judgment_keys = w
+        .shows_scope(
+            &[OWNER, R],
+            Category::DissentAndPremises,
+            1,
+            texts(&request),
+            &[],
+            micros(BASE_MS + 10_000),
+        )
+        .await;
+    // The same objection/revision has one key; each viewer's read mark lives
+    // on their own notification-preferences stream.
+    assert_eq!(judgment_keys[0], judgment_keys[1]);
+    for viewer in [B, OUTSIDER] {
+        assert!(w.scope_kinds(viewer).await.is_empty(), "viewer {viewer}");
+    }
+
+    // Once the owner judged, only zed's request remains; a missing judgment
+    // is no disagreement.
+    w.at(BASE_MS + 20_000);
+    let version = w.judge_scope(OWNER, 1, 2, Accept).await;
+    assert_eq!(w.scope_kinds(OWNER).await, BTreeSet::new());
+    assert_eq!(
+        w.shows_scope(
+            &[R],
+            Category::DissentAndPremises,
+            1,
+            texts(&request),
+            &[],
+            micros(BASE_MS + 10_000),
+        )
+        .await,
+        judgment_keys[1..]
+    );
+
+    // Zed rejects: the judgments differ, and every party who judged (the
+    // objector included) has the unresolved item since the last judgment.
+    w.at(BASE_MS + 30_000);
+    let version = w.judge_scope(R, 1, version, Reject).await;
+    let unresolved = scope_unresolved(1);
+    let unresolved_keys = w
+        .shows_scope(
+            &[OWNER, R, B],
+            Category::DissentAndPremises,
+            1,
+            texts(&unresolved),
+            &[],
+            micros(BASE_MS + 30_000),
+        )
+        .await;
+    for viewer in [OWNER, R, B] {
+        assert_eq!(
+            w.scope_kinds(viewer).await,
+            ["S2"].into(),
+            "viewer {viewer}"
+        );
+    }
+    assert!(w.scope_kinds(OUTSIDER).await.is_empty());
+    assert!(unresolved_keys
+        .iter()
+        .all(|key| !judgment_keys.contains(key)));
+
+    // Zed accepts after all: the acceptance relates the bystander (two topic
+    // versions) and only the objector gets the result, linking to S-09 and
+    // the decision.
+    let before = w.topic_version().await;
+    w.at(BASE_MS + 40_000);
+    w.judge_scope(R, 1, version, Accept).await;
+    assert_eq!(w.topic_version().await, before + 2);
+    let accepted = [
+        "Your participation objection 1 was accepted.".to_owned(),
+        format!("You are a related member from Topic v{}. The decision now needs your agreement, and earlier statements no longer count.", before + 2),
+        "Check your understanding and state your position on the decision.".into(),
+    ];
+    w.shows_scope(
+        &[B],
+        Category::ChangesAffectingMe,
+        1,
+        texts(&accepted),
+        &[("Open decision and consensus", "decision")],
+        micros(BASE_MS + 40_000),
+    )
+    .await;
+    assert_eq!(w.scope_kinds(B).await, ["S3 accepted"].into());
+    for viewer in [OWNER, R, OUTSIDER] {
+        assert!(w.scope_kinds(viewer).await.is_empty(), "viewer {viewer}");
+    }
+
+    // Once the topic changes again the result leaves the list (the record
+    // stays on S-09).
+    w.relate(w.topic, OUTSIDER, "Joins the pilot").await;
+    for viewer in [OWNER, R, B, OUTSIDER] {
+        assert!(w.scope_kinds(viewer).await.is_empty(), "viewer {viewer}");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_objection_reaches_only_its_objector_until_a_new_objection() {
+    use ideapot_application::ScopeJudgment::Reject;
+    let w = World::new(4).await;
+    let topic_version = w.topic_version().await;
+    w.at(BASE_MS + 10_000);
+    w.object(B).await;
+    let mut version = 2;
+    for judge in [OWNER, R] {
+        version = w.judge_scope(judge, 1, version, Reject).await;
+    }
+    w.at(BASE_MS + 20_000);
+    w.judge_scope(B, 1, version, Reject).await;
+    assert_eq!(w.topic_version().await, topic_version);
+    let rejected = [
+        "Your participation objection 1 was rejected.",
+        "Every required party rejected it; the participation scope is unchanged.",
+        "Read the judgments and their reasons.",
+    ];
+    w.shows_scope(
+        &[B],
+        Category::ChangesAffectingMe,
+        1,
+        rejected,
+        &[],
+        micros(BASE_MS + 20_000),
+    )
+    .await;
+    assert_eq!(w.scope_kinds(B).await, ["S3 rejected"].into());
+    for viewer in [OWNER, R] {
+        assert!(w.scope_kinds(viewer).await.is_empty(), "viewer {viewer}");
+    }
+
+    // A new objection replaces the result with the new judgment requests.
+    w.at(BASE_MS + 30_000);
+    assert_eq!(w.object(B).await, 2);
+    assert!(w.scope_kinds(B).await.is_empty());
+    w.shows_scope(
+        &[OWNER, R],
+        Category::DissentAndPremises,
+        2,
+        texts(&scope_judgment_request(2)),
+        &[],
+        micros(BASE_MS + 30_000),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn removing_a_dissenting_party_never_decides_an_objection_or_makes_a_result() {
+    use ideapot_application::ScopeJudgment::{Accept, Reject};
+    let w = World::new(4).await;
+    w.object(B).await;
+    let version = w.judge_scope(OWNER, 1, 2, Accept).await;
+    w.judge_scope(R, 1, version, Reject).await;
+    for viewer in [OWNER, R, B] {
+        assert_eq!(
+            w.scope_kinds(viewer).await,
+            ["S2"].into(),
+            "viewer {viewer}"
+        );
+    }
+    // Everyone left accepts, but parties changed is no disagreement, no
+    // request (both judged) and no result: the scope is unchanged.
+    let topic_version = w.topic_version().await;
+    w.member(w.topic, R, MembershipAction::Remove).await;
+    assert_eq!(w.topic_version().await, topic_version + 1);
+    for viewer in [OWNER, B] {
+        assert!(w.scope_kinds(viewer).await.is_empty(), "viewer {viewer}");
     }
 }

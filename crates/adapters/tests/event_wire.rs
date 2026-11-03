@@ -1296,3 +1296,171 @@ fn decision_json_without_premises_decodes_and_keeps_its_bytes() {
             .contains_key("premises"));
     }
 }
+
+#[test]
+fn scope_objection_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        scope_objection_stream_id, ContentRef, ScopeJudgment, ScopeJudgmentRef,
+        ScopeObjectionEvent, ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionResolved,
+        ScopeOutcome,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    // The same values as the domain goldens.
+    let cases = [
+        (
+            ScopeObjectionEvent::ScopeObjectionRaised(ScopeObjectionRaised {
+                objection: 1,
+                objection_id: id(2),
+                topic_id: id(1),
+                topic_version: 7,
+                objector: id(4),
+                impact: reference(5),
+                reason: reference(6),
+            }),
+            vec![
+                "impact",
+                "objection",
+                "objection_id",
+                "objector",
+                "reason",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!("../../domain/tests/golden/topic_scope_objection_raised.canonical.hex"),
+        ),
+        (
+            ScopeObjectionEvent::ScopeObjectionJudged(ScopeObjectionJudged {
+                objection: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                party: id(3),
+                judgment: ScopeJudgment::Accept,
+                reason: reference(8),
+            }),
+            vec![
+                "judgment",
+                "objection",
+                "party",
+                "reason",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!("../../domain/tests/golden/topic_scope_objection_judged.canonical.hex"),
+        ),
+        (
+            ScopeObjectionEvent::ScopeObjectionResolved(ScopeObjectionResolved {
+                objection: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                outcome: ScopeOutcome::Accepted,
+                judgments: vec![
+                    ScopeJudgmentRef {
+                        party: id(3),
+                        judgment_id: id(9),
+                    },
+                    ScopeJudgmentRef {
+                        party: id(4),
+                        judgment_id: id(10),
+                    },
+                ],
+            }),
+            vec![
+                "judgments",
+                "objection",
+                "outcome",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!("../../domain/tests/golden/topic_scope_objection_resolved.canonical.hex"),
+        ),
+    ];
+    for (event, expected_keys, golden) in cases {
+        let variant = match &event {
+            ScopeObjectionEvent::ScopeObjectionRaised(_) => "ScopeObjectionRaised",
+            ScopeObjectionEvent::ScopeObjectionJudged(_) => "ScopeObjectionJudged",
+            ScopeObjectionEvent::ScopeObjectionResolved(_) => "ScopeObjectionResolved",
+        };
+        let domain = DomainEvent::ScopeObjection(event);
+        let recorded = record_of(&domain, scope_objection_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden));
+        let wire = recorded_event_to_wire(&recorded).expect("scope objection wire");
+        assert_eq!(wire.kind, "ScopeObjection");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[variant].as_object().expect("scope objection fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
+        if let Some(judgments) = fields.get("judgments") {
+            for judgment in judgments.as_array().expect("judgments") {
+                let mut keys: Vec<&str> = judgment
+                    .as_object()
+                    .expect("judgment fields")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["judgment_id", "party"]);
+            }
+            assert_eq!(fields["outcome"].as_str(), Some("Accepted"));
+        }
+        if let Some(judgment) = fields.get("judgment") {
+            assert_eq!(judgment.as_str(), Some("Accept"));
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt =
+            reconstruct_event("ScopeObjection", &metadata).expect("scope objection codec");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("ScopeObjection", &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}
+
+#[test]
+fn participation_scope_carrier_roundtrips_the_ledger_codec() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{ChangeCause, ChangeCauseKind, ChangeTarget, TopicContextAdvanced};
+    let id = Uuid::from_u128;
+    let domain = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: None,
+        material_version: None,
+        cause: Some(ChangeCause {
+            kind: ChangeCauseKind::ParticipationScopeAccepted,
+            target: ChangeTarget::ScopeObjection { id: id(2) },
+            event_id: id(11),
+        }),
+        advanced_by: id(3),
+    });
+    let recorded = record_of(&domain, id(1));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/topic_context_advanced_participation_scope.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("participation carrier wire");
+    assert_eq!(wire.kind, "TopicContextAdvanced");
+    let fields = wire.payload.as_object().expect("payload fields");
+    assert!(!fields.contains_key("material_id"));
+    assert!(!fields.contains_key("material_version"));
+    assert_eq!(
+        fields["cause"]["kind"].as_str(),
+        Some("ParticipationScopeAccepted")
+    );
+    assert_eq!(
+        fields["cause"]["target"]["ScopeObjection"]["id"].as_str(),
+        Some(id(2).to_string().as_str())
+    );
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+}

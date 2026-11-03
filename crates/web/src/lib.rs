@@ -12,6 +12,7 @@ pub(crate) mod live_updates;
 pub mod official;
 pub mod reconsideration;
 pub mod routes;
+pub mod scope_objection;
 pub mod sharing;
 pub mod sharing_policy;
 pub mod understanding;

@@ -208,9 +208,11 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
 /// `ComposeSummary.generation`).
 /// Objection review links, claim-correction causes, invariant-revision causes,
-/// artifact link/impact facts, sharing policy facts and reconsideration facts
-/// (official record, cause and confirmation event ids) were introduced after
-/// durable UUID identities; they have no historical numeric representation.
+/// artifact link/impact facts, sharing policy facts, reconsideration facts
+/// (official record, cause and confirmation event ids) and participation scope
+/// objection facts (objection, party and judgment event ids) were introduced
+/// after durable UUID identities; they have no historical numeric
+/// representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -600,5 +602,60 @@ mod tests {
             .unwrap();
             assert_eq!(payload, json!({ "Reconsideration": original }));
         }
+    }
+
+    #[test]
+    fn scope_objection_references_do_not_acquire_legacy_rewrites() {
+        let reason = json!({ "content_id": Uuid::from_u128(97), "version": 1 });
+        let raised = json!({ "ScopeObjectionRaised": {
+            "objection": 1,
+            "objection_id": Uuid::from_u128(98),
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "objector": Uuid::from_u128(95),
+            "impact": reason,
+            "reason": reason
+        }});
+        let judged = json!({ "ScopeObjectionJudged": {
+            "objection": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "party": Uuid::from_u128(95),
+            "judgment": "Accept",
+            "reason": reason
+        }});
+        let resolved = json!({ "ScopeObjectionResolved": {
+            "objection": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "outcome": "Accepted",
+            "judgments": [
+                { "party": Uuid::from_u128(95), "judgment_id": Uuid::from_u128(96) }
+            ]
+        }});
+        let advanced = json!({
+            "schema_version": 1,
+            "topic_id": Uuid::from_u128(90),
+            "cause": {
+                "kind": "ParticipationScopeAccepted",
+                "target": { "ScopeObjection": { "id": Uuid::from_u128(98) } },
+                "event_id": Uuid::from_u128(99)
+            },
+            "advanced_by": Uuid::from_u128(95)
+        });
+        for original in [raised, judged, resolved] {
+            let mut payload = json!({ "ScopeObjection": original.clone() });
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, json!({ "ScopeObjection": original }));
+        }
+        let mut payload = advanced.clone();
+        rewrite_references(&mut payload, &mut |legacy| {
+            Err(format!("unexpected legacy reference {legacy}"))
+        })
+        .unwrap();
+        assert_eq!(payload, advanced);
     }
 }

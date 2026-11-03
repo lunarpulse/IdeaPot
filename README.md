@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 38 spec files and 97 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 39 spec files and 100 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -881,6 +881,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `impact-review.spec.ts` (S-09 at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution halted pending judgment with its request line and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the reversible execution's judgment-needed line that the joining revision does not renew, the decision-premise attention link to the row, and the same unknown-topic answer for a topic the member is not in and a random topic),
 `reconsideration.spec.ts` (a **Topic members** material revision after officialization opening reconsideration 1 in the same commit, shown live in S-08 and the official view of every member with its cause, **(under reconsideration)**, the unchanged official content, content-free `topic` and `agreement` notifications and an attention item for the two related members only, a second revision joining it as **Added while open**, and both related members agreeing again and officializing version 2 as the new agreement with version 1 as the reconsidered past agreement and only topic and material identifiers in the reads; a key question without a recorded cause showing only the not-current line without reconsideration or attention item, then an access-loss report opening reconsideration, the owner's no-change confirmation with its exact request, refusal for the unrelated member in the browser and on the server, the observer's closing confirmation whose lost response is recovered outside the closed section after live updates and a reload by resending the exact request, both confirmations and reasons shown alike, and a later confirmation refused with nothing open; and a second topic's official content, S-08 and S-09 unchanged by the first topic's revisions while a later revision makes the owner's confirmation not count and S-09 marks which change opened the reconsideration),
 `execution-freeze.spec.ts` (a **Topic members** material revision opening reconsideration 1 and, in the same commit, halting the linked irreversible and unclassified executions with their request lines, **Stop** and **Resume** as the only judgments and no progress forms, while the reversible execution keeps its state and progress with a judgment-needed line, the completed execution, the read's key set and another topic's execution stay as they were; a retained progress request refused with the halted reason, request items for the two required judges only, content-free `execution`, `agreement` and `topic` notifications, the S-09 request lines and no execution wording in S-08 or the official view; an earlier **Maintain** that no longer counts and conflicts when retried, one **Resume** and different judgments leaving it halted, every related member's no-change confirmation closing the reconsideration while the execution stays halted with the closed request line, and a joint **Resume** whose lost response is confirmed by resending the exact request through Reload, allowing progress again and ending both items; an irreversible execution registered while reconsideration 1 is open starting halted, its exact replay returning the first receipt without a second execution or request, reofficialization keeping it halted, a new reconsideration of official version 2 requesting only the execution linked to it, and a joint **Stop** keeping the 5.3 stopped refusal),
+`scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response is confirmed by resending the exact request through a live refresh and Reload, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -889,7 +890,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 37 baseline specifications first;
+The `existing` Playwright project runs the 38 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1741,7 +1742,7 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 ### S-09 impact review
 
-**Impact review** is a read-only screen at `/topics/<topic-uuid>/impact`, linked
+**Impact review** is a screen at `/topics/<topic-uuid>/impact`, linked
 as **Impact review (S-09)** from the topic after **Sharing settings**. It lists,
 newest first, every topic change with a recorded cause: a **Topic members**
 material revised, withdrawn or reported without its original location, a claim
@@ -1782,8 +1783,8 @@ identifier but claim ids and the ids of source materials you can see, takes one
 workbench snapshot and one access check, and a nonmember gets the same
 `not found` as an unknown topic. While the screen is open, topic, claim,
 agreement, understanding and execution notifications refresh it (batched for
-300 ms); a first visit with a row anchor scrolls to that row once. The screen
-has no commands. The attention items for an understanding check, a claim review
+300 ms); a first visit with a row anchor scrolls to that row once. Apart from
+the participation scope section below, the screen has no commands. The attention items for an understanding check, a claim review
 need from a recorded change, a statement that is no longer current and a changed
 decision premise end with **Review the impact (S-09)**, which opens the row of
 that change; S-07's change reasons, S-08's **Not current** section and premise
@@ -1797,6 +1798,35 @@ with a link to S-08. An execution with an open judgment request (5.9) shows
 **Halted pending judgment since reconsideration …** or **Judgment needed since
 reconsideration …; reversible, so it may continue.** under its state.
 
+The **Participation scope** section (`#impact-scope`, before the rows; S-02
+links to it as **Participation scope and objections (S-09)** after its related
+members) lists the current related members with their participation reasons and
+every participation objection of the topic, newest first. A current topic member
+who is not a related member can object to being left out with how the decision
+affects them and why they should take part (**Object to the participation
+scope**); the objection, its reasons and their handle are visible to every topic
+member and count as their own Accept. The required parties are the topic owner,
+the objector and every current related member, recomputed on every read and
+judgment; each states **Accept** or **Reject** with a reason (**Judge objection
+…**) and may state again. Only when every required party's latest judgment is
+the same is the objection decided: **Accepted** makes the objector a related
+member in the same commit, with their participation reason, as a caused topic
+change that S-09 lists as a row (no changer is named) and that opens
+reconsideration of current official content (5.8), halting irreversible
+executions (5.9); **Rejected** changes nothing. Otherwise it stays **Under
+review** or **Unresolved** (missing or different judgments, a party removed, or
+the owner or objector no longer a member) and the participation scope does not
+change; silence never decides it. Raising and judging do not change the topic
+version. One person has at most one open objection; after a decision they may
+object again under a new number. Commands authorize before replaying, carry no
+identifiers but the topic's and the command's, and a lost response keeps its
+exact request: **Submit objection again to confirm** or **Submit judgment again
+to confirm** resends it after live updates and Reload. Parties without a
+judgment get an attention item to judge it, parties whose judgments
+differ an unresolved item, and the objector a result item until the topic
+changes again; content-free `participation_scope` notifications refresh S-09
+and attention.
+
 `impact-review.spec.ts` is a configured Playwright specification. Each of its
 three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
 `tracer_observer` as related members and `tracer_consultant` as a member who is
@@ -1806,6 +1836,19 @@ it through the CLI and S-02. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/impact-review.spec.ts --repeat-each=3
+```
+
+`scope-objection.spec.ts` is a configured Playwright specification. Each of its
+three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related (the objector); the first takes the topic to official version 1
+through S-07 and S-08 with an irreversible execution, the second also seeds a
+topic without the objector, and the third changes membership through the CLI.
+Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/scope-objection.spec.ts --repeat-each=3
 ```
 
 For the repeatable tracer fixture, set `TRACER_OWNER_PASSWORD` and

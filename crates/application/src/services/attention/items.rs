@@ -982,6 +982,137 @@ pub(super) fn execution_request_items(read: &TopicRead<'_>) -> Result<Vec<Draft>
     Ok(items)
 }
 
+/// Participation objections use only the already-authorized topic snapshot:
+/// current parties determine next steps, while only a recorded resolution
+/// determines the result. Member removal can never manufacture a result.
+pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, AttentionError> {
+    use ideapot_domain::topic::scope_objection::{
+        objection_status, required_parties, ObjectionStatus, ScopeOutcome, ScopePending,
+    };
+
+    let state = crate::services::scope_objection::fold_scope_objections(read.s0)?;
+    if state.objections.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owner = crate::services::execution::topic_owner(read.s0)?;
+    let facts = &read.s0.access.facts;
+    let latest_own = state
+        .objections
+        .iter()
+        .rev()
+        .find(|record| record.raised.objector == read.viewer)
+        .map(|record| record.raised.objection);
+    let mut items = Vec::new();
+    for record in &state.objections {
+        let number = record.raised.objection;
+        let parties = required_parties(owner, record.raised.objector, facts);
+        let status = objection_status(record, &parties, facts);
+        let viewer_has_judged = record
+            .judgments
+            .iter()
+            .any(|(_, judgment)| judgment.party == read.viewer);
+        let scope_link = || AttentionLinkWire {
+            label: "Open the participation objection (S-09)".into(),
+            anchor: format!("impact-scope-objection-{number}"),
+            screen: AttentionScreenWire::Impact,
+        };
+        let open = matches!(
+            status,
+            ObjectionStatus::Reviewing | ObjectionStatus::Unresolved(_)
+        );
+        if open
+            && parties.parties.contains(&read.viewer)
+            && (!viewer_has_judged || status == ObjectionStatus::Unresolved(ScopePending::Differ))
+        {
+            let objector = crate::services::member_name(read.s0, record.raised.objector);
+            if !viewer_has_judged {
+                let since = read
+                    .event_time(record.raised_event_id)
+                    .ok_or(AttentionError::Storage)?;
+                let mut item = read.draft(
+                    "scope_objection_judgment",
+                    AttentionCategory::DissentAndPremises,
+                    record.raised.objection_id,
+                    record.raised_event_id,
+                    since,
+                    [
+                        format!("{objector} objects to being left out of the related members (participation objection {number})."),
+                        format!("The participation scope stays unchanged until the topic owner, {objector} and every related member state the same judgment."),
+                        "Read the objection, then accept or reject it with a reason.".into(),
+                    ],
+                );
+                item.links.push(scope_link());
+                items.push(item);
+            } else {
+                let revision = record
+                    .judgments
+                    .last()
+                    .map(|(event_id, _)| *event_id)
+                    .ok_or(AttentionError::Storage)?;
+                let since = read.event_time(revision).ok_or(AttentionError::Storage)?;
+                let mut item = read.draft(
+                    "scope_objection_unresolved",
+                    AttentionCategory::DissentAndPremises,
+                    record.raised.objection_id,
+                    revision,
+                    since,
+                    [
+                        format!("Participation objection {number} by {objector} is unresolved: the required parties stated different judgments."),
+                        "The participation scope stays unchanged. Silence or a single judgment does not decide it.".into(),
+                        "Read the other judgments; state your judgment again if your view changed.".into(),
+                    ],
+                );
+                item.links.push(scope_link());
+                items.push(item);
+            }
+        }
+        if record.raised.objector != read.viewer || latest_own != Some(number) {
+            continue;
+        }
+        let Some((revision, resolution)) = &record.resolution else {
+            continue;
+        };
+        let result_version = match resolution.outcome {
+            ScopeOutcome::Accepted => resolution
+                .topic_version
+                .checked_add(2)
+                .ok_or(AttentionError::Storage)?,
+            ScopeOutcome::Rejected => resolution.topic_version,
+        };
+        if facts.version != result_version {
+            continue;
+        }
+        let since = read.event_time(*revision).ok_or(AttentionError::Storage)?;
+        let (reason, impact, action) = match resolution.outcome {
+            ScopeOutcome::Accepted => (
+                format!("Your participation objection {number} was accepted."),
+                format!("You are a related member from Topic v{result_version}. The decision now needs your agreement, and earlier statements no longer count."),
+                "Check your understanding and state your position on the decision.",
+            ),
+            ScopeOutcome::Rejected => (
+                format!("Your participation objection {number} was rejected."),
+                "Every required party rejected it; the participation scope is unchanged.".into(),
+                "Read the judgments and their reasons.",
+            ),
+        };
+        let mut item = read.draft(
+            "scope_objection_result",
+            AttentionCategory::ChangesAffectingMe,
+            record.raised.objection_id,
+            *revision,
+            since,
+            [reason, impact, action.into()],
+        );
+        item.links.push(scope_link());
+        if resolution.outcome == ScopeOutcome::Accepted {
+            item.links
+                .push(link("Open decision and consensus", "decision".into()));
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
 /// D4: a conclusion depends on a conditional premise that a later review
 /// changed, and the conclusion was not reviewed since.
 pub(super) async fn premise_items(

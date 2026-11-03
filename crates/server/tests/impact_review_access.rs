@@ -100,6 +100,11 @@ fn shared(mut read: ImpactReviewWire) -> String {
         reconsideration.viewer_may_confirm = false;
         reconsideration.viewer_confirmed = false;
     }
+    read.scope.viewer_may_raise = false;
+    read.scope.viewer_open_objection = None;
+    for objection in &mut read.scope.objections {
+        objection.viewer_may_judge = false;
+    }
     serde_json::to_string(&read).expect("impact DTO")
 }
 
@@ -382,7 +387,8 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
                 topic,
                 member,
                 MembershipAction::Relate {
-                    reason: "SECRET_RELATED_REASON".into(),
+                    // Every member reads participation reasons (S-02 and S-09).
+                    reason: "Runs the pilot".into(),
                 },
             )
             .await;
@@ -554,10 +560,35 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
         "current",
         "read_at_micros",
         "schema_version",
+        "scope",
         "topic_version",
     ];
     assert_eq!(keys(&empty_json), top_keys);
     assert!(empty_json.contains("\"current\":null"));
+    // The participation scope is always present: the related members with
+    // their reasons and no objections; only the non-related member may object.
+    assert_eq!(
+        keys_of(&empty.scope),
+        [
+            "objections",
+            "related",
+            "viewer_may_raise",
+            "viewer_open_objection"
+        ]
+    );
+    assert_eq!(
+        empty
+            .scope
+            .related
+            .iter()
+            .map(|member| (member.handle.as_str(), member.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [("jimin", "Runs the pilot"), ("junho", "Runs the pilot")]
+    );
+    assert!(empty.scope.objections.is_empty());
+    assert!(empty.scope.viewer_may_raise);
+    assert_eq!(empty.scope.viewer_open_objection, None);
+    assert!(!read(owner, topic).await.scope.viewer_may_raise);
 
     // The owner revises the Topic members material.
     workbench(owner, topic, revision(pilot_log, 1, "Second team dropped")).await;
@@ -814,6 +845,11 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
             assert!(!json.contains(&id.to_string()), "reader {who}");
         }
         assert!(!json.contains("SECRET_"), "reader {who}: {json}");
+        assert_eq!(
+            review.scope.viewer_may_raise,
+            who == observer,
+            "reader {who}"
+        );
         assert!(!json.contains("outsider"), "reader {who}");
         reads.push(review);
     }

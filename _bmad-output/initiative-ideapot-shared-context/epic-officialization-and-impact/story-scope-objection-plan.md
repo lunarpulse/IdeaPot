@@ -3,8 +3,8 @@ title: '참여 범위 이의와 범위·근거 재검토'
 type: 'feature'
 ticket: '10'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'fa4e91031f05d258793510b47000b27649e40cf5'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -195,7 +195,24 @@ deferred: []
 
 ## Implementation Notes
 
+- 승인된 17개 기본값과 `baseline_revision`·`status: in-progress`를 유지한다. 참여 범위 이의의 `Raised`·`Judged`·`Resolved`는 topic 소유의 별도 사안별 stream에 기록하며, 수용 원인은 일반 `TopicContextAdvanced` 이력에 남긴다.
+- 실제 5.8/5.9 계약은 `ReconsiderationReaction { expected: Vec<ExpectedStreamVersion>, events, .. }`이다. 수용은 사안 +2 전진과 함께 반환된 기대 버전과 반응 이벤트 전체를 한 batch에 포함하는 계약을 따른다. 공식 stream의 기대 버전은 공식화 횟수가 아닌 `OfficialState.version`이다.
+- S-09는 기존 `ImpactReviewWire`의 항상 존재하는 `scope` 필드에 같은 snapshot의 범위·이의 읽기를 싣는다. 참여 이유 본문도 기존 요청 단위 `CachedContent`를 재사용하며, attention은 이미 승인된 s0의 순수 fold만 사용한다.
+- 원인 검증은 수용된 종결의 header id, 사안별 이의 stream, 같은 사안·번호의 앞선 제기와 그 `objection_id`를 함께 확인한다. 설명은 현재 handle 또는 `a former member`만 사용하고, 보는 구성원에 따른 원인 차이를 만들지 않는다.
+- 보수적 선택: 수용 batch의 `TopicMemberRelated`가 기존 S-08 경로에서 덧붙이는 일반 맥락 변경 설명은 억제하지 않는다. S-07/S-08에는 승인된 참여 범위 원인 문장이 포함되며, 5.8의 최초 원인 목록은 그 문장 하나로 고정된다. 기존 합의·공식화 규칙을 위한 별도 예외는 추가하지 않았다.
+- 검증 완료(2026-11-03): workspace all-targets check, `cargo fmt --all`·`cargo fmt --check`, workspace all-targets clippy(`pg,turso`, `-D warnings`), wasm32 web clippy(`-D warnings`)가 모두 exit 0이다. domain 400건(새 scope 결정표·golden 23건 포함), wire 100건, application 701건(새 명령·읽기 테스트 26건과 memory conformance 포함), adapter event-wire 17건, PG feature를 켠 legacy identity 12건, web 241건, server 접근 2건과 SSE 28건이 통과했다.
+- persistence 최종 검증: `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored`와 `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance`가 각각 exit 0이다. 공용 `participation_scope_objection` 시나리오는 memory·PG·Turso 실행 경로에 등록되어 수용 4-stream batch·재논의·실행 정지·재시도·경합·모든 commit fault 단계를 함께 확인한다.
+- PG compose 이미지는 한 번 빌드했고, 새 `scope-objection` 3개 시나리오(제기·판단 응답 유실 뒤 원요청 복구 포함)와 기존 `impact-review`, `reconsideration`, `execution-freeze`, `execution-records`, `officialization`, `premise-links`, `attention-list`, `consensus`, `topic-workbench`, `objection`, `withdrawal`, `s07-reasons`, `private-revision`, `invariant-impact`, `ai-stale`, `stale`를 **각각 별도 invocation**으로 실행하여 총 51건이 모두 통과했다. 이미지 빌드 403.31초, 새 spec 브라우저 실행 39.5초(컨테이너 시작·의존성 준비를 포함한 stage는 49.31초)이며, 종료 뒤 `docker compose --profile e2e down -v`도 exit 0이다.
+- 전체 명령·최초 실패·수정 뒤 결과·초 단위 소요·전체 로그는 `/tmp/ideapot-scope-510-7q1ssroc/results.json`과 같은 폴더의 stage별 `.log`에 보존했다. 기존 golden diff는 비어 있고 승인된 새 golden 4개만 추가되었으며, 저장소 루트 `target/`는 끝까지 없었다. 전체 PG/Turso compose suite와 별도 license gate는 이 요청의 targeted 검증 밖이므로 실행하지 않았다. 상태는 요청대로 `in-progress`이며 commit·stage는 하지 않았다.
+
+
 ## Plan Change Log
+
+- 2026-11-03: `impact-review.spec.ts`는 새 최상위 `scope` 키 외에 기존 `shared()` 비교에서 범위의 세 viewer 전용 필드(`viewer_may_raise`, `viewer_open_objection`, 각 이의의 `viewer_may_judge`)를 중립화한다. 비관련 구성원과 관련 구성원의 권한 차이가 승인된 새 응답의 일부이므로, 공통 팀 기록의 동일성 단정은 유지하면서 그 차이만 기존 재논의 viewer 필드와 같은 방식으로 제외한다.
+- 2026-11-03: Added lessons에 따라 웹 제기·판단 요청 소유권과 재시도는 live 읽기로 교체되는 폼 밖의 안정된 controller에 둔다. 응답 유실 시 동일 요청을 보존하며 Reload만으로 지우지 않고 별도 복구 동작으로 원래 명령을 재전송한다. 기존 계획의 멱등 재시도 의미를 바꾸지 않고 unknown-outcome 수명 경계를 명시한 구현 세부사항이다.
+- 2026-11-03: 기존 application S-09 테스트의 관련 구성원 참여 이유는 이제 모든 현재 구성원에게 공개되는 승인된 범위 기록이다. 해당 fixture를 공개 문구로 명시하고 private-reference 누출 검사 대상에서만 제외했으며, 다른 사람의 개인 확인·표명·자료에 대한 비공개 단정은 유지한다.
+- 2026-11-03: 최종 확인에서 새 테스트 보조 코드의 13원소 tuple, 동일 이의/제기 revision의 attention key를 구성원별로 다르게 기대한 단정, 거절 종결 이벤트를 빠뜨린 receipt 버전 기대값, 렌더 harness가 비당사자 권한을 덮어쓰던 초기값을 바로잡았다. 참여 범위 본문은 변경 행보다 먼저 같은 캐시로 수화하여 기존 "마지막 본문 뒤 최종 접근 재확인" 회귀 테스트를 약화하지 않고 유지했다. 모든 수정 뒤 해당 전체 test target과 최종 clippy·브라우저 검증이 통과했다.
+
 
 ## Review Triage Log
 
@@ -264,3 +281,10 @@ deferred: []
 17. 범위·근거 재검토 — 기본값: S-09에서 현재 관련 구성원의 참여 이유·이의 이유·판단 이유를 함께 보이고, 수용 뒤 재검토는 기존 재표명(S-08)·5.8 재논의로 한다; 별도 "범위 재검토 완료" 기록 없음. 대안: 관련 구성원 전원의 "범위 확인" 이벤트.
 
 deferred-work 항목은 더하지 않는다(위 대안은 승인 대상이며 실제 미룸이 아니고, 결정별 정밀도는 기존 deferred 항목이다).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-03.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1693 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 100 passed, e2e_turso 100 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, 확인된 결함 없음(재논의 `react`의 모든 이벤트·expected 버전이 수락 배치에 포함됨을 확인).
+- 새 이벤트 3종과 새 golden 4개(기존 golden 변경 없음), 마이그레이션·의존성 없음. 관련 구성원의 참여 사유는 결정 17에 따라 S-09에서 공개 기록이 된다.

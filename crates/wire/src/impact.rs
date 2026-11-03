@@ -6,15 +6,16 @@
 //! check) differs. The only identifiers are `claim_id` and the `material_id`
 //! of a cause the viewer may see. Members appear as handles, former members as
 //! `a former member`. Optional fields always serialize (as `null`) so the key
-//! set of every type is fixed; only the reconsideration additions and an
-//! execution's judgment request are omitted when absent, so a topic without
-//! reconsideration keeps its earlier bytes.
+//! set of every type is fixed; only the reconsideration additions, an
+//! execution's judgment request and a row's participation objection number
+//! are omitted when absent, so a topic without them keeps its earlier bytes.
+//! The participation scope (`scope`) is always present.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire, ReconsiderationWire,
-    ReversibilityWire, RoundStatusWire,
+    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
+    ParticipationScopeWire, ReconsiderationWire, ReversibilityWire, RoundStatusWire,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub struct ImpactReviewWire {
     /// Reconsiderations of the topic's official versions, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reconsiderations: Vec<ReconsiderationWire>,
+    /// The participation scope and its objections; always present.
+    pub scope: ParticipationScopeWire,
 }
 
 /// The decision state now: the new agreement and the current official version.
@@ -88,6 +91,10 @@ pub struct ImpactChangeWire {
     pub executions: Vec<ImpactExecutionWire>,
     pub artifacts: Vec<ImpactArtifactWire>,
     pub people: Vec<ImpactPersonWire>,
+    /// The participation objection whose acceptance is this row's cause;
+    /// omitted otherwise so other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_objection: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +106,7 @@ pub enum ImpactCauseKindWire {
     ClaimCorrected,
     InvariantRevised,
     PremiseChanged,
+    ParticipationScopeAccepted,
     /// A cause the viewer cannot verify; it carries no detail.
     Unverified,
 }

@@ -30,6 +30,8 @@ pub mod execution;
 pub use execution::*;
 pub mod impact;
 pub use impact::*;
+pub mod scope_objection;
+pub use scope_objection::*;
 pub mod workbench;
 pub use workbench::*;
 pub mod sharing;
@@ -455,6 +457,8 @@ pub enum ChangeKind {
     Understanding,
     Agreement,
     Execution,
+    /// Participation objections of one topic; wakes only S-09 and attention.
+    ParticipationScope,
     #[serde(other)]
     Unknown,
 }

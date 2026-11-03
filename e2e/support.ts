@@ -1047,3 +1047,70 @@ export async function confirmNoChange(page: Page, reason: string): Promise<{ pay
   await (await refresh).finished();
   return { payload: response.request().postDataJSON() as NoChangePayload, request: response.request(), result };
 }
+
+// Participation scope objections (5.10, `section#impact-scope` of S-09).
+export type RaiseScopeObjectionRequest = { command_id: string; topic_id: string; impact: string; reason: string };
+export type JudgeScopeObjectionRequest = { command_id: string; topic_id: string; objection: number; version: number; judgment: "accept" | "reject"; reason: string };
+export type ScopeObjectionResult = { objection: number; version: number; outcome: "accepted" | "rejected" | null; cursor: string };
+export type ScopeObjectionCommand<P> = { payload: { request: P }; request: Request; result: ScopeObjectionResult };
+
+export const impactScope = (page: Page) => impactReview(page).locator("section#impact-scope");
+/** Participation objection `number` in the open S-09's objection list. */
+export const scopeObjection = (page: Page, number: number) => impactScope(page).locator(`ol#impact-scope-objections > li#impact-scope-objection-${number}`);
+/** The failure line of a raise or judgment whose response was lost. */
+export const scopeUnknown = "Outcome unknown. Reload the impact review before trying again.";
+export const scopeRaisedLine = (number: number) =>
+  `Participation objection ${number} recorded. The participation scope is unchanged until the topic owner, you and every related member state the same judgment.`;
+export function scopeJudgedLine(outcome: ScopeObjectionResult["outcome"], objector: string): string {
+  if (outcome === "accepted") return `Judgment recorded. The objection is accepted: ${objector} is now a related member.`;
+  if (outcome === "rejected") return "Judgment recorded. The objection is rejected; the participation scope is unchanged.";
+  return "Judgment recorded. The objection stays unresolved until every required party states the same judgment.";
+}
+
+/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
+async function scopeCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ScopeObjectionCommand<P>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
+    target.getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ScopeObjectionResult };
+}
+
+/** Opens the S-09 objection form and fills it, without submitting. */
+export async function fillScopeObjection(page: Page, impact: string, reason: string): Promise<Locator> {
+  const raise = await form(impactScope(page), "Object to the participation scope");
+  await raise.getByRole("textbox", { name: "How the decision affects you", exact: true }).fill(impact);
+  await raise.getByRole("textbox", { name: "Why you should take part", exact: true }).fill(reason);
+  return raise;
+}
+
+/** Raises a participation objection through S-09 and waits for its focused result line. */
+export async function raiseScopeObjection(page: Page, impact: string, reason: string): Promise<ScopeObjectionCommand<RaiseScopeObjectionRequest>> {
+  const raise = await fillScopeObjection(page, impact, reason);
+  const command = await scopeCommand<RaiseScopeObjectionRequest>(page, raise, "Submit objection", "raise_scope_objection");
+  const result = impactScope(page).locator("#scope-objection-result");
+  await expect(result).toHaveText(scopeRaisedLine(command.result.objection));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Opens the judgment form of objection `number` and fills it, without submitting. */
+export async function fillScopeJudgment(page: Page, number: number, judgment: "Accept" | "Reject", reason: string): Promise<Locator> {
+  const judge = await form(scopeObjection(page, number), `Judge objection ${number}`);
+  await judge.getByRole("radio", { name: judgment, exact: true }).check();
+  await judge.getByRole("textbox", { name: "Reason for your judgment", exact: true }).fill(reason);
+  return judge;
+}
+
+/** Judges objection `number` (raised by `objector`) through S-09 and waits for the focused result line its outcome names. */
+export async function judgeScopeObjection(page: Page, number: number, judgment: "Accept" | "Reject", reason: string, objector: string): Promise<ScopeObjectionCommand<JudgeScopeObjectionRequest>> {
+  const judge = await fillScopeJudgment(page, number, judgment, reason);
+  const command = await scopeCommand<JudgeScopeObjectionRequest>(page, judge, "Submit judgment", "judge_scope_objection");
+  const result = scopeObjection(page, number).locator(`#impact-scope-objection-${number}-result`);
+  await expect(result).toHaveText(scopeJudgedLine(command.result.outcome, objector));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}

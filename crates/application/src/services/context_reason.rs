@@ -221,6 +221,59 @@ pub(crate) fn material_source<'a>(
     Some((material, source))
 }
 
+/// A scope cause names the accepted resolution and the original objection on
+/// this topic's dedicated stream. These are member-visible team records, so
+/// validation is independent of which current member is reading them.
+pub(crate) fn scope_objection_source<'a>(
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(
+    &'a ideapot_domain::topic::scope_objection::ScopeObjectionRaised,
+    &'a crate::RecordedDomainEvent,
+)> {
+    use ideapot_domain::topic::scope_objection::{
+        scope_objection_stream_id, ScopeObjectionEvent, ScopeOutcome,
+    };
+    if cause.kind != ChangeCauseKind::ParticipationScopeAccepted {
+        return None;
+    }
+    let ChangeTarget::ScopeObjection { id } = cause.target else {
+        return None;
+    };
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = scope_objection_stream_id(topic_id);
+    let (index, source, resolved) =
+        snapshot
+            .events
+            .iter()
+            .enumerate()
+            .find_map(|(index, record)| match &record.event {
+                DomainEvent::ScopeObjection(ScopeObjectionEvent::ScopeObjectionResolved(event))
+                    if record.header.event_id == cause.event_id
+                        && record.header.stream_id == stream_id
+                        && event.topic_id == topic_id
+                        && event.outcome == ScopeOutcome::Accepted =>
+                {
+                    Some((index, record, event))
+                }
+                _ => None,
+            })?;
+    let raised = snapshot.events[..index]
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::ScopeObjection(ScopeObjectionEvent::ScopeObjectionRaised(event))
+                if record.header.stream_id == stream_id
+                    && event.topic_id == topic_id
+                    && event.objection == resolved.objection
+                    && event.objection_id == id =>
+            {
+                Some(event)
+            }
+            _ => None,
+        })?;
+    Some((raised, source))
+}
+
 /// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
 /// folded once per read by the caller.
 pub(crate) fn valid_cause(
@@ -268,6 +321,11 @@ pub(crate) fn valid_cause(
                 && material_version.is_none()
                 && super::ai_impact::authorized_invariant_revision(viewer, snapshot, cause)
                     .is_some()
+        }
+        ChangeCauseKind::ParticipationScopeAccepted => {
+            material_id.is_none()
+                && material_version.is_none()
+                && scope_objection_source(snapshot, cause).is_some()
         }
         ChangeCauseKind::PremiseChanged => premise_change(
             viewer,
@@ -459,6 +517,17 @@ async fn resolve(
                 excerpt(&statement)
             )))
         }
+        ChangeCauseKind::ParticipationScopeAccepted => {
+            let Some((raised, _)) = scope_objection_source(snapshot, cause) else {
+                return Ok(None);
+            };
+            Ok(Some(format!(
+                "Participation scope changed: {} became a related member at Topic v{} after participation objection {} was accepted.",
+                super::member_name(snapshot, raised.objector),
+                context.topic_version,
+                raised.objection
+            )))
+        }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,
             None => Ok(None),
@@ -482,4 +551,173 @@ pub(crate) async fn reasons(
         result.push(reason.unwrap_or_else(|| GENERIC_REASON.into()));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use crate::{
+        canonicalize, Actor, ActorKind, ContentRef, EventHeader, LedgerPosition,
+        RecordedDomainEvent, TopicAccessFacts, TopicAccessSnapshot,
+    };
+    use ideapot_domain::topic::scope_objection::{
+        scope_objection_stream_id, ScopeObjectionEvent, ScopeObjectionRaised,
+        ScopeObjectionResolved, ScopeOutcome,
+    };
+
+    fn id(value: u128) -> Uuid {
+        Uuid::from_u128(value)
+    }
+
+    fn recorded(event_id: Uuid, event: ScopeObjectionEvent) -> RecordedDomainEvent {
+        let event = DomainEvent::ScopeObjection(event);
+        RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id,
+                causation_id: id(90),
+                correlation_id: id(90),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: id(2).to_string(),
+                },
+                recorded_at: 100,
+                stream_id: scope_objection_stream_id(id(1)),
+                payload: canonicalize(&event),
+            },
+            event,
+        }
+    }
+
+    fn fixture() -> (WorkbenchSnapshot, ChangeCause) {
+        let reference = ContentRef {
+            content_id: id(5),
+            version: 1,
+        };
+        let snapshot = WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: id(1),
+                    members: BTreeSet::from([id(2)]),
+                    related: BTreeSet::new(),
+                    version: 8,
+                },
+                authorization_position: LedgerPosition(10),
+            },
+            events: vec![
+                recorded(
+                    id(6),
+                    ScopeObjectionEvent::ScopeObjectionRaised(ScopeObjectionRaised {
+                        objection: 1,
+                        objection_id: id(4),
+                        topic_id: id(1),
+                        topic_version: 6,
+                        objector: id(2),
+                        impact: reference.clone(),
+                        reason: reference,
+                    }),
+                ),
+                recorded(
+                    id(7),
+                    ScopeObjectionEvent::ScopeObjectionResolved(ScopeObjectionResolved {
+                        objection: 1,
+                        topic_id: id(1),
+                        topic_version: 6,
+                        outcome: ScopeOutcome::Accepted,
+                        judgments: Vec::new(),
+                    }),
+                ),
+            ],
+            handles: BTreeMap::from([(id(2), "objector".into())]),
+            artifact_streams: BTreeMap::new(),
+        };
+        let cause = ChangeCause {
+            kind: ChangeCauseKind::ParticipationScopeAccepted,
+            target: ChangeTarget::ScopeObjection { id: id(4) },
+            event_id: id(7),
+        };
+        (snapshot, cause)
+    }
+
+    #[tokio::test]
+    async fn accepted_scope_reason_is_viewer_independent_and_uses_the_carrier_version() {
+        let (snapshot, cause) = fixture();
+        assert!(valid_cause(id(2), &snapshot, &[], &cause, None, None));
+        assert!(valid_cause(id(99), &snapshot, &[], &cause, None, None));
+        assert!(!valid_cause(
+            id(2),
+            &snapshot,
+            &[],
+            &cause,
+            Some(id(5)),
+            None
+        ));
+        assert!(!valid_cause(id(2), &snapshot, &[], &cause, None, Some(1)));
+        let context = ContextCause {
+            cause,
+            topic_version: 8,
+            valid: true,
+            premise: None,
+        };
+        let content = crate::testkit::commit_memory::MemoryCommitPort::default();
+        for viewer in [id(2), id(99)] {
+            assert_eq!(
+                resolve(viewer, &snapshot, &content, &context).await.unwrap(),
+                Some("Participation scope changed: objector became a related member at Topic v8 after participation objection 1 was accepted.".into())
+            );
+        }
+    }
+
+    #[test]
+    fn scope_cause_rejects_wrong_identity_stream_topic_outcome_and_raise_order() {
+        let (snapshot, cause) = fixture();
+        for changed in [
+            ChangeCause {
+                event_id: id(99),
+                ..cause.clone()
+            },
+            ChangeCause {
+                target: ChangeTarget::ScopeObjection { id: id(99) },
+                ..cause.clone()
+            },
+            ChangeCause {
+                target: ChangeTarget::Decision { id: id(4) },
+                ..cause.clone()
+            },
+            ChangeCause {
+                kind: ChangeCauseKind::PremiseChanged,
+                ..cause.clone()
+            },
+        ] {
+            assert!(scope_objection_source(&snapshot, &changed).is_none());
+        }
+        for index in 0..2 {
+            let mut wrong_stream = snapshot.clone();
+            wrong_stream.events[index].header.stream_id = id(99);
+            assert!(scope_objection_source(&wrong_stream, &cause).is_none());
+        }
+        let mut reversed = snapshot.clone();
+        reversed.events.reverse();
+        assert!(scope_objection_source(&reversed, &cause).is_none());
+        for index in 0..2 {
+            let mut changed = snapshot.clone();
+            match &mut changed.events[index].event {
+                DomainEvent::ScopeObjection(ScopeObjectionEvent::ScopeObjectionRaised(event)) => {
+                    event.topic_id = id(99);
+                }
+                DomainEvent::ScopeObjection(ScopeObjectionEvent::ScopeObjectionResolved(event)) => {
+                    event.topic_id = id(99);
+                }
+                _ => unreachable!(),
+            }
+            assert!(scope_objection_source(&changed, &cause).is_none());
+        }
+        let mut rejected = snapshot;
+        if let DomainEvent::ScopeObjection(ScopeObjectionEvent::ScopeObjectionResolved(event)) =
+            &mut rejected.events[1].event
+        {
+            event.outcome = ScopeOutcome::Rejected;
+        }
+        assert!(scope_objection_source(&rejected, &cause).is_none());
+    }
 }

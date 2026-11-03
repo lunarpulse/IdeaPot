@@ -229,6 +229,11 @@ pub use services::reconsideration::{
     ReconsiderationCauseView, ReconsiderationPorts, ReconsiderationStatus, ReconsiderationView,
 };
 pub use services::reuse_candidates::ReuseCandidates;
+pub use services::scope_objection::{
+    fold_scope_objections, judge_scope_objection, participation_scope_view, raise_scope_objection,
+    JudgeScopeObjectionRequest, ParticipationScopeView, RaiseScopeObjectionRequest,
+    ScopeObjectionPorts, ScopeObjectionReceipt,
+};
 pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,
 };
@@ -244,6 +249,12 @@ pub use ideapot_domain::source::{
     InputChannel, MaterialAccessLost, MaterialAttachment, MaterialAudience, MaterialRegistered,
     MaterialRevised, MaterialWithdrawn, OfflineKind, OfflineRecord, DOCX_MEDIA_TYPE,
     IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+};
+pub use ideapot_domain::topic::scope_objection::{
+    scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,
+    RequiredParties, ScopeJudgment, ScopeJudgmentRef, ScopeObjectionError, ScopeObjectionEvent,
+    ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionResolved, ScopeObjectionsState,
+    ScopeOutcome, ScopePending,
 };
 pub use ideapot_domain::topic::{
     TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,

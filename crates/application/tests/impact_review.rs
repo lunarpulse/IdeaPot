@@ -104,12 +104,14 @@ const P_TEXT: &str = "Most decisions are written down";
 const P_CONDITION: &str = "Confirm with the decision log audit";
 const Q_TEXT: &str = "Teams keep meeting notes";
 const OBJECTION: &str = "Only one team signed up";
+/// Every related member's participation reason: S-09's participation scope
+/// shows it to every member, as S-02 does.
+const RELATION: &str = "Reviews the pilot";
 
 /// Private texts: no impact review read may ever carry them.
 const SECRET_ANSWER: &str = "SECRET_ALIGNMENT_ANSWER";
 const SECRET_ALIGNMENT: &str = "SECRET_ALIGNMENT_REASON";
 const SECRET_STATEMENT: &str = "SECRET_STATEMENT_REASON";
-const SECRET_RELATION: &str = "SECRET_RELATED_REASON";
 const SECRET_PRIVATE_TITLE: &str = "SECRET_PRIVATE_TITLE";
 
 fn id(n: u128) -> Uuid {
@@ -133,8 +135,9 @@ fn uuids(text: &str) -> BTreeSet<Uuid> {
         .collect()
 }
 
-/// The read without the read time and the viewer's own checks and own
-/// "no change needed" state: what every member must read alike.
+/// The read without the read time, the viewer's own checks, own "no change
+/// needed" state and own participation-scope permissions: what every member
+/// must read alike.
 fn shared(mut wire: ImpactReviewWire) -> String {
     wire.read_at_micros = 0;
     for change in &mut wire.changes {
@@ -143,6 +146,11 @@ fn shared(mut wire: ImpactReviewWire) -> String {
     for reconsideration in &mut wire.reconsiderations {
         reconsideration.viewer_may_confirm = false;
         reconsideration.viewer_confirmed = false;
+    }
+    wire.scope.viewer_may_raise = false;
+    wire.scope.viewer_open_objection = None;
+    for objection in &mut wire.scope.objections {
+        objection.viewer_may_judge = false;
     }
     serde_json::to_string(&wire).expect("impact DTO")
 }
@@ -266,6 +274,7 @@ fn row(t: u64, recorded_at_micros: i64) -> ImpactChangeWire {
         reason: None,
         changed_by: None,
         material_id: None,
+        scope_objection: None,
         claims: Vec::new(),
         objections: Vec::new(),
         my_understanding: None,
@@ -441,7 +450,7 @@ impl Fixture {
         self.member(
             member,
             MembershipAction::Relate {
-                reason: SECRET_RELATION.into(),
+                reason: RELATION.into(),
             },
         )
         .await;
@@ -1271,8 +1280,8 @@ impl Fixture {
     }
 
     /// Content references of private records no impact read may touch: every
-    /// understanding check, statement reason, relation reason and Only-me
-    /// material title or body.
+    /// understanding check, statement reason and Only-me material title or
+    /// body. Relation reasons are the participation scope's team record.
     fn private_refs(&self) -> BTreeSet<Uuid> {
         let mut refs = BTreeSet::new();
         for recorded in self.store.events() {
@@ -1287,9 +1296,6 @@ impl Fixture {
                     );
                 }
                 DomainEvent::DecisionStatementRecorded(event) => {
-                    refs.insert(event.reason.content_id);
-                }
-                DomainEvent::TopicMemberRelated(event) => {
                     refs.insert(event.reason.content_id);
                 }
                 DomainEvent::MaterialRegistered(event)
@@ -3104,4 +3110,481 @@ async fn objections_follow_the_order_they_were_raised_not_their_ids() {
             .all(|objection| objection.claim_id == x
                 && objection.status == ImpactObjectionStatusWire::Reviewing));
     }
+}
+
+// ── Participation scope (S-09 `#impact-scope`) ──────────────────────────────
+
+const SCOPE_IMPACT: &str = "My team runs the pilot rollout";
+const SCOPE_REASON: &str = "I operate the rollout scripts";
+
+impl Fixture {
+    fn scope_ports(&self) -> ideapot_application::ScopeObjectionPorts<'_> {
+        ideapot_application::ScopeObjectionPorts {
+            commit: self.store.as_ref(),
+            reads: self.store.as_ref(),
+            ids: &self.ids,
+            clock: self.clock.as_ref(),
+        }
+    }
+
+    /// `who` objects to being left out; the receipt's (number, version).
+    async fn object(&self, who: u128) -> (u64, u64) {
+        let receipt = ideapot_application::raise_scope_objection(
+            &self.scope_ports(),
+            &human(who),
+            ideapot_application::RaiseScopeObjectionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                impact: SCOPE_IMPACT.into(),
+                reason: SCOPE_REASON.into(),
+            },
+        )
+        .await
+        .expect("participation objection");
+        (receipt.objection, receipt.version)
+    }
+
+    /// `who` judges objection 1 at `version` with `reason`; the objection's
+    /// version after the commit.
+    async fn judge_scope(
+        &self,
+        who: u128,
+        version: u64,
+        judgment: ideapot_application::ScopeJudgment,
+        reason: &str,
+    ) -> Result<u64, WorkbenchError> {
+        ideapot_application::judge_scope_objection(
+            &self.scope_ports(),
+            &human(who),
+            ideapot_application::JudgeScopeObjectionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                objection: 1,
+                version,
+                judgment,
+                reason: reason.into(),
+            },
+        )
+        .await
+        .map(|receipt| receipt.version)
+    }
+}
+
+fn related_member(handle: &str, reason: &str) -> ideapot_wire::RelatedMemberWire {
+    ideapot_wire::RelatedMemberWire {
+        handle: handle.into(),
+        reason: reason.into(),
+    }
+}
+
+/// Each required party as (handle, owner, objector, related, latest judgment
+/// with its reason and topic version).
+type Party = (
+    String,
+    bool,
+    bool,
+    bool,
+    Option<(ideapot_wire::ScopeJudgmentWire, String, u64)>,
+);
+
+fn parties(objection: &ideapot_wire::ScopeObjectionWire) -> Vec<Party> {
+    objection
+        .parties
+        .iter()
+        .map(|party| {
+            (
+                party.handle.clone(),
+                party.owner,
+                party.objector,
+                party.related,
+                party.judgment.as_ref().map(|statement| {
+                    assert_eq!(statement.party, party.handle);
+                    (
+                        statement.judgment,
+                        statement.reason.clone(),
+                        statement.topic_version,
+                    )
+                }),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_participation_scope_lists_related_reasons_for_every_member_alike() {
+    let f = Fixture::new().await;
+    let mut shared_reads = BTreeSet::new();
+    for viewer in VIEWERS {
+        let read = f.impact(viewer).await;
+        assert_eq!(
+            read.scope.related,
+            [
+                related_member("mina", RELATION),
+                related_member("zara", RELATION)
+            ],
+            "viewer {viewer}"
+        );
+        // Only a current member who is not related may object; the owner is
+        // not related here.
+        assert_eq!(
+            read.scope.viewer_may_raise,
+            matches!(viewer, OWNER | C),
+            "viewer {viewer}"
+        );
+        assert_eq!(read.scope.viewer_open_objection, None);
+        assert!(read.scope.objections.is_empty());
+        assert!(read.changes.is_empty());
+        shared_reads.insert(shared(read));
+    }
+    assert_eq!(shared_reads.len(), 1);
+    assert!(matches!(
+        f.service().read_reflected(id(OUTSIDER), f.topic).await,
+        Err(WorkbenchError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_objection_reads_its_parties_and_status_until_every_party_accepts() {
+    use ideapot_application::ScopeJudgment::{Accept, Reject};
+    use ideapot_wire::{
+        ScopeJudgmentWire as J, ScopeObjectionStatusWire as Status, ScopeOutcomeWire,
+        ScopePendingWire as Pending,
+    };
+    let f = Fixture::new().await;
+    f.propose(Vec::new()).await;
+    f.agree_and_officialize().await;
+    let t = f.version().await;
+    let party = |handle: &str, roles: (bool, bool, bool), judgment: Option<(J, &str)>| -> Party {
+        (
+            handle.into(),
+            roles.0,
+            roles.1,
+            roles.2,
+            judgment.map(|(judgment, reason)| (judgment, reason.to_owned(), t)),
+        )
+    };
+    const OWNER_ROLE: (bool, bool, bool) = (true, false, false);
+    const OBJECTOR_ROLE: (bool, bool, bool) = (false, true, false);
+    const RELATED_ROLE: (bool, bool, bool) = (false, false, true);
+
+    // The unrelated member objects: under review, the objection's own Accept
+    // counted; the owner first, then the objector, then related by handle.
+    assert_eq!(f.object(C).await, (1, 2));
+    assert_eq!(f.version().await, t, "raising never advances the topic");
+    let mut shared_reads = BTreeSet::new();
+    for viewer in VIEWERS {
+        let read = f.impact(viewer).await;
+        assert_eq!(
+            read.scope.viewer_may_raise,
+            viewer == OWNER,
+            "viewer {viewer}"
+        );
+        assert_eq!(
+            read.scope.viewer_open_objection,
+            (viewer == C).then_some(1),
+            "viewer {viewer}"
+        );
+        let [objection] = read.scope.objections.as_slice() else {
+            panic!("one objection: {:?}", read.scope.objections);
+        };
+        assert_eq!(
+            (
+                objection.objection,
+                objection.version,
+                objection.objector.as_str(),
+                objection.raised_topic_version,
+                objection.raised_at_micros,
+                objection.impact.as_str(),
+                objection.reason.as_str(),
+                objection.status,
+                objection.pending,
+                objection.stated,
+                objection.required,
+                objection.resolution.is_none(),
+            ),
+            (
+                1,
+                2,
+                "yuna",
+                t,
+                f.clock.now_micros(),
+                SCOPE_IMPACT,
+                SCOPE_REASON,
+                Status::Reviewing,
+                None,
+                1,
+                4,
+                true,
+            ),
+            "viewer {viewer}"
+        );
+        assert!(objection.viewer_may_judge, "viewer {viewer}");
+        assert_eq!(
+            parties(objection),
+            [
+                party("owner", OWNER_ROLE, None),
+                party("yuna", OBJECTOR_ROLE, Some((J::Accept, SCOPE_REASON))),
+                party("mina", RELATED_ROLE, None),
+                party("zara", RELATED_ROLE, None),
+            ],
+            "viewer {viewer}"
+        );
+        assert!(read.changes.is_empty(), "no row before an acceptance");
+        shared_reads.insert(shared(read));
+    }
+    assert_eq!(shared_reads.len(), 1, "every member reads the same record");
+
+    // Zara accepts: still missing judgments.
+    let version = f
+        .judge_scope(A, 2, Accept, "Yuna runs the scripts")
+        .await
+        .unwrap();
+    let read = f.impact(OWNER).await;
+    let objection = &read.scope.objections[0];
+    assert_eq!(
+        (
+            objection.version,
+            objection.status,
+            objection.pending,
+            objection.stated,
+            objection.required
+        ),
+        (3, Status::Unresolved, Some(Pending::Missing), 2, 4)
+    );
+
+    // Mina rejects: the judgments differ; the scope stays unchanged.
+    let version = f
+        .judge_scope(B, version, Reject, "The rollout is ours")
+        .await
+        .unwrap();
+    let read = f.impact(C).await;
+    let objection = &read.scope.objections[0];
+    assert_eq!(
+        (objection.status, objection.pending, objection.stated),
+        (Status::Unresolved, Some(Pending::Differ), 3)
+    );
+    assert_eq!(
+        parties(objection)[2],
+        party(
+            "mina",
+            RELATED_ROLE,
+            Some((J::Reject, "The rollout is ours"))
+        )
+    );
+    assert_eq!(f.version().await, t);
+    assert_eq!(read.scope.related.len(), 2);
+
+    // The owner accepts, then mina changes to Accept: the last judgment
+    // accepts it, relates yuna and advances the topic by two.
+    let version = f
+        .judge_scope(OWNER, version, Accept, "Owner agrees")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.judge_scope(B, version, Accept, "Yuna should join").await,
+        Ok(version + 2)
+    );
+    assert_eq!(f.version().await, t + 2);
+    let accepted_by = [
+        ("owner", "Owner agrees"),
+        ("zara", "Yuna runs the scripts"),
+        ("mina", "Yuna should join"),
+        ("yuna", SCOPE_REASON),
+    ];
+    let sentence = format!(
+        "Participation scope changed: yuna became a related member at Topic v{} after participation objection 1 was accepted.",
+        t + 2
+    );
+    let agreement = ideapot_application::TopicAgreementService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        f.clock.clone(),
+    );
+    for viewer in VIEWERS {
+        let read = f.impact(viewer).await;
+        assert_eq!(
+            read.scope.related,
+            [
+                related_member("mina", RELATION),
+                related_member("yuna", SCOPE_REASON),
+                related_member("zara", RELATION),
+            ],
+            "viewer {viewer}"
+        );
+        assert_eq!(
+            read.scope.viewer_may_raise,
+            viewer == OWNER,
+            "viewer {viewer}"
+        );
+        assert_eq!(read.scope.viewer_open_objection, None);
+        let objection = &read.scope.objections[0];
+        assert_eq!(
+            (
+                objection.status,
+                objection.pending,
+                objection.viewer_may_judge
+            ),
+            (Status::Accepted, None, false),
+            "viewer {viewer}"
+        );
+        let resolution = objection.resolution.as_ref().expect("accepted");
+        assert_eq!(
+            (
+                resolution.outcome,
+                resolution.topic_version,
+                resolution.related_from_topic_version
+            ),
+            (ScopeOutcomeWire::Accepted, t, Some(t + 2))
+        );
+        // In party order of the recorded resolution: owner, zara, mina, yuna.
+        assert_eq!(
+            resolution
+                .judgments
+                .iter()
+                .map(|statement| (
+                    statement.party.as_str(),
+                    statement.judgment,
+                    statement.reason.as_str(),
+                    statement.topic_version
+                ))
+                .collect::<Vec<_>>(),
+            accepted_by
+                .iter()
+                .map(|(party, reason)| (*party, J::Accept, *reason, t))
+                .collect::<Vec<_>>()
+        );
+
+        // The acceptance is its own S-09 row: the participation cause, the
+        // objection's reason, no changer, joined to reconsideration 1.
+        let row = read
+            .changes
+            .iter()
+            .find(|change| change.scope_objection == Some(1))
+            .expect("acceptance row");
+        assert_eq!(
+            (
+                row.kinds.as_slice(),
+                row.causes.as_slice(),
+                row.reason.as_deref(),
+                row.changed_by.as_deref(),
+                row.material_id,
+                row.claims.is_empty() && row.objections.is_empty(),
+                row.official.and_then(|official| official.reconsideration),
+            ),
+            (
+                &[ImpactCauseKindWire::ParticipationScopeAccepted][..],
+                &["yuna became a related member after participation objection 1 was accepted by every required party.".to_owned()][..],
+                Some(SCOPE_REASON),
+                None,
+                None,
+                true,
+                Some(ImpactReconsiderationWire {
+                    reconsideration: 1,
+                    opened_by_this_change: true,
+                }),
+            ),
+            "viewer {viewer}"
+        );
+        assert!(read.reconsiderations[0]
+            .causes
+            .iter()
+            .any(|cause| cause.text == sentence && cause.opened));
+
+        // S-08 explains why earlier statements are no longer current with the
+        // same sentence, and no material change carries this cause.
+        let s08 = agreement.read(id(viewer), f.topic).await.unwrap();
+        let change = s08.context_change.expect("statements are not current");
+        assert_eq!(change.since_topic_version, t);
+        assert!(change.reasons.contains(&sentence), "{:?}", change.reasons);
+        assert!(change.changes.is_empty());
+    }
+
+    // A decided objection takes no judgment.
+    assert_eq!(
+        f.judge_scope(A, version + 2, Reject, "Too late").await,
+        Err(WorkbenchError::Invalid(
+            ideapot_application::ScopeObjectionError::Resolved.to_string()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_relation_through_another_path_supersedes_and_a_removed_objector_is_a_former_member() {
+    use ideapot_application::ScopeJudgment::Accept;
+    use ideapot_wire::{ScopeObjectionStatusWire as Status, ScopePendingWire as Pending};
+
+    // Related through the CLI while open: superseded, nobody judges it.
+    let f = Fixture::new().await;
+    f.object(C).await;
+    f.relate(C).await;
+    for viewer in VIEWERS {
+        let read = f.impact(viewer).await;
+        let objection = &read.scope.objections[0];
+        assert_eq!(
+            (
+                objection.status,
+                objection.pending,
+                objection.resolution.is_none(),
+                objection.viewer_may_judge
+            ),
+            (Status::Superseded, None, true, false),
+            "viewer {viewer}"
+        );
+        assert_eq!(read.scope.viewer_open_objection, None);
+        assert_eq!(
+            read.scope.viewer_may_raise,
+            viewer == OWNER,
+            "viewer {viewer}"
+        );
+        assert!(read.changes.is_empty());
+    }
+    assert_eq!(
+        f.judge_scope(A, 2, Accept, "Agreed").await,
+        Err(WorkbenchError::Invalid(
+            ideapot_application::ScopeObjectionError::Superseded.to_string()
+        ))
+    );
+
+    // The objector removed: named generically, undecidable, never decided.
+    let f = Fixture::new().await;
+    f.object(C).await;
+    f.member(C, MembershipAction::Remove).await;
+    for viewer in [OWNER, A, B] {
+        let read = f.impact(viewer).await;
+        let objection = &read.scope.objections[0];
+        assert_eq!(
+            (
+                objection.objector.as_str(),
+                objection.status,
+                objection.pending,
+                objection.viewer_may_judge
+            ),
+            (
+                FORMER,
+                Status::Unresolved,
+                Some(Pending::ObjectorNotMember),
+                true
+            ),
+            "viewer {viewer}"
+        );
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(!json.contains("yuna"), "viewer {viewer}: {json}");
+    }
+    for judge in [OWNER, A, B] {
+        let version = f.impact(OWNER).await.scope.objections[0].version;
+        f.judge_scope(judge, version, Accept, "Agreed")
+            .await
+            .unwrap();
+    }
+    let read = f.impact(OWNER).await;
+    assert_eq!(
+        (
+            read.scope.objections[0].status,
+            read.scope.objections[0].pending
+        ),
+        (Status::Unresolved, Some(Pending::ObjectorNotMember))
+    );
+    assert!(read.changes.is_empty());
+    assert_eq!(read.scope.related.len(), 2);
 }

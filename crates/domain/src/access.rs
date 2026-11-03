@@ -295,6 +295,7 @@ pub enum NotificationDecision {
     Understanding,
     Agreement,
     Execution,
+    ParticipationScope,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -335,6 +336,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ExpertExchange(e) => Some(e.topic_id()),
         Execution(e) => Some(e.topic_id()),
         Reconsideration(e) => Some(e.topic_id()),
+        ScopeObjection(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -440,6 +442,13 @@ pub fn notification_decision(
         Execution(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Execution
+            } else {
+                N::None
+            }
+        }
+        ScopeObjection(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::ParticipationScope
             } else {
                 N::None
             }
@@ -1798,6 +1807,92 @@ mod tests {
             removed.members.remove(&ordinary_member);
             assert_eq!(
                 notification_decision(ordinary_member, &event, &removed, &[], &[], None),
+                NotificationDecision::None
+            );
+        }
+    }
+
+    #[test]
+    fn scope_objection_notifications_reach_current_members_of_that_topic_only() {
+        use crate::topic::scope_objection::{
+            scope_objection_stream_id, ScopeJudgment, ScopeJudgmentRef, ScopeObjectionEvent as S,
+            ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionResolved, ScopeOutcome,
+        };
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let objector = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, objector].into(),
+            related: [owner, related].into(),
+            version: 7,
+        };
+        let note = ContentRef {
+            content_id: Uuid::from_u128(8),
+            version: 1,
+        };
+        let events = [
+            S::ScopeObjectionRaised(ScopeObjectionRaised {
+                objection: 1,
+                objection_id: Uuid::from_u128(6),
+                topic_id,
+                topic_version: 7,
+                objector,
+                impact: note.clone(),
+                reason: note.clone(),
+            }),
+            S::ScopeObjectionJudged(ScopeObjectionJudged {
+                objection: 1,
+                topic_id,
+                topic_version: 7,
+                party: related,
+                judgment: ScopeJudgment::Reject,
+                reason: note,
+            }),
+            S::ScopeObjectionResolved(ScopeObjectionResolved {
+                objection: 1,
+                topic_id,
+                topic_version: 7,
+                outcome: ScopeOutcome::Rejected,
+                judgments: vec![ScopeJudgmentRef {
+                    party: related,
+                    judgment_id: Uuid::from_u128(9),
+                }],
+            }),
+        ];
+        assert_ne!(scope_objection_stream_id(topic_id), topic_id);
+        for event in events {
+            let event = DomainEvent::ScopeObjection(event);
+            assert_eq!(notification_topic(&event), Some(topic_id));
+            // Related or not, every current member receives the content-free kind.
+            for principal in [owner, related, objector] {
+                assert_eq!(
+                    notification_decision(principal, &event, &facts, &[], &[], None),
+                    NotificationDecision::ParticipationScope
+                );
+            }
+            assert_eq!(
+                notification_decision(outsider, &event, &facts, &[], &[], None),
+                NotificationDecision::None
+            );
+            let mut other_topic = facts.clone();
+            other_topic.topic_id = Uuid::from_u128(99);
+            assert_eq!(
+                notification_decision(owner, &event, &other_topic, &[], &[], None),
+                NotificationDecision::None
+            );
+            // Objection events never move the topic version or the related set.
+            evolve_topic_access(&mut facts, &event, 100);
+            assert_eq!(facts.version, 7);
+            assert_eq!(facts.related, [owner, related].into());
+            let mut removed = facts.clone();
+            removed.members.remove(&objector);
+            assert_eq!(
+                notification_decision(objector, &event, &removed, &[], &[], None),
                 NotificationDecision::None
             );
         }

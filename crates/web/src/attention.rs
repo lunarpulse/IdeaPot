@@ -30,6 +30,9 @@ const ATTENTION_KINDS: &[ChangeKind] = &[
     // A judgment request opens with a reconsideration (`Agreement`); stating
     // the judgment (`Execution`) ends the judge's item.
     ChangeKind::Execution,
+    // A participation objection, its judgments and its decision create and
+    // end the judgment-request, unresolved and result items.
+    ChangeKind::ParticipationScope,
 ];
 
 #[cfg(feature = "server")]
@@ -1126,5 +1129,10 @@ mod tests {
             assert!(ATTENTION_KINDS.contains(&kind), "{kind:?}");
         }
         assert!(!ATTENTION_KINDS.contains(&ChangeKind::Share));
+    }
+
+    #[test]
+    fn a_participation_objection_refreshes_the_list() {
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::ParticipationScope));
     }
 }

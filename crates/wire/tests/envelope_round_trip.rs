@@ -412,6 +412,14 @@ fn change_notification_contract_and_unknown_kind() {
         serde_json::json!("execution")
     );
     assert_eq!(
+        serde_json::to_value(ChangeKind::ParticipationScope).unwrap(),
+        serde_json::json!("participation_scope")
+    );
+    assert_eq!(
+        serde_json::from_value::<ChangeKind>(serde_json::json!("participation_scope")).unwrap(),
+        ChangeKind::ParticipationScope
+    );
+    assert_eq!(
         serde_json::from_value::<ChangeKind>(serde_json::json!("execution")).unwrap(),
         ChangeKind::Execution
     );
@@ -1886,6 +1894,27 @@ fn decision_change_target_keeps_the_external_tag_shape() {
     );
 }
 
+#[test]
+fn scope_objection_change_target_keeps_the_external_tag_shape() {
+    use ideapot_wire::workbench::{ChangeCauseWire, ChangeTargetWire};
+    let cause = ChangeCauseWire {
+        kind: "ParticipationScopeAccepted".into(),
+        target: ChangeTargetWire::ScopeObjection {
+            id: Uuid::from_u128(3),
+        },
+        event_id: Uuid::from_u128(4),
+    };
+    let text = serde_json::to_string(&cause).unwrap();
+    assert_eq!(
+        text,
+        r#"{"kind":"ParticipationScopeAccepted","target":{"ScopeObjection":{"id":"00000000-0000-0000-0000-000000000003"}},"event_id":"00000000-0000-0000-0000-000000000004"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeCauseWire>(&text).unwrap(),
+        cause
+    );
+}
+
 fn judge_statement(
     judgment: ideapot_wire::ExecutionJudgmentWire,
 ) -> ideapot_wire::JudgeStatementWire {
@@ -2417,6 +2446,7 @@ fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
         executions: vec![],
         artifacts: vec![],
         people: vec![],
+        scope_objection: None,
     }
 }
 
@@ -2513,6 +2543,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
             related: true,
             assignee_of: vec![1],
         }],
+        scope_objection: None,
     }
 }
 
@@ -2545,11 +2576,12 @@ fn impact_review_without_changes_keeps_its_exact_bytes() {
         current: None,
         changes: vec![],
         reconsiderations: vec![],
+        scope: empty_scope(),
     };
     let text = serde_json::to_string(&empty).unwrap();
     assert_eq!(
         text,
-        r#"{"schema_version":1,"topic_version":7,"read_at_micros":9,"current":null,"changes":[]}"#
+        r#"{"schema_version":1,"topic_version":7,"read_at_micros":9,"current":null,"changes":[],"scope":{"related":[],"viewer_may_raise":false,"viewer_open_objection":null,"objections":[]}}"#
     );
     assert_eq!(
         keys(&empty),
@@ -2558,6 +2590,7 @@ fn impact_review_without_changes_keeps_its_exact_bytes() {
             "current",
             "read_at_micros",
             "schema_version",
+            "scope",
             "topic_version"
         ]
     );
@@ -2783,6 +2816,7 @@ fn impact_review_rows_keep_fixed_key_sets_with_null_optional_fields() {
         current: Some(current),
         changes: vec![sparse.clone(), full.clone()],
         reconsiderations: vec![],
+        scope: empty_scope(),
     };
     let text = serde_json::to_string(&review).unwrap();
     assert_eq!(
@@ -2839,6 +2873,10 @@ fn impact_enums_are_snake_case() {
             r#""invariant_revised""#,
         ),
         (ImpactCauseKindWire::PremiseChanged, r#""premise_changed""#),
+        (
+            ImpactCauseKindWire::ParticipationScopeAccepted,
+            r#""participation_scope_accepted""#,
+        ),
         (ImpactCauseKindWire::Unverified, r#""unverified""#),
     ]);
     check(&[
@@ -3170,6 +3208,7 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
         current: None,
         changes: vec![change],
         reconsiderations: vec![open_reconsideration()],
+        scope: empty_scope(),
     };
     assert_eq!(
         keys(&review),
@@ -3179,6 +3218,7 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
             "read_at_micros",
             "reconsiderations",
             "schema_version",
+            "scope",
             "topic_version"
         ]
     );
@@ -3186,5 +3226,371 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
     assert_eq!(
         serde_json::from_str::<ImpactReviewWire>(&text).unwrap(),
         review
+    );
+}
+
+/// A topic without participation objections: the scope every earlier read
+/// now carries.
+fn empty_scope() -> ideapot_wire::ParticipationScopeWire {
+    ideapot_wire::ParticipationScopeWire {
+        related: vec![],
+        viewer_may_raise: false,
+        viewer_open_objection: None,
+        objections: vec![],
+    }
+}
+
+fn scope_statement(
+    party: &str,
+    judgment: ideapot_wire::ScopeJudgmentWire,
+) -> ideapot_wire::ScopeStatementWire {
+    ideapot_wire::ScopeStatementWire {
+        party: party.into(),
+        judgment,
+        reason: format!("{party} reason"),
+        topic_version: 4,
+        stated_at_micros: 12,
+    }
+}
+
+/// An open objection with one stated and one missing judgment.
+fn open_scope_objection() -> ideapot_wire::ScopeObjectionWire {
+    use ideapot_wire::{
+        ScopeJudgmentWire, ScopeObjectionStatusWire, ScopeObjectionWire, ScopePartyWire,
+        ScopePendingWire,
+    };
+    ScopeObjectionWire {
+        objection: 1,
+        version: 3,
+        objector: "tracer_consultant".into(),
+        raised_topic_version: 4,
+        raised_at_micros: 11,
+        impact: "My team runs the rollout".into(),
+        reason: "I operate the scripts".into(),
+        status: ScopeObjectionStatusWire::Unresolved,
+        pending: Some(ScopePendingWire::Missing),
+        stated: 2,
+        required: 3,
+        parties: vec![
+            ScopePartyWire {
+                handle: "tracer_owner".into(),
+                owner: true,
+                objector: false,
+                related: true,
+                judgment: Some(scope_statement("tracer_owner", ScopeJudgmentWire::Accept)),
+            },
+            ScopePartyWire {
+                handle: "tracer_consultant".into(),
+                owner: false,
+                objector: true,
+                related: false,
+                judgment: Some(scope_statement(
+                    "tracer_consultant",
+                    ScopeJudgmentWire::Accept,
+                )),
+            },
+            ScopePartyWire {
+                handle: "tracer_observer".into(),
+                owner: false,
+                objector: false,
+                related: true,
+                judgment: None,
+            },
+        ],
+        resolution: None,
+        viewer_may_judge: true,
+    }
+}
+
+const SCOPE_OBJECTION_KEYS: [&str; 14] = [
+    "impact",
+    "objection",
+    "objector",
+    "parties",
+    "pending",
+    "raised_at_micros",
+    "raised_topic_version",
+    "reason",
+    "required",
+    "resolution",
+    "stated",
+    "status",
+    "version",
+    "viewer_may_judge",
+];
+
+#[test]
+fn participation_scope_dtos_keep_fixed_key_sets_with_null_optional_fields() {
+    use ideapot_wire::{
+        ParticipationScopeWire, RelatedMemberWire, ScopeJudgmentWire, ScopeObjectionStatusWire,
+        ScopeObjectionWire, ScopeOutcomeWire, ScopeResolutionWire,
+    };
+    let open = open_scope_objection();
+    assert_eq!(keys(&open), SCOPE_OBJECTION_KEYS);
+    assert_eq!(
+        keys(&open.parties[0]),
+        ["handle", "judgment", "objector", "owner", "related"]
+    );
+    assert_eq!(
+        keys(open.parties[0].judgment.as_ref().unwrap()),
+        [
+            "judgment",
+            "party",
+            "reason",
+            "stated_at_micros",
+            "topic_version"
+        ]
+    );
+    // An unstated party keeps its key set with `null`.
+    assert_eq!(keys(&open.parties[2]), keys(&open.parties[0]));
+    assert_eq!(
+        serde_json::to_string(&open.parties[2]).unwrap(),
+        r#"{"handle":"tracer_observer","owner":false,"objector":false,"related":true,"judgment":null}"#
+    );
+    let text = serde_json::to_string(&open).unwrap();
+    assert!(
+        text.contains(r#""status":"unresolved","pending":"missing","stated":2,"required":3,"#),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(r#""resolution":null,"viewer_may_judge":true}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ScopeObjectionWire>(&text).unwrap(),
+        open
+    );
+
+    let accepted = ScopeObjectionWire {
+        version: 4,
+        status: ScopeObjectionStatusWire::Accepted,
+        pending: None,
+        stated: 0,
+        required: 0,
+        resolution: Some(ScopeResolutionWire {
+            outcome: ScopeOutcomeWire::Accepted,
+            topic_version: 4,
+            related_from_topic_version: Some(6),
+            resolved_at_micros: 13,
+            judgments: vec![
+                scope_statement("tracer_owner", ScopeJudgmentWire::Accept),
+                scope_statement("tracer_consultant", ScopeJudgmentWire::Accept),
+                scope_statement("tracer_observer", ScopeJudgmentWire::Accept),
+            ],
+        }),
+        viewer_may_judge: false,
+        ..open.clone()
+    };
+    assert_eq!(keys(&accepted), SCOPE_OBJECTION_KEYS);
+    let resolution = accepted.resolution.clone().unwrap();
+    assert_eq!(
+        keys(&resolution),
+        [
+            "judgments",
+            "outcome",
+            "related_from_topic_version",
+            "resolved_at_micros",
+            "topic_version"
+        ]
+    );
+    let rejected = ScopeResolutionWire {
+        outcome: ScopeOutcomeWire::Rejected,
+        related_from_topic_version: None,
+        judgments: vec![],
+        ..resolution
+    };
+    assert_eq!(
+        serde_json::to_string(&rejected).unwrap(),
+        r#"{"outcome":"rejected","topic_version":4,"related_from_topic_version":null,"resolved_at_micros":13,"judgments":[]}"#
+    );
+
+    let scope = ParticipationScopeWire {
+        related: vec![RelatedMemberWire {
+            handle: "tracer_owner".into(),
+            reason: "Owns the pilot scope".into(),
+        }],
+        viewer_may_raise: false,
+        viewer_open_objection: Some(2),
+        objections: vec![accepted, open],
+    };
+    assert_eq!(
+        keys(&scope),
+        [
+            "objections",
+            "related",
+            "viewer_may_raise",
+            "viewer_open_objection"
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&empty_scope()).unwrap(),
+        r#"{"related":[],"viewer_may_raise":false,"viewer_open_objection":null,"objections":[]}"#
+    );
+    let text = serde_json::to_string(&scope).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ParticipationScopeWire>(&text).unwrap(),
+        scope
+    );
+    // No member, account, event, objection or content id is carried.
+    assert!(!text.contains("00000000-"), "{text}");
+}
+
+#[test]
+fn scope_objection_requests_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        JudgeScopeObjectionWire, RaiseScopeObjectionWire, ScopeJudgmentWire,
+        ScopeObjectionResultWire, ScopeOutcomeWire,
+    };
+    let raise = RaiseScopeObjectionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        impact: "I".into(),
+        reason: "R".into(),
+    };
+    assert_eq!(keys(&raise), ["command_id", "impact", "reason", "topic_id"]);
+    let text = serde_json::to_string(&raise).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","impact":"I","reason":"R"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RaiseScopeObjectionWire>(&text).unwrap(),
+        raise
+    );
+    let extra = text.replace(r#""reason":"R""#, r#""reason":"R","objector":"m""#);
+    assert!(serde_json::from_str::<RaiseScopeObjectionWire>(&extra).is_err());
+
+    let judge = JudgeScopeObjectionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        objection: 1,
+        version: 3,
+        judgment: ScopeJudgmentWire::Reject,
+        reason: "R".into(),
+    };
+    assert_eq!(
+        keys(&judge),
+        [
+            "command_id",
+            "judgment",
+            "objection",
+            "reason",
+            "topic_id",
+            "version"
+        ]
+    );
+    let text = serde_json::to_string(&judge).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","objection":1,"version":3,"judgment":"reject","reason":"R"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<JudgeScopeObjectionWire>(&text).unwrap(),
+        judge
+    );
+    let extra = text.replace(r#""reason":"R""#, r#""reason":"R","party":"m""#);
+    assert!(serde_json::from_str::<JudgeScopeObjectionWire>(&extra).is_err());
+
+    let open = ScopeObjectionResultWire {
+        objection: 1,
+        version: 2,
+        outcome: None,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&open), ["cursor", "objection", "outcome", "version"]);
+    assert_eq!(
+        serde_json::to_string(&open).unwrap(),
+        r#"{"objection":1,"version":2,"outcome":null,"cursor":"c"}"#
+    );
+    let accepted = ScopeObjectionResultWire {
+        outcome: Some(ScopeOutcomeWire::Accepted),
+        ..open
+    };
+    let text = serde_json::to_string(&accepted).unwrap();
+    assert_eq!(
+        text,
+        r#"{"objection":1,"version":2,"outcome":"accepted","cursor":"c"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ScopeObjectionResultWire>(&text).unwrap(),
+        accepted
+    );
+}
+
+#[test]
+fn scope_objection_enums_are_snake_case() {
+    use ideapot_wire::{
+        ScopeJudgmentWire, ScopeObjectionStatusWire, ScopeOutcomeWire, ScopePendingWire,
+    };
+    fn check<T>(cases: &[(T, &str)])
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug + Copy,
+    {
+        for (value, text) in cases {
+            assert_eq!(serde_json::to_string(value).unwrap(), *text);
+            assert_eq!(serde_json::from_str::<T>(text).unwrap(), *value);
+        }
+    }
+    check(&[
+        (ScopeJudgmentWire::Accept, r#""accept""#),
+        (ScopeJudgmentWire::Reject, r#""reject""#),
+    ]);
+    check(&[
+        (ScopeOutcomeWire::Accepted, r#""accepted""#),
+        (ScopeOutcomeWire::Rejected, r#""rejected""#),
+    ]);
+    check(&[
+        (ScopeObjectionStatusWire::Reviewing, r#""reviewing""#),
+        (ScopeObjectionStatusWire::Unresolved, r#""unresolved""#),
+        (ScopeObjectionStatusWire::Accepted, r#""accepted""#),
+        (ScopeObjectionStatusWire::Rejected, r#""rejected""#),
+        (ScopeObjectionStatusWire::Superseded, r#""superseded""#),
+    ]);
+    check(&[
+        (ScopePendingWire::OwnerNotMember, r#""owner_not_member""#),
+        (
+            ScopePendingWire::ObjectorNotMember,
+            r#""objector_not_member""#,
+        ),
+        (ScopePendingWire::TooFewParties, r#""too_few_parties""#),
+        (ScopePendingWire::Differ, r#""differ""#),
+        (ScopePendingWire::Missing, r#""missing""#),
+        (ScopePendingWire::PartiesChanged, r#""parties_changed""#),
+    ]);
+    assert!(serde_json::from_str::<ScopeJudgmentWire>(r#""Accept""#).is_err());
+}
+
+#[test]
+fn impact_row_names_its_participation_objection_only_when_it_is_the_cause() {
+    use ideapot_wire::{ImpactCauseKindWire, ImpactChangeWire};
+    let plain = sparse_impact_change();
+    assert!(!serde_json::to_string(&plain)
+        .unwrap()
+        .contains("scope_objection"));
+    let accepted = ImpactChangeWire {
+        kinds: vec![ImpactCauseKindWire::ParticipationScopeAccepted],
+        causes: vec![
+            "tracer_consultant became a related member after participation objection 1 was accepted by every required party.".into(),
+        ],
+        reason: Some("I operate the scripts".into()),
+        scope_objection: Some(1),
+        ..plain
+    };
+    let mut expected = IMPACT_CHANGE_KEYS.map(String::from).to_vec();
+    expected.push("scope_objection".into());
+    expected.sort();
+    assert_eq!(keys(&accepted), expected);
+    let text = serde_json::to_string(&accepted).unwrap();
+    assert!(
+        text.ends_with(r#""people":[],"scope_objection":1}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""kinds":["participation_scope_accepted"]"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactChangeWire>(&text).unwrap(),
+        accepted
     );
 }

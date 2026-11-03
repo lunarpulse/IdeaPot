@@ -300,6 +300,7 @@ pub fn TopicWorkbench(
                     h2 { class: "mt-4 text-doc-h3", "Related members" }
                     if data.related_members.is_empty() { p { "None yet" } }
                     for (member, anchor) in related_anchors(&data.related_members) { p { key: "{anchor}", id: "{anchor}", tabindex: "-1", "{member.handle}: {member.reason}" } }
+                    a { id: "participation-scope-link", class: "block underline", href: "{crate::scope_objection::scope_href(data.topic_id)}", "{crate::scope_objection::SCOPE_LINK}" }
                 }
                 div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
                     button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }

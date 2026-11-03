@@ -1,7 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-09 impact review: the changes with a recorded cause in one topic, newest
-//! first, each followed by what it affects. Read only; the screen has no
-//! command and renders only what exists in the viewer's authorized read.
+//! first, each followed by what it affects, and the topic's participation
+//! scope. The only commands are the participation-scope objection and its
+//! judgments (`crate::scope_objection`); everything else renders only what
+//! exists in the viewer's authorized read.
 use crate::execution::{kind as judgment_kind, reversibility_text, state_attr, state_text};
 use crate::reconsideration::ReconsiderationRecords;
 use crate::workbench::utc;
@@ -17,7 +19,24 @@ const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Agreement,
     ChangeKind::Understanding,
     ChangeKind::Execution,
+    ChangeKind::ParticipationScope,
 ];
+
+/// The minimum of the next read and whether it came from a live change: a
+/// confirmed command's cursor until a later live change replaces the
+/// minimum it was confirmed under, so the read after a command reflects it.
+fn read_minimum(
+    live: Option<String>,
+    committed: Option<(Option<String>, String)>,
+) -> (Option<String>, bool) {
+    match committed {
+        Some((under, cursor)) if under == live => (Some(cursor), false),
+        _ => {
+            let from_live = live.is_some();
+            (live, from_live)
+        }
+    }
+}
 
 /// The label of every S-09 link on other screens and in attention items.
 pub(crate) const REVIEW_IMPACT: &str = "Review the impact (S-09)";
@@ -97,6 +116,7 @@ fn kind_attr(kind: ImpactCauseKindWire) -> &'static str {
         ImpactCauseKindWire::ClaimCorrected => "claim_corrected",
         ImpactCauseKindWire::InvariantRevised => "invariant_revised",
         ImpactCauseKindWire::PremiseChanged => "premise_changed",
+        ImpactCauseKindWire::ParticipationScopeAccepted => "participation_scope_accepted",
         ImpactCauseKindWire::Unverified => "unverified",
     }
 }
@@ -370,15 +390,18 @@ pub fn ImpactReview(topic_id: String) -> Element {
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
     let mut snapshot = use_signal(|| None::<(ImpactReviewWire, String)>);
+    // The cursor of the viewer's last confirmed command, with the live
+    // minimum it was confirmed under.
+    let mut committed = use_signal(|| None::<(Option<String>, String)>);
     let topic = Uuid::parse_str(&topic_id).ok();
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
-        let minimum = minimum();
+        let (minimum, from_live) = read_minimum(minimum(), committed());
         async move {
             // A burst of changes restarts this read; waiting briefly first lets
             // only the last one of the burst reach the server.
             #[cfg(feature = "web")]
-            if minimum.is_some() {
+            if from_live {
                 gloo_timers::future::TimeoutFuture::new(300).await;
             }
             let result = crate::live_updates::read_reflected(|| {
@@ -386,7 +409,7 @@ pub fn ImpactReview(topic_id: String) -> Element {
             })
             .await;
             if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
+                if from_live {
                     live.applied.set(Some(cursor.clone()));
                 }
             }
@@ -409,8 +432,8 @@ pub fn ImpactReview(topic_id: String) -> Element {
     }
     let failed = matches!(&*response, Some(Err(_)));
     drop(response);
-    // The first successful render consumes a row fragment once; live
-    // re-reads never scroll.
+    // The first successful render consumes a row or participation-scope
+    // fragment once; live re-reads never scroll.
     #[cfg(feature = "web")]
     {
         let mut scroll_pending = use_signal(|| true);
@@ -429,7 +452,7 @@ pub fn ImpactReview(topic_id: String) -> Element {
             else {
                 return;
             };
-            if !target.starts_with("impact-change-v") {
+            if !(target.starts_with("impact-change-v") || target.starts_with("impact-scope")) {
                 return;
             }
             if let Some(element) = document.get_element_by_id(&target) {
@@ -449,7 +472,9 @@ pub fn ImpactReview(topic_id: String) -> Element {
                     } else if let (Some((data, cursor)), Some(topic)) = (snapshot(), topic) {
                         div { "data-reflected-cursor": "{cursor}",
                             button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2", onclick: move |_| reload += 1, "Reload impact review" }
-                            ImpactRecords { topic_id: topic, data }
+                            ImpactRecords { topic_id: topic, data, reload_generation: reload(),
+                                oncommitted: move |cursor: String| committed.set(Some((minimum.peek().clone(), cursor)))
+                            }
                             if failed {
                                 p { role: "alert", "Impact review could not be loaded." }
                                 button { r#type: "button", onclick: move |_| resource.restart(), "Retry impact review" }
@@ -467,14 +492,18 @@ pub fn ImpactReview(topic_id: String) -> Element {
     }
 }
 
+/// `reload_generation` counts explicit reloads; `oncommitted` receives the
+/// commit cursor of a confirmed participation-scope command.
 #[component]
-fn ImpactRecords(topic_id: Uuid, data: ImpactReviewWire) -> Element {
+fn ImpactRecords(
+    topic_id: Uuid,
+    data: ImpactReviewWire,
+    reload_generation: u64,
+    oncommitted: EventHandler<String>,
+) -> Element {
     rsx! {
         p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
         p { id: "impact-review-uncaused", "{UNCAUSED}" }
-        if data.changes.is_empty() {
-            p { id: "impact-review-empty", "{EMPTY}" }
-        }
         if let Some(current) = &data.current {
             section { id: "impact-current", "aria-labelledby": "impact-current-heading", class: "mt-5 rounded border border-rule p-5",
                 h2 { id: "impact-current-heading", class: "text-doc-h3", "Current decision state" }
@@ -488,6 +517,12 @@ fn ImpactRecords(topic_id: Uuid, data: ImpactReviewWire) -> Element {
                 p { id: "impact-current-official", "{current_official_text(current.official.as_ref())}" }
                 a { class: "underline", href: "/topic/{topic_id}#decision", "Open decision and consensus (S-08)" }
             }
+        }
+        // After the current decision state (or the uncaused line) and before
+        // the change rows; always present, whatever the rows.
+        crate::scope_objection::ScopeSection { topic_id, scope: data.scope.clone(), reload_generation, oncommitted }
+        if data.changes.is_empty() {
+            p { id: "impact-review-empty", "{EMPTY}" }
         }
         if !data.changes.is_empty() {
             ol { id: "impact-changes", class: "mt-5 flex flex-col gap-5",
@@ -518,6 +553,9 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
             ul { id: "{id}-causes", for (index, cause) in change.causes.iter().enumerate() { li { key: "{index}", "{cause}" } } }
             if let Some(reason) = &change.reason { p { id: "{id}-reason", class: "whitespace-pre-wrap", "Reason: {reason}" } }
             if let Some(by) = &change.changed_by { p { id: "{id}-by", "Changed by {by} · {utc(change.recorded_at_micros)}" } }
+            if let Some(n) = change.scope_objection {
+                a { class: "block underline", href: "#impact-scope-objection-{n}", "{crate::scope_objection::OPEN_OBJECTION}" }
+            }
             if let Some(material_id) = change.material_id {
                 a { class: "block underline", href: "/topic/{topic_id}#material-{material_id}", "Open the source in the topic workbench" }
             }
@@ -660,6 +698,7 @@ mod tests {
             executions: vec![],
             artifacts: vec![],
             people: vec![],
+            scope_objection: None,
         }
     }
 
@@ -865,17 +904,17 @@ mod tests {
             current,
             changes,
             reconsiderations: vec![],
+            scope: empty_scope(),
         }
     }
 
+    #[component]
+    fn RecordsHarness(data: ImpactReviewWire) -> Element {
+        rsx! { ImpactRecords { topic_id: topic(), data, reload_generation: 0, oncommitted: move |_| {} } }
+    }
+
     fn render(data: ImpactReviewWire) -> String {
-        let mut dom = VirtualDom::new_with_props(
-            ImpactRecords,
-            ImpactRecordsProps {
-                topic_id: topic(),
-                data,
-            },
-        );
+        let mut dom = VirtualDom::new_with_props(RecordsHarness, RecordsHarnessProps { data });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -908,7 +947,8 @@ mod tests {
             "role=\"alert\"",
             "Reconsideration",
             "Stopped pending",
-            "Participation objection",
+            "id=\"impact-scope-objection-",
+            "<form",
         ] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }
@@ -922,12 +962,18 @@ mod tests {
             &[
                 "Topic v9 · Read at 1970-01-01 00:00:01 UTC",
                 &format!("<p id=\"impact-review-uncaused\">{UNCAUSED}</p>"),
+                "<section id=\"impact-scope\" aria-labelledby=\"impact-scope-heading\"",
+                "<p id=\"impact-scope-none\">No participation objections in this topic.</p></section>",
                 &format!("<p id=\"impact-review-empty\">{EMPTY}</p>"),
             ],
         );
-        for absent in ["impact-current", "impact-changes", "<li", "<h2", "<h3"] {
+        for absent in ["impact-current", "impact-changes", "<li"] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }
+        // Only the participation scope section has headings.
+        assert_eq!(html.matches("<h2").count(), 1, "{html}");
+        assert!(html.contains("<h2 id=\"impact-scope-heading\""), "{html}");
+        assert_eq!(html.matches("<h3").count(), 2, "{html}");
         assert_quiet(&html);
     }
 
@@ -1161,8 +1207,11 @@ mod tests {
             html.contains("<li>The topic context changed at Topic v3.</li>"),
             "{html}"
         );
-        assert!(!html.contains("<h3"), "{html}");
+        // The participation scope section has its own headings; the row has none.
+        let row = &html[html.find("<li id=\"impact-change-v3\"").expect("row")..];
+        assert!(!row.contains("<h3"), "{row}");
         for absent in [
+            "#impact-scope-objection-",
             "-reason",
             "-by\"",
             "#material-",
@@ -1179,7 +1228,7 @@ mod tests {
             "Open the source",
             "Agreed by",
         ] {
-            assert!(!html.contains(absent), "{absent}: {html}");
+            assert!(!row.contains(absent), "{absent}: {row}");
         }
         assert_quiet(&html);
     }
@@ -1196,6 +1245,10 @@ mod tests {
             (ImpactCauseKindWire::ClaimCorrected, "claim_corrected"),
             (ImpactCauseKindWire::InvariantRevised, "invariant_revised"),
             (ImpactCauseKindWire::PremiseChanged, "premise_changed"),
+            (
+                ImpactCauseKindWire::ParticipationScopeAccepted,
+                "participation_scope_accepted",
+            ),
             (ImpactCauseKindWire::Unverified, "unverified"),
         ];
         let causes = [
@@ -1205,6 +1258,7 @@ mod tests {
             "“Claim” was corrected after an objection: Verified fact → Uncertainty.",
             "Invariant “Keep an audit trail” was revised to v2.",
             "Premise changed — review needed: “Q”, on which decision premise “P” depends, changed from Conditional assumption to Uncertainty at Topic v3.",
+            "consultant became a related member after participation objection 1 was accepted by every required party.",
             "The topic context changed at Topic v2.",
         ];
         let changes = kinds
@@ -1420,5 +1474,92 @@ mod tests {
             topic_id: topic().to_string(),
         };
         assert_eq!(route.to_string(), impact_href(topic()));
+    }
+
+    fn empty_scope() -> ideapot_wire::ParticipationScopeWire {
+        ideapot_wire::ParticipationScopeWire {
+            related: vec![],
+            viewer_may_raise: false,
+            viewer_open_objection: None,
+            objections: vec![],
+        }
+    }
+
+    #[test]
+    fn the_scope_section_sits_after_the_current_state_and_before_the_rows() {
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert_in_order(
+            &html,
+            &[
+                "<p id=\"impact-review-uncaused\"",
+                "<section id=\"impact-current\"",
+                "</section><section id=\"impact-scope\" aria-labelledby=\"impact-scope-heading\"",
+                "<h2 id=\"impact-scope-heading\" class=\"text-doc-h3\">Participation scope</h2>",
+                "</section><ol id=\"impact-changes\"",
+            ],
+        );
+        let html = render(review(None, vec![]));
+        assert_in_order(
+            &html,
+            &[
+                "<p id=\"impact-review-uncaused\"",
+                "</p><section id=\"impact-scope\"",
+                "</section><p id=\"impact-review-empty\"",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_accepted_participation_objection_row_links_to_the_objection() {
+        let mut change = bare(
+            8,
+            ImpactCauseKindWire::ParticipationScopeAccepted,
+            "consultant became a related member after participation objection 2 was accepted by every required party.",
+        );
+        change.topic_versions = vec![7, 8];
+        change.topic_version = 7;
+        change.reason = Some("I operate the rollout scripts".into());
+        change.scope_objection = Some(2);
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v7";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"participation_scope_accepted\""),
+                "<li>consultant became a related member after participation objection 2 was accepted by every required party.</li>",
+                &format!("<p id=\"{row}-reason\" class=\"whitespace-pre-wrap\">Reason: I operate the rollout scripts</p>"),
+                "<a class=\"block underline\" href=\"#impact-scope-objection-2\">Open the participation objection</a>",
+            ],
+        );
+        assert!(!html.contains(&format!("{row}-by")), "{html}");
+        // Other rows have no such link.
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert!(!html.contains("Open the participation objection"), "{html}");
+    }
+
+    #[test]
+    fn participation_objections_wake_the_impact_review() {
+        assert!(IMPACT_KINDS.contains(&ChangeKind::ParticipationScope));
+    }
+
+    #[test]
+    fn the_read_after_a_command_reflects_its_commit_until_a_later_live_change() {
+        let live = Some("live-1".to_owned());
+        assert_eq!(read_minimum(None, None), (None, false));
+        assert_eq!(read_minimum(live.clone(), None), (live.clone(), true));
+        // Confirmed under the current live minimum: the commit cursor.
+        assert_eq!(
+            read_minimum(live.clone(), Some((live.clone(), "commit".into()))),
+            (Some("commit".into()), false)
+        );
+        assert_eq!(
+            read_minimum(None, Some((None, "commit".into()))),
+            (Some("commit".into()), false)
+        );
+        // A later live change replaces it.
+        assert_eq!(
+            read_minimum(Some("live-2".into()), Some((live, "commit".into()))),
+            (Some("live-2".into()), true)
+        );
     }
 }

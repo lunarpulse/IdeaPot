@@ -28,6 +28,7 @@ pub mod presence;
 pub mod reconsideration;
 pub mod reuse_candidates;
 pub mod round_opening;
+pub mod scope_objection;
 pub mod sharing;
 pub mod sharing_policy;
 pub mod topic_membership;
