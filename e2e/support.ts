@@ -551,6 +551,8 @@ export async function openOfficialView<T>(page: Page): Promise<OfficialRead<T>> 
 // Execution records (5.3).
 export const executions = (page: Page) => page.locator('section[data-component="executions"]');
 export const executionItem = (page: Page, number: number) => executions(page).locator(`li#execution-${number}`);
+/** The open judgment request line of execution `number` (5.9); absent while it has no open request. */
+export const executionRequest = (page: Page, number: number) => executionItem(page, number).locator(`#execution-${number}-request`);
 
 export type ExecutionJudgmentKind = "Maintain" | "Restrict" | "Stop" | "Resume";
 export type RegisterExecutionInput = { name: string; description: string; assignee: string; reversibility: "reversible" | "irreversible" | "unclassified" };

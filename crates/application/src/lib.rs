@@ -54,9 +54,10 @@ pub use ideapot_domain::{
     data_processing::{ApproveDataProcessing, DataProcessingApproved},
     execution::{
         self, execution_stream_id, ExecutionCompleted, ExecutionError, ExecutionEvent,
-        ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentStated,
-        ExecutionProgressRecorded, ExecutionRecord, ExecutionRegistered, ExecutionState,
-        ExecutionsState, HeldStatement, PendingReason, RequiredJudges, Reversibility, RoundStatus,
+        ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentRequested,
+        ExecutionJudgmentStated, ExecutionProgressRecorded, ExecutionRecord, ExecutionRegistered,
+        ExecutionState, ExecutionsState, HeldStatement, JudgmentRequestEffect, PendingReason,
+        RequestJudgments, RequiredJudges, Reversibility, RoundStatus,
     },
     expert_exchange::{ExpertExchangeError, ExpertExchangeEvent, ExpertExchangeStatus},
     extract_policy_slice,
@@ -196,8 +197,8 @@ pub use services::context_assembler::{
 pub use services::execution::{
     fold_executions, record_execution_progress, register_execution, state_execution_judgment,
     topic_owner, ExecutionPorts, ExecutionReceipt, ExecutionService, ExecutionView, Executions,
-    HeldView, JudgeView, ProgressView, RecordExecutionProgressRequest, RegisterExecutionRequest,
-    StateExecutionJudgmentRequest, StatementView,
+    HeldView, JudgeView, JudgmentRequestView, ProgressView, RecordExecutionProgressRequest,
+    RegisterExecutionRequest, StateExecutionJudgmentRequest, StatementView,
 };
 pub use services::expert_exchange::{
     answer_expert_request, decline_expert_request, withdraw_expert_answer, withdraw_expert_request,

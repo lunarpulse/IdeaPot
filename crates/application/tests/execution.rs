@@ -1838,7 +1838,10 @@ async fn a_stale_view_conflicts_and_a_concurrent_write_to_a_declared_stream_wins
     assert_eq!(f.store.event_count(), before);
 
     // Another execution's record and a topic stream change both land between
-    // the snapshot and the commit; the same command then commits on retry.
+    // the snapshot and the commit; the command then commits on retry. A
+    // recorded cause opens reconsideration of official version 1, whose
+    // judgment requests change execution 1 too (story 5.9), so only a fresh
+    // view of it commits after that change.
     for change in 0..2 {
         let request = f.judgment(1, Stop).await;
         let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
@@ -1860,8 +1863,18 @@ async fn a_stale_view_conflicts_and_a_concurrent_write_to_a_declared_stream_wins
             "change {change}"
         );
         assert_eq!(f.store.event_count(), before);
-        // Judged again on a new snapshot: execution 1 is unchanged.
-        f.judge(OWNER, request).await.unwrap();
+        if change == 0 {
+            // Judged again on a new snapshot: execution 1 is unchanged.
+            f.judge(OWNER, request).await.unwrap();
+        } else {
+            assert_eq!(
+                f.judge(OWNER, request).await,
+                Err(WorkbenchError::Conflict),
+                "the judgment request moved execution 1 to a new round"
+            );
+            assert_eq!(f.store.event_count(), before);
+            f.judge_now(OWNER, 1, Stop).await.unwrap();
+        }
     }
 
     // No topic-wide guard: a commit attributed to no topic, or to another

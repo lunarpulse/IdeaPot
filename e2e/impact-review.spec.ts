@@ -85,6 +85,8 @@ const understandingKeys = ["checked_again_at_topic_version", "checked_at_topic_v
 const decisionKeys = ["before", "chain", "determined", "premise_changes", "wording_version"].sort();
 const officialKeys = ["current", "determined", "official_version", "replaced_by", "topic_version", "wording_version"].sort();
 const executionKeys = ["assignee", "completed", "held", "name", "number", "reversibility", "round_status", "state", "treated_as_irreversible"].sort();
+// Present only while the execution has an open judgment request (5.9).
+const judgmentRequestKeys = ["effect", "official_version", "reconsideration", "reconsideration_open", "requested_at_micros", "topic_version"];
 const artifactKeys = ["artifact_version", "number"].sort();
 const personKeys = ["assignee_of", "handle", "owner", "related"].sort();
 
@@ -151,9 +153,11 @@ test("a material revision shows its cause, the affected claim and objection, the
         before: { wording_version: 1, topic_version: t0, outcome: "agreement", related: 2, agree: 2, agreed_by: [handles[1], handles[0]] },
       },
       official: { official_version: 1, wording_version: 1, topic_version: t0, current: true, replaced_by: null, determined: false, reconsideration: { reconsideration: 1, opened_by_this_change: true } },
+      // The reconsideration this change opened halts the irreversible execution in the same commit (5.9).
       executions: [{
-        number: 1, name: text.execution, assignee: handles[1], state: "not_judged", reversibility: "irreversible", treated_as_irreversible: true,
+        number: 1, name: text.execution, assignee: handles[1], state: "halted", reversibility: "irreversible", treated_as_irreversible: true,
         round_status: "not_stated", held: null, completed: false,
+        judgment_request: { reconsideration: 1, official_version: 1, effect: "halted", topic_version: t, requested_at_micros: expect.any(Number), reconsideration_open: true },
       }],
       artifacts: [],
       people: [
@@ -193,10 +197,15 @@ test("a material revision shows its cause, the affected claim and objection, the
     for (const line of [officialWhen(1, 1, t0), stillCurrent, officialUndetermined]) await expect(officialItem).toContainText(line);
     await expect(row.getByText("Execution states are separate from agreement and official content.", { exact: true })).toBeVisible();
     const execution = row.locator(`#impact-change-v${t}-execution-1`);
-    await expect(execution).toHaveAttribute("data-execution-state", "not_judged");
-    for (const line of [`Execution 1: ${text.execution}`, "Execution state: Not judged", "Irreversible", "No judgment recorded.", `Assignee: ${handles[1]}`]) {
+    await expect(execution).toHaveAttribute("data-execution-state", "halted");
+    for (const line of [
+      `Execution 1: ${text.execution}`,
+      "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.",
+      "Irreversible", "No judgment recorded.", `Assignee: ${handles[1]}`,
+    ]) {
       await expect(execution).toContainText(line);
     }
+    await expect(row.locator(`#impact-change-v${t}-execution-1-request`)).toHaveText("Halted pending judgment since reconsideration 1 of official version 1.");
     await expect(execution).not.toContainText("Progress: Completed");
     await expect(execution.getByRole("link", { name: "Open execution (S-02)", exact: true })).toHaveAttribute("href", `/topic/${topic}#execution-1`);
     await expect(row.locator(`#impact-change-v${t}-people > li`)).toHaveText([
@@ -529,7 +538,10 @@ test("a premise chain change and an overlapping material revision determine the 
       ],
       decision: { wording_version: 1, determined: true, premise_changes: [premiseCause], chain: [text.p, text.q] },
       official: { official_version: 1, wording_version: 1, topic_version: t0, current: true, replaced_by: null, determined: true },
-      executions: [{ number: 1, assignee: handles[0], reversibility: "reversible", treated_as_irreversible: false, state: "not_judged" }],
+      executions: [{
+        number: 1, assignee: handles[0], reversibility: "reversible", treated_as_irreversible: false, state: "not_judged",
+        judgment_request: { reconsideration: 1, official_version: 1, effect: "judgment_needed", topic_version: t, reconsideration_open: true },
+      }],
     });
     const row = impactChange(consultant, t);
     await expect(row).toHaveAttribute("data-change-kinds", "premise_changed");
@@ -551,6 +563,9 @@ test("a premise chain change and an overlapping material revision determine the 
     for (const line of [officialWhen(1, 1, t0), stillCurrent, officialDetermined]) await expect(officialItem).toContainText(line);
     const execution = row.locator(`#impact-change-v${t}-execution-1`);
     for (const line of [`Execution 1: Pilot rollout ${unique}`, "Execution state: Not judged", "Reversible", `Assignee: ${handles[0]}`]) await expect(execution).toContainText(line);
+    // The reconsideration this premise change opened asks a judgment of the reversible execution without stopping it (5.9).
+    await expect(execution).toHaveAttribute("data-execution-state", "not_judged");
+    await expect(row.locator(`#impact-change-v${t}-execution-1-request`)).toHaveText("Judgment needed since reconsideration 1 of official version 1; reversible, so it may continue.");
     await expect(row.locator(`#impact-change-v${t}-people > li`)).toHaveText([
       `tracer_observer — ${relatedRole(t)}`,
       `tracer_owner — ${ownerRole}; ${relatedRole(t)}; assignee of Execution 1`,
@@ -576,6 +591,8 @@ test("a premise chain change and an overlapping material revision determine the 
       causes: [`“${text.material}” changed from v1 to v2.`, materialPremise], material_id: claims.material, changed_by: handles[0],
       decision: { wording_version: 1, determined: true, before: { wording_version: 1, topic_version: t, outcome: "no_agreement", related: 2, agree: 0, agreed_by: [] } },
       official: { official_version: 1, current: true, determined: true },
+      // Joining the open reconsideration as a cause makes no new judgment request (5.9).
+      executions: [{ number: 1, state: "not_judged", judgment_request: { reconsideration: 1, topic_version: t, reconsideration_open: true } }],
     });
     const joined = impactChange(consultant, t + 1);
     await expect(joined).toHaveAttribute("data-change-kinds", "material_revised premise_changed");
@@ -680,7 +697,10 @@ function expectShape(value: ImpactReviewRead) {
       expect(keys(change.official)).toEqual(change.official.reconsideration ? [...officialKeys, "reconsideration"].sort() : officialKeys);
       if (change.official.reconsideration) expect(keys(change.official.reconsideration)).toEqual(["opened_by_this_change", "reconsideration"]);
     }
-    for (const execution of change.executions) expect(keys(execution)).toEqual(executionKeys);
+    for (const execution of change.executions) {
+      expect(keys(execution)).toEqual("judgment_request" in execution ? [...executionKeys, "judgment_request"].sort() : executionKeys);
+      if ("judgment_request" in execution) expect(keys(execution.judgment_request as object)).toEqual(judgmentRequestKeys);
+    }
     for (const artifact of change.artifacts) expect(keys(artifact)).toEqual(artifactKeys);
     for (const person of change.people) expect(keys(person)).toEqual(personKeys);
   }

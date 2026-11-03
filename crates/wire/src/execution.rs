@@ -33,6 +33,32 @@ pub enum ExecutionStateWire {
     Restricted,
     Stopped,
     Resumed,
+    /// Halted pending a joint judgment after a reconsideration opened.
+    Halted,
+}
+
+/// What a judgment request did to an execution, fixed by its reversibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgmentRequestEffectWire {
+    /// Treated as irreversible: progress and completion are refused.
+    Halted,
+    /// Reversible: it may continue, but needs a joint judgment.
+    JudgmentNeeded,
+}
+
+/// The execution's open judgment request after a reconsideration of its
+/// official version opened, by number only. Every key always serializes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionJudgmentRequestWire {
+    pub reconsideration: u64,
+    pub official_version: u64,
+    pub effect: JudgmentRequestEffectWire,
+    /// The topic version of the commit that requested the judgment.
+    pub topic_version: u64,
+    pub requested_at_micros: i64,
+    /// False once the reconsideration closed; the request stays open until a judgment holds.
+    pub reconsideration_open: bool,
 }
 
 /// Whether anyone stated a judgment in the current round.
@@ -142,6 +168,10 @@ pub struct ExecutionWire {
     pub held: Vec<HeldJudgmentWire>,
     pub viewer_may_record_progress: bool,
     pub allowed_judgments: Vec<ExecutionJudgmentWire>,
+    /// Present only while a judgment request is open on an incomplete
+    /// execution; omitted otherwise so earlier reads keep their key set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judgment_request: Option<ExecutionJudgmentRequestWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

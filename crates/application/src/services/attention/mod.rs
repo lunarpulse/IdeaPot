@@ -43,8 +43,8 @@ mod settings;
 
 use items::{
     claim_review_items, conditions_item, decision_premise_item, dispute_items, dissent_items,
-    expert_items, objection_items, premise_items, reconsideration_item, statement_item,
-    understanding_item, Draft, ExpertInputs, TopicRead,
+    execution_request_items, expert_items, objection_items, premise_items, reconsideration_item,
+    statement_item, understanding_item, Draft, ExpertInputs, TopicRead,
 };
 use pinned::{Pinned, PinnedSessions};
 use settings::delivery_wire;
@@ -573,6 +573,7 @@ impl AttentionService<'_> {
         };
         // Verified premise changes of s0, folded once for this topic read.
         let premise_changes = crate::services::premise::recorded_changes(&s0);
+        let (_, reconsiderations) = crate::services::reconsideration::fold_reconsiderations(&s0)?;
         let read = TopicRead {
             viewer: person,
             topic_id,
@@ -580,6 +581,7 @@ impl AttentionService<'_> {
             s0: &s0,
             s2: &s2,
             premise_changes: &premise_changes,
+            reconsiderations: &reconsiderations,
             workbench: &workbench_view,
             understanding: &understanding_view,
             agreement: &agreement_view,
@@ -598,6 +600,7 @@ impl AttentionService<'_> {
         items.extend(decision_premise_item(&read));
         items.extend(reconsideration_item(&read)?);
         items.extend(premise_items(&read, ports.content.as_ref()).await?);
+        items.extend(execution_request_items(&read)?);
         Ok(TopicResult { items, position })
     }
 }

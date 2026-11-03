@@ -27,6 +27,9 @@ const ATTENTION_KINDS: &[ChangeKind] = &[
     ChangeKind::ExpertRequest,
     ChangeKind::Understanding,
     ChangeKind::Agreement,
+    // A judgment request opens with a reconsideration (`Agreement`); stating
+    // the judgment (`Execution`) ends the judge's item.
+    ChangeKind::Execution,
 ];
 
 #[cfg(feature = "server")]
@@ -1109,5 +1112,19 @@ mod tests {
         assert!(failed.contains("Your notifications"), "{failed}");
         assert!(!failed.contains("<form"), "{failed}");
         assert!(failed.contains("role=\"alert\""), "{failed}");
+    }
+
+    #[test]
+    fn a_stated_execution_judgment_refreshes_the_list() {
+        // A judge's statement ends the judge's execution item, and the
+        // reconsideration that opens a request is an agreement change.
+        for kind in [
+            ChangeKind::Execution,
+            ChangeKind::Agreement,
+            ChangeKind::Topic,
+        ] {
+            assert!(ATTENTION_KINDS.contains(&kind), "{kind:?}");
+        }
+        assert!(!ATTENTION_KINDS.contains(&ChangeKind::Share));
     }
 }

@@ -1950,6 +1950,7 @@ fn execution_record() -> ideapot_wire::ExecutionWire {
         }],
         viewer_may_record_progress: true,
         allowed_judgments: vec![ExecutionJudgmentWire::Stop, ExecutionJudgmentWire::Resume],
+        judgment_request: None,
     }
 }
 
@@ -2172,10 +2173,88 @@ fn executions_read_keeps_fixed_key_sets_without_identifiers() {
 }
 
 #[test]
+fn execution_judgment_request_is_omitted_when_absent_and_keeps_fixed_keys() {
+    use ideapot_wire::{
+        ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire, ExecutionWire,
+        JudgmentRequestEffectWire,
+    };
+    // Without a request the record keeps its earlier bytes: no key, not `null`.
+    let plain = execution_record();
+    let plain_text = serde_json::to_string(&plain).unwrap();
+    assert!(!plain_text.contains("judgment_request"), "{plain_text}");
+    // An earlier read without the key still decodes.
+    assert_eq!(
+        serde_json::from_str::<ExecutionWire>(&plain_text).unwrap(),
+        plain
+    );
+
+    let request = ExecutionJudgmentRequestWire {
+        reconsideration: 1,
+        official_version: 1,
+        effect: JudgmentRequestEffectWire::Halted,
+        topic_version: 8,
+        requested_at_micros: 12,
+        reconsideration_open: true,
+    };
+    assert_eq!(
+        keys(&request),
+        [
+            "effect",
+            "official_version",
+            "reconsideration",
+            "reconsideration_open",
+            "requested_at_micros",
+            "topic_version"
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        r#"{"reconsideration":1,"official_version":1,"effect":"halted","topic_version":8,"requested_at_micros":12,"reconsideration_open":true}"#
+    );
+    let halted = ExecutionWire {
+        state: ExecutionStateWire::Halted,
+        allowed_judgments: vec![ExecutionJudgmentWire::Stop, ExecutionJudgmentWire::Resume],
+        judgment_request: Some(request),
+        ..execution_record()
+    };
+    let mut expected = keys(&plain);
+    expected.push("judgment_request".into());
+    expected.sort();
+    assert_eq!(keys(&halted), expected);
+    let text = serde_json::to_string(&halted).unwrap();
+    assert!(text.contains(r#""state":"halted""#), "{text}");
+    assert!(
+        text.ends_with(
+            r#","judgment_request":{"reconsideration":1,"official_version":1,"effect":"halted","topic_version":8,"requested_at_micros":12,"reconsideration_open":true}}"#
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("00000000-0000-"),
+        "the request must carry no UUID: {text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ExecutionWire>(&text).unwrap(),
+        halted
+    );
+
+    let needed = ExecutionJudgmentRequestWire {
+        effect: JudgmentRequestEffectWire::JudgmentNeeded,
+        reconsideration_open: false,
+        ..request
+    };
+    assert_eq!(keys(&needed), keys(&request));
+    assert_eq!(
+        serde_json::to_string(&needed).unwrap(),
+        r#"{"reconsideration":1,"official_version":1,"effect":"judgment_needed","topic_version":8,"requested_at_micros":12,"reconsideration_open":false}"#
+    );
+}
+
+#[test]
 fn execution_enums_are_snake_case() {
     use ideapot_wire::{
-        ExecutionJudgmentWire, ExecutionStateWire, PendingReasonWire, ReversibilityWire,
-        RoundStatusWire,
+        ExecutionJudgmentWire, ExecutionStateWire, JudgmentRequestEffectWire, PendingReasonWire,
+        ReversibilityWire, RoundStatusWire,
     };
     fn name<T: serde::Serialize>(value: T) -> String {
         serde_json::to_string(&value).unwrap()
@@ -2203,12 +2282,14 @@ fn execution_enums_are_snake_case() {
             value
         );
     }
+    assert!(serde_json::from_str::<ExecutionJudgmentWire>(r#""Stop""#).is_err());
     for (value, text) in [
         (ExecutionStateWire::NotJudged, r#""not_judged""#),
         (ExecutionStateWire::Maintained, r#""maintained""#),
         (ExecutionStateWire::Restricted, r#""restricted""#),
         (ExecutionStateWire::Stopped, r#""stopped""#),
         (ExecutionStateWire::Resumed, r#""resumed""#),
+        (ExecutionStateWire::Halted, r#""halted""#),
     ] {
         assert_eq!(name(value), text);
         assert_eq!(
@@ -2239,7 +2320,19 @@ fn execution_enums_are_snake_case() {
             value
         );
     }
-    assert!(serde_json::from_str::<ExecutionJudgmentWire>(r#""Stop""#).is_err());
+    for (value, text) in [
+        (JudgmentRequestEffectWire::Halted, r#""halted""#),
+        (
+            JudgmentRequestEffectWire::JudgmentNeeded,
+            r#""judgment_needed""#,
+        ),
+    ] {
+        assert_eq!(name(value), text);
+        assert_eq!(
+            serde_json::from_str::<JudgmentRequestEffectWire>(text).unwrap(),
+            value
+        );
+    }
 }
 
 #[test]
@@ -2408,6 +2501,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
             round_status: RoundStatusWire::Pending,
             held: Some(ExecutionJudgmentWire::Maintain),
             completed: false,
+            judgment_request: None,
         }],
         artifacts: vec![ImpactArtifactWire {
             number: 1,
@@ -2621,6 +2715,36 @@ fn impact_review_rows_keep_fixed_key_sets_with_null_optional_fields() {
     assert!(serde_json::to_string(&unheld)
         .unwrap()
         .contains(r#""held":null"#));
+    // An open judgment request adds exactly one key; without one the row
+    // keeps its earlier bytes.
+    assert!(!serde_json::to_string(&full.executions[0])
+        .unwrap()
+        .contains("judgment_request"));
+    let mut halted = full.executions[0].clone();
+    halted.state = ideapot_wire::ExecutionStateWire::Halted;
+    halted.judgment_request = Some(ideapot_wire::ExecutionJudgmentRequestWire {
+        reconsideration: 1,
+        official_version: 1,
+        effect: ideapot_wire::JudgmentRequestEffectWire::Halted,
+        topic_version: 6,
+        requested_at_micros: 11,
+        reconsideration_open: true,
+    });
+    let mut halted_keys = keys(&full.executions[0]);
+    halted_keys.push("judgment_request".into());
+    halted_keys.sort();
+    assert_eq!(keys(&halted), halted_keys);
+    let halted_text = serde_json::to_string(&halted).unwrap();
+    assert!(
+        halted_text.ends_with(
+            r#""state":"halted","reversibility":"unclassified","treated_as_irreversible":true,"round_status":"pending","held":"maintain","completed":false,"judgment_request":{"reconsideration":1,"official_version":1,"effect":"halted","topic_version":6,"requested_at_micros":11,"reconsideration_open":true}}"#
+        ),
+        "{halted_text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ideapot_wire::ImpactExecutionWire>(&halted_text).unwrap(),
+        halted
+    );
     assert_eq!(
         serde_json::to_string(&full.artifacts[0]).unwrap(),
         r#"{"number":1,"artifact_version":1}"#

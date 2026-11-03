@@ -7,8 +7,12 @@
 //! execution number is unique and never changes. A judgment holds only when
 //! the commit that makes every required judge's latest statement in the
 //! current round the same judgment records `ExecutionJudgmentHeld` in the same
-//! batch; the execution state changes only through such a held judgment.
-//! Silence and member removal are never judgments.
+//! batch; the execution state changes only through such a held judgment or a
+//! judgment request. A reconsideration of the linked official version records
+//! `ExecutionJudgmentRequested` in the batch that opens it: the request closes
+//! the current round and halts an execution treated as irreversible until a
+//! later round holds. Silence, member removal and the reconsideration closing
+//! are never judgments.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -213,6 +217,54 @@ impl CanonicalEncode for ExecutionJudgmentHeld {
     }
 }
 
+/// What a judgment request does to the execution, fixed by its reversibility
+/// at registration: treated as irreversible halts it, reversible only needs a
+/// judgment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum JudgmentRequestEffect {
+    Halted,
+    JudgmentNeeded,
+}
+impl CanonicalEncode for JudgmentRequestEffect {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Halted => "Halted",
+            Self::JudgmentNeeded => "JudgmentNeeded",
+        });
+    }
+}
+
+/// A reconsideration of the linked official version asks every required judge
+/// for a new joint judgment; closes the round `round`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionJudgmentRequested {
+    pub execution_id: Uuid,
+    pub topic_id: Uuid,
+    /// The topic version after the batch that records the request.
+    pub topic_version: u64,
+    /// The round this request closes.
+    pub round: u64,
+    /// The reconsideration sequence number.
+    pub reconsideration: u64,
+    /// The official version under reconsideration.
+    pub official_version: u64,
+    pub effect: JudgmentRequestEffect,
+}
+impl CanonicalEncode for ExecutionJudgmentRequested {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("effect", &self.effect);
+        enc.field("event_type", "ExecutionJudgmentRequested");
+        enc.field("execution_id", &self.execution_id);
+        enc.field("official_version", &self.official_version);
+        enc.field("reconsideration", &self.reconsideration);
+        enc.field("round", &self.round);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionEvent {
     ExecutionRegistered(ExecutionRegistered),
@@ -220,6 +272,7 @@ pub enum ExecutionEvent {
     ExecutionCompleted(ExecutionCompleted),
     ExecutionJudgmentStated(ExecutionJudgmentStated),
     ExecutionJudgmentHeld(ExecutionJudgmentHeld),
+    JudgmentRequested(ExecutionJudgmentRequested),
 }
 
 impl ExecutionEvent {
@@ -230,6 +283,7 @@ impl ExecutionEvent {
             Self::ExecutionCompleted(e) => e.execution_id,
             Self::ExecutionJudgmentStated(e) => e.execution_id,
             Self::ExecutionJudgmentHeld(e) => e.execution_id,
+            Self::JudgmentRequested(e) => e.execution_id,
         }
     }
 
@@ -240,6 +294,7 @@ impl ExecutionEvent {
             Self::ExecutionCompleted(e) => e.topic_id,
             Self::ExecutionJudgmentStated(e) => e.topic_id,
             Self::ExecutionJudgmentHeld(e) => e.topic_id,
+            Self::JudgmentRequested(e) => e.topic_id,
         }
     }
 }
@@ -252,6 +307,7 @@ impl CanonicalEncode for ExecutionEvent {
             Self::ExecutionCompleted(e) => e.encode(enc),
             Self::ExecutionJudgmentStated(e) => e.encode(enc),
             Self::ExecutionJudgmentHeld(e) => e.encode(enc),
+            Self::JudgmentRequested(e) => e.encode(enc),
         }
     }
 }
@@ -300,6 +356,17 @@ pub struct StateJudgment {
     pub review_condition: ContentRef,
 }
 
+/// A reconsideration opened for `official_version`, as the batch that records
+/// it (or a registration while it is open) sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestJudgments {
+    pub topic_id: Uuid,
+    /// The topic version after the batch that records the requests.
+    pub topic_version: u64,
+    pub reconsideration: u64,
+    pub official_version: u64,
+}
+
 /// Every execution of one topic, folded from its execution stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecutionsState {
@@ -329,12 +396,18 @@ pub struct ExecutionRecord {
     pub completed: Option<(Uuid, ExecutionCompleted)>,
     pub statements: Vec<(Uuid, ExecutionJudgmentStated)>,
     pub held: Vec<(Uuid, ExecutionJudgmentHeld)>,
+    pub requests: Vec<(Uuid, ExecutionJudgmentRequested)>,
 }
 
 impl ExecutionRecord {
-    /// The current judgment round: every held judgment closes one round.
+    /// The current judgment round: every held judgment and every judgment
+    /// request closes one round.
     pub fn round(&self) -> u64 {
-        u64::try_from(self.held.len()).map_or(u64::MAX, |closed| closed.saturating_add(1))
+        self.held
+            .len()
+            .checked_add(self.requests.len())
+            .and_then(|closed| u64::try_from(closed).ok())
+            .map_or(u64::MAX, |closed| closed.saturating_add(1))
     }
 
     /// Each judge's latest statement in the current round (including judges
@@ -433,18 +506,39 @@ pub fn round_status(record: &ExecutionRecord, required: &RequiredJudges) -> Roun
     RoundStatus::Pending(reason)
 }
 
+/// The latest judgment request when it closed the latest closed round: no
+/// judgment has held since it was recorded.
+pub fn open_request(record: &ExecutionRecord) -> Option<&(Uuid, ExecutionJudgmentRequested)> {
+    let last = record.requests.last()?;
+    record
+        .held
+        .last()
+        .is_none_or(|(_, held)| last.1.round > held.round)
+        .then_some(last)
+}
+
 /// The operating state of an execution, separate from agreement and official
-/// state: it changes only through a held judgment.
+/// state: it changes only through a held judgment or a halting request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionState {
     NotJudged,
     Maintained,
     Restricted,
     Stopped,
+    /// Halted pending a joint judgment after a reconsideration opened.
+    Halted,
     Resumed,
 }
 
+/// A halting request that closed the latest closed round halts the execution;
+/// otherwise the latest held judgment decides (a `JudgmentNeeded` request
+/// changes nothing).
 pub fn operating_state(record: &ExecutionRecord) -> ExecutionState {
+    if open_request(record)
+        .is_some_and(|(_, request)| request.effect == JudgmentRequestEffect::Halted)
+    {
+        return ExecutionState::Halted;
+    }
     match record.held.last().map(|(_, held)| held.judgment) {
         None => ExecutionState::NotJudged,
         Some(ExecutionJudgment::Maintain) => ExecutionState::Maintained,
@@ -467,19 +561,23 @@ pub fn progress_allowed(record: &ExecutionRecord) -> Result<(), ExecutionError> 
     if record.completed.is_some() {
         return Err(ExecutionError::Completed);
     }
-    if operating_state(record) == ExecutionState::Stopped {
-        return Err(ExecutionError::Stopped);
+    match operating_state(record) {
+        ExecutionState::Stopped => Err(ExecutionError::Stopped),
+        ExecutionState::Halted => Err(ExecutionError::Halted),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The judgments the execution can take now, before any per-person check: none
-/// once complete, only `Stop`/`Resume` while stopped, otherwise everything but
-/// `Resume`.
+/// once complete, only `Stop`/`Resume` while stopped or halted, otherwise
+/// everything but `Resume`.
 pub fn allowed_judgments(record: &ExecutionRecord) -> Vec<ExecutionJudgment> {
     if record.completed.is_some() {
         Vec::new()
-    } else if operating_state(record) == ExecutionState::Stopped {
+    } else if matches!(
+        operating_state(record),
+        ExecutionState::Stopped | ExecutionState::Halted
+    ) {
         vec![ExecutionJudgment::Stop, ExecutionJudgment::Resume]
     } else {
         vec![
@@ -500,8 +598,10 @@ pub enum ExecutionError {
     NotJudge,
     Completed,
     Stopped,
+    Halted,
     ResumeNotStopped,
     StoppedNeedsResume,
+    HaltedNeedsJudgment,
     ConditionsRequired,
     InvalidContentReference,
     Conflict,
@@ -524,8 +624,12 @@ impl core::fmt::Display for ExecutionError {
             Self::Stopped => {
                 "This execution is stopped. Progress and completion are recorded again only after every required judge states Resume."
             }
+            Self::Halted => {
+                "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume."
+            }
             Self::ResumeNotStopped => "Only a stopped execution can be resumed.",
             Self::StoppedNeedsResume => "A stopped execution can only be kept stopped or resumed.",
+            Self::HaltedNeedsJudgment => "A halted execution can only be stopped or resumed.",
             Self::ConditionsRequired => "State the risk and conditions for this judgment.",
             Self::InvalidContentReference => {
                 "Execution content references require a positive version."
@@ -557,8 +661,9 @@ fn record_mut(
 }
 
 /// Fold one recorded execution-stream event with its header event id. Unknown
-/// executions, number gaps, events after completion and round mismatches are
-/// ordering violations of the stored stream (`OutOfOrder`).
+/// executions, number gaps, events after completion (progress, completion and
+/// judgment requests) and round mismatches are ordering violations of the
+/// stored stream (`OutOfOrder`).
 pub fn evolve(
     state: &mut ExecutionsState,
     event_id: Uuid,
@@ -589,6 +694,7 @@ pub fn evolve(
                 completed: None,
                 statements: Vec::new(),
                 held: Vec::new(),
+                requests: Vec::new(),
             });
         }
         ExecutionEvent::ExecutionProgressRecorded(progress) => {
@@ -622,6 +728,14 @@ pub fn evolve(
             }
             record.version = next_count(record.version)?;
             record.held.push((event_id, held.clone()));
+        }
+        ExecutionEvent::JudgmentRequested(requested) => {
+            let record = record_mut(state, requested.execution_id, requested.topic_id)?;
+            if record.completed.is_some() || requested.round != record.round() {
+                return Err(ExecutionError::OutOfOrder);
+            }
+            record.version = next_count(record.version)?;
+            record.requests.push((event_id, requested.clone()));
         }
     }
     state.version = stream_version;
@@ -744,11 +858,18 @@ pub fn decide_state_judgment(
     if record.completed.is_some() {
         return Err(ExecutionError::Completed);
     }
-    let stopped = operating_state(record) == ExecutionState::Stopped;
+    let operating = operating_state(record);
+    let stopped = operating == ExecutionState::Stopped;
+    let halted = operating == ExecutionState::Halted;
     match command.judgment {
-        ExecutionJudgment::Resume if !stopped => return Err(ExecutionError::ResumeNotStopped),
+        ExecutionJudgment::Resume if !stopped && !halted => {
+            return Err(ExecutionError::ResumeNotStopped)
+        }
         ExecutionJudgment::Maintain | ExecutionJudgment::Restrict if stopped => {
             return Err(ExecutionError::StoppedNeedsResume)
+        }
+        ExecutionJudgment::Maintain | ExecutionJudgment::Restrict if halted => {
+            return Err(ExecutionError::HaltedNeedsJudgment)
         }
         _ => {}
     }
@@ -813,4 +934,47 @@ pub fn decide_state_judgment(
         ));
     }
     Ok(events)
+}
+
+/// The judgment request a reconsideration records for one execution: it closes
+/// the current round, and its effect follows the reversibility fixed at
+/// registration.
+pub fn judgment_request(
+    record: &ExecutionRecord,
+    command: &RequestJudgments,
+) -> ExecutionJudgmentRequested {
+    ExecutionJudgmentRequested {
+        execution_id: record.registered.execution_id,
+        topic_id: command.topic_id,
+        topic_version: command.topic_version,
+        round: record.round(),
+        reconsideration: command.reconsideration,
+        official_version: command.official_version,
+        effect: if treated_as_irreversible(record.registered.reversibility) {
+            JudgmentRequestEffect::Halted
+        } else {
+            JudgmentRequestEffect::JudgmentNeeded
+        },
+    }
+}
+
+/// One judgment request, in number order, for every incomplete execution of
+/// the topic linked to the official version under reconsideration; executions
+/// linked to another official version and complete ones are untouched. An
+/// execution with an open request receives a new one for a new
+/// reconsideration.
+pub fn decide_request_judgments(
+    state: &ExecutionsState,
+    command: &RequestJudgments,
+) -> Vec<ExecutionEvent> {
+    state
+        .executions
+        .iter()
+        .filter(|record| {
+            record.registered.topic_id == command.topic_id
+                && record.registered.official_version == command.official_version
+                && record.completed.is_none()
+        })
+        .map(|record| ExecutionEvent::JudgmentRequested(judgment_request(record, command)))
+        .collect()
 }

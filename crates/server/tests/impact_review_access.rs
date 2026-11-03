@@ -39,7 +39,9 @@ use ideapot_web::{
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
-    execution::{RegisterExecutionWire, ReversibilityWire},
+    execution::{
+        ExecutionStateWire, JudgmentRequestEffectWire, RegisterExecutionWire, ReversibilityWire,
+    },
     understanding::{
         KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
     },
@@ -762,6 +764,7 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
                 "assignee",
                 "completed",
                 "held",
+                "judgment_request",
                 "name",
                 "number",
                 "reversibility",
@@ -770,11 +773,31 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
                 "treated_as_irreversible"
             ]
         );
+        let request = change.executions[0]
+            .judgment_request
+            .expect("the opening requests a judgment");
+        assert_eq!(
+            keys_of(&request),
+            [
+                "effect",
+                "official_version",
+                "reconsideration",
+                "reconsideration_open",
+                "requested_at_micros",
+                "topic_version",
+            ]
+        );
+        assert_eq!(change.executions[0].state, ExecutionStateWire::Halted);
+        assert_eq!(request.effect, JudgmentRequestEffectWire::Halted);
+        assert_eq!(request.reconsideration, 1);
+        assert_eq!(request.official_version, 1);
+        assert_eq!(request.topic_version, t);
+        assert!(request.reconsideration_open);
         assert_eq!(
             keys_of(&change.people[0]),
             ["assignee_of", "handle", "owner", "related"]
         );
-        // Absent optional fields are serialized as null, never omitted.
+        // Existing optional fields remain null; absent judgment requests alone are omitted.
         for null in [
             "\"previous_state\":null",
             "\"resolution\":null",

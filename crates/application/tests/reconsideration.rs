@@ -20,8 +20,9 @@ use std::{
 use async_trait::async_trait;
 use ideapot_application::{
     agreement::decision_stream_id,
-    canonicalize, confirm_no_change_needed, handle_agreement, handle_membership, handle_open_topic,
-    handle_understanding, handle_workbench, official_stream_id, officialize_decision,
+    canonicalize, confirm_no_change_needed, execution_stream_id, handle_agreement,
+    handle_membership, handle_open_topic, handle_understanding, handle_workbench,
+    official_stream_id, officialize_decision,
     ports::{realtime::SequencedEvent, topic::TopicListSnapshot},
     register_execution,
     services::access::NotificationDecision as N,
@@ -36,15 +37,15 @@ use ideapot_application::{
     AccessReadPort, AccessService, Actor, ActorKind, AttentionReadPorts, AttentionService,
     ChangeCause, ChangeCauseKind, ChangeTarget, ClockPort, CommandExecutionGuard, CommitBatch,
     CommitPort, CommitReceipt, ConfirmNoChangeRequest, ContentRef, DomainEvent, EventHeader,
-    ExecutionPorts, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
-    LedgerPosition, MembershipAction, MembershipRequest, NoChangeConfirmation, NoChangeConfirmed,
-    NoChangeReceipt, OfficialAgreementState, OfficialContent, OfficialContentService,
-    OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest,
-    PortError, Principal, ReconsiderationClosed, ReconsiderationEvent, ReconsiderationOpened,
-    ReconsiderationPorts, ReconsiderationStatus, RecordedDomainEvent, RegisterExecutionRequest,
-    Reversibility, TopicAccessFacts, TopicAccessSnapshot, TopicAgreementService, TopicListItem,
-    TopicListPort, TopicSnapshotGuard, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    ExecutionEvent, ExecutionPorts, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    IdempotencyRecord, JudgmentRequestEffect, LedgerPosition, MembershipAction, MembershipRequest,
+    NoChangeConfirmation, NoChangeConfirmed, NoChangeReceipt, OfficialAgreementState,
+    OfficialContent, OfficialContentService, OfficializationPorts, OfficializationReceipt,
+    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal, ReconsiderationClosed,
+    ReconsiderationEvent, ReconsiderationOpened, ReconsiderationPorts, ReconsiderationStatus,
+    RecordedDomainEvent, RegisterExecutionRequest, Reversibility, TopicAccessFacts,
+    TopicAccessSnapshot, TopicAgreementService, TopicListItem, TopicListPort, TopicSnapshotGuard,
+    UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -1084,11 +1085,23 @@ async fn every_recorded_cause_opens_reconsideration_in_its_own_batch() {
         let s1_version = with.s1.access.facts.version;
 
         // The existing declarations and topic guard are unchanged; the
-        // official stream is declared at its s1 version either way.
+        // official stream is declared at its s1 version either way, and the
+        // opening also declares the (empty) execution stream at its s1
+        // version so a registration racing it conflicts (story 5.9).
         let mut existing = declarations(&with.batch);
         let mut baseline = declarations(&without.batch);
         assert_eq!(existing.remove(&official), Some(1), "{cause:?}");
         assert_eq!(baseline.remove(&official), Some(0), "{cause:?}");
+        assert_eq!(
+            existing.remove(&execution_stream_id(f.topic)),
+            Some(0),
+            "{cause:?}"
+        );
+        assert_eq!(
+            declares(&without.batch, execution_stream_id(f.topic)),
+            None,
+            "{cause:?}: nothing opens, so no execution stream"
+        );
         assert_eq!(existing, baseline, "{cause:?}: existing declarations");
         assert_eq!(
             with.batch.topic_guard.is_some(),
@@ -2171,16 +2184,43 @@ async fn officializing_and_registering_executions_still_succeed_while_open() {
     )
     .await
     .expect("registration declares the official stream at its version");
-    assert_eq!(
-        declares(&recording.last(), official_stream_id(f.topic)),
-        Some(2)
-    );
+    let batch = recording.last();
+    assert_eq!(declares(&batch, official_stream_id(f.topic)), Some(2));
+    // Registered while reconsideration 1 of official version 1 is open: the
+    // same batch halts it pending a joint judgment (story 5.9).
+    let kinds: Vec<_> = batch
+        .events
+        .iter()
+        .map(|recorded| match &recorded.event {
+            DomainEvent::Execution(ExecutionEvent::ExecutionRegistered(_)) => "registered",
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(requested)) => {
+                assert_eq!(
+                    (
+                        requested.round,
+                        requested.reconsideration,
+                        requested.official_version,
+                        requested.effect
+                    ),
+                    (1, 1, 1, JudgmentRequestEffect::Halted)
+                );
+                "requested"
+            }
+            other => panic!("only execution events: {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["registered", "requested"]);
     f.agree_all().await;
+    let mark = f.store.event_count();
     assert_eq!(f.officialize(A).await.unwrap().official_version, 2);
     assert_eq!(
         f.content(C).await.agreement,
         OfficialAgreementState::Current
     );
+    // Officializing again closes the reconsideration but writes no execution
+    // event: the halt stays until a joint judgment.
+    assert!(!f.store.events()[mark..]
+        .iter()
+        .any(|recorded| matches!(recorded.event, DomainEvent::Execution(_))));
     assert_causes_open_reconsideration(&f.store);
 }
 

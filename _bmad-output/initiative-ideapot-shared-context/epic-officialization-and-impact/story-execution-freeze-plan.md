@@ -3,8 +3,8 @@ title: '재논의 중 영향받은 비가역 실행 정지와 판단 요청'
 type: 'feature'
 ticket: '9'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'efeca72eded68729a92f6846bd87e609bc9262d5'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -179,7 +179,40 @@ deferred: []
 
 ## Implementation Notes
 
+- 2026-11-03 구현은 승인된 14개 기본값을 기준으로 한다. `<intent-contract>`, `status: in-progress`, 기준 revision은 그대로 보존한다.
+- 5.8의 실제 `ReconsiderationReaction.expected`는 이미 `Vec<ExpectedStreamVersion>`이고, `react(ReconsiderationReactionInput)` 호출부는 반환된 expected·events 전부를 합치고 있다. 따라서 호출부를 바꾸지 않고 `react` 안에서 열림 이벤트 뒤에 번호순 실행 요청과 실행 stream expected를 붙인다. 실행이 없어도 expected를 선언하며, 열리지 않으면 실행 stream을 선언하지 않는다. 5.10의 두 번째 호출자 계약도 그대로 유지한다.
+- 등록 시에는 같은 snapshot의 재논의를 접어 등록한 공식 버전과 열린 재논의가 일치할 때 `Registered`와 첫 회차 요청을 한 batch로 기록한다. 기존 digest·번호·`held: None`을 유지하며 receipt의 `version`은 실제 기록 후 실행 버전(요청이 붙으면 2)이다.
+- 실행 읽기와 S-09의 요청 사상은 기존 snapshot 안의 이벤트 시각과 재논의 상태를 사용한다. 추가 port 읽기·snapshot·원인 batch 읽기는 없다. attention은 같은 `s0`에서 필요한 판단자와 현재 회차 미표명을 판정하며, 기존 재논의 항목과 한 번 접은 재논의 상태를 공유한다.
+- 요청은 `open_request`로 판단하며 완료된 실행에는 wire 요청·attention을 내보내지 않는다. 판단 종류 제한은 실제 5.3의 domain `allowed_judgments`를 확장하여 웹에 그대로 전달한다. 기존 `DomainEvent::Execution` 경계의 ledger·projection·memory·notification·SSE 사상은 nested 이벤트와 topic 접근자를 이미 사용하므로 새 event family·migration이 필요하지 않다.
+- 결정 14의 승인 근거로 [deferred-work](../deferred-work.md)에 실행 가역성 재분류·분류 이견의 공동 판단을 추가했다.
+- 웹의 기존 안정적인 진행·판단 controller는 폼이 사라지거나 live 갱신·Reload가 일어나도 확인되지 않은 요청을 소유한다. 새 브라우저 시나리오 2는 최종 Resume 응답을 유실시킨 뒤 같은 본문 재전송·멱등 receipt·버전 불변을 검증한다. `settledTopicText`는 이미 Executions 제목과 `Loading executions…` 소멸을 기다리므로 새 페이지 절·추가 load가 없는 이 구현에서는 기존 대기를 그대로 재사용한다.
+- 최종 검증 로그 루트는 `/tmp/ideapot-freeze-59-6atpw92x/`이며 `commands.json`에 실제 명령·exit code·소요 초·전체 로그 경로를 기록했다. Cargo 환경은 상속된 `/mnt/build/cargo-magicpot`·sccache를 사용하고 `RUST_LOG`를 해제했다. 이미 알려진 repo `target/`은 담당자가 사용자 승인으로 제거했으며, 이후 모든 검증에서 재생성되지 않았다.
+
+| 최종 실행 | 결과 | 전체 소요 |
+|---|---|---|
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | exit 0 | 24.50초 |
+| `cargo test -p ideapot-domain` / `-p ideapot-wire` / `-p ideapot-application` | 각각 376 / 95 / 665 통과, 실패·무시 0 | 4.85 / 4.06 / 19.01초 |
+| `cargo test -p ideapot-adapters --test event_wire` | 15 통과 | 9.94초 |
+| `cargo test -p ideapot-web --features server` | 렌더·controller 포함 223 통과 | 26.72초 |
+| server `--features test-kit --test execution_freeze_access --test execution_access --test impact_review_access --test reconsideration_access --test attention_access` / `--lib sse::tests` | 5 / 26 통과 | 21.10 / 7.31초 |
+| PG `--features pg --test pg_persistence_conformance -- --ignored` / Turso `--features turso --test turso_persistence_conformance` | 1 / 7 통과; memory와 같은 `execution_freeze` 공용 시나리오 실행 | 120.99 / 76.34초 |
+| `cargo fmt --all && cargo fmt --check` | exit 0 | 2.25초 |
+| workspace clippy `--all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` / web wasm clippy `--features web --target wasm32-unknown-unknown -- -D warnings` | 둘 다 exit 0 | 최종 1.95 / 9.39초 |
+
+- PG compose 이미지를 한 번 빌드했다(394.76초). 그 이미지로 새 `execution-freeze`와 지정된 기존 11개 spec을 **각기 별도 invocation**으로 실행해 총 31개 테스트가 통과했다. 새 spec 3개 브라우저 실행은 38.5초(전체 invocation 41.74초)이며, 기존 spec 결과는 `execution-records` 3, `reconsideration` 3, `impact-review` 3, `officialization` 3, `premise-links` 3, `attention-list` 3, `consensus` 3, `topic-workbench` 1, `private-revision` 1, `invariant-impact` 1, `ai-stale` 4다. 각 로그에 Playwright 실행 시간과 compose/npm 준비가 포함된 전체 시간을 분리 기록했다. 전후 `docker compose --profile e2e down -v`도 exit 0이다.
+- 최초 검증에서 드러난 테스트 전제 오류를 수정했다: 기존 conformance의 빈 실행 stream expected, 판단 요청 key의 사용자 간 안정성, SSE fixture의 stream별 버전 순번, 기존 server S-09의 새 요청 키·상태 단정이다. 새 e2e 시나리오 1은 진행 직후 완료를 바로 제출하던 경합을 실제 `Progress: In progress` 렌더 대기로 고친 뒤 3개 모두 통과했다. 제품 오류를 숨기는 fallback·재시도는 추가하지 않았다.
+- 기존 golden `.hex` 변경은 없고 새 요청 golden 하나만 추가했다. 새 의존성은 없으며 전체 97개/stack compose와 Turso compose 브라우저 실행·license deny/NOTICE 게이트는 이번 지정 검증 범위에서 실행하지 않았다.
+
+
+
 ## Plan Change Log
+
+- 2026-11-03: 5.8 이후 코드를 대조해 expected Vec 전환·호출부 수정이 이미 완료되어 있음을 확인했다. 해당 계획 작업은 중복 변경하지 않았다.
+- 2026-11-03: 열린 재논의 중 등록의 receipt는 모양·멱등 identity를 유지하되, 문서화된 “commit 후 실행 버전” 계약에 맞추어 두 이벤트를 기록할 때 `version: 2`를 반환한다. 고정값 1을 유지하면 즉시 낡은 버전을 돌려주는 결함이 되므로 이 의미로 보수적으로 해석했다.
+- 2026-11-03: `e2e/impact-review.spec.ts` 시나리오 1의 비가역 실행 단정을 `halted`·전체 요청 값·S-09 정지 요청 줄로 갱신했다. 시나리오 3의 가역 실행에는 `judgment_needed`와 요청 줄을 추가하고, 겹치는 원인의 행은 재논의 1의 최초 요청을 그대로 유지하는지 단정한다. 행동·fence는 유지하고 `expectShape`에 선택적 요청 키 집합 검사만 추가했다.
+- 2026-11-03: 기존 application 테스트는 5.9로 달라진 사실만 갱신했다. `execution.rs`의 원인 뒤 낡은 판단은 Conflict·새 버전 판단 성공으로, `reconsideration.rs`의 열림은 빈 실행 stream expected 0·열린 중 등록은 두 이벤트로, `impact_review.rs`는 비가역 Halted·가역 판단 필요·완료 요청 없음으로 바꿨다. 공용 `decision_reconsideration` conformance의 첫 열림·재열림 expected에도 빈 실행 stream 0을 추가했다. `notifications.rs`에는 현재 구성원에게 topic·agreement·execution을 보내는 회귀를 추가했다.
+- 2026-11-03: `crates/server/tests/impact_review_access.rs`의 공식화 뒤 비가역 실행 행에는 계획대로 요청이 생기므로, 해당 키 집합에 `judgment_request`를 추가하고 여섯 요청 키·Halted·재논의 번호·공식 버전·Topic 버전을 명시적으로 단정했다. 요청이 없는 행의 생략 계약은 wire 테스트로 유지한다.
+
 
 ## Review Triage Log
 
@@ -251,3 +284,10 @@ deferred: []
 12. 실시간 — 기본값: `ATTENTION_KINDS`에 `Execution` 추가(300 ms 묶음), 다른 live 목록 불변. 대안: 추가하지 않음(표명 뒤 항목이 다음 사안·합의 변경까지 남음).
 13. wire 호환 — 기본값: 새 필드 `judgment_request`는 없으면 생략(5.3·5.7 키 집합 단정 불변), 새 struct는 키 항상 전부. 대안: 언제나 `null`로 직렬화하고 5.3·5.7 키 단정 갱신.
 14. 가역성 재분류·분류 이견(OQ-2 잔여) — 기본값: 이 엔트리 밖(엔트리 9 문구에 없고 10–12도 소유하지 않음). 승인되면 deferred-work에 "실행 가역성 재분류와 분류 이견의 공동 판단(OQ-2 잔여)" 항목을 이 결정 근거로 더한다(승인 전에는 더하지 않는다). 대안: 지금 공동 판단으로 가역성 재분류 명령 추가.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-03.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1604 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 97 passed, e2e_turso 97 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, low 1건(wire 테스트에서 'Stop' 대문자 거부 assertion이 빠짐)을 복원. 나머지 결함 없음.
+- 새 이벤트 `ExecutionJudgmentRequested`와 golden 1개(기존 golden 변경 없음), 마이그레이션·의존성 없음. 등록 영수증의 `version`은 재논의 중 등록처럼 이벤트가 둘이면 실제 실행 stream 버전(2)이다.

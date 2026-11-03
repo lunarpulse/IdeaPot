@@ -817,8 +817,9 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
         execution_stream_id, ContentRef, ExecutionEvent, ExecutionJudgment, Reversibility,
     };
     use ideapot_application::{
-        ExecutionCompleted, ExecutionJudgmentHeld, ExecutionJudgmentStated,
-        ExecutionProgressRecorded, ExecutionRegistered, HeldStatement,
+        ExecutionCompleted, ExecutionJudgmentHeld, ExecutionJudgmentRequested,
+        ExecutionJudgmentStated, ExecutionProgressRecorded, ExecutionRegistered, HeldStatement,
+        JudgmentRequestEffect,
     };
     let id = Uuid::from_u128;
     let reference = ContentRef {
@@ -923,6 +924,46 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
                 "topic_version",
             ],
         ),
+        (
+            ExecutionEvent::JudgmentRequested(ExecutionJudgmentRequested {
+                execution_id: id(2),
+                topic_id: id(1),
+                topic_version: 6,
+                round: 2,
+                reconsideration: 1,
+                official_version: 1,
+                effect: JudgmentRequestEffect::Halted,
+            }),
+            vec![
+                "effect",
+                "execution_id",
+                "official_version",
+                "reconsideration",
+                "round",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ExecutionEvent::JudgmentRequested(ExecutionJudgmentRequested {
+                execution_id: id(2),
+                topic_id: id(1),
+                topic_version: 6,
+                round: 3,
+                reconsideration: 2,
+                official_version: 1,
+                effect: JudgmentRequestEffect::JudgmentNeeded,
+            }),
+            vec![
+                "effect",
+                "execution_id",
+                "official_version",
+                "reconsideration",
+                "round",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
     ];
     for (event, expected_keys) in cases {
         let variant = match &event {
@@ -931,6 +972,14 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
             ExecutionEvent::ExecutionCompleted(_) => "ExecutionCompleted",
             ExecutionEvent::ExecutionJudgmentStated(_) => "ExecutionJudgmentStated",
             ExecutionEvent::ExecutionJudgmentHeld(_) => "ExecutionJudgmentHeld",
+            ExecutionEvent::JudgmentRequested(_) => "JudgmentRequested",
+        };
+        let effect_tag = match &event {
+            ExecutionEvent::JudgmentRequested(request) => Some(match request.effect {
+                JudgmentRequestEffect::Halted => "Halted",
+                JudgmentRequestEffect::JudgmentNeeded => "JudgmentNeeded",
+            }),
+            _ => None,
         };
         let domain = DomainEvent::Execution(event);
         let recorded = record_of(&domain, execution_stream_id(id(1)));
@@ -942,6 +991,9 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
         let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, expected_keys);
+        if let Some(tag) = effect_tag {
+            assert_eq!(fields["effect"], serde_json::json!(tag));
+        }
         let metadata = serde_json::json!({ "event": wire.payload });
         let rebuilt = reconstruct_event("Execution", &metadata).expect("execution codec");
         assert_eq!(rebuilt, domain);

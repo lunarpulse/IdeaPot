@@ -1950,3 +1950,160 @@ async fn reconsideration_replays_agreement_to_current_members_only() {
         }
     }
 }
+
+/// Topic 100's opening batch under story 5.9: a material revision advances
+/// the topic with its cause, opens reconsideration 1 of official version 1 on
+/// the official stream and requests a judgment on executions 1 (halted) and 2
+/// (judgment needed) on the execution stream. The revision's own material
+/// event is covered by the material tests; each carrier here names only the
+/// topic in its notification.
+fn execution_freeze_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        ChangeCause, ChangeCauseKind, ChangeTarget, ExecutionEvent, ExecutionJudgmentRequested,
+        JudgmentRequestEffect, ReconsiderationEvent, ReconsiderationOpened, TopicContextAdvanced,
+    };
+    let topic = Uuid::from_u128(100);
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::MaterialRevised,
+        target: ChangeTarget::Material {
+            id: Uuid::from_u128(960),
+        },
+        event_id: Uuid::from_u128(961),
+    };
+    let request = |execution: u128, effect| {
+        (
+            ideapot_application::execution_stream_id(topic),
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(execution),
+                    topic_id: topic,
+                    topic_version: 2,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect,
+                },
+            )),
+        )
+    };
+    let events = [
+        (
+            topic,
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: Some(Uuid::from_u128(960)),
+                material_version: Some(2),
+                cause: Some(cause.clone()),
+                advanced_by: Uuid::from_u128(3),
+            }),
+        ),
+        (
+            ideapot_application::official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: ideapot_application::agreement::decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(962),
+                    agreed_topic_version: 1,
+                    topic_version: 2,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        request(963, JudgmentRequestEffect::Halted),
+        request(964, JudgmentRequestEffect::JudgmentNeeded),
+    ];
+    let mut stream_versions = std::collections::BTreeMap::<Uuid, u64>::new();
+    events
+        .into_iter()
+        .zip(1u64..)
+        .map(|((stream_id, event), position)| {
+            let mut sequenced = material(position, false);
+            let version = stream_versions.entry(stream_id).or_default();
+            *version += 1;
+            sequenced.stream_version = *version;
+            sequenced.recorded.header.stream_id = stream_id;
+            sequenced.recorded.header.causation_id = Uuid::from_u128(961);
+            sequenced.recorded.event = event;
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn execution_freeze_replays_to_current_members_only() {
+    // Topic 100: related members 1 and 2 (the judges) and non-related member
+    // 3 who caused it; principal 4 belongs only to topic 101, whose public
+    // material is the fence. Member 1 is removed in the second pass: the same
+    // replay is judged on the current facts, so they hear none of it.
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = execution_freeze_page();
+            page.push(other_topic_sentinel(5));
+            let (state, _, reads) = fixture_as(page, 5, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                    facts.members.remove(&Uuid::from_u128(1));
+                    facts.related.remove(&Uuid::from_u128(1));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None),
+                "viewer {viewer}, removed {removed}"
+            );
+            if !matches!((viewer, removed), (4, _) | (1, true)) {
+                // Every current member, judge or not, hears the opening batch
+                // as the existing content-free `topic`, `agreement` and one
+                // `execution` change per request, naming only the topic.
+                for (position, kind) in [
+                    (1, ChangeKind::Topic),
+                    (2, ChangeKind::Agreement),
+                    (3, ChangeKind::Execution),
+                    (4, ChangeKind::Execution),
+                ] {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (LedgerPosition(position), kind, Some(Uuid::from_u128(100))),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // Outsiders' and removed members' very next frame is the fence.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(5),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}

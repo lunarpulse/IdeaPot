@@ -16,6 +16,7 @@ use ideapot_domain::agreement::{
     },
     OfficialState,
 };
+use ideapot_domain::execution::{self, RequestJudgments};
 use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
@@ -65,7 +66,7 @@ pub(crate) fn react(
         },
     )
     .map_err(reconsideration_error)?;
-    let events = opened
+    let mut events: Vec<_> = opened
         .iter()
         .map(|event| {
             (
@@ -76,11 +77,35 @@ pub(crate) fn react(
             )
         })
         .collect();
+    let mut expected = vec![ExpectedStreamVersion {
+        stream_id,
+        version: official.version,
+    }];
+    if let Some(opened) = &opened {
+        let executions = super::execution::fold_executions(input.snapshot)?;
+        let execution_stream = execution::execution_stream_id(input.topic_id);
+        // Even an empty execution stream is a dependency: a registration
+        // between this snapshot and commit must cause a conflict.
+        expected.push(ExpectedStreamVersion {
+            stream_id: execution_stream,
+            version: executions.version,
+        });
+        events.extend(
+            execution::decide_request_judgments(
+                &executions,
+                &RequestJudgments {
+                    topic_id: input.topic_id,
+                    topic_version: opened.topic_version,
+                    reconsideration: opened.reconsideration,
+                    official_version: opened.official_version,
+                },
+            )
+            .into_iter()
+            .map(|event| (execution_stream, DomainEvent::Execution(event))),
+        );
+    }
     Ok(ReconsiderationReaction {
-        expected: vec![ExpectedStreamVersion {
-            stream_id,
-            version: official.version,
-        }],
+        expected,
         opened,
         events,
     })

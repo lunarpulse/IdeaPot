@@ -12,6 +12,7 @@
 //! rounds and states) and, for a registration, the official stream; there is
 //! no topic-wide guard. Execution states are never agreement or official
 //! content, and no execution command writes anything else.
+use super::reconsideration::fold_reconsiderations;
 use super::workbench::WorkbenchError;
 use super::{member_name, one_line, text_block, LineProblem};
 use crate::{
@@ -24,8 +25,8 @@ use ideapot_domain::{
     agreement,
     execution::{
         self, ExecutionError, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentStated,
-        ExecutionRecord, ExecutionState, ExecutionsState, PendingReason, RequiredJudges,
-        Reversibility, RoundStatus,
+        ExecutionRecord, ExecutionState, ExecutionsState, JudgmentRequestEffect, PendingReason,
+        RequestJudgments, RequiredJudges, Reversibility, RoundStatus,
     },
 };
 use ideapot_kernel::{
@@ -33,9 +34,9 @@ use ideapot_kernel::{
     sha2::{Digest, Sha256},
 };
 use ideapot_wire::execution::{
-    ExecutionJudgmentWire, ExecutionProgressWire, ExecutionStateWire, ExecutionWire,
-    ExecutionsWire, HeldJudgmentWire, JudgeStatementWire, PendingReasonWire, RequiredJudgeWire,
-    ReversibilityWire, RoundStatusWire,
+    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionProgressWire, ExecutionStateWire,
+    ExecutionWire, ExecutionsWire, HeldJudgmentWire, JudgeStatementWire, JudgmentRequestEffectWire,
+    PendingReasonWire, RequiredJudgeWire, ReversibilityWire, RoundStatusWire,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -545,8 +546,41 @@ async fn register_inner(
         return Err(WorkbenchError::Unavailable);
     };
     let number = registered.number;
+    let (_, reconsiderations) = fold_reconsiderations(&snapshot)?;
+    let mut events = Vec::with_capacity(2);
+    if let Some(open) = reconsiderations
+        .open()
+        .filter(|open| open.opened.official_version == registered.official_version)
+    {
+        let record = ExecutionRecord {
+            registered: registered.clone(),
+            version: 1,
+            progress: Vec::new(),
+            completed: None,
+            statements: Vec::new(),
+            held: Vec::new(),
+            requests: Vec::new(),
+        };
+        let request_event = execution::judgment_request(
+            &record,
+            &RequestJudgments {
+                topic_id,
+                topic_version: facts.version,
+                reconsideration: open.opened.reconsideration,
+                official_version: open.opened.official_version,
+            },
+        );
+        events.push((ports.ids.next_event_id(), event));
+        events.push((
+            ports.ids.next_event_id(),
+            ExecutionEvent::JudgmentRequested(request_event),
+        ));
+    } else {
+        events.push((ports.ids.next_event_id(), event));
+    }
+    let version = events.len() as u64;
     let judged = Judged {
-        events: vec![(ports.ids.next_event_id(), event)],
+        events,
         expected_versions: vec![
             topic_expected(facts),
             // The linked official version is the current one.
@@ -559,7 +593,7 @@ async fn register_inner(
         content_writes,
         stored: StoredReceipt {
             number,
-            version: 1,
+            version,
             held: None,
         },
     };
@@ -856,6 +890,44 @@ pub struct HeldView {
     pub statements: Vec<StatementView>,
 }
 
+/// An outstanding request for a fresh joint judgment. No actor or event ids
+/// cross the wire boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgmentRequestView {
+    pub reconsideration: u64,
+    pub official_version: u64,
+    pub effect: JudgmentRequestEffect,
+    pub topic_version: u64,
+    pub requested_at_micros: i64,
+    pub reconsideration_open: bool,
+}
+
+pub(crate) fn request_view(
+    record: &ExecutionRecord,
+    reconsiderations: &agreement::reconsideration::ReconsiderationState,
+    recorded_at: &BTreeMap<Uuid, i64>,
+) -> Result<Option<JudgmentRequestView>, WorkbenchError> {
+    if record.completed.is_some() {
+        return Ok(None);
+    }
+    let Some((event_id, request)) = execution::open_request(record) else {
+        return Ok(None);
+    };
+    Ok(Some(JudgmentRequestView {
+        reconsideration: request.reconsideration,
+        official_version: request.official_version,
+        effect: request.effect,
+        topic_version: request.topic_version,
+        requested_at_micros: recorded_at
+            .get(event_id)
+            .copied()
+            .ok_or(WorkbenchError::Unavailable)?,
+        reconsideration_open: reconsiderations
+            .open()
+            .is_some_and(|open| open.opened.reconsideration == request.reconsideration),
+    }))
+}
+
 /// One execution as authorized for one viewer. Ids stay in the application
 /// (5.7 and 5.9 consume them); viewers only ever receive handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -868,6 +940,7 @@ pub struct ExecutionView {
     pub registered_by: String,
     pub registered_at_micros: i64,
     pub state: ExecutionState,
+    pub request: Option<JudgmentRequestView>,
     /// Ledger order; a completion is last.
     pub progress: Vec<ProgressView>,
     pub round: u64,
@@ -905,6 +978,7 @@ struct ReadContext<'s> {
     recorded_at: BTreeMap<Uuid, i64>,
     /// Header `recorded_at` of each registration, by execution id.
     registered_at: BTreeMap<Uuid, i64>,
+    reconsiderations: agreement::reconsideration::ReconsiderationState,
 }
 
 /// The judgments `viewer` may state now: none unless a required judge.
@@ -1089,6 +1163,7 @@ impl ExecutionService {
                 .copied()
                 .ok_or(WorkbenchError::Unavailable)?,
             state: execution::operating_state(record),
+            request: request_view(record, &context.reconsiderations, &context.recorded_at)?,
             progress,
             round: record.round(),
             round_status: execution::round_status(record, context.required),
@@ -1120,7 +1195,7 @@ impl ExecutionService {
         let state = fold_executions(&snapshot)?;
         let owner = topic_owner(&snapshot)?;
         let required = execution::required_judges(owner, facts);
-        let (official, _) = fold_official(&snapshot);
+        let (official, reconsiderations) = fold_reconsiderations(&snapshot)?;
         let stream_id = execution::execution_stream_id(topic_id);
         let mut recorded_at = BTreeMap::new();
         let mut registered_at = BTreeMap::new();
@@ -1152,6 +1227,7 @@ impl ExecutionService {
             viewer,
             recorded_at,
             registered_at,
+            reconsiderations,
         };
         let mut executions = Vec::with_capacity(state.executions.len());
         for record in &state.executions {
@@ -1228,6 +1304,7 @@ pub(crate) fn state_wire(state: ExecutionState) -> ExecutionStateWire {
         ExecutionState::Maintained => ExecutionStateWire::Maintained,
         ExecutionState::Restricted => ExecutionStateWire::Restricted,
         ExecutionState::Stopped => ExecutionStateWire::Stopped,
+        ExecutionState::Halted => ExecutionStateWire::Halted,
         ExecutionState::Resumed => ExecutionStateWire::Resumed,
     }
 }
@@ -1254,6 +1331,20 @@ fn statement_wire(statement: StatementView) -> JudgeStatementWire {
     }
 }
 
+pub(crate) fn request_wire(request: JudgmentRequestView) -> ExecutionJudgmentRequestWire {
+    ExecutionJudgmentRequestWire {
+        reconsideration: request.reconsideration,
+        official_version: request.official_version,
+        effect: match request.effect {
+            JudgmentRequestEffect::Halted => JudgmentRequestEffectWire::Halted,
+            JudgmentRequestEffect::JudgmentNeeded => JudgmentRequestEffectWire::JudgmentNeeded,
+        },
+        topic_version: request.topic_version,
+        requested_at_micros: request.requested_at_micros,
+        reconsideration_open: request.reconsideration_open,
+    }
+}
+
 fn execution_wire(view: ExecutionView) -> ExecutionWire {
     let registered = &view.record.registered;
     let (round_status, pending_reason) = match view.round_status {
@@ -1272,6 +1363,7 @@ fn execution_wire(view: ExecutionView) -> ExecutionWire {
         reversibility: reversibility_wire(registered.reversibility),
         treated_as_irreversible: execution::treated_as_irreversible(registered.reversibility),
         state: state_wire(view.state),
+        judgment_request: view.request.map(request_wire),
         completed: view.record.completed.is_some(),
         progress: view
             .progress

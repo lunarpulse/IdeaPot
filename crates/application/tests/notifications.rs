@@ -8,10 +8,11 @@ use ideapot_application::{
     testkit::notification_reads::NotificationReads,
     AccessService, Actor, ActorKind, AiSessionEvent, AiSessionState, CommentAdded,
     CommentVisibility, ContentRef, DataProcessingApproved, DecisionOfficialized, DomainEvent,
-    EventHeader, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentStated,
-    ExecutionRegistered, HeldStatement, LedgerPosition, MaterialAudience, MaterialRegistered,
-    OfficialAgreement, RecordedDomainEvent, Reversibility, TopicAccessFacts, TopicAccessSnapshot,
-    TopicMemberAdmitted, TopicMemberRemoved, Uuid,
+    EventHeader, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentHeld,
+    ExecutionJudgmentRequested, ExecutionJudgmentStated, ExecutionRegistered, HeldStatement,
+    JudgmentRequestEffect, LedgerPosition, MaterialAudience, MaterialRegistered, OfficialAgreement,
+    ReconsiderationEvent, ReconsiderationOpened, RecordedDomainEvent, Reversibility,
+    TopicAccessFacts, TopicAccessSnapshot, TopicMemberAdmitted, TopicMemberRemoved, Uuid,
 };
 use std::{
     collections::BTreeMap,
@@ -862,6 +863,145 @@ async fn execution_events_notify_current_members_only_with_execution() {
         access.notifications(consultant, &page).await.unwrap(),
         member_view
     );
+}
+
+#[tokio::test]
+async fn an_opening_batch_notifies_current_members_with_topic_agreement_and_execution() {
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let cause = ideapot_domain::cause::ChangeCause {
+        kind: ideapot_domain::cause::ChangeCauseKind::PremiseChanged,
+        target: ideapot_domain::cause::ChangeTarget::Decision {
+            id: decision_stream_id(topic),
+        },
+        event_id: Uuid::from_u128(802),
+    };
+    let requested = |topic_id: Uuid, execution: u128, effect: JudgmentRequestEffect| {
+        DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+            ExecutionJudgmentRequested {
+                execution_id: Uuid::from_u128(execution),
+                topic_id,
+                topic_version: 5,
+                round: 1,
+                reconsideration: 1,
+                official_version: 1,
+                effect,
+            },
+        ))
+    };
+    // The cause batch: the topic advance, the opening, then one request per
+    // affected execution.
+    let page = vec![
+        sequenced(
+            1,
+            topic,
+            DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: owner,
+            }),
+        ),
+        sequenced(
+            2,
+            official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(700),
+                    agreed_topic_version: 4,
+                    topic_version: 5,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        sequenced(
+            3,
+            execution_stream_id(topic),
+            requested(topic, 600, JudgmentRequestEffect::Halted),
+        ),
+        sequenced(
+            4,
+            execution_stream_id(topic),
+            requested(topic, 601, JudgmentRequestEffect::JudgmentNeeded),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 5,
+                },
+                authorization_position: LedgerPosition(4),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![
+        Some((N::Topic, topic)),
+        Some((N::Agreement, topic)),
+        Some((N::Execution, topic)),
+        Some((N::Execution, topic)),
+    ];
+    // Judges or not, every current member is told only which sections
+    // changed; one page of one topic reads its facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    // A request in a topic nobody here belongs to tells nobody.
+    let elsewhere = vec![sequenced(
+        5,
+        execution_stream_id(other_topic),
+        requested(other_topic, 602, JudgmentRequestEffect::Halted),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None]
+        );
+    }
+    // Judged on the facts at delivery: a removed judge gets nothing on replay.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
 }
 
 #[tokio::test]

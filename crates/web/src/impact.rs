@@ -8,7 +8,7 @@ use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::impact::*;
-use ideapot_wire::{ChangeKind, RoundStatusWire};
+use ideapot_wire::{ChangeKind, JudgmentRequestEffectWire, RoundStatusWire};
 
 /// Only these change a cause, an affected record or the viewer's own check.
 const IMPACT_KINDS: &[ChangeKind] = &[
@@ -317,6 +317,22 @@ fn judgment_lines(execution: &ImpactExecutionWire) -> Vec<String> {
     lines
 }
 
+/// The open judgment request of an execution that is not completed.
+fn request_text(execution: &ImpactExecutionWire) -> Option<String> {
+    let request = execution
+        .judgment_request
+        .filter(|_| !execution.completed)?;
+    let (r, v) = (request.reconsideration, request.official_version);
+    Some(match request.effect {
+        JudgmentRequestEffectWire::Halted => {
+            format!("Halted pending judgment since reconsideration {r} of official version {v}.")
+        }
+        JudgmentRequestEffectWire::JudgmentNeeded => format!(
+            "Judgment needed since reconsideration {r} of official version {v}; reversible, so it may continue."
+        ),
+    })
+}
+
 fn person_text(person: &ImpactPersonWire, topic_version: u64) -> String {
     let mut roles = Vec::new();
     if person.owner {
@@ -566,6 +582,9 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                         li { key: "{execution.number}", id: "{id}-execution-{execution.number}", "data-execution-state": state_attr(execution.state),
                             p { "Execution {execution.number}: {execution.name}" }
                             p { "{state_text(execution.state)}" }
+                            if let Some(line) = request_text(execution) {
+                                p { id: "{id}-execution-{execution.number}-request", "{line}" }
+                            }
                             p { "{reversibility_text(execution.reversibility)}" }
                             for (index, line) in judgment_lines(execution).into_iter().enumerate() { p { key: "{index}", "{line}" } }
                             if execution.completed { p { "Progress: Completed" } }
@@ -698,6 +717,7 @@ mod tests {
             round_status,
             held,
             completed,
+            judgment_request: None,
         }
     }
 
@@ -1056,6 +1076,67 @@ mod tests {
         );
         assert_eq!(html.matches("Progress: Completed").count(), 1, "{html}");
         assert_quiet(&html);
+    }
+
+    #[test]
+    fn an_open_judgment_request_has_its_own_line_under_the_state() {
+        use ideapot_wire::ExecutionJudgmentRequestWire;
+        let request = |effect| {
+            Some(ExecutionJudgmentRequestWire {
+                reconsideration: 2,
+                official_version: 1,
+                effect,
+                topic_version: 5,
+                requested_at_micros: 0,
+                reconsideration_open: true,
+            })
+        };
+        let mut change = full(5);
+        change.executions[0].state = ExecutionStateWire::Halted;
+        change.executions[0].judgment_request = request(JudgmentRequestEffectWire::Halted);
+        // A completed execution shows no request, whatever the read says.
+        change.executions[1].judgment_request = request(JudgmentRequestEffectWire::Halted);
+        change.executions[2].reversibility = ReversibilityWire::Reversible;
+        change.executions[2].treated_as_irreversible = false;
+        change.executions[2].judgment_request = request(JudgmentRequestEffectWire::JudgmentNeeded);
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v5";
+        assert_in_order(
+            &html,
+            &[
+                &format!("id=\"{row}-execution-1\" data-execution-state=\"halted\""),
+                "<p>Execution 1: Rollout 1</p>",
+                "<p>Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.</p>",
+                &format!("<p id=\"{row}-execution-1-request\">Halted pending judgment since reconsideration 2 of official version 1.</p>"),
+                "<p>Irreversible</p>",
+                &format!("id=\"{row}-execution-2\" data-execution-state=\"maintained\""),
+                "<p>Progress: Completed</p>",
+                &format!("id=\"{row}-execution-3\" data-execution-state=\"not_judged\""),
+                "<p>Execution state: Not judged</p>",
+                &format!("<p id=\"{row}-execution-3-request\">Judgment needed since reconsideration 2 of official version 1; reversible, so it may continue.</p>"),
+                "<p>Reversible</p>",
+            ],
+        );
+        assert!(
+            !html.contains(&format!("{row}-execution-2-request")),
+            "{html}"
+        );
+        assert_eq!(html.matches("-request\"").count(), 2, "{html}");
+        for word in ["Agree", "Consensus", "Officialized"] {
+            for number in [1, 3] {
+                let at = html
+                    .find(&format!("id=\"{row}-execution-{number}-request\">"))
+                    .expect("request line");
+                let line = &html[at..at + html[at..].find("</p>").expect("line end")];
+                assert!(!line.contains(word), "{word} in {line}");
+            }
+        }
+        assert_quiet(&html);
+
+        // Without a request the row renders as before.
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert!(!html.contains("-request\""), "{html}");
+        assert!(!html.contains("Halted pending"), "{html}");
     }
 
     #[test]

@@ -53,14 +53,14 @@ use ideapot_wire::{
     understanding::{
         KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
     },
-    ExecutionJudgmentWire, ExecutionStateWire, ImpactAgreementOutcomeWire, ImpactAgreementWire,
-    ImpactArtifactWire, ImpactCauseKindWire, ImpactChangeWire, ImpactClaimReviewWire,
-    ImpactClaimRoleWire, ImpactClaimWire, ImpactCurrentWire, ImpactDecisionWire,
-    ImpactExecutionWire, ImpactObjectionStatusWire, ImpactObjectionWire, ImpactOfficialRecordWire,
-    ImpactOfficialWire, ImpactPersonWire, ImpactReconsiderationWire, ImpactResolutionWire,
-    ImpactReviewWire, ImpactUnderstandingWire, MaterialCitationWire, ReconsiderationStatusWire,
-    ReversibilityWire, RoundStatusWire, WorkbenchActionWire, WorkbenchCommandWire,
-    WorkbenchResultWire,
+    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
+    ImpactAgreementOutcomeWire, ImpactAgreementWire, ImpactArtifactWire, ImpactCauseKindWire,
+    ImpactChangeWire, ImpactClaimReviewWire, ImpactClaimRoleWire, ImpactClaimWire,
+    ImpactCurrentWire, ImpactDecisionWire, ImpactExecutionWire, ImpactObjectionStatusWire,
+    ImpactObjectionWire, ImpactOfficialRecordWire, ImpactOfficialWire, ImpactPersonWire,
+    ImpactReconsiderationWire, ImpactResolutionWire, ImpactReviewWire, ImpactUnderstandingWire,
+    JudgmentRequestEffectWire, MaterialCitationWire, ReconsiderationStatusWire, ReversibilityWire,
+    RoundStatusWire, WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire,
 };
 use tokio::sync::oneshot;
 
@@ -994,6 +994,7 @@ impl Fixture {
                     round_status: execution.round_status,
                     held: execution.held.first().map(|held| held.judgment),
                     completed: execution.completed,
+                    judgment_request: execution.judgment_request,
                 }
             })
             .collect()
@@ -1604,16 +1605,25 @@ async fn a_material_revision_lists_its_cause_and_everything_it_reaches() {
             &["mina", "zara"],
         ))),
         official: Some(reconsidered(official(1, 1, t0, None, false), 1, true)),
+        // The opening halted the irreversible execution in the cause's batch.
         executions: vec![ImpactExecutionWire {
             number,
             name: NAME.into(),
             assignee: "zara".into(),
-            state: ExecutionStateWire::NotJudged,
+            state: ExecutionStateWire::Halted,
             reversibility: ReversibilityWire::Irreversible,
             treated_as_irreversible: true,
             round_status: RoundStatusWire::NotStated,
             held: None,
             completed: false,
+            judgment_request: Some(ExecutionJudgmentRequestWire {
+                reconsideration: 1,
+                official_version: 1,
+                effect: JudgmentRequestEffectWire::Halted,
+                topic_version: t,
+                requested_at_micros: f.recorded_at(source),
+                reconsideration_open: true,
+            }),
         }],
         people: vec![
             person("mina", false, true, &[]),
@@ -2042,6 +2052,7 @@ async fn a_premise_chain_change_is_determined_for_the_decision_and_its_official_
             before: before.clone(),
         }),
         official: Some(reconsidered(official(1, 1, t0, None, true), 1, true)),
+        // A reversible execution keeps its state and needs a judgment.
         executions: vec![ImpactExecutionWire {
             number,
             name: NAME.into(),
@@ -2052,6 +2063,14 @@ async fn a_premise_chain_change_is_determined_for_the_decision_and_its_official_
             round_status: RoundStatusWire::NotStated,
             held: None,
             completed: false,
+            judgment_request: Some(ExecutionJudgmentRequestWire {
+                reconsideration: 1,
+                official_version: 1,
+                effect: JudgmentRequestEffectWire::JudgmentNeeded,
+                topic_version: t,
+                requested_at_micros: f.recorded_at(source),
+                reconsideration_open: true,
+            }),
         }],
         people: vec![
             person("mina", false, true, &[number]),
@@ -2479,10 +2498,22 @@ async fn executions_carry_their_5_3_state_judgment_and_completion() {
     assert!(first.completed);
     assert_eq!(first.reversibility, ReversibilityWire::Unclassified);
     assert!(first.treated_as_irreversible);
-    assert_eq!(second.state, ExecutionStateWire::NotJudged);
-    assert_eq!(second.round_status, RoundStatusWire::Pending);
+    assert_eq!(
+        first.judgment_request, None,
+        "a complete execution is untouched"
+    );
+    // The opening closed the round holding the owner's Stop and halted the
+    // incomplete irreversible execution.
+    assert_eq!(second.state, ExecutionStateWire::Halted);
+    assert_eq!(second.round_status, RoundStatusWire::NotStated);
     assert_eq!(second.held, None);
     assert!(!second.completed);
+    assert_eq!(
+        second
+            .judgment_request
+            .map(|request| (request.reconsideration, request.effect)),
+        Some((1, JudgmentRequestEffectWire::Halted))
+    );
     // Reading changes no execution.
     assert_eq!(f.execution_wires(&[held, pending]).await, executions);
     assert_eq!(

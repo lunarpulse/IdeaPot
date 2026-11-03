@@ -3,8 +3,8 @@ use ideapot_domain::{
     canonicalize,
     execution::{
         ExecutionCompleted, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentHeld,
-        ExecutionJudgmentStated, ExecutionProgressRecorded, ExecutionRegistered, HeldStatement,
-        Reversibility,
+        ExecutionJudgmentRequested, ExecutionJudgmentStated, ExecutionProgressRecorded,
+        ExecutionRegistered, HeldStatement, JudgmentRequestEffect, Reversibility,
     },
     topic::ContentRef,
     DomainEvent,
@@ -186,4 +186,51 @@ fn execution_enum_tags_are_frozen() {
     ] {
         assert_eq!(actual, expected);
     }
+}
+
+fn requested(effect: JudgmentRequestEffect) -> ExecutionEvent {
+    ExecutionEvent::JudgmentRequested(ExecutionJudgmentRequested {
+        execution_id: id(21),
+        topic_id: id(2),
+        topic_version: 9,
+        round: 2,
+        reconsideration: 1,
+        official_version: 1,
+        effect,
+    })
+}
+
+#[test]
+fn the_judgment_request_replays_its_static_canonical_golden_and_its_effects_differ() {
+    let halted = requested(JudgmentRequestEffect::Halted);
+    assert_eq!(
+        encode_hex(&halted),
+        include_str!("golden/execution_judgment_requested.canonical.hex").trim(),
+        "canonical golden mismatch for execution_judgment_requested.canonical.hex"
+    );
+    assert_ne!(
+        encode_hex(&requested(JudgmentRequestEffect::JudgmentNeeded)),
+        encode_hex(&halted)
+    );
+    for (actual, expected) in [
+        (
+            encode_hex(&JudgmentRequestEffect::Halted),
+            "0165000000000000000648616c746564",
+        ),
+        (
+            encode_hex(&JudgmentRequestEffect::JudgmentNeeded),
+            "0165000000000000000e4a7564676d656e744e6565646564",
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+    let mut encoder = CanonicalEncoder::new();
+    encoder.begin_map();
+    encoder.field("Execution", &halted);
+    encoder.finish_map();
+    assert_eq!(
+        canonicalize(&DomainEvent::Execution(halted)),
+        encoder.finish(),
+        "nested canonical shape for execution_judgment_requested"
+    );
 }

@@ -114,6 +114,8 @@ pub(super) struct TopicRead<'a> {
     pub(super) s2: &'a crate::TopicAccessSnapshot,
     /// Verified premise changes of `s0`, folded once per topic read.
     pub(super) premise_changes: &'a [crate::RecordedPremiseChange],
+    pub(super) reconsiderations:
+        &'a ideapot_domain::agreement::reconsideration::ReconsiderationState,
     pub(super) workbench: &'a TopicWorkbenchWire,
     pub(super) understanding: &'a TopicUnderstandingWire,
     pub(super) agreement: &'a TopicAgreementWire,
@@ -846,8 +848,7 @@ pub(super) fn decision_premise_item(read: &TopicRead<'_>) -> Option<Draft> {
 /// change is needed nor stated a position on the current wording at it.
 /// Computed from `s0` only: no further snapshot and no body read.
 pub(super) fn reconsideration_item(read: &TopicRead<'_>) -> Result<Option<Draft>, AttentionError> {
-    let (_, state) = crate::services::reconsideration::fold_reconsiderations(read.s0)?;
-    let Some(open) = state.open() else {
+    let Some(open) = read.reconsiderations.open() else {
         return Ok(None);
     };
     let facts = &read.s0.access.facts;
@@ -910,6 +911,75 @@ pub(super) fn reconsideration_item(read: &TopicRead<'_>) -> Result<Option<Draft>
         impact_link(read, Some(revision)),
     ];
     Ok(Some(item))
+}
+
+/// Outstanding execution requests are actions for required judges only.
+/// Closing a reconsideration does not dismiss the execution's request.
+pub(super) fn execution_request_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, AttentionError> {
+    use ideapot_domain::execution::{self, JudgmentRequestEffect};
+
+    let state = crate::services::execution::fold_executions(read.s0)?;
+    if state.executions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owner = crate::services::execution::topic_owner(read.s0)?;
+    let judges = execution::required_judges(owner, &read.s0.access.facts);
+    if !judges.judges.contains(&read.viewer) {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for record in &state.executions {
+        if record.completed.is_some()
+            || record.current_round_statements().contains_key(&read.viewer)
+        {
+            continue;
+        }
+        let Some((event_id, request)) = execution::open_request(record) else {
+            continue;
+        };
+        let Some(since) = read.event_time(*event_id) else {
+            continue;
+        };
+        let number = record.registered.number;
+        let reconsideration = request.reconsideration;
+        let official_version = request.official_version;
+        let (reason, impact) = match request.effect {
+            JudgmentRequestEffect::Halted => (
+                format!("Execution {number} is halted pending a joint judgment after reconsideration {reconsideration} of official version {official_version} opened."),
+                "It is treated as irreversible, so its progress and completion are refused until every required judge states the same judgment. Silence is not a judgment.",
+            ),
+            JudgmentRequestEffect::JudgmentNeeded => (
+                format!("Execution {number} needs a joint judgment after reconsideration {reconsideration} of official version {official_version} opened."),
+                "It is reversible and may continue, but it needs a judgment with its risk and conditions from every required judge. Silence is not a judgment.",
+            ),
+        };
+        let mut item = read.draft(
+            "execution_judgment_requested",
+            AttentionCategory::ChangesAffectingMe,
+            record.registered.execution_id,
+            *event_id,
+            since,
+            [
+                reason,
+                impact.into(),
+                format!("State your judgment on Execution {number}."),
+            ],
+        );
+        item.links
+            .push(link("Open execution", format!("execution-{number}")));
+        let source = read
+            .reconsiderations
+            .reconsiderations
+            .iter()
+            .find(|record| record.opened.reconsideration == reconsideration)
+            .and_then(|record| record.opened.causes.first())
+            .map(|cause| cause.event_id);
+        if let Some(anchor) = impact_anchor(read, source) {
+            item.links.push(impact_link_to(anchor));
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// D4: a conclusion depends on a conditional premise that a later review

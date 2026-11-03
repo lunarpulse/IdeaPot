@@ -121,8 +121,8 @@ impl ImpactReviewService {
             inner: self.content.as_ref(),
             bodies: Mutex::new(BTreeMap::new()),
         };
-        let mut review = resolve(viewer, &snapshot, facts, &content).await?;
         let (_, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
+        let mut review = resolve(viewer, &snapshot, facts, &content, &reconsideration).await?;
         review.reconsiderations = super::reconsideration::reconsideration_views(
             viewer,
             &snapshot,
@@ -644,6 +644,7 @@ async fn resolve(
     snapshot: &WorkbenchSnapshot,
     facts: ImpactFacts<'_>,
     content: &dyn ContentStorePort,
+    reconsiderations: &agreement::reconsideration::ReconsiderationState,
 ) -> Result<ImpactReview, WorkbenchError> {
     let topic = snapshot.access.facts.topic_id;
     let allowed = snapshot
@@ -692,6 +693,17 @@ async fn resolve(
     };
     let owner = super::execution::topic_owner(snapshot)?;
     let required = execution::required_judges(owner, &snapshot.access.facts);
+    let requested_at = snapshot
+        .events
+        .iter()
+        .filter_map(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::Execution(crate::ExecutionEvent::JudgmentRequested(_))
+            )
+            .then_some((recorded.header.event_id, recorded.header.recorded_at))
+        })
+        .collect();
     let mut changes = Vec::with_capacity(facts.groups.len());
     for group in facts.groups {
         let mut topic_versions: Vec<_> = group
@@ -996,6 +1008,12 @@ async fn resolve(
                     name: body(content, &record.registered.name).await?,
                     assignee: member_name(snapshot, record.registered.assignee),
                     state: super::execution::state_wire(execution::operating_state(record)),
+                    judgment_request: super::execution::request_view(
+                        record,
+                        reconsiderations,
+                        &requested_at,
+                    )?
+                    .map(super::execution::request_wire),
                     reversibility: super::execution::reversibility_wire(
                         record.registered.reversibility,
                     ),

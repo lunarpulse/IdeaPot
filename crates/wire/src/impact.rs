@@ -6,14 +6,15 @@
 //! check) differs. The only identifiers are `claim_id` and the `material_id`
 //! of a cause the viewer may see. Members appear as handles, former members as
 //! `a former member`. Optional fields always serialize (as `null`) so the key
-//! set of every type is fixed; only the reconsideration additions are omitted
-//! when absent, so a topic without reconsideration keeps its earlier bytes.
+//! set of every type is fixed; only the reconsideration additions and an
+//! execution's judgment request are omitted when absent, so a topic without
+//! reconsideration keeps its earlier bytes.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ExecutionJudgmentWire, ExecutionStateWire, ReconsiderationWire, ReversibilityWire,
-    RoundStatusWire,
+    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire, ReconsiderationWire,
+    ReversibilityWire, RoundStatusWire,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +210,9 @@ pub struct ImpactExecutionWire {
     pub round_status: RoundStatusWire,
     pub held: Option<ExecutionJudgmentWire>,
     pub completed: bool,
+    /// The execution's open judgment request, as on S-02; omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judgment_request: Option<ExecutionJudgmentRequestWire>,
 }
 
 /// A linked artifact marked affected; addressed by its per-topic link number.

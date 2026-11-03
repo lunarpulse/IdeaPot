@@ -226,6 +226,7 @@ pub(crate) fn state_attr(state: ExecutionStateWire) -> &'static str {
         ExecutionStateWire::Restricted => "restricted",
         ExecutionStateWire::Stopped => "stopped",
         ExecutionStateWire::Resumed => "resumed",
+        ExecutionStateWire::Halted => "halted",
     }
 }
 
@@ -238,6 +239,50 @@ pub(crate) fn state_text(state: ExecutionStateWire) -> &'static str {
         }
         ExecutionStateWire::Stopped => "Execution state: Stopped. Progress and completion are refused until every required judge states Resume.",
         ExecutionStateWire::Resumed => "Execution state: Resumed",
+        ExecutionStateWire::Halted => "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.",
+    }
+}
+
+/// Whether the execution's state refuses progress and completion.
+fn refuses_progress(state: ExecutionStateWire) -> bool {
+    matches!(
+        state,
+        ExecutionStateWire::Stopped | ExecutionStateWire::Halted
+    )
+}
+
+fn request_attr(effect: JudgmentRequestEffectWire) -> &'static str {
+    match effect {
+        JudgmentRequestEffectWire::Halted => "halted",
+        JudgmentRequestEffectWire::JudgmentNeeded => "judgment_needed",
+    }
+}
+
+/// The open judgment request of an execution that is not completed.
+fn open_request(execution: &ExecutionWire) -> Option<ExecutionJudgmentRequestWire> {
+    execution.judgment_request.filter(|_| !execution.completed)
+}
+
+fn request_text(request: &ExecutionJudgmentRequestWire) -> String {
+    let ExecutionJudgmentRequestWire {
+        reconsideration: r,
+        official_version: v,
+        topic_version: t,
+        ..
+    } = *request;
+    match (request.effect, request.reconsideration_open) {
+        (JudgmentRequestEffectWire::Halted, true) => format!(
+            "Judgment requested at Topic v{t}: official version {v} is under reconsideration (reconsideration {r}). This execution is treated as irreversible, so it is halted until every required judge states the same judgment."
+        ),
+        (JudgmentRequestEffectWire::Halted, false) => format!(
+            "Judgment requested at Topic v{t} for reconsideration {r} of official version {v}. The reconsideration is closed, but this execution stays halted until every required judge states the same judgment."
+        ),
+        (JudgmentRequestEffectWire::JudgmentNeeded, true) => format!(
+            "Judgment needed since Topic v{t}: official version {v} is under reconsideration (reconsideration {r}). This execution is reversible, so it may continue while every required judge states a judgment with its risk and conditions."
+        ),
+        (JudgmentRequestEffectWire::JudgmentNeeded, false) => format!(
+            "Judgment needed since Topic v{t} for reconsideration {r} of official version {v}. The reconsideration is closed; the judgment is still needed."
+        ),
     }
 }
 
@@ -1002,14 +1047,18 @@ fn ExecutionItem(
     let n = execution.number;
     let records_progress = execution.viewer_may_record_progress
         && !execution.completed
-        && execution.state != ExecutionStateWire::Stopped;
+        && !refuses_progress(execution.state);
+    let request = open_request(&execution);
     rsx! {
-        li { id: "execution-{n}", "data-execution-state": state_attr(execution.state), class: "rounded border border-rule p-4",
+        li { id: "execution-{n}", "data-execution-state": state_attr(execution.state), "data-judgment-request": request.map(|request| request_attr(request.effect)), class: "rounded border border-rule p-4",
             h3 { class: "font-semibold", "Execution {n}: {execution.name}" }
             p { class: "whitespace-pre-wrap", "{execution.description}" }
             p { "Assignee: {execution.assignee} · Registered by {execution.registered_by} · {utc(execution.registered_at_micros)}" }
             p { id: "execution-{n}-link", "{link_text(execution.official_version, current_official_version)}" }
             p { id: "execution-{n}-reversibility", "{reversibility_text(execution.reversibility)}" }
+            if let Some(request) = request {
+                p { id: "execution-{n}-request", "{request_text(&request)}" }
+            }
             p { id: "execution-{n}-state", "{state_text(execution.state)}" }
             p { id: "execution-{n}-progress", "{progress_status(&execution)}" }
             if !execution.progress.is_empty() {
@@ -1406,6 +1455,7 @@ mod tests {
                 ExecutionJudgmentWire::Restrict,
                 ExecutionJudgmentWire::Stop,
             ],
+            judgment_request: None,
         }
     }
 
@@ -1475,6 +1525,7 @@ mod tests {
             (ExecutionStateWire::Restricted, "restricted", "Execution state: Restricted. The conditions are in the judgment that holds."),
             (ExecutionStateWire::Stopped, "stopped", "Execution state: Stopped. Progress and completion are refused until every required judge states Resume."),
             (ExecutionStateWire::Resumed, "resumed", "Execution state: Resumed"),
+            (ExecutionStateWire::Halted, "halted", "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume."),
         ] {
             let mut record = execution(1);
             record.state = state;
@@ -1663,6 +1714,132 @@ mod tests {
         assert!(!html.contains("<summary>State judgment</summary>"));
         assert!(!html.contains("<summary>Record progress</summary>"));
         assert!(!html.contains("type=\"radio\""));
+        assert_quiet(&html);
+    }
+
+    fn request(effect: JudgmentRequestEffectWire, open: bool) -> ExecutionJudgmentRequestWire {
+        ExecutionJudgmentRequestWire {
+            reconsideration: 2,
+            official_version: 1,
+            effect,
+            topic_version: 9,
+            requested_at_micros: 0,
+            reconsideration_open: open,
+        }
+    }
+
+    fn halted(number: u64) -> ExecutionWire {
+        let mut record = execution(number);
+        record.reversibility = ReversibilityWire::Irreversible;
+        record.treated_as_irreversible = true;
+        record.state = ExecutionStateWire::Halted;
+        record.round = 2;
+        record.allowed_judgments = vec![ExecutionJudgmentWire::Stop, ExecutionJudgmentWire::Resume];
+        record.judgment_request = Some(request(JudgmentRequestEffectWire::Halted, true));
+        record
+    }
+
+    #[test]
+    fn a_halted_execution_hides_progress_and_offers_only_stop_or_resume() {
+        let html = render(executions(vec![halted(1)]));
+        assert!(
+            html.contains("id=\"execution-1\" data-execution-state=\"halted\" data-judgment-request=\"halted\""),
+            "{html}"
+        );
+        assert!(html.contains("<p id=\"execution-1-state\">Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.</p>"), "{html}");
+        assert!(html.contains("<p id=\"execution-1-request\">Judgment requested at Topic v9: official version 1 is under reconsideration (reconsideration 2). This execution is treated as irreversible, so it is halted until every required judge states the same judgment.</p>"), "{html}");
+        // The request line follows the reversibility line, apart from the state line.
+        let at = |id: &str| {
+            html.find(&format!("id=\"{id}\""))
+                .unwrap_or_else(|| panic!("{id} in {html}"))
+        };
+        assert!(at("execution-1-reversibility") < at("execution-1-request"));
+        assert!(at("execution-1-request") < at("execution-1-state"));
+        assert!(
+            !html.contains("<summary>Record progress</summary>"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<summary>Record completion</summary>"),
+            "{html}"
+        );
+        assert!(html.contains("<summary>State judgment</summary>"), "{html}");
+        assert!(html.contains("value=\"stop\"") && html.contains("value=\"resume\""));
+        assert!(!html.contains("value=\"maintain\"") && !html.contains("value=\"restrict\""));
+        assert!(!html.contains("checked"), "no judgment is preselected");
+        // The previous round's statements do not carry over.
+        assert!(
+            html.contains(
+                "<li>tracer_owner (topic owner, related member) — not stated in this round</li>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p id=\"execution-1-judgment\">No judgment recorded.</p>"),
+            "{html}"
+        );
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn each_request_effect_and_reconsideration_state_has_its_own_line() {
+        for (effect, open, attr, text) in [
+            (JudgmentRequestEffectWire::Halted, true, "halted", "Judgment requested at Topic v9: official version 1 is under reconsideration (reconsideration 2). This execution is treated as irreversible, so it is halted until every required judge states the same judgment."),
+            (JudgmentRequestEffectWire::Halted, false, "halted", "Judgment requested at Topic v9 for reconsideration 2 of official version 1. The reconsideration is closed, but this execution stays halted until every required judge states the same judgment."),
+            (JudgmentRequestEffectWire::JudgmentNeeded, true, "judgment_needed", "Judgment needed since Topic v9: official version 1 is under reconsideration (reconsideration 2). This execution is reversible, so it may continue while every required judge states a judgment with its risk and conditions."),
+            (JudgmentRequestEffectWire::JudgmentNeeded, false, "judgment_needed", "Judgment needed since Topic v9 for reconsideration 2 of official version 1. The reconsideration is closed; the judgment is still needed."),
+        ] {
+            let mut record = if effect == JudgmentRequestEffectWire::Halted {
+                halted(1)
+            } else {
+                // A reversible execution keeps its state and may continue.
+                let mut record = execution(1);
+                record.state = ExecutionStateWire::Maintained;
+                record.round = 2;
+                record
+            };
+            record.judgment_request = Some(request(effect, open));
+            let html = render(executions(vec![record]));
+            assert!(html.contains(&format!("data-judgment-request=\"{attr}\"")), "{html}");
+            assert!(html.contains(&format!("<p id=\"execution-1-request\">{text}</p>")), "{html}");
+            assert_eq!(html.matches("id=\"execution-1-request\"").count(), 1, "{html}");
+            let continues = effect == JudgmentRequestEffectWire::JudgmentNeeded;
+            assert_eq!(html.contains("<summary>Record progress</summary>"), continues, "{html}");
+            assert_eq!(html.contains("<summary>Record completion</summary>"), continues, "{html}");
+            if continues {
+                assert!(html.contains("<p id=\"execution-1-state\">Execution state: Maintained</p>"), "{html}");
+                assert!(html.contains("data-execution-state=\"maintained\""), "{html}");
+            }
+            assert_quiet(&html);
+        }
+    }
+
+    #[test]
+    fn without_an_open_request_the_record_renders_as_before() {
+        let html = render(executions(vec![execution(1)]));
+        assert!(!html.contains("data-judgment-request"), "{html}");
+        assert!(!html.contains("id=\"execution-1-request\""), "{html}");
+        assert!(!html.contains("Judgment requested") && !html.contains("Judgment needed"));
+
+        // A completed execution never shows a request, whatever the read says.
+        let mut completed = halted(1);
+        completed.state = ExecutionStateWire::NotJudged;
+        completed.completed = true;
+        completed.allowed_judgments = vec![];
+        completed.progress.push(ExecutionProgressWire {
+            note: "All teams onboarded".into(),
+            recorded_by: "tracer_observer".into(),
+            recorded_at_micros: 0,
+            completes: true,
+        });
+        let html = render(executions(vec![completed, execution(2)]));
+        assert!(
+            html.contains("<p id=\"execution-1-progress\">Progress: Completed</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("data-judgment-request"), "{html}");
+        assert!(!html.contains("id=\"execution-1-request\""), "{html}");
+        assert!(!html.contains("Judgment requested"), "{html}");
         assert_quiet(&html);
     }
 
@@ -1993,6 +2170,59 @@ mod tests {
         assert_eq!(retry.recover(), Some(sent));
         retry.succeeded();
         assert_eq!(retry, Retry::new());
+    }
+
+    #[test]
+    fn a_halt_does_not_drop_or_rewrite_a_retained_request() {
+        // Progress sent before the halt: its response is lost, the read then
+        // shows the execution halted and hides the form. Confirmation resends
+        // the exact request; the server's refusal is definitive and shown in
+        // its own wording.
+        let halted_text = "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.";
+        let mut retry = Retry::<RecordExecutionProgressWire>::new();
+        let sent = retry
+            .submit(2, |version| progress_request("Done", version))
+            .expect("sent");
+        retry.failed(&Failure::Unknown);
+        retry.reloaded();
+        assert_eq!(retry.recover(), Some(sent.clone()));
+        let refused = failure(&ServerFnError::new(halted_text));
+        assert_eq!(refused, Failure::Rejected(halted_text.into()));
+        retry.failed(&refused);
+        assert!(!retry.unknown && !retry.conflicted && !retry.pending);
+        assert_eq!(retry.request.as_ref(), Some(&sent));
+
+        // A judgment sent before the halt keeps its exact judgment even though
+        // the server now allows only Stop or Resume: recovery never re-validates
+        // or rewrites it.
+        let mut judgment = Retry::<StateExecutionJudgmentWire>::new();
+        let maintain = judgment
+            .submit(3, |version| StateExecutionJudgmentWire {
+                command_id: Uuid::nil(),
+                topic_id: Uuid::from_u128(1),
+                number: 1,
+                version,
+                judgment: ExecutionJudgmentWire::Maintain,
+                reason: "r".into(),
+                conditions: Some("c".into()),
+                review_condition: "w".into(),
+            })
+            .expect("sent");
+        judgment.failed(&Failure::Unknown);
+        judgment.reloaded();
+        judgment.reloaded();
+        assert_eq!(judgment.recover(), Some(maintain.clone()));
+        let needs = "A halted execution can only be stopped or resumed.";
+        assert_eq!(
+            failure(&ServerFnError::new(needs)),
+            Failure::Rejected(needs.into())
+        );
+        // A conflict (the halt changed the execution's version) ends it only on
+        // the explicit reload.
+        judgment.failed(&Failure::Conflict);
+        assert_eq!(judgment.request.as_ref(), Some(&maintain));
+        judgment.reloaded();
+        assert_eq!(judgment, Retry::new());
     }
 
     #[test]
