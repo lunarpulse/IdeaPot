@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -22,7 +22,6 @@ type AnswerCandidate = { request_id: string; source: "answer_to_you" | "your_ans
 type FindBody = { topic_id: string; question: string; recipient_id?: string | null };
 type AnswerCommand = { topic_id: string; request_id: string; command_id: string; answer: string };
 
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 const incomingKeys = ["context_topic_version", "question", "reason", "request_id", "requester", "response", "sent_at_micros"];
 const answeredKeys = ["answer", "available", "context_topic_version", "responded_at_micros", "state"];
 const answeredAt = /^Answered at topic version \d+ · .+ UTC$/;

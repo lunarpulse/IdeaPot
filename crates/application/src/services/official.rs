@@ -3,17 +3,17 @@
 //! explicitly agreed to as the decision's official content, and current topic
 //! members read the official record history. Officializing never changes a
 //! claim's review state, an alignment or the topic context.
-use super::member_name;
 use super::reconsideration::{
     fold_reconsiderations, official_agreement_state, reconsideration_views, OfficialAgreementState,
     ReconsiderationStatus, ReconsiderationView,
 };
+use super::topic_command::{member_snapshot, person, topic_command_key};
 use super::workbench::{domain_error, WorkbenchError};
+use super::{member_name, recheck_topic_access};
 use crate::{
-    AccessReadPort, AccessService, ActorKind, ClockPort, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid,
-    WorkbenchReadPort,
+    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
+    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyRecord,
+    LedgerPosition, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchReadPort,
 };
 use ideapot_domain::agreement::{self, reconsideration::Closure};
 use ideapot_kernel::{
@@ -134,30 +134,16 @@ async fn officialize_decision_inner(
         ids,
         clock,
     } = *ports;
-    let principal_id = principal
-        .actor
-        .id
-        .parse::<Uuid>()
-        .map_err(|_| WorkbenchError::NotFound)?;
-    if principal.actor.kind != ActorKind::Human {
-        return Err(WorkbenchError::Invalid(NOT_HUMAN.into()));
-    }
+    let principal_id = person(principal, NOT_HUMAN)?;
     let digest = request_digest(&request);
-    let key = IdempotencyKey {
+    let key = topic_command_key(
         principal_id,
-        command_type: COMMAND_TYPE.into(),
-        scope_marker: request.topic_id.to_string(),
-        key: request.command_id,
-    };
-    let _guard = commit.acquire_command_guard(&key).await?;
-    let snapshot = reads
-        .workbench_snapshot(request.topic_id)
-        .await?
-        .ok_or(WorkbenchError::NotFound)?;
-    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
-    {
-        return Err(WorkbenchError::NotFound);
-    }
+        COMMAND_TYPE,
+        request.topic_id,
+        request.command_id,
+    );
+    let (_guard, snapshot) =
+        member_snapshot(commit, reads, &key, request.topic_id, principal_id).await?;
     if !snapshot.access.facts.related.contains(&principal_id) {
         return Err(WorkbenchError::Invalid(NOT_RELATED.into()));
     }
@@ -469,7 +455,13 @@ impl OfficialContentService {
         topic_id: Uuid,
     ) -> Result<(OfficialContent, LedgerPosition), WorkbenchError> {
         let (content, snapshot) = self.official_content_snapshot(viewer, topic_id).await?;
-        self.recheck_access(viewer, &snapshot).await?;
+        recheck_topic_access(
+            &self.access,
+            viewer,
+            snapshot.access.facts.topic_id,
+            snapshot.access.facts.version,
+        )
+        .await?;
         Ok((content, snapshot.access.authorization_position))
     }
 
@@ -584,24 +576,6 @@ impl OfficialContentService {
         Ok((content, snapshot))
     }
 
-    async fn recheck_access(
-        &self,
-        viewer: Uuid,
-        snapshot: &crate::WorkbenchSnapshot,
-    ) -> Result<(), WorkbenchError> {
-        let recheck = AccessService::new(self.access.clone())
-            .topic_access(viewer, snapshot.access.facts.topic_id)
-            .await?
-            .ok_or(WorkbenchError::NotFound)?;
-        if !recheck.allowed {
-            return Err(WorkbenchError::NotFound);
-        }
-        if recheck.topic_version != snapshot.access.facts.version {
-            return Err(WorkbenchError::Conflict);
-        }
-        Ok(())
-    }
-
     /// The S-02 official view: current and past official versions by handle,
     /// with no member, statement, decision, event or content ids.
     pub async fn read_reflected(
@@ -614,7 +588,13 @@ impl OfficialContentService {
         for record in content.records {
             records.push(record_wire(record, &snapshot, self.content.as_ref()).await?);
         }
-        self.recheck_access(viewer, &snapshot).await?;
+        recheck_topic_access(
+            &self.access,
+            viewer,
+            snapshot.access.facts.topic_id,
+            snapshot.access.facts.version,
+        )
+        .await?;
         let mut records = records.into_iter();
         let current = records.next();
         Ok((

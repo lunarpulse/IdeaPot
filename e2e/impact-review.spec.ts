@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, checkUnderstanding, decisionPanel, expectTopicVersionOf, form, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, noLeaks, officialize, officialTopic, openImpactReview, openPreview, ready, readyUnderstanding, registerExecution, replay, seedPremiseClaims,
-  seedTopic, setupDecisionTopic, stateDecision, understanding, workbench,
+  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, impactChange, impactRead, impactReview, importArtifact,
+  linkArtifact, live, noLeaks, officialize, officialTopic, openImpactReview, openPreview, ready, readyUnderstanding, registerExecution, replay, seedPremiseClaims,
+  seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench,
 } from "./support";
 import type { DecisionFixture, PremiseClaims } from "./support";
 
@@ -66,10 +66,6 @@ const officialDetermined = "Determined: this change reaches a premise of its dec
 const officialUndetermined = "Undetermined: no premise of its decision wording is linked to this change.";
 const checkedBefore = (topic: number) => `Your understanding check at Topic v${topic} no longer counts after this change.`;
 const changedBy = /^Changed by tracer_owner · .+ UTC$/;
-const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-// Waits for another browser's live refresh, or a CLI-triggered one.
-const live = { timeout: 30_000 };
-const cliLive = { timeout: 60_000 };
 
 // Fixed key sets: every optional field is serialized as null.
 const readKeys = ["changes", "current", "read_at_micros", "schema_version", "scope", "topic_version"].sort();

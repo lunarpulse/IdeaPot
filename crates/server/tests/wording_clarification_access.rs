@@ -13,12 +13,14 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
+        inspection::json_keys as keys,
+        relation_fixture::relate_member as relate,
         render_stub::StubContentRenderPort,
     },
     *,
 };
 use ideapot_kernel::{
-    hashchain::{Actor, ActorKind, EventHeader},
+    hashchain::{Actor, ActorKind},
     Uuid,
 };
 use ideapot_web::{
@@ -35,9 +37,8 @@ use ideapot_wire::{
     AiSessionWire, ClarifiedFieldWire, MeaningChangePointWire, ReflectedReadWire,
     ShareSelectionWire, SharingPreviewRequestWire, WordingClarificationRequestWire,
 };
-use serde::de::IgnoredAny;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, Mutex},
 };
 
@@ -93,14 +94,6 @@ fn uuids(text: &str) -> BTreeSet<String> {
             })
         })
         .map(|window| String::from_utf8_lossy(window).into_owned())
-        .collect()
-}
-
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
         .collect()
 }
 
@@ -239,67 +232,6 @@ fn request(
         topic_version,
         wording_version,
     }
-}
-
-/// Relates `member` with a fixture batch, as the S-08 access tests do.
-async fn relate(store: &MemoryCommitPort, owner: Uuid, topic: Uuid, member: Uuid) {
-    let version = store
-        .workbench_snapshot(topic)
-        .await
-        .expect("snapshot")
-        .expect("topic")
-        .access
-        .facts
-        .version;
-    let reference = ContentRef {
-        content_id: Uuid::now_v7(),
-        version: 1,
-    };
-    let event = DomainEvent::TopicMemberRelated(TopicMemberRelated {
-        schema_version: 1,
-        topic_id: topic,
-        member_id: member,
-        reason: reference.clone(),
-    });
-    store
-        .commit(CommitBatch {
-            topic_guard: None,
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id: topic,
-                version,
-            }],
-            events: vec![RecordedDomainEvent {
-                header: EventHeader {
-                    schema_version: 1,
-                    event_id: Uuid::from_u128(9000 + u128::from(version)),
-                    causation_id: Uuid::from_u128(0xdead),
-                    correlation_id: Uuid::from_u128(0xdead),
-                    actor: actor(owner).actor,
-                    recorded_at: 1_700_000_000_000,
-                    stream_id: topic,
-                    payload: canonicalize(&event),
-                },
-                event,
-            }],
-            content_writes: vec![ContentWrite {
-                reference,
-                body: "Decision participant".into(),
-            }],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key: IdempotencyKey {
-                    principal_id: owner,
-                    command_type: "FixtureRelation".into(),
-                    scope_marker: topic.to_string(),
-                    key: Uuid::now_v7(),
-                },
-                request_digest: [0; 32],
-                result_bytes: vec![],
-            },
-        })
-        .await
-        .expect("relate fixture member");
 }
 
 #[tokio::test]

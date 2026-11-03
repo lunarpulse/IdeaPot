@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, commandId, decisionPanel, events, expectTopicVersionOf, form, kinds, noLeaks, officialContent, officialize, openOfficialView, openPreview,
-  previewOpener, previewRegion, probe, register, reloadReflected, replay, setupDecisionTopic as setup, stateDecision as state, submitTo, understanding, workbench,
+  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersionOf, form, kinds, noLeaks, notificationKeys, officialContent,
+  officialize, openOfficialView, openPreview, previewOpener, previewRegion, probe, register, reloadReflected, replay, setupDecisionTopic as setup, stateDecision as state,
+  submitTo, understanding, uuid, workbench,
 } from "./support";
 import type { OfficializePayload } from "./support";
 
@@ -22,7 +23,6 @@ type WorkbenchRead = { claims: { claim_id: string; state: string; review_history
 const notVerification = "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open.";
 const onlyRelated = "Only related members can officialize this decision.";
 const notConsensus = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
-const conflict = "Context changed since you loaded it; reload to compare";
 const conflictShown = "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.";
 const agreementMissing = "Explicit agreement from all related members has not been collected. Silence or a product owner's sole declaration is not consensus.";
 const contentIntro = "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content.";
@@ -36,8 +36,6 @@ const requestKeys = ["command_id", "topic_id", "topic_version", "wording_version
 const resultKeys = ["cursor", "official_version"];
 const readKeys = ["current", "current_wording_version", "past", "read_at_micros", "schema_version", "topic_version"];
 const recordKeys = ["agreed_by", "conditions", "official_version", "officialized_at_micros", "officialized_by", "topic_version", "uncertainty", "wording", "wording_version"];
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
-const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 test("any related member officializes the agreed wording, every member reads it in the official view, and claims keep their states", async ({ browser }) => {
   test.setTimeout(240_000);

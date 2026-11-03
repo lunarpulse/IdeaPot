@@ -13,7 +13,9 @@
 //! objection, each listed objection for its judgment): a live update, a
 //! reload or a lost permission never drops a request whose outcome is
 //! unknown, and only sending that exact request again confirms it.
-use crate::execution::{check, failure, use_retry, Command, Failure, Retry, Wording};
+use crate::command::{
+    check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
+};
 use crate::workbench::{field_error_id, utc, FieldError, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -155,13 +157,6 @@ const MAX_CHARS: usize = 1000;
 const CONFLICT_TEXT: &str =
     "Not recorded: the topic or this objection changed. Reload the impact review and try again.";
 const UNKNOWN_TEXT: &str = "Outcome unknown. Reload the impact review before trying again.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RecoveryWording {
-    reason: &'static str,
-    label: &'static str,
-    busy: &'static str,
-}
 
 const RAISE_RECOVERY: RecoveryWording = RecoveryWording {
     reason: "Submit objection again to confirm sends your earlier request unchanged; it cannot record a second objection.",
@@ -386,13 +381,6 @@ impl Command for JudgeScopeObjectionWire {
 }
 
 // ── Controllers ────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Outcome {
-    seq: u64,
-    success: bool,
-    text: String,
-}
 
 /// One command's state: its retained request, its form input and its last
 /// result. Created by a component that stays mounted while the form comes
@@ -1279,7 +1267,7 @@ mod tests {
     #[test]
     fn failures_keep_the_server_wording_except_conflicts_unavailable_topics_and_unknown_outcomes() {
         for (message, expected) in [
-            (crate::execution::CONFLICT, Some(CONFLICT_TEXT)),
+            (crate::command::CONFLICT, Some(CONFLICT_TEXT)),
             ("not found", Some("Topic unavailable")),
             ("Topic workbench unavailable", None),
             ("unavailable", None),
@@ -1332,7 +1320,7 @@ mod tests {
         dom.in_runtime(|| {
             judge.sending();
             assert_eq!(
-                judge.settle(Err(ServerFnError::new(crate::execution::CONFLICT))),
+                judge.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
                 None
             );
         });
@@ -1474,7 +1462,7 @@ mod tests {
             );
             assert_eq!(raise.recover(), sent);
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::execution::CONFLICT))),
+                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
                 None
             );
             assert!(retry.read().conflicted);
@@ -1508,7 +1496,7 @@ mod tests {
             let mut retry = raise.retry;
             let first = retry.write().submit(0, |_| request("R")).expect("sent");
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::execution::CONFLICT))),
+                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
                 None
             );
             first
@@ -1520,7 +1508,7 @@ mod tests {
             let again = retry.write().submit(0, |_| request("R")).expect("sent");
             assert_eq!(again, first);
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::execution::CONFLICT))),
+                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
                 None
             );
             let mut reload = probe.reload;

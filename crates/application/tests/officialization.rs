@@ -24,6 +24,7 @@ use ideapot_application::{
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        inspection::contains_uuid as has_uuid,
     },
     AccessReadPort, Actor, ActorKind, ClockPort, CommandExecutionGuard, CommentAdded,
     CommentVisibility, CommitBatch, CommitPort, CommitReceipt, ContentRef, ContentStorePort,
@@ -93,19 +94,6 @@ fn digest(topic: Uuid, topic_version: u64, wording_version: u64) -> [u8; 32] {
     hasher.update(topic_version.to_be_bytes());
     hasher.update(wording_version.to_be_bytes());
     hasher.finalize().into()
-}
-
-/// Whether `text` holds anything shaped like a hyphenated UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 /// Owner `owner` (not related), related members `zara` (A) and `mina` (B) —

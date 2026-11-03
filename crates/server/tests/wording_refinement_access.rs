@@ -8,21 +8,21 @@
 
 use dioxus::prelude::ServerFnError;
 use ideapot_application::{
-    canonicalize, handle_membership, handle_open_topic,
+    handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
     testkit::{
         acquisition_stub::AcquisitionStub,
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
+        inspection::json_keys as keys,
+        relation_fixture::relate_member as relate,
         render_stub::StubContentRenderPort,
     },
-    CommitBatch, CommitPort, ContentRef, ContentWrite, DomainEvent, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, MembershipAction, MembershipRequest, OpenTopicRequest,
-    Principal, RecordedDomainEvent, TopicMemberRelated, WorkbenchReadPort,
+    MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
 };
 use ideapot_kernel::{
-    hashchain::{Actor, ActorKind, EventHeader},
+    hashchain::{Actor, ActorKind},
     Uuid,
 };
 use ideapot_web::{
@@ -64,14 +64,6 @@ fn actor(id: Uuid) -> Principal {
 
 fn message(text: &str) -> String {
     ServerFnError::new(text).to_string()
-}
-
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
-        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -189,66 +181,6 @@ async fn understanding(who: Uuid, topic: Uuid, action: UnderstandingActionWire) 
     .await
     .expect("understanding command")
     .target_id
-}
-
-async fn relate(store: &MemoryCommitPort, owner: Uuid, topic: Uuid, member: Uuid) {
-    let version = store
-        .workbench_snapshot(topic)
-        .await
-        .expect("snapshot")
-        .expect("topic")
-        .access
-        .facts
-        .version;
-    let reference = ContentRef {
-        content_id: Uuid::now_v7(),
-        version: 1,
-    };
-    let event = DomainEvent::TopicMemberRelated(TopicMemberRelated {
-        schema_version: 1,
-        topic_id: topic,
-        member_id: member,
-        reason: reference.clone(),
-    });
-    store
-        .commit(CommitBatch {
-            topic_guard: None,
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id: topic,
-                version,
-            }],
-            events: vec![RecordedDomainEvent {
-                header: EventHeader {
-                    schema_version: 1,
-                    event_id: Uuid::from_u128(9000 + u128::from(version)),
-                    causation_id: Uuid::from_u128(0xdead),
-                    correlation_id: Uuid::from_u128(0xdead),
-                    actor: actor(owner).actor,
-                    recorded_at: 1_700_000_000_000,
-                    stream_id: topic,
-                    payload: canonicalize(&event),
-                },
-                event,
-            }],
-            content_writes: vec![ContentWrite {
-                reference,
-                body: "Decision participant".into(),
-            }],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key: IdempotencyKey {
-                    principal_id: owner,
-                    command_type: "FixtureRelation".into(),
-                    scope_marker: topic.to_string(),
-                    key: Uuid::now_v7(),
-                },
-                request_digest: [0; 32],
-                result_bytes: vec![],
-            },
-        })
-        .await
-        .expect("relate fixture member");
 }
 
 #[tokio::test]

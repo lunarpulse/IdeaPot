@@ -147,6 +147,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md`
   summary: `dissent_items` maps an agreement member back to an id by comparing handles (`handle(read.s0, id) == member.handle`); handles are not guaranteed unique, and `handle` falls back to `id.to_string()`, so a collision could mis-key or skip an item.
   evidence: Found by the 4.7 review on 2026-11-01 (`services/attention.rs` ~746-751). No leak. Fix: carry the member id through the agreement wire or assert handle uniqueness.
+  resolved: 2026-11-03, 5.2가 `AgreementRead.member_ids` 내부 carrier(`services/agreement.rs:36,502-506`)와 `attention/items.rs:646-656`의 zip으로 해결했다. handle 역매핑을 없앴으며 wire·DTO는 바꾸지 않았다.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md`
   summary: Attention reads expert exchanges live (not pinned to the topic snapshot), so a request answered or withdrawn between the topic read and the exchange read can show its previous state for one refresh. E1/E2 visibility is re-judged against the final snapshot, so nothing leaks.
@@ -179,6 +180,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
   summary: `#[allow(clippy::too_many_arguments)]` sits on 21 application service functions and methods (epic 4: `breadth_depth.rs`, `expert_exchange.rs` x4, `expert_request.rs` x2; the other 14 in the epic 1-3 `ai_session`, `agreement`, `artifact_handler`, `attachments`, `context_assembler`, `sharing`, `workbench`). Story 4.9 avoided it with port/request bundle structs (`AdoptKeyQuestionsPorts`/`Request`).
   evidence: Changing only some would create a third convention, so move every command to one convention in a separate cleanup; public function signatures and the web and test call sites all change.
+  resolved: 2026-11-03, 5.2가 23곳 모두 port·request struct로 옮겼다. `crates`·`xtask`의 `too_many_arguments` 검색 결과는 0건이며 공개 명령별 port 묶음 규약을 유지한다.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-refactor-sweep-plan.md`
   summary: `services/expert_request.rs::expert_requests` (the 4.4 owner list) is used only by tests and conformance (`persistence.rs` ~5340) since 4.6 moved the web call site to `sent_reflected`.
@@ -197,3 +199,19 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-execution-freeze-plan.md`
   summary: 실행 가역성 재분류와 분류 이견의 공동 판단(OQ-2 잔여).
   evidence: 2026-11-03 사용자가 5.9 계획의 결정 14 기본값을 승인했다. 5.9는 등록 시 고정된 분류로 판단 요청과 정지만 기록하며 재분류·분류 이견 명령은 별도 스토리에서 설계한다.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
+  summary: 네 topic 명령 `*Ports` struct 통합.
+  evidence: 공개 이름 변경이 20개 파일 115곳에 퍼지고 5.2의 명령별 port 묶음 규약을 바꾸므로 다음 규약 정리와 함께 다룬다.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
+  summary: 서비스 `body`/`optional_body` wrapper 7벌과 에픽 5 이전 명령의 inline prelude·길이 접두 공통화.
+  evidence: content 필드 타입과 접근 경로가 다르고 오래된 digest의 바이트를 건드릴 위험에 비해 이득이 작아 이번 동작 보존 정리에서 제외했다.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
+  summary: 웹 5.1·5.5·5.6 retry 상태와 `NoChangeController`/`Controller<T>`를 `command.rs`의 `Retry<T>`로 통합하고 `TopicAgreement` 분할.
+  evidence: focus·잠금·settle 반환 모양이 다르고 안정 컴포넌트 분할은 unmount·task 취소 위험이 있어 동작·focus 회귀 테스트와 함께 별도로 다룬다.
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
+  summary: 테스트 `Recording` spy와 server `actor` 복사본의 testkit 이동.
+  evidence: spy의 ports()가 명령별 port 타입에 묶이고 변형 본문이 다르며 server actor는 대부분 에픽 5 이전의 짧은 helper라 이번 동일 본문 이동에서 제외했다.

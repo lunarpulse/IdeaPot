@@ -32,6 +32,7 @@ use ideapot_application::{
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        inspection::contains_uuid as has_uuid,
         notification_reads::NotificationReads,
     },
     AccessReadPort, AccessService, Actor, ActorKind, AttentionReadPorts, AttentionService,
@@ -120,19 +121,6 @@ fn digest(topic: Uuid, reconsideration: u64, topic_version: u64, reason: &str) -
     hasher.update((reason.len() as u64).to_be_bytes());
     hasher.update(reason.as_bytes());
     hasher.finalize().into()
-}
-
-/// Whether `text` holds anything shaped like a hyphenated UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 fn is_reconsideration(recorded: &RecordedDomainEvent) -> bool {

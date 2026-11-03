@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  commandId, decisionPanel, disclosure, events, executionItem, executions, executionsRead, fillRegistration, form, noLeaks, officialContent, officialTopic,
-  openOfficialView, probe, recordProgress, registerExecution, reloadReflected, replay, run, stateJudgment,
+  cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionItem, executions, executionsRead, fillRegistration, form, holds, live,
+  missing, noLeaks, notificationKeys, officialContent, officialTopic, openOfficialView, probe, recordProgress, registerExecution, reloadReflected, replay, run,
+  stateJudgment, uuid,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -43,13 +44,8 @@ const onlyRelated = "Only related members can register executions.";
 const notRecorder = "Only related members and the assignee can record progress.";
 const notJudge = "Only the topic owner and related members can state a judgment on an execution.";
 const stopped = "This execution is stopped.";
-const conflict = "Context changed since you loaded it; reload to compare";
 const conditionsRequired = "State the risk and conditions for this judgment.";
 const registrationUnknown = "Outcome unknown: the registration may or may not have been recorded. Register again to confirm; the same request is reused.";
-const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
-const missing = (stated: number, required: number) => `Judgment pending: ${stated} of ${required} required judges stated. ${holdsOnly}`;
-const differ = `Judgment pending: the required judges stated different judgments. ${holdsOnly}`;
-const holds = (kind: string, round: number, topic: number) => `Judgment holds: ${kind}. Every required judge stated ${kind} in round ${round} at Topic v${topic}.`;
 const stateLines = {
   not_judged: "Execution state: Not judged",
   maintained: "Execution state: Maintained",
@@ -69,13 +65,7 @@ const executionKeys = [
 ];
 const requestKeys = ["assignee", "command_id", "description", "name", "official_version", "reversibility", "topic_id"];
 const resultKeys = ["cursor", "held", "number", "version"];
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
-const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const utc = "-?\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} UTC";
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// Waits for another browser's live refresh, or a CLI-triggered one.
-const live = { timeout: 30_000 };
-const cliLive = { timeout: 60_000 };
 
 const read = (page: Page) => reloadReflected<ExecutionsRead>(page, executions(page), "Reload executions", "read_executions_reflected");
 /** A read without the per-viewer fields and the read time, to compare what members see. */

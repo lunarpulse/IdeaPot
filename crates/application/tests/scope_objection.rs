@@ -36,6 +36,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
+        inspection::contains_uuid as has_uuid,
     },
     AccessReadPort, Actor, ActorKind, AttentionReadPorts, AttentionService, ChangeCause,
     ChangeCauseKind, ChangeTarget, ClockPort, CommandExecutionGuard, CommitBatch, CommitPort,
@@ -166,19 +167,6 @@ fn key(who: u128, command_type: &str, topic: Uuid, command: Uuid) -> Idempotency
         scope_marker: topic.to_string(),
         key: command,
     }
-}
-
-/// Whether `text` holds anything shaped like a hyphenated UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 fn declarations(batch: &CommitBatch) -> BTreeMap<Uuid, u64> {

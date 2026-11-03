@@ -129,33 +129,6 @@ fn coverage_valid(answer: &ModelAnswer, requested: usize) -> bool {
         })
 }
 
-/// Longest proposed question or misunderstanding, in characters.
-const MAX_PROPOSAL_CHARS: usize = 300;
-
-/// Single-line, trimmed text of 1..=300 characters. Line breaks and tabs from
-/// the model become spaces; any other control character is rejected.
-pub(super) fn proposal_text(text: &str) -> Option<String> {
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return None;
-    }
-    let text: String = text
-        .trim()
-        .chars()
-        .map(|c| {
-            if matches!(c, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let length = text.chars().count();
-    (1..=MAX_PROPOSAL_CHARS).contains(&length).then_some(text)
-}
-
 /// Proposals the product can show: at most 5, each question and possible
 /// misunderstanding 1-300 characters, at most 3 misunderstandings per
 /// question, and no two questions equivalent. Stores the trimmed values; zero
@@ -166,7 +139,7 @@ fn normalize_proposals(answer: &mut ModelAnswer) -> bool {
     }
     let mut seen = BTreeSet::new();
     for proposal in &mut answer.key_questions {
-        let Some(question) = proposal_text(&proposal.question) else {
+        let Some(question) = super::proposal_text(&proposal.question) else {
             return false;
         };
         if proposal.misunderstandings.len()
@@ -176,7 +149,7 @@ fn normalize_proposals(answer: &mut ModelAnswer) -> bool {
         }
         let mut misunderstandings = Vec::with_capacity(proposal.misunderstandings.len());
         for misunderstanding in &proposal.misunderstandings {
-            let Some(text) = proposal_text(misunderstanding) else {
+            let Some(text) = super::proposal_text(misunderstanding) else {
                 return false;
             };
             misunderstandings.push(text);
@@ -847,26 +820,4 @@ pub fn present_breadth_depth_checks(
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::proposal_text;
-
-    #[test]
-    fn proposal_text_rejects_disallowed_controls_before_trimming() {
-        for control in ['\u{000b}', '\u{000c}', '\u{0085}'] {
-            for text in [
-                format!("{control}May narrow scope"),
-                format!("May narrow scope{control}"),
-                format!("{control}May narrow scope{control}"),
-            ] {
-                assert_eq!(proposal_text(&text), None, "{text:?}");
-            }
-        }
-        assert_eq!(
-            proposal_text("\t\r\n May\tnarrow\r\nscope \n\r\t"),
-            Some("May narrow  scope".into())
-        );
-    }
 }

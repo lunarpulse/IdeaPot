@@ -21,6 +21,7 @@ use ideapot_application::{
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
         fakes::make_in_memory_ledger,
+        inspection::{json_keys as keys, uuids},
         render_stub::StubContentRenderPort,
     },
     AccessReadPort, ContentStorePort, DomainEvent, ExecutionEvent, JudgmentRequestEffect,
@@ -73,22 +74,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
-        .collect()
-}
-
-/// Every hyphenated UUID in a serialized response.
-fn uuids(text: &str) -> BTreeSet<Uuid> {
-    (0..text.len().saturating_sub(35))
-        .filter_map(|start| text.get(start..start + 36))
-        .filter_map(|window| Uuid::parse_str(window).ok())
-        .collect()
 }
 
 /// The server function's error text for `message`.

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
-  agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, confirmNoChange, decisionPanel, disclosure, expectTopicVersionOf, fillNoChange, form, impactChange,
-  impactReview, kinds, officialContent, officialize, openImpactReview, openOfficialView, openPreview, probe, reconsiderationPanel, reconsiderationRecord, reloadReflected,
-  replay, setupDecisionTopic, stateDecision, submitTo, understanding, workbench,
+  agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, confirmNoChange, decisionPanel, disclosure, escape,
+  expectTopicVersionOf, fillNoChange, form, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
+  openPreview, probe, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, setupDecisionTopic, stateDecision, statusLine, submitTo,
+  understanding, uuids, workbench,
 } from "./support";
 import type { AgreedWording, DecisionFixture } from "./support";
 
@@ -26,7 +27,6 @@ type Official = DecisionFixture & { material: string; title: string; flow: Agree
 // crates/application/src/services/attention/items.rs).
 const attentionReason = "Official version 1 is under reconsideration after a recorded change.";
 const statementReason = (topic: number) => `The topic changed after your decision statement at Topic v${topic}.`;
-const openHeading = (r: number, n: number) => `Reconsideration ${r} is open for official version ${n}`;
 const pastAgreement = (a: number, r: number, t: number) =>
   `This is the past agreement, recorded at Topic v${a}. Reconsideration ${r} opened at Topic v${t} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.`;
 const notCurrent = (n: number, a: number) =>
@@ -36,24 +36,17 @@ const onlyRelated = "Only related members can confirm that no change is needed."
 const notOpen = "There is no open reconsideration to confirm.";
 const closedStatus = (r: number) => `No change needed recorded. Reconsideration ${r} is closed: every related member confirmed that no change is needed.`;
 const closedNoChange = (r: number, c: number) => `Reconsideration ${r} closed at Topic v${c}: every related member confirmed that no change is needed.`;
-const closedByOfficial = (r: number, m: number) => `Reconsideration ${r} closed when the decision was officialized again as official version ${m}.`;
 const closesOnOfficialize = (r: number, n: number) => `Officializing closes reconsideration ${r}. Official version ${n} then stays as a past official version.`;
 const newAgreement = (t: number, r: number, p: number) => `New agreement: officialized at Topic v${t} after reconsideration ${r} of official version ${p}.`;
 const reconsidered = (r: number, m: number, t: number) => `Reconsidered after a recorded change (reconsideration ${r}); replaced by official version ${m} at Topic v${t}.`;
 const openLine = (r: number, n: number, t: number) => `Reconsideration ${r} of official version ${n} — open since Topic v${t}`;
 const noChangeLine = (r: number, n: number, c: number) => `Reconsideration ${r} of official version ${n} — closed at Topic v${c}: no change needed`;
-const reofficializedLine = (r: number, n: number, m: number, c: number) => `Reconsideration ${r} of official version ${n} — closed by official version ${m} at Topic v${c}`;
-const opened = (x: number, text: string) => `Opened reconsideration — Topic v${x}: ${text}`;
 const added = (x: number, text: string) => `Added while open — Topic v${x}: ${text}`;
 const revisedCause = (title: string, from: number, x: number, why: string) => `No longer current: “${title}” changed from v${from} to v${from + 1} at Topic v${x}. Reason: ${why}.`;
-const statusLine = (official: number, topic: number) => `Official version ${official} records decision wording v1 at Topic v${topic}. Read it in the Official view of the topic workbench.`;
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const recoveryReason = "Outcome unknown: your confirmation may or may not have been recorded. Confirm no change needed again to confirm; the same request is reused.";
 const requestKeys = ["command_id", "reason", "reconsideration", "topic_id", "topic_version"];
 const resultKeys = ["closed", "cursor", "reconsideration"];
-const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-// Waits for a CLI-triggered live refresh.
-const cliLive = { timeout: 60_000 };
 
 test("a recorded material revision opens reconsideration in its own commit for every member, a later cause joins it, and officializing again separates the past and the new agreement", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -400,8 +393,4 @@ async function topicAt(fixture: Official, version: number) {
 function onlyIds(text: string, unique: string, allowed: string[]) {
   const permitted = new Set(allowed.map(id => id.toLowerCase()));
   for (const id of text.split(unique).join("").match(uuids) ?? []) expect(permitted.has(id.toLowerCase()), id).toBe(true);
-}
-
-function escape(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

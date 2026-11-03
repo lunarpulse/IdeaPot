@@ -2,20 +2,18 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, ask, decisionPanel, expectTopicVersionOf, kinds, noLeaks, openSession,
+  agreeOnWording, ask, decisionPanel, expectTopicVersionOf, kinds, live, noLeaks, openSession,
   privatePanel, probe, refinementRegion, register, reloadReflected, remaining, replay,
-  setupDecisionTopic, submitRefinement, suggestWording, wordingChange, wordingClarification, workbench,
+  setupDecisionTopic, submitRefinement, suggestWording, uuids as uuid, wordingChange, wordingClarification, workbench,
 } from "./support";
 import type { WordingClarificationPayload } from "./support";
 
 if (!process.env.IDEAPOT_CLI || [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD].some(value => !value)) {
   throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 }
-const live = { timeout: 30_000 };
 const unknown = "The outcome of your suggestion request is unknown. Request again to confirm; the same request is reused.";
 const onlyRelated = "Only related members can request an AI wording suggestion.";
 const secrets = ["Synthetic clarified wording", "Synthetic point"];
-const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const item = (page: Page, n: number) => wordingClarification(page).locator(`#wording-clarification-${n}`);
 const questions = async (page: Page) => Number((await remaining(page).innerText()).match(/\d+$/)![0]);
 const readAgreement = (page: Page) => reloadReflected<Record<string, unknown>>(page, decisionPanel(page), "Reload decision", "read_topic_agreement_reflected");

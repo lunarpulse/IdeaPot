@@ -1114,3 +1114,27 @@ export async function judgeScopeObjection(page: Page, number: number, judgment: 
   await expect(result).toBeFocused();
   return command;
 }
+
+// Shared expectations (epic 5).
+// Waits for another browser's live refresh, or a CLI-triggered one.
+export const live = { timeout: 30_000 };
+export const cliLive = { timeout: 60_000 };
+export const conflict = "Context changed since you loaded it; reload to compare";
+export const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
+export const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+export const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
+export const missing = (stated: number, required: number) => `Judgment pending: ${stated} of ${required} required judges stated. ${holdsOnly}`;
+export const differ = `Judgment pending: the required judges stated different judgments. ${holdsOnly}`;
+export const holds = (kind: string, round: number, topic: number) => `Judgment holds: ${kind}. Every required judge stated ${kind} in round ${round} at Topic v${topic}.`;
+export const haltedState = "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.";
+export const haltedOpen = (t: number, v: number, r: number) =>
+  `Judgment requested at Topic v${t}: official version ${v} is under reconsideration (reconsideration ${r}). This execution is treated as irreversible, so it is halted until every required judge states the same judgment.`;
+export const haltedClosed = (t: number, v: number, r: number) =>
+  `Judgment requested at Topic v${t} for reconsideration ${r} of official version ${v}. The reconsideration is closed, but this execution stays halted until every required judge states the same judgment.`;
+export const openHeading = (r: number, n: number) => `Reconsideration ${r} is open for official version ${n}`;
+export const closedByOfficial = (r: number, m: number) => `Reconsideration ${r} closed when the decision was officialized again as official version ${m}.`;
+export const statusLine = (official: number, topic: number) => `Official version ${official} records decision wording v1 at Topic v${topic}. Read it in the Official view of the topic workbench.`;
+export const opened = (x: number, text: string) => `Opened reconsideration — Topic v${x}: ${text}`;
+export const reofficializedLine = (r: number, n: number, m: number, c: number) => `Reconsideration ${r} of official version ${n} — closed by official version ${m} at Topic v${c}`;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notShared, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
+import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -21,7 +21,6 @@ type ExpertRequest = { request_id: string; session_id: string; recipient_id: str
 type Incoming = { request_id: string; requester: string; question: string; reason: string; context_topic_version: number; sent_at_micros: number };
 
 const incomingKeys = ["context_topic_version", "question", "reason", "request_id", "requester", "sent_at_micros"];
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 const pendingVisible = `Pending — ${handles[1]} can see this request. No response yet.`;
 const pendingHidden = "Pending — the recipient can no longer see this request. The question it used is not returned.";
 

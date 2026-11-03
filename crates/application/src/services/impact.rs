@@ -7,7 +7,7 @@ use std::{
 
 use super::{
     context_reason::{self, ContextCause},
-    member_name, premise,
+    member_name, premise, recheck_topic_access,
     workbench::{objection_models, state_label, WorkbenchError},
 };
 use crate::{
@@ -134,16 +134,13 @@ impl ImpactReviewService {
         )
         .await?;
         join_reconsiderations(&mut review);
-        let access = AccessService::new(self.access.clone())
-            .topic_access(viewer, topic_id)
-            .await?
-            .ok_or(WorkbenchError::NotFound)?;
-        if !access.allowed {
-            return Err(WorkbenchError::NotFound);
-        }
-        if access.topic_version != snapshot.access.facts.version {
-            return Err(WorkbenchError::Conflict);
-        }
+        recheck_topic_access(
+            &self.access,
+            viewer,
+            topic_id,
+            snapshot.access.facts.version,
+        )
+        .await?;
         Ok((review, snapshot.access.authorization_position))
     }
 

@@ -18,6 +18,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
+        inspection::{json_keys as keys, uuids},
         render_stub::StubContentRenderPort,
     },
     AccessReadPort, AttachmentReservation, BlobKey, ContentRef, ContentStorePort,
@@ -49,9 +50,8 @@ use ideapot_wire::{
     ImpactAgreementOutcomeWire, ImpactCauseKindWire, ImpactReconsiderationWire, ImpactReviewWire,
     ImpactUnderstandingWire, ReconsiderationStatusWire, ReflectedReadWire,
 };
-use serde::de::IgnoredAny;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -69,24 +69,8 @@ fn actor(id: Uuid) -> Principal {
     }
 }
 
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
-        .collect()
-}
-
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
     keys(&serde_json::to_string(value).expect("DTO"))
-}
-
-/// Every hyphenated UUID in a serialized response.
-fn uuids(text: &str) -> BTreeSet<Uuid> {
-    (0..text.len().saturating_sub(35))
-        .filter_map(|start| text.get(start..start + 36))
-        .filter_map(|window| Uuid::parse_str(window).ok())
-        .collect()
 }
 
 /// The read without its clock and the viewer's own checks and own

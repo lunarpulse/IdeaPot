@@ -33,6 +33,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        inspection::uuids,
     },
     AccessReadPort, Actor, ActorKind, AlignmentInvalidated, ArtifactImported,
     AttachmentReservation, BlobKey, ChangeCause, ChangeCauseKind, ChangeTarget, ClockPort,
@@ -125,14 +126,6 @@ fn human(n: u128) -> Principal {
             id: id(n).to_string(),
         },
     }
-}
-
-/// Every hyphenated UUID in a serialized read.
-fn uuids(text: &str) -> BTreeSet<Uuid> {
-    (0..text.len().saturating_sub(35))
-        .filter_map(|start| text.get(start..start + 36))
-        .filter_map(|window| Uuid::parse_str(window).ok())
-        .collect()
 }
 
 /// The read without the read time, the viewer's own checks, own "no change

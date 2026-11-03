@@ -26,6 +26,7 @@ use ideapot_application::{
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        inspection::contains_uuid as has_uuid,
     },
     AccessReadPort, Actor, ActorKind, ClockPort, CommandExecutionGuard, CommentAdded,
     CommentVisibility, CommitBatch, CommitPort, CommitReceipt, DomainEvent, EventHeader,
@@ -167,19 +168,6 @@ fn judgment_digest(
     }
     lp(&mut hasher, REVIEW);
     hasher.finalize().into()
-}
-
-/// Whether `text` holds anything shaped like a hyphenated UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 /// The read with every viewer-specific flag cleared.

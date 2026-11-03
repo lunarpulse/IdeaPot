@@ -1,12 +1,14 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Atomic reactions and joint confirmation of a recorded agreement's context.
+use super::topic_command::{
+    length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+};
 use super::workbench::WorkbenchError;
-use super::{context_reason, member_name, text_block, LineProblem};
+use super::{context_reason, member_name, text_block};
 use crate::{
-    AccessReadPort, AccessService, ActorKind, ChangeCause, ClockPort, CommitBatch, CommitPort,
-    ContentRef, ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort,
-    IdempotencyKey, IdempotencyRecord, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    ChangeCause, ClockPort, CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite,
+    DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyRecord, Principal, RecordedDomainEvent,
+    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::{
     self,
@@ -183,24 +185,18 @@ async fn confirm_inner(
     principal: &Principal,
     request: ConfirmNoChangeRequest,
 ) -> Result<(NoChangeReceipt, bool), WorkbenchError> {
-    let principal_id = principal
-        .actor
-        .id
-        .parse::<Uuid>()
-        .map_err(|_| WorkbenchError::NotFound)?;
-    if principal.actor.kind != ActorKind::Human {
-        return Err(WorkbenchError::Invalid(
-            "Only a person can confirm that no change is needed.".into(),
-        ));
-    }
+    let principal_id = person(
+        principal,
+        "Only a person can confirm that no change is needed.",
+    )?;
     let reason = text_block(&request.reason, 1000).map_err(|problem| {
-        WorkbenchError::Invalid(
-            match problem {
-                LineProblem::Empty => "Give a reason why no change is needed.",
-                LineProblem::Control => "Remove control characters from the reason.",
-                LineProblem::TooLong => "Keep the reason to 1000 characters or fewer.",
-            }
-            .into(),
+        line_problem_error(
+            problem,
+            [
+                "Give a reason why no change is needed.",
+                "Remove control characters from the reason.",
+                "Keep the reason to 1000 characters or fewer.",
+            ],
         )
     })?;
     let mut hasher = Sha256::new();
@@ -208,25 +204,22 @@ async fn confirm_inner(
     hasher.update(request.topic_id.as_bytes());
     hasher.update(request.reconsideration.to_be_bytes());
     hasher.update(request.topic_version.to_be_bytes());
-    hasher.update((reason.len() as u64).to_be_bytes());
-    hasher.update(reason.as_bytes());
+    length_prefixed(&mut hasher, reason);
     let digest = hasher.finalize().into();
-    let key = IdempotencyKey {
+    let key = topic_command_key(
         principal_id,
-        command_type: "ConfirmNoChangeNeeded".into(),
-        scope_marker: request.topic_id.to_string(),
-        key: request.command_id,
-    };
-    let _guard = ports.commit.acquire_command_guard(&key).await?;
-    let snapshot = ports
-        .reads
-        .workbench_snapshot(request.topic_id)
-        .await?
-        .ok_or(WorkbenchError::NotFound)?;
-    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
-    {
-        return Err(WorkbenchError::NotFound);
-    }
+        "ConfirmNoChangeNeeded",
+        request.topic_id,
+        request.command_id,
+    );
+    let (_guard, snapshot) = member_snapshot(
+        ports.commit,
+        ports.reads,
+        &key,
+        request.topic_id,
+        principal_id,
+    )
+    .await?;
     if !snapshot.access.facts.related.contains(&principal_id) {
         return Err(reconsideration_error(ReconsiderationError::NotRelated));
     }

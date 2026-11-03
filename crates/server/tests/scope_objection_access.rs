@@ -13,6 +13,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
+        inspection::{contains_uuid, json_keys as keys},
         render_stub::StubContentRenderPort,
     },
     MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
@@ -31,8 +32,7 @@ use ideapot_wire::{
     ScopeJudgmentWire, ScopeObjectionResultWire, ScopeObjectionStatusWire, ScopeOutcomeWire,
     ScopePendingWire,
 };
-use serde::de::IgnoredAny;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 const IMPACT: &str = "My team runs the pilot rollout";
 const REASON: &str = "I operate the rollout scripts";
@@ -46,29 +46,8 @@ fn actor(id: Uuid) -> Principal {
     }
 }
 
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
-        .collect()
-}
-
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
     keys(&serde_json::to_string(value).expect("DTO"))
-}
-
-/// Any hyphenated UUID, whatever its version.
-fn contains_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 /// The server function's error text for `message`.

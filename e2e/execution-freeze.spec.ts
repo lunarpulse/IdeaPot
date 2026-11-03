@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  attentionRead, attentionReasons, checkUnderstanding, commandId, confirmNoChange, decisionPanel, disclosure, events, executionItem, executionRequest, executions,
-  executionsRead, expectTopicVersionOf, form, impactChange, officialContent, officialize, officialTopic, openImpactReview, openOfficialView, openPreview, probe, ready,
-  reconsiderationPanel, recordProgress, registerExecution, reloadReflected, replay, stateDecision, stateJudgment, understanding, workbench,
+  attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, disclosure, events,
+  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, haltedClosed, haltedOpen, haltedState, holds, impactChange, live, missing,
+  officialContent, officialize, officialTopic, openHeading, openImpactReview, openOfficialView, openPreview, probe, ready, reconsiderationPanel, recordProgress,
+  registerExecution, reloadReflected, replay, stateDecision, stateJudgment, statusLine, understanding, uuid, workbench,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -36,12 +37,7 @@ type Fixture = { directory: string; unique: string; pages: Page[]; official: Off
 
 // Exact S-02, S-09 and attention strings (crates/web/src/{execution,impact,reconsideration}.rs, crates/domain/src/execution.rs,
 // crates/application/src/services/attention/items.rs).
-const haltedState = "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.";
 const stoppedState = "Execution state: Stopped. Progress and completion are refused until every required judge states Resume.";
-const haltedOpen = (t: number, v: number, r: number) =>
-  `Judgment requested at Topic v${t}: official version ${v} is under reconsideration (reconsideration ${r}). This execution is treated as irreversible, so it is halted until every required judge states the same judgment.`;
-const haltedClosed = (t: number, v: number, r: number) =>
-  `Judgment requested at Topic v${t} for reconsideration ${r} of official version ${v}. The reconsideration is closed, but this execution stays halted until every required judge states the same judgment.`;
 const neededOpen = (t: number, v: number, r: number) =>
   `Judgment needed since Topic v${t}: official version ${v} is under reconsideration (reconsideration ${r}). This execution is reversible, so it may continue while every required judge states a judgment with its risk and conditions.`;
 const impactHalted = (r: number, v: number) => `Halted pending judgment since reconsideration ${r} of official version ${v}.`;
@@ -50,18 +46,10 @@ const haltedReason = (n: number, r: number, v: number) => `Execution ${n} is hal
 const neededReason = (n: number, r: number, v: number) => `Execution ${n} needs a joint judgment after reconsideration ${r} of official version ${v} opened.`;
 const haltedRefusal = "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.";
 const stoppedRefusal = "This execution is stopped.";
-const conflict = "Context changed since you loaded it; reload to compare";
 const judgmentUnknown = "Outcome unknown: your judgment may or may not have been recorded. State judgment again to confirm; the same request is reused.";
-const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
-const missing = (stated: number, required: number) => `Judgment pending: ${stated} of ${required} required judges stated. ${holdsOnly}`;
-const differ = `Judgment pending: the required judges stated different judgments. ${holdsOnly}`;
-const holds = (kind: string, round: number, topic: number) => `Judgment holds: ${kind}. Every required judge stated ${kind} in round ${round} at Topic v${topic}.`;
 const OWNER = "topic owner, related member";
 const RELATED = "related member";
 const notStated = [`${handles[0]} (${OWNER}) — not stated in this round`, `${handles[1]} (${RELATED}) — not stated in this round`];
-const openHeading = (r: number, n: number) => `Reconsideration ${r} is open for official version ${n}`;
-const closedByOfficial = (r: number, m: number) => `Reconsideration ${r} closed when the decision was officialized again as official version ${m}.`;
-const statusLine = (official: number, topic: number) => `Official version ${official} records decision wording v1 at Topic v${topic}. Read it in the Official view of the topic workbench.`;
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const requestKeys = ["effect", "official_version", "reconsideration", "reconsideration_open", "requested_at_micros", "topic_version"];
 // The 5.3 key set: an execution without an open request carries no `judgment_request` key.
@@ -69,10 +57,6 @@ const executionKeys = [
   "allowed_judgments", "assignee", "completed", "description", "held", "judges", "name", "number", "official_version", "pending_reason", "progress",
   "registered_at_micros", "registered_by", "reversibility", "round", "round_status", "state", "treated_as_irreversible", "version", "viewer_may_record_progress",
 ];
-const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-// Waits for another browser's live refresh, or a CLI-triggered one.
-const live = { timeout: 30_000 };
-const cliLive = { timeout: 60_000 };
 
 const read = (page: Page) => reloadReflected<ExecutionsRead>(page, executions(page), "Reload executions", "read_executions_reflected");
 const numbered = (value: ExecutionsRead, number: number) => value.executions.find(execution => execution.number === number)!;

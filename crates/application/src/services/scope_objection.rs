@@ -17,13 +17,15 @@
 //! stream.
 use super::execution::topic_owner;
 use super::reconsideration::{react, ReconsiderationReactionInput};
+use super::topic_command::{
+    length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+};
 use super::workbench::WorkbenchError;
-use super::{member_name, text_block, LineProblem};
+use super::{member_name, text_block};
 use crate::{
-    AccessReadPort, AccessService, ActorKind, ClockPort, CommandExecutionGuard, CommitBatch,
-    CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion,
-    IdPort, IdempotencyKey, IdempotencyRecord, Principal, RecordedDomainEvent, TopicAccessFacts,
-    Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    ClockPort, CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
+    ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, Principal,
+    RecordedDomainEvent, TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     cause::{ChangeCause, ChangeCauseKind, ChangeTarget},
@@ -130,18 +132,8 @@ struct StoredReceipt {
     outcome: Option<ScopeOutcome>,
 }
 
-fn invalid(message: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(message.into())
-}
-
 fn block<'t>(text: &'t str, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
-    text_block(text, TEXT_MAX).map_err(|found| {
-        invalid(match found {
-            LineProblem::Empty => messages[0],
-            LineProblem::Control => messages[1],
-            LineProblem::TooLong => messages[2],
-        })
-    })
+    text_block(text, TEXT_MAX).map_err(|found| line_problem_error(found, messages))
 }
 
 /// Refusals keep their own sentence; a non-member is `not found`, a stale
@@ -165,12 +157,6 @@ fn judgment_code(judgment: ScopeJudgment) -> u8 {
     }
 }
 
-/// Byte length (u64 big-endian) followed by the UTF-8 bytes.
-fn length_prefixed(hasher: &mut Sha256, text: &str) {
-    hasher.update((text.len() as u64).to_be_bytes());
-    hasher.update(text.as_bytes());
-}
-
 fn raise_digest(topic_id: Uuid, impact: &str, reason: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"scope-objection-raise-v1");
@@ -189,55 +175,6 @@ fn judge_digest(request: &JudgeScopeObjectionRequest, reason: &str) -> [u8; 32] 
     hasher.update([judgment_code(request.judgment)]);
     length_prefixed(&mut hasher, reason);
     hasher.finalize().into()
-}
-
-/// The person behind a command: an unparsable id is `not found`, and anyone
-/// but a person is refused before any read or guard.
-fn person(principal: &Principal) -> Result<Uuid, WorkbenchError> {
-    let principal_id = principal
-        .actor
-        .id
-        .parse::<Uuid>()
-        .map_err(|_| WorkbenchError::NotFound)?;
-    if principal.actor.kind != ActorKind::Human {
-        return Err(invalid(NOT_HUMAN));
-    }
-    Ok(principal_id)
-}
-
-fn command_key(
-    principal_id: Uuid,
-    command_type: &str,
-    topic_id: Uuid,
-    command_id: Uuid,
-) -> IdempotencyKey {
-    IdempotencyKey {
-        principal_id,
-        command_type: command_type.into(),
-        scope_marker: topic_id.to_string(),
-        key: command_id,
-    }
-}
-
-/// The command guard and the one snapshot the command is judged on. A
-/// non-member and a missing topic are both `not found`.
-async fn member_snapshot(
-    ports: &ScopeObjectionPorts<'_>,
-    key: &IdempotencyKey,
-    topic_id: Uuid,
-    principal_id: Uuid,
-) -> Result<(Box<dyn CommandExecutionGuard>, WorkbenchSnapshot), WorkbenchError> {
-    let guard = ports.commit.acquire_command_guard(key).await?;
-    let snapshot = ports
-        .reads
-        .workbench_snapshot(topic_id)
-        .await?
-        .ok_or(WorkbenchError::NotFound)?;
-    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
-    {
-        return Err(WorkbenchError::NotFound);
-    }
-    Ok((guard, snapshot))
 }
 
 fn receipt(
@@ -409,13 +346,14 @@ async fn raise_inner(
     principal: &Principal,
     request: RaiseScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal)?;
+    let principal_id = person(principal, NOT_HUMAN)?;
     let impact = block(&request.impact, IMPACT_MESSAGES)?;
     let reason = block(&request.reason, PARTICIPATION_MESSAGES)?;
     let topic_id = request.topic_id;
-    let key = command_key(principal_id, RAISE, topic_id, request.command_id);
+    let key = topic_command_key(principal_id, RAISE, topic_id, request.command_id);
     let digest = raise_digest(topic_id, impact, reason);
-    let (_guard, snapshot) = member_snapshot(ports, &key, topic_id, principal_id).await?;
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
     let facts = &snapshot.access.facts;
     let state = fold_scope_objections(&snapshot)?;
     if facts.related.contains(&principal_id) {
@@ -505,12 +443,13 @@ async fn judge_inner(
     principal: &Principal,
     request: JudgeScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal)?;
+    let principal_id = person(principal, NOT_HUMAN)?;
     let reason = block(&request.reason, JUDGMENT_MESSAGES)?;
     let topic_id = request.topic_id;
-    let key = command_key(principal_id, JUDGE, topic_id, request.command_id);
+    let key = topic_command_key(principal_id, JUDGE, topic_id, request.command_id);
     let digest = judge_digest(&request, reason);
-    let (_guard, snapshot) = member_snapshot(ports, &key, topic_id, principal_id).await?;
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
     let facts = &snapshot.access.facts;
     let state = fold_scope_objections(&snapshot)?;
     let owner = topic_owner(&snapshot)?;

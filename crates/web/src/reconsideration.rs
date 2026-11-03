@@ -7,7 +7,7 @@
 //! the stable S-08 component, so live updates, a reload or the panel closing
 //! never drop it; an unknown outcome is confirmed only by sending that exact
 //! request again.
-use crate::execution::{check, failure, use_retry, Command, Failure, Retry};
+use crate::command::{check, failure, use_retry, Command, Failure, Outcome, Retry};
 use crate::workbench::{utc, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -244,13 +244,6 @@ impl Command for ConfirmNoChangeNeededWire {
 }
 
 // ── Controller: owned by the stable S-08 component ─────────────────────────
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Outcome {
-    seq: u64,
-    success: bool,
-    text: String,
-}
 
 /// The "no change needed" command state. Created by the S-08 component, which
 /// stays mounted while the panel, its form and the reconsideration itself come
@@ -852,7 +845,7 @@ mod tests {
     #[test]
     fn failures_keep_the_server_wording_except_conflicts_and_unknown_outcomes() {
         for (message, expected) in [
-            (crate::execution::CONFLICT, Some(CONFLICT_TEXT)),
+            (crate::command::CONFLICT, Some(CONFLICT_TEXT)),
             ("not found", Some("Topic unavailable")),
             ("Topic workbench unavailable", None),
             ("unavailable", None),

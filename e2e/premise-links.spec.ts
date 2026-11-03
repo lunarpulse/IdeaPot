@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attention, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, form, kinds, loseAgreementAcknowledgement, officialContent,
-  openOfficialView, premiseBox, premiseStatus, probe, readyUnderstanding, register, reloadReflected, replay, seedPremiseClaims, seedTopic, signIn,
-  stateDecision, submitTo, understanding, workbench,
+  attention, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, form, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent,
+  opened, openOfficialView, premiseBox, premiseStatus, probe, readyUnderstanding, register, reloadReflected, replay, seedPremiseClaims, seedTopic, signIn, stateDecision,
+  submitTo, understanding, uuids, workbench,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -36,9 +36,6 @@ const statusNeeded = (wording: number, topic: number) => `Premise changed — re
 const statusReviewed = (wording: number, topic: number) => `Premise changed at Topic v${topic}. Every related member stated on decision wording v${wording} again since.`;
 const reconsiderationOpen = (agreed: number, openedAt: number) =>
   `This is the past agreement, recorded at Topic v${agreed}. Reconsideration 1 opened at Topic v${openedAt} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.`;
-const opened = (topic: number, text: string) => `Opened reconsideration — Topic v${topic}: ${text}`;
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
-const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 test("a linked premise's chain change advances the topic for every member, and stating again resolves it", async ({ browser }) => {
   test.setTimeout(240_000);

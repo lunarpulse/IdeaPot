@@ -1,0 +1,209 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Shared web command machinery: how a submission failed, client text checks
+//! in the server's limits and wording, and the retained request that keeps
+//! its command id until the server settles it.
+use crate::workbench::Fields;
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+
+pub(crate) const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+
+/// How a submission failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The server may or may not have recorded it; only the exact retained
+    /// request is sent again to confirm.
+    Unknown,
+    /// Not recorded: the topic or the target changed. The next explicit
+    /// reload forgets the command.
+    Conflict,
+    /// Not recorded, in the server's wording (an unavailable topic says so).
+    Rejected(String),
+}
+
+pub(crate) fn failure(error: &ServerFnError) -> Failure {
+    match error {
+        ServerFnError::ServerError { message, .. } => match message.as_str() {
+            CONFLICT => Failure::Conflict,
+            "not found" => Failure::Rejected("Topic unavailable".into()),
+            "Topic workbench unavailable" | "unavailable" => Failure::Unknown,
+            other => Failure::Rejected(other.into()),
+        },
+        _ => Failure::Unknown,
+    }
+}
+
+// ── Client validation: the server's limits and wording ─────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextProblem {
+    Empty,
+    Control,
+    TooLong,
+}
+
+/// Trims and checks emptiness, control characters (a block keeps `\n`) and
+/// the character count, in the server's order.
+fn checked(text: &str, max_chars: usize, block: bool) -> Result<String, TextProblem> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(TextProblem::Empty);
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !(block && c == '\n'))
+    {
+        return Err(TextProblem::Control);
+    }
+    if text.chars().count() > max_chars {
+        return Err(TextProblem::TooLong);
+    }
+    Ok(text.to_owned())
+}
+
+/// Messages for `Empty`, `Control` and `TooLong`.
+pub(crate) type Wording = [&'static str; 3];
+
+pub(crate) fn check(
+    errors: &mut Fields,
+    field: &'static str,
+    text: &str,
+    max_chars: usize,
+    block: bool,
+    wording: Wording,
+) -> Option<String> {
+    match checked(text, max_chars, block) {
+        Ok(text) => Some(text),
+        Err(problem) => {
+            let message = match problem {
+                TextProblem::Empty => wording[0],
+                TextProblem::Control => wording[1],
+                TextProblem::TooLong => wording[2],
+            };
+            errors.insert(field.into(), message.into());
+            None
+        }
+    }
+}
+
+// ── Command retry: a request keeps its command id until it is settled ─────
+
+pub(crate) trait Command: Clone + PartialEq {
+    fn command_id(&self) -> Uuid;
+    fn with_command_id(self, command_id: Uuid) -> Self;
+}
+
+/// The retained request when the input is unchanged, otherwise a new command.
+pub(crate) fn retained<T: Command>(previous: Option<T>, candidate: T) -> T {
+    match previous {
+        Some(previous) if candidate.clone().with_command_id(previous.command_id()) == previous => {
+            previous
+        }
+        _ => candidate.with_command_id(Uuid::now_v7()),
+    }
+}
+
+/// A command controller's retained request. A sent request stays until the
+/// server confirms it; an unknown outcome is confirmed only by sending that
+/// exact request again, and only a conflict lets an explicit reload start a
+/// new command at the current version.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Retry<T> {
+    pub(crate) request: Option<T>,
+    /// The version the input was drafted against.
+    pub(crate) draft: Option<u64>,
+    pub(crate) pending: bool,
+    pub(crate) unknown: bool,
+    pub(crate) conflicted: bool,
+}
+
+impl<T: Command> Retry<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            request: None,
+            draft: None,
+            pending: false,
+            unknown: false,
+            conflicted: false,
+        }
+    }
+
+    /// The first edit pins the version the input is drafted against.
+    pub(crate) fn drafting(&mut self, version: u64) {
+        self.draft = Some(self.draft.unwrap_or(version));
+    }
+
+    /// A submission of the new-command form: none while a request is in
+    /// flight or its outcome is unknown, otherwise the retained request for
+    /// unchanged input or a new command.
+    pub(crate) fn submit(&mut self, version: u64, candidate: impl FnOnce(u64) -> T) -> Option<T> {
+        if self.pending || self.unknown {
+            return None;
+        }
+        let version = *self.draft.get_or_insert(version);
+        let request = retained(self.request.take(), candidate(version));
+        self.request = Some(request.clone());
+        self.pending = true;
+        self.conflicted = false;
+        Some(request)
+    }
+
+    /// The exact retained request, to confirm an unknown outcome.
+    pub(crate) fn recover(&mut self) -> Option<T> {
+        if self.pending || !self.unknown {
+            return None;
+        }
+        let request = self.request.clone()?;
+        self.pending = true;
+        Some(request)
+    }
+
+    pub(crate) fn succeeded(&mut self) {
+        *self = Self::new();
+    }
+
+    pub(crate) fn failed(&mut self, failure: &Failure) {
+        self.pending = false;
+        self.unknown = *failure == Failure::Unknown;
+        self.conflicted = *failure == Failure::Conflict;
+    }
+
+    /// An explicit reload forgets only a conflicted command; an in-flight or
+    /// unknown one keeps its exact request.
+    pub(crate) fn reloaded(&mut self) {
+        if self.conflicted {
+            *self = Self::new();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub(crate) seq: u64,
+    pub(crate) success: bool,
+    pub(crate) text: String,
+}
+
+/// A command controller's retained request. The controller stays mounted
+/// while its form comes and goes, so a reload, a live change or a lost
+/// permission cannot drop it; the reload only forgets a conflicted command.
+pub(crate) fn use_retry<T: Command + 'static>(reload_generation: u64) -> Signal<Retry<T>> {
+    let mut retry = use_signal(Retry::<T>::new);
+    let mut applied = use_signal(|| reload_generation);
+    use_effect(use_reactive!(|reload_generation| {
+        if *applied.peek() != reload_generation {
+            applied.set(reload_generation);
+            if retry.peek().conflicted {
+                retry.write().reloaded();
+            }
+        }
+    }));
+    retry
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RecoveryWording {
+    pub(crate) reason: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) busy: &'static str,
+}

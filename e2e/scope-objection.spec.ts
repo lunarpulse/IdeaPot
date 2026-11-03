@@ -5,10 +5,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionItems, attentionRead, attentionReasons, checkUnderstanding, commandId, decisionPanel, disclosure, events, executionItem, executionRequest, executions,
-  executionsRead, fillScopeJudgment, fillScopeObjection, impactChange, impactRead, impactReview, impactScope, judgeScopeObjection, noLeaks, officialContent, officialize,
-  officialTopic, openImpactReview, openOfficialView, openPreview, previewOpener, probe, raiseScopeObjection, ready, reconsiderationRecord, registerExecution,
-  reloadReflected, replay, run, scopeJudgedLine, scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision,
+  attentionItems, attentionRead, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
+  executionRequest, executions, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
+  impactScope, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent, officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview,
+  previewOpener, probe, raiseScopeObjection, ready, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, run, scopeJudgedLine,
+  scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
 } from "./support";
 import type { JudgeScopeObjectionRequest, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
 
@@ -59,17 +60,8 @@ const scopeCause = (o: string, t: number, n: number) => `Participation scope cha
 const alreadyRelated = "You are already a related member of this topic.";
 const alreadyOpen = "You already have an open participation objection on this topic.";
 const alreadyDecided = "This participation objection is already decided.";
-const conflict = "Context changed since you loaded it; reload to compare";
 const raiseRecoveryReason = "Submit objection again to confirm sends your earlier request unchanged; it cannot record a second objection.";
 const judgeRecoveryReason = "Submit judgment again to confirm sends your earlier request unchanged; it cannot record a second judgment.";
-const haltedState = "Execution state: Halted pending judgment. Progress and completion are refused until every required judge states the same judgment: Stop or Resume.";
-const haltedOpen = (t: number, v: number, r: number) =>
-  `Judgment requested at Topic v${t}: official version ${v} is under reconsideration (reconsideration ${r}). This execution is treated as irreversible, so it is halted until every required judge states the same judgment.`;
-const haltedClosed = (t: number, v: number, r: number) =>
-  `Judgment requested at Topic v${t} for reconsideration ${r} of official version ${v}. The reconsideration is closed, but this execution stays halted until every required judge states the same judgment.`;
-const opened = (x: number, text: string) => `Opened reconsideration — Topic v${x}: ${text}`;
-const reofficializedLine = (r: number, n: number, m: number, c: number) => `Reconsideration ${r} of official version ${n} — closed by official version ${m} at Topic v${c}`;
-const statusLine = (official: number, topic: number) => `Official version ${official} records decision wording v1 at Topic v${topic}. Read it in the Official view of the topic workbench.`;
 const raiseKeys = ["command_id", "impact", "reason", "topic_id"];
 const judgeKeys = ["command_id", "judgment", "objection", "reason", "topic_id", "version"];
 const resultKeys = ["cursor", "objection", "outcome", "version"];
@@ -81,11 +73,6 @@ const objectionKeys = [
 const partyKeys = ["handle", "judgment", "objector", "owner", "related"];
 const statementKeys = ["judgment", "party", "reason", "stated_at_micros", "topic_version"];
 const resolutionKeys = ["judgments", "outcome", "related_from_topic_version", "resolved_at_micros", "topic_version"];
-const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
-const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-// Waits for another browser's live refresh, or a CLI-triggered one.
-const live = { timeout: 30_000 };
-const cliLive = { timeout: 60_000 };
 
 const notStated = (handle: string, roles: string) => `${handle} (${roles}) — not stated`;
 const stated = (handle: string, roles: string, judgment: "Accept" | "Reject", reason: string, topic: number) =>
@@ -638,8 +625,4 @@ async function unavailable(page: Page, topic: string): Promise<string> {
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
   await expect(page.locator("section#impact-scope")).toHaveCount(0);
   return `${response.status()} ${body}`;
-}
-
-function escape(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

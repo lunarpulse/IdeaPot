@@ -13,13 +13,16 @@
 //! no topic-wide guard. Execution states are never agreement or official
 //! content, and no execution command writes anything else.
 use super::reconsideration::fold_reconsiderations;
+use super::topic_command::{
+    length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+};
 use super::workbench::WorkbenchError;
-use super::{member_name, one_line, text_block, LineProblem};
+use super::{member_name, one_line, recheck_topic_access, text_block};
 use crate::{
-    AccessReadPort, AccessService, ActorKind, ClockPort, CommandExecutionGuard, CommitBatch,
-    CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion,
-    IdPort, IdempotencyKey, IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent,
-    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
+    ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     agreement,
@@ -160,24 +163,12 @@ struct StoredReceipt {
     held: Option<ExecutionJudgment>,
 }
 
-fn invalid(message: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(message.into())
-}
-
-fn problem(found: LineProblem, messages: [&str; 3]) -> WorkbenchError {
-    invalid(match found {
-        LineProblem::Empty => messages[0],
-        LineProblem::Control => messages[1],
-        LineProblem::TooLong => messages[2],
-    })
-}
-
 fn block<'t>(
     text: &'t str,
     max_chars: usize,
     messages: [&str; 3],
 ) -> Result<&'t str, WorkbenchError> {
-    text_block(text, max_chars).map_err(|found| problem(found, messages))
+    text_block(text, max_chars).map_err(|found| line_problem_error(found, messages))
 }
 
 /// Domain refusals keep their own sentence; stale views are `Conflict`, and a
@@ -207,61 +198,6 @@ fn judgment_code(judgment: ExecutionJudgment) -> u8 {
         ExecutionJudgment::Stop => 2,
         ExecutionJudgment::Resume => 3,
     }
-}
-
-/// Byte length (u64 big-endian) followed by the UTF-8 bytes.
-fn length_prefixed(hasher: &mut Sha256, text: &str) {
-    hasher.update((text.len() as u64).to_be_bytes());
-    hasher.update(text.as_bytes());
-}
-
-/// The person behind a command: an unparsable id is `not found`, and anyone
-/// but a person is refused before any read or guard.
-fn person(principal: &Principal) -> Result<Uuid, WorkbenchError> {
-    let principal_id = principal
-        .actor
-        .id
-        .parse::<Uuid>()
-        .map_err(|_| WorkbenchError::NotFound)?;
-    if principal.actor.kind != ActorKind::Human {
-        return Err(invalid(NOT_HUMAN));
-    }
-    Ok(principal_id)
-}
-
-fn command_key(
-    principal_id: Uuid,
-    command_type: &str,
-    topic_id: Uuid,
-    command_id: Uuid,
-) -> IdempotencyKey {
-    IdempotencyKey {
-        principal_id,
-        command_type: command_type.into(),
-        scope_marker: topic_id.to_string(),
-        key: command_id,
-    }
-}
-
-/// The command guard and the one snapshot the command is judged on. A
-/// non-member and a missing topic are both `not found`.
-async fn member_snapshot(
-    ports: &ExecutionPorts<'_>,
-    key: &IdempotencyKey,
-    topic_id: Uuid,
-    principal_id: Uuid,
-) -> Result<(Box<dyn CommandExecutionGuard>, WorkbenchSnapshot), WorkbenchError> {
-    let guard = ports.commit.acquire_command_guard(key).await?;
-    let snapshot = ports
-        .reads
-        .workbench_snapshot(topic_id)
-        .await?
-        .ok_or(WorkbenchError::NotFound)?;
-    if !AccessService::<dyn AccessReadPort>::topic_decision(principal_id, &snapshot.access).allowed
-    {
-        return Err(WorkbenchError::NotFound);
-    }
-    Ok((guard, snapshot))
 }
 
 fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ExecutionReceipt, WorkbenchError> {
@@ -501,8 +437,9 @@ async fn register_inner(
     principal: &Principal,
     request: RegisterExecutionRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal)?;
-    let name = one_line(&request.name, NAME_MAX).map_err(|found| problem(found, NAME_MESSAGES))?;
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let name = one_line(&request.name, NAME_MAX)
+        .map_err(|found| line_problem_error(found, NAME_MESSAGES))?;
     let description = block(&request.description, DESCRIPTION_MAX, DESCRIPTION_MESSAGES)?;
     let assignee = request.assignee.trim();
     if assignee.is_empty() {
@@ -510,10 +447,17 @@ async fn register_inner(
     }
     let topic_id = request.topic_id;
     let identity = Identity {
-        key: command_key(principal_id, REGISTER, topic_id, request.command_id),
+        key: topic_command_key(principal_id, REGISTER, topic_id, request.command_id),
         digest: register_digest(&request, assignee, name, description),
     };
-    let (_guard, snapshot) = member_snapshot(ports, &identity.key, topic_id, principal_id).await?;
+    let (_guard, snapshot) = member_snapshot(
+        ports.commit,
+        ports.reads,
+        &identity.key,
+        topic_id,
+        principal_id,
+    )
+    .await?;
     let facts = &snapshot.access.facts;
     if !facts.related.contains(&principal_id) {
         return Err(execution_error(ExecutionError::NotRelated));
@@ -643,7 +587,7 @@ async fn progress_inner(
     request: RecordExecutionProgressRequest,
     command_type: &str,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal)?;
+    let principal_id = person(principal, NOT_HUMAN)?;
     let messages = if request.completes {
         COMPLETION_MESSAGES
     } else {
@@ -652,10 +596,17 @@ async fn progress_inner(
     let note = block(&request.note, NOTE_MAX, messages)?;
     let topic_id = request.topic_id;
     let identity = Identity {
-        key: command_key(principal_id, command_type, topic_id, request.command_id),
+        key: topic_command_key(principal_id, command_type, topic_id, request.command_id),
         digest: progress_digest(&request, note),
     };
-    let (_guard, snapshot) = member_snapshot(ports, &identity.key, topic_id, principal_id).await?;
+    let (_guard, snapshot) = member_snapshot(
+        ports.commit,
+        ports.reads,
+        &identity.key,
+        topic_id,
+        principal_id,
+    )
+    .await?;
     let facts = &snapshot.access.facts;
     let state = fold_executions(&snapshot)?;
     let record = state
@@ -750,7 +701,7 @@ async fn judgment_inner(
     principal: &Principal,
     request: StateExecutionJudgmentRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal)?;
+    let principal_id = person(principal, NOT_HUMAN)?;
     let reason = block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
     let conditions = match request
         .conditions
@@ -767,10 +718,17 @@ async fn judgment_inner(
     let review_condition = block(&request.review_condition, REVIEW_MAX, REVIEW_MESSAGES)?;
     let topic_id = request.topic_id;
     let identity = Identity {
-        key: command_key(principal_id, STATE_JUDGMENT, topic_id, request.command_id),
+        key: topic_command_key(principal_id, STATE_JUDGMENT, topic_id, request.command_id),
         digest: judgment_digest(&request, reason, conditions, review_condition),
     };
-    let (_guard, snapshot) = member_snapshot(ports, &identity.key, topic_id, principal_id).await?;
+    let (_guard, snapshot) = member_snapshot(
+        ports.commit,
+        ports.reads,
+        &identity.key,
+        topic_id,
+        principal_id,
+    )
+    .await?;
     let facts = &snapshot.access.facts;
     let owner = topic_owner(&snapshot)?;
     if !execution::required_judges(owner, facts)
@@ -1245,16 +1203,7 @@ impl ExecutionService {
             assignable,
             executions,
         };
-        let recheck = AccessService::new(self.access.clone())
-            .topic_access(viewer, topic_id)
-            .await?
-            .ok_or(WorkbenchError::NotFound)?;
-        if !recheck.allowed {
-            return Err(WorkbenchError::NotFound);
-        }
-        if recheck.topic_version != facts.version {
-            return Err(WorkbenchError::Conflict);
-        }
+        recheck_topic_access(&self.access, viewer, topic_id, facts.version).await?;
         Ok((read, snapshot.access.authorization_position))
     }
 

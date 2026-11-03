@@ -3,8 +3,9 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import type { OfficializePayload } from "./support";
 import {
-  agreeOnWording, commandId, decisionPanel, expectTopicVersionOf, officialContent, officialize, openDisclosure, openOfficialView, openPreview, openRefinement,
-  previewOpener, previewRegion, refinementRegion, register, reloadReflected, replay, setupDecisionTopic, stateDecision, submitRefinement, wordingChange, workbench,
+  agreeOnWording, commandId, conflict, decisionPanel, expectTopicVersionOf, live, officialContent, officialize, openDisclosure, openOfficialView, openPreview,
+  openRefinement, previewOpener, previewRegion, refinementRegion, register, reloadReflected, replay, setupDecisionTopic, stateDecision, submitRefinement, wordingChange,
+  workbench,
 } from "./support";
 
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -36,10 +37,8 @@ const onlyRelated = "Only related members can officialize this decision.";
 const alreadyOfficial = (official: number, topic: number) => `This wording is already official as official version ${official} at Topic v${topic}.`;
 const officializedAs = (official: number) => `Officialized as official version ${official}. Read it in the Official view of the topic workbench.`;
 const consensusOn = (wording: number) => `Consensus — all 2 related members agree to wording v${wording}.`;
-const conflict = "Context changed since you loaded it; reload to compare";
 const reviseKeys = ["conditions", "reason", "topic_version", "uncertainty", "wording", "wording_version"];
 const officializeKeys = ["command_id", "topic_id", "topic_version", "wording_version"];
-const live = { timeout: 30_000 };
 
 const label = (region: Locator, name: string) => region.getByLabel(name, { exact: true });
 const readAgreement = (page: Page) => reloadReflected<AgreementRead>(page, decisionPanel(page), "Reload decision", "read_topic_agreement_reflected");

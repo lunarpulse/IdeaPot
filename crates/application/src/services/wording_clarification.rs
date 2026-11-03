@@ -155,7 +155,7 @@ pub(crate) fn normalize_clarification(
     for point in proposal.change_points {
         change_points.push(MeaningChangePoint {
             field: point.field,
-            point: super::breadth_depth::proposal_text(&point.point).ok_or(INVALID)?,
+            point: super::proposal_text(&point.point).ok_or(INVALID)?,
         });
     }
     let stored = |text: &str| field_text(text).unwrap_or_else(|| text.trim().to_owned());

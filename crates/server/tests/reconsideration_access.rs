@@ -14,6 +14,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
+        inspection::{json_keys as keys, uuids},
         render_stub::StubContentRenderPort,
     },
     DomainEvent, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
@@ -38,11 +39,7 @@ use ideapot_wire::{
     },
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
 };
-use serde::de::IgnoredAny;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 const NOT_RELATED: &str = "Only related members can confirm that no change is needed.";
 
@@ -53,22 +50,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-/// The sorted top-level keys of one serialized JSON object.
-fn keys(json: &str) -> Vec<String> {
-    serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
-        .expect("JSON object")
-        .into_keys()
-        .collect()
-}
-
-/// Every hyphenated UUID in a serialized response.
-fn uuids(text: &str) -> BTreeSet<Uuid> {
-    (0..text.len().saturating_sub(35))
-        .filter_map(|start| text.get(start..start + 36))
-        .filter_map(|window| Uuid::parse_str(window).ok())
-        .collect()
 }
 
 /// The official read without its clock and the viewer's own confirmation
