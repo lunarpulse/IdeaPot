@@ -357,13 +357,13 @@ fn held_statement_line(statement: &JudgeStatementWire) -> String {
     format!("{}: {}", statement.judge, statement_detail(statement))
 }
 
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+pub(crate) const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
 const CONFLICT_TEXT: &str =
     "Not recorded: the topic or this execution changed. Reload executions and try again.";
 
 /// How a submission failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// The server may or may not have recorded it; only the exact retained
     /// request is sent again to confirm.
     Unknown,
@@ -374,7 +374,7 @@ enum Failure {
     Rejected(String),
 }
 
-fn failure(error: &ServerFnError) -> Failure {
+pub(crate) fn failure(error: &ServerFnError) -> Failure {
     match error {
         ServerFnError::ServerError { message, .. } => match message.as_str() {
             CONFLICT => Failure::Conflict,
@@ -426,9 +426,9 @@ fn checked(text: &str, max_chars: usize, block: bool) -> Result<String, TextProb
 }
 
 /// Messages for `Empty`, `Control` and `TooLong`.
-type Wording = [&'static str; 3];
+pub(crate) type Wording = [&'static str; 3];
 
-fn check(
+pub(crate) fn check(
     errors: &mut Fields,
     field: &'static str,
     text: &str,
@@ -624,7 +624,7 @@ fn validate_judgment(
 
 // ── Command retry: a request keeps its command id until it is settled ─────
 
-trait Command: Clone + PartialEq {
+pub(crate) trait Command: Clone + PartialEq {
     fn command_id(&self) -> Uuid;
     fn with_command_id(self, command_id: Uuid) -> Self;
 }
@@ -671,17 +671,17 @@ fn retained<T: Command>(previous: Option<T>, candidate: T) -> T {
 /// exact request again, and only a conflict lets an explicit reload start a
 /// new command at the current version.
 #[derive(Debug, Clone, PartialEq)]
-struct Retry<T> {
-    request: Option<T>,
+pub(crate) struct Retry<T> {
+    pub(crate) request: Option<T>,
     /// The version the input was drafted against.
-    draft: Option<u64>,
-    pending: bool,
-    unknown: bool,
-    conflicted: bool,
+    pub(crate) draft: Option<u64>,
+    pub(crate) pending: bool,
+    pub(crate) unknown: bool,
+    pub(crate) conflicted: bool,
 }
 
 impl<T: Command> Retry<T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             request: None,
             draft: None,
@@ -692,14 +692,14 @@ impl<T: Command> Retry<T> {
     }
 
     /// The first edit pins the version the input is drafted against.
-    fn drafting(&mut self, version: u64) {
+    pub(crate) fn drafting(&mut self, version: u64) {
         self.draft = Some(self.draft.unwrap_or(version));
     }
 
     /// A submission of the new-command form: none while a request is in
     /// flight or its outcome is unknown, otherwise the retained request for
     /// unchanged input or a new command.
-    fn submit(&mut self, version: u64, candidate: impl FnOnce(u64) -> T) -> Option<T> {
+    pub(crate) fn submit(&mut self, version: u64, candidate: impl FnOnce(u64) -> T) -> Option<T> {
         if self.pending || self.unknown {
             return None;
         }
@@ -712,7 +712,7 @@ impl<T: Command> Retry<T> {
     }
 
     /// The exact retained request, to confirm an unknown outcome.
-    fn recover(&mut self) -> Option<T> {
+    pub(crate) fn recover(&mut self) -> Option<T> {
         if self.pending || !self.unknown {
             return None;
         }
@@ -721,11 +721,11 @@ impl<T: Command> Retry<T> {
         Some(request)
     }
 
-    fn succeeded(&mut self) {
+    pub(crate) fn succeeded(&mut self) {
         *self = Self::new();
     }
 
-    fn failed(&mut self, failure: &Failure) {
+    pub(crate) fn failed(&mut self, failure: &Failure) {
         self.pending = false;
         self.unknown = *failure == Failure::Unknown;
         self.conflicted = *failure == Failure::Conflict;
@@ -733,7 +733,7 @@ impl<T: Command> Retry<T> {
 
     /// An explicit reload forgets only a conflicted command; an in-flight or
     /// unknown one keeps its exact request.
-    fn reloaded(&mut self) {
+    pub(crate) fn reloaded(&mut self) {
         if self.conflicted {
             *self = Self::new();
         }
@@ -809,7 +809,7 @@ fn OutcomeText(id: String, outcome: Outcome) -> Element {
 /// A command controller's retained request. The controller stays mounted
 /// while its form comes and goes, so a reload, a live change or a lost
 /// permission cannot drop it; the reload only forgets a conflicted command.
-fn use_retry<T: Command + 'static>(reload_generation: u64) -> Signal<Retry<T>> {
+pub(crate) fn use_retry<T: Command + 'static>(reload_generation: u64) -> Signal<Retry<T>> {
     let mut retry = use_signal(Retry::<T>::new);
     let mut applied = use_signal(|| reload_generation);
     use_effect(use_reactive!(|reload_generation| {

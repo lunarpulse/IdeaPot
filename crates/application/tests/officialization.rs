@@ -1161,6 +1161,17 @@ async fn later_context_and_wording_changes_leave_the_official_record_current() {
     let content = f.content(OWNER).await;
     assert_eq!(content.topic_version, officialized_at + 1);
     assert_eq!(content.current_wording_version, Some(1));
+    // A recorded material change opens reconsideration 1 in the same commit;
+    // the official record stays.
+    assert_eq!(
+        content.agreement,
+        ideapot_application::OfficialAgreementState::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: officialized_at + 1,
+        }
+    );
+    assert_eq!(content.reconsiderations.len(), 1);
+    assert_eq!(content.records[0].closed_reconsideration, None);
     f.revise(A, 1).await;
     let content = f.content(OWNER).await;
     assert_eq!(content.current_wording_version, Some(2));
@@ -1177,6 +1188,16 @@ async fn later_context_and_wording_changes_leave_the_official_record_current() {
     assert_eq!(wire.current_wording_version, Some(2));
     assert_eq!(wire.current.unwrap().official_version, 1);
     assert!(wire.past.is_empty());
+    assert_eq!(
+        wire.agreement,
+        Some(
+            ideapot_wire::agreement::OfficialAgreementStateWire::UnderReconsideration {
+                reconsideration: 1,
+                since_topic_version: officialized_at + 1,
+            }
+        )
+    );
+    assert_eq!(wire.reconsiderations.len(), 1);
 }
 
 #[tokio::test]

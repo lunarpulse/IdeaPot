@@ -334,6 +334,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ArtifactImpactRecorded(e) => Some(e.topic_id),
         ExpertExchange(e) => Some(e.topic_id()),
         Execution(e) => Some(e.topic_id()),
+        Reconsideration(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -428,7 +429,8 @@ pub fn notification_decision(
         DecisionProposed(_)
         | DecisionRevised(_)
         | DecisionStatementRecorded(_)
-        | DecisionOfficialized(_) => {
+        | DecisionOfficialized(_)
+        | Reconsideration(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Agreement
             } else {
@@ -1699,6 +1701,97 @@ mod tests {
                 NotificationDecision::None
             );
             // Execution events never move the topic version.
+            evolve_topic_access(&mut facts, &event, 100);
+            assert_eq!(facts.version, 7);
+            let mut removed = facts.clone();
+            removed.members.remove(&ordinary_member);
+            assert_eq!(
+                notification_decision(ordinary_member, &event, &removed, &[], &[], None),
+                NotificationDecision::None
+            );
+        }
+    }
+
+    #[test]
+    fn reconsideration_notifications_reach_current_members_of_that_topic_only() {
+        use crate::agreement::reconsideration::{
+            NoChangeConfirmation, NoChangeConfirmed, ReconsiderationClosed,
+            ReconsiderationEvent as R, ReconsiderationOpened,
+        };
+        use crate::agreement::{decision_stream_id, official_stream_id};
+        use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let ordinary_member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, ordinary_member].into(),
+            related: [owner, related].into(),
+            version: 7,
+        };
+        let events = [
+            R::ReconsiderationOpened(ReconsiderationOpened {
+                reconsideration: 1,
+                topic_id,
+                decision_id: decision_stream_id(topic_id),
+                official_version: 1,
+                official_event_id: Uuid::from_u128(6),
+                agreed_topic_version: 6,
+                topic_version: 7,
+                causes: vec![ChangeCause {
+                    kind: ChangeCauseKind::MaterialRevised,
+                    target: ChangeTarget::Material {
+                        id: Uuid::from_u128(8),
+                    },
+                    event_id: Uuid::from_u128(9),
+                }],
+            }),
+            R::NoChangeConfirmed(NoChangeConfirmed {
+                reconsideration: 1,
+                topic_id,
+                topic_version: 7,
+                member: related,
+                reason: ContentRef {
+                    content_id: Uuid::from_u128(10),
+                    version: 1,
+                },
+            }),
+            R::ReconsiderationClosed(ReconsiderationClosed {
+                reconsideration: 1,
+                topic_id,
+                topic_version: 7,
+                confirmations: vec![NoChangeConfirmation {
+                    member: related,
+                    confirmation_id: Uuid::from_u128(11),
+                }],
+            }),
+        ];
+        assert_ne!(official_stream_id(topic_id), topic_id);
+        for event in events {
+            let event = DomainEvent::Reconsideration(event);
+            assert_eq!(notification_topic(&event), Some(topic_id));
+            // Related or not, every current member receives the content-free kind.
+            for principal in [owner, related, ordinary_member] {
+                assert_eq!(
+                    notification_decision(principal, &event, &facts, &[], &[], None),
+                    NotificationDecision::Agreement
+                );
+            }
+            assert_eq!(
+                notification_decision(outsider, &event, &facts, &[], &[], None),
+                NotificationDecision::None
+            );
+            let mut other_topic = facts.clone();
+            other_topic.topic_id = Uuid::from_u128(99);
+            assert_eq!(
+                notification_decision(owner, &event, &other_topic, &[], &[], None),
+                NotificationDecision::None
+            );
+            // Reconsideration events never move the topic version.
             evolve_topic_access(&mut facts, &event, 100);
             assert_eq!(facts.version, 7);
             let mut removed = facts.clone();

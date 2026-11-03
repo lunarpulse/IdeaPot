@@ -23,7 +23,7 @@ type AgreementRead = {
 };
 type DecisionAction = { topic_version: number; wording: string; premises?: string[]; wording_version?: number };
 type AgreementBody = { request: { command_id: string; topic_id: string; action: { ProposeDecision?: DecisionAction; ReviseDecision?: DecisionAction } } };
-type OfficialContentRead = { current: { wording: string; premises?: unknown[]; premise_changes?: unknown[] } | null };
+type OfficialContentRead = { current: { wording: string; premises?: unknown[] } | null };
 type Fixture = { directory: string; unique: string; topic: string; claims: PremiseClaims; pages: Page[]; workbenchRequest: Request; close: () => Promise<void> };
 
 // Exact S-08, S-02 and attention strings (crates/web/src/agreement.rs, crates/web/src/official.rs, crates/application/src/services/premise.rs).
@@ -34,6 +34,9 @@ const foreignPremise = "Choose premises from this topic's claims.";
 const consensusOn = (wording: number) => `Consensus — all 2 related members agree to wording v${wording}.`;
 const statusNeeded = (wording: number, topic: number) => `Premise changed — review needed. A premise of decision wording v${wording} changed at Topic v${topic}.`;
 const statusReviewed = (wording: number, topic: number) => `Premise changed at Topic v${topic}. Every related member stated on decision wording v${wording} again since.`;
+const reconsiderationOpen = (agreed: number, openedAt: number) =>
+  `This is the past agreement, recorded at Topic v${agreed}. Reconsideration 1 opened at Topic v${openedAt} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.`;
+const opened = (topic: number, text: string) => `Opened reconsideration — Topic v${topic}: ${text}`;
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
@@ -151,24 +154,28 @@ test("a revised Topic members material cited in the premise chain shows the prem
       await expect(premiseStatus(page)).toHaveText(statusNeeded(1, changedAt));
     }
 
-    // Every member's official view keeps the official content and states the premise change after officialization.
+    // Every member's official view keeps the official content and lists both causes under the reconsideration they opened.
     for (const page of fixture.pages) {
       const read = await openOfficialView<OfficialContentRead>(page);
       expect(read.value.current?.wording).toBe(wording);
       const official = officialContent(page);
-      await expect(official.getByRole("heading", { name: "Official version 1 (current)", exact: true })).toBeVisible();
+      await expect(official.getByRole("heading", { name: "Official version 1 (under reconsideration)", exact: true })).toBeVisible();
       await expect(official.getByText(wording, { exact: true })).toBeVisible();
       await expect(official.locator("#official-premises > li")).toHaveText([`${conditional}: “${claims.text.p}”`]);
-      await expect(official.locator("#official-premise-status")).toHaveText(`Premise changed — review needed. A premise of this official content changed after it was officialized at Topic v${t}.`);
-      await expect(official.locator("#official-premise-changes > li")).toHaveText([premiseChange]);
+      await expect(official.locator("#official-reconsideration")).toHaveText(reconsiderationOpen(t, changedAt));
+      await expect(official.locator("#official-reconsideration-1 li[data-opened]")).toHaveText([opened(t + 1, materialReason), opened(changedAt, premiseChange)]);
     }
 
-    // A material outside the chain advances the topic once and adds no premise change.
+    // A material outside the chain advances the topic once and joins the open reconsideration with no premise change.
     workbench(fixture.directory, fixture.topic, handles[0], { ReviseMaterial: { material_id: fence, version: 1, filename: "fence.md", body: `# Fence revised ${unique}`, reason: `The fence changed ${unique}` } });
     for (const page of fixture.pages) {
       const official = officialContent(page);
-      await expect(official.locator("#official-topic-fact")).toHaveText(`Officialized at Topic v${t}. The topic is now at Topic v${changedAt + 1}.`);
-      await expect(official.locator("#official-premise-changes > li")).toHaveCount(1);
+      await expect(official.locator("#official-reconsideration")).toHaveText(reconsiderationOpen(t, changedAt));
+      await expect(official.locator("#official-reconsideration-1 li[data-opened]")).toHaveText([
+        opened(t + 1, materialReason), opened(changedAt, premiseChange),
+        `Added while open — Topic v${changedAt + 1}: No longer current: “Fence ${unique}” changed from v1 to v2 at Topic v${changedAt + 1}. Reason: The fence changed ${unique}.`,
+      ]);
+      await expect(official.locator("ol#official-reconsiderations > li")).toHaveCount(1);
       await expect(premiseStatus(page)).toHaveText(statusNeeded(1, changedAt));
     }
   } finally {

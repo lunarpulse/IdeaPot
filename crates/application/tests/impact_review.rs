@@ -57,9 +57,10 @@ use ideapot_wire::{
     ImpactArtifactWire, ImpactCauseKindWire, ImpactChangeWire, ImpactClaimReviewWire,
     ImpactClaimRoleWire, ImpactClaimWire, ImpactCurrentWire, ImpactDecisionWire,
     ImpactExecutionWire, ImpactObjectionStatusWire, ImpactObjectionWire, ImpactOfficialRecordWire,
-    ImpactOfficialWire, ImpactPersonWire, ImpactResolutionWire, ImpactReviewWire,
-    ImpactUnderstandingWire, MaterialCitationWire, ReversibilityWire, RoundStatusWire,
-    WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire,
+    ImpactOfficialWire, ImpactPersonWire, ImpactReconsiderationWire, ImpactResolutionWire,
+    ImpactReviewWire, ImpactUnderstandingWire, MaterialCitationWire, ReconsiderationStatusWire,
+    ReversibilityWire, RoundStatusWire, WorkbenchActionWire, WorkbenchCommandWire,
+    WorkbenchResultWire,
 };
 use tokio::sync::oneshot;
 
@@ -132,12 +133,16 @@ fn uuids(text: &str) -> BTreeSet<Uuid> {
         .collect()
 }
 
-/// The read without the read time and the viewer's own checks: what every
-/// member must read alike.
+/// The read without the read time and the viewer's own checks and own
+/// "no change needed" state: what every member must read alike.
 fn shared(mut wire: ImpactReviewWire) -> String {
     wire.read_at_micros = 0;
     for change in &mut wire.changes {
         change.my_understanding = None;
+    }
+    for reconsideration in &mut wire.reconsiderations {
+        reconsideration.viewer_may_confirm = false;
+        reconsideration.viewer_confirmed = false;
     }
     serde_json::to_string(&wire).expect("impact DTO")
 }
@@ -184,6 +189,19 @@ fn official(
         current: replaced_by.is_none(),
         replaced_by,
         determined,
+        reconsideration: None,
+    }
+}
+
+/// `official` as joined to reconsideration `number`, opened by the row's
+/// change or added to its causes while it was already open.
+fn reconsidered(official: ImpactOfficialWire, number: u64, opened: bool) -> ImpactOfficialWire {
+    ImpactOfficialWire {
+        reconsideration: Some(ImpactReconsiderationWire {
+            reconsideration: number,
+            opened_by_this_change: opened,
+        }),
+        ..official
     }
 }
 
@@ -790,7 +808,14 @@ impl Fixture {
     }
 
     fn official_version(&self) -> u64 {
-        self.stream_count(official_stream_id(self.topic))
+        self.store
+            .events()
+            .iter()
+            .filter(|recorded| {
+                recorded.header.stream_id == official_stream_id(self.topic)
+                    && matches!(recorded.event, DomainEvent::DecisionOfficialized(_))
+            })
+            .count() as u64
     }
 
     /// A proposes the decision wording linked to `premises`.
@@ -1578,7 +1603,7 @@ async fn a_material_revision_lists_its_cause_and_everything_it_reaches() {
             2,
             &["mina", "zara"],
         ))),
-        official: Some(official(1, 1, t0, None, false)),
+        official: Some(reconsidered(official(1, 1, t0, None, false), 1, true)),
         executions: vec![ImpactExecutionWire {
             number,
             name: NAME.into(),
@@ -1623,6 +1648,25 @@ async fn a_material_revision_lists_its_cause_and_everything_it_reaches() {
             "viewer {viewer}"
         );
         assert_eq!(read.current, Some(current.clone()), "viewer {viewer}");
+        // The change opened reconsideration 1 of official version 1.
+        let [opened] = read.reconsiderations.as_slice() else {
+            panic!("one reconsideration for viewer {viewer}");
+        };
+        assert_eq!(
+            (
+                opened.reconsideration,
+                opened.official_version,
+                opened.agreed_topic_version,
+                opened.opened_topic_version,
+                opened.status,
+                opened.causes.len(),
+                opened.causes[0].opened,
+                opened.causes[0].topic_version,
+            ),
+            (1, 1, t0, t, ReconsiderationStatusWire::Open, 1, true, t),
+            "viewer {viewer}"
+        );
+        assert_eq!(opened.viewer_may_confirm, matches!(viewer, A | B));
     }
 
     // The application model keeps the source identity for reconsideration.
@@ -1997,7 +2041,7 @@ async fn a_premise_chain_change_is_determined_for_the_decision_and_its_official_
             chain: vec![P_TEXT.into(), Q_TEXT.into()],
             before: before.clone(),
         }),
-        official: Some(official(1, 1, t0, None, true)),
+        official: Some(reconsidered(official(1, 1, t0, None, true), 1, true)),
         executions: vec![ImpactExecutionWire {
             number,
             name: NAME.into(),
@@ -2066,7 +2110,7 @@ async fn a_premise_chain_change_is_determined_for_the_decision_and_its_official_
                 chain: vec![P_TEXT.into()],
                 before: agreement(1, t, NoAgreement, 2, 0, &[]),
             }),
-            official: Some(official(1, 1, t0, None, true)),
+            official: Some(reconsidered(official(1, 1, t0, None, true), 1, false)),
             executions: expected.executions.clone(),
             people: expected.people.clone(),
             ..row(t + 1, f.recorded_at(second))
@@ -2121,7 +2165,7 @@ async fn a_direct_and_a_premise_cause_of_one_source_are_one_row() {
             chain: vec![P_TEXT.into()],
             before: agreement(1, t0, Agreement, 2, 2, &["mina", "zara"]),
         }),
-        official: Some(official(1, 1, t0, None, true)),
+        official: Some(reconsidered(official(1, 1, t0, None, true), 1, true)),
         ..row(t, f.recorded_at(source))
     };
     for viewer in VIEWERS {
@@ -2333,7 +2377,10 @@ async fn a_later_official_version_makes_the_row_s_official_version_past() {
         let [newer, older] = read.changes.as_slice() else {
             panic!("two rows for viewer {viewer}");
         };
-        assert_eq!(newer.official, Some(official(2, 2, t1, None, false)));
+        assert_eq!(
+            newer.official,
+            Some(reconsidered(official(2, 2, t1, None, false), 2, true))
+        );
         assert_eq!(
             newer.executions,
             f.execution_wires(&[second_execution]).await
@@ -2357,7 +2404,28 @@ async fn a_later_official_version_makes_the_row_s_official_version_past() {
                 &["mina", "zara"]
             )))
         );
-        assert_eq!(older.official, Some(official(1, 1, t0, Some(2), false)));
+        assert_eq!(
+            older.official,
+            Some(reconsidered(official(1, 1, t0, Some(2), false), 1, true))
+        );
+        // Officializing version 2 closed reconsideration 1; the next change
+        // opened reconsideration 2 of version 2.
+        assert_eq!(
+            read.reconsiderations
+                .iter()
+                .map(|item| (
+                    item.reconsideration,
+                    item.official_version,
+                    item.status,
+                    item.reofficialized_as
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (2, 2, ReconsiderationStatusWire::Open, None),
+                (1, 1, ReconsiderationStatusWire::Reofficialized, Some(2)),
+            ],
+            "viewer {viewer}"
+        );
         assert_eq!(
             older.executions,
             f.execution_wires(&[first_execution]).await

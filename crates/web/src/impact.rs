@@ -3,6 +3,7 @@
 //! first, each followed by what it affects. Read only; the screen has no
 //! command and renders only what exists in the viewer's authorized read.
 use crate::execution::{kind as judgment_kind, reversibility_text, state_attr, state_text};
+use crate::reconsideration::ReconsiderationRecords;
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -290,6 +291,16 @@ fn official_lines(official: &ImpactOfficialWire) -> [String; 3] {
     ]
 }
 
+/// How this change stands to the reconsideration of the affected official version.
+fn reconsideration_text(reconsideration: ImpactReconsiderationWire) -> String {
+    let r = reconsideration.reconsideration;
+    if reconsideration.opened_by_this_change {
+        format!("This change opened reconsideration {r}.")
+    } else {
+        format!("Reconsideration {r} was already open; this change was added to its causes.")
+    }
+}
+
 /// The holding judgment and whether the current round is pending; "No
 /// judgment recorded." only when neither exists (the 5.3 rule).
 fn judgment_lines(execution: &ImpactExecutionWire) -> Vec<String> {
@@ -469,6 +480,13 @@ fn ImpactRecords(topic_id: Uuid, data: ImpactReviewWire) -> Element {
                 }
             }
         }
+        if !data.reconsiderations.is_empty() {
+            section { id: "impact-reconsideration", "aria-labelledby": "impact-reconsideration-heading", class: "mt-5 rounded border border-rule p-5",
+                h2 { id: "impact-reconsideration-heading", class: "text-doc-h3", "Reconsideration" }
+                ReconsiderationRecords { prefix: "impact", items: data.reconsiderations.clone(), topic_version: data.topic_version }
+                a { class: "underline", href: "/topic/{topic_id}#decision", "Open decision and consensus (S-08)" }
+            }
+        }
     }
 }
 
@@ -534,6 +552,9 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                 ul { id: "{id}-official",
                     li { id: "{id}-official-{official.official_version}", "data-official-state": if official.current { "current" } else { "past" },
                         for (index, line) in official_lines(official).into_iter().enumerate() { p { key: "{index}", "{line}" } }
+                        if let Some(reconsideration) = official.reconsideration {
+                            p { id: "{id}-official-{official.official_version}-reconsideration", "{reconsideration_text(reconsideration)}" }
+                        }
                     }
                 }
             }
@@ -773,6 +794,7 @@ mod tests {
             current: true,
             replaced_by: None,
             determined: true,
+            reconsideration: None,
         });
         change.executions = vec![
             execution(
@@ -822,6 +844,7 @@ mod tests {
             read_at_micros: 1_000_000,
             current,
             changes,
+            reconsiderations: vec![],
         }
     }
 
@@ -1198,6 +1221,94 @@ mod tests {
             held.held = Some(judgment);
             assert_eq!(judgment_lines(&held), [text]);
         }
+    }
+
+    fn reconsideration(number: u64) -> ideapot_wire::agreement::ReconsiderationWire {
+        use ideapot_wire::agreement::*;
+        ReconsiderationWire {
+            reconsideration: number,
+            official_version: 1,
+            agreed_topic_version: 4,
+            opened_topic_version: 5,
+            opened_at_micros: 2_000_000,
+            status: ReconsiderationStatusWire::Open,
+            closed_topic_version: None,
+            closed_at_micros: None,
+            reofficialized_as: None,
+            causes: vec![
+                ReconsiderationCauseWire {
+                    topic_version: 5,
+                    text: "“Pilot log” changed from v1 to v2.".into(),
+                    opened: true,
+                },
+                ReconsiderationCauseWire {
+                    topic_version: 7,
+                    text: "“Pilot log” was withdrawn.".into(),
+                    opened: false,
+                },
+            ],
+            confirmations: vec![],
+            confirmed: 0,
+            required: 2,
+            too_few: false,
+            viewer_may_confirm: true,
+            viewer_confirmed: false,
+        }
+    }
+
+    #[test]
+    fn rows_say_whether_they_opened_the_reconsideration_and_the_section_lists_it() {
+        let mut opened = full(5);
+        if let Some(official) = &mut opened.official {
+            official.reconsideration = Some(ImpactReconsiderationWire {
+                reconsideration: 1,
+                opened_by_this_change: true,
+            });
+        }
+        let mut added = bare(
+            7,
+            ImpactCauseKindWire::MaterialWithdrawn,
+            "“Pilot log” was withdrawn.",
+        );
+        added.official = opened.official.map(|official| ImpactOfficialWire {
+            reconsideration: Some(ImpactReconsiderationWire {
+                reconsideration: 1,
+                opened_by_this_change: false,
+            }),
+            ..official
+        });
+        let mut data = review(Some(current(true)), vec![added, opened]);
+        data.reconsiderations = vec![reconsideration(1)];
+        let html = render(data);
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"impact-change-v7-official-1\"",
+                "It is still the current official version.",
+                "<p id=\"impact-change-v7-official-1-reconsideration\">Reconsideration 1 was already open; this change was added to its causes.</p></li>",
+                "<li id=\"impact-change-v5-official-1\"",
+                "Determined: this change reaches a premise of its decision wording.</p>",
+                "<p id=\"impact-change-v5-official-1-reconsideration\">This change opened reconsideration 1.</p></li>",
+                "</ol><section id=\"impact-reconsideration\" aria-labelledby=\"impact-reconsideration-heading\"",
+                "<h2 id=\"impact-reconsideration-heading\" class=\"text-doc-h3\">Reconsideration</h2>",
+                "<ol id=\"impact-reconsiderations\"",
+                "<li id=\"impact-reconsideration-1\" data-reconsideration-state=\"open\">Reconsideration 1 of official version 1 — open since Topic v5",
+                "<li data-opened=\"true\">Opened reconsideration — Topic v5: “Pilot log” changed from v1 to v2.</li>",
+                "<li data-opened=\"false\">Added while open — Topic v7: “Pilot log” was withdrawn.</li>",
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#decision\"",
+                "Open decision and consensus (S-08)</a></section>",
+            ],
+        );
+        for absent in ["<article", "role=\"status\"", "role=\"alert\"", "<form"] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn without_reconsiderations_there_is_no_reconsideration_section_or_line() {
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert!(!html.contains("impact-reconsideration"), "{html}");
+        assert!(!html.contains("-reconsideration\""), "{html}");
     }
 
     #[test]

@@ -208,7 +208,8 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// in the stored event JSON (`AiSessionEvent::EvidenceUsed`, nested
 /// `ComposeSummary.generation`).
 /// Objection review links, claim-correction causes, invariant-revision causes,
-/// artifact link/impact facts, and sharing policy facts were introduced after
+/// artifact link/impact facts, sharing policy facts and reconsideration facts
+/// (official record, cause and confirmation event ids) were introduced after
 /// durable UUID identities; they have no historical numeric representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
@@ -563,6 +564,41 @@ mod tests {
             })
             .unwrap();
             assert_eq!(payload, original);
+        }
+    }
+
+    #[test]
+    fn reconsideration_references_do_not_acquire_legacy_rewrites() {
+        let cause = json!({
+            "kind": "MaterialRevised",
+            "target": { "Material": { "id": Uuid::from_u128(91) } },
+            "event_id": Uuid::from_u128(92)
+        });
+        let opened = json!({ "ReconsiderationOpened": {
+            "reconsideration": 1,
+            "topic_id": Uuid::from_u128(90),
+            "decision_id": Uuid::from_u128(93),
+            "official_version": 1,
+            "official_event_id": Uuid::from_u128(94),
+            "agreed_topic_version": 5,
+            "topic_version": 6,
+            "causes": [cause]
+        }});
+        let closed = json!({ "ReconsiderationClosed": {
+            "reconsideration": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "confirmations": [
+                { "member": Uuid::from_u128(95), "confirmation_id": Uuid::from_u128(96) }
+            ]
+        }});
+        for original in [opened, closed] {
+            let mut payload = json!({ "Reconsideration": original.clone() });
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, json!({ "Reconsideration": original }));
         }
     }
 }

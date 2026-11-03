@@ -42,8 +42,9 @@ use ideapot_application::{
 };
 use ideapot_wire::{
     agreement::{
-        AgreementActionWire, AgreementCommandWire, DecisionPremiseWire, OfficialContentWire,
-        PremiseCandidateWire, PremiseChangeWire, PremiseReviewWire, TopicAgreementWire,
+        AgreementActionWire, AgreementCommandWire, DecisionPremiseWire, OfficialAgreementStateWire,
+        OfficialContentWire, PremiseCandidateWire, PremiseChangeWire, PremiseReviewWire,
+        ReconsiderationCauseWire, ReconsiderationStatusWire, TopicAgreementWire,
     },
     understanding::{
         KeyQuestionAnswerInputWire, TopicUnderstandingWire, UnderstandingActionWire,
@@ -131,6 +132,15 @@ fn chain_change(f: &Fixture, t: u64) -> PremiseChangeWire {
         premise_claim_id: f.premise,
         text: chain_text(t),
         path: vec![P_TEXT.into(), Q_TEXT.into()],
+    }
+}
+
+/// The reconsideration cause line of the chain change at `t`, which opened it.
+fn chain_cause(t: u64) -> ReconsiderationCauseWire {
+    ReconsiderationCauseWire {
+        topic_version: t,
+        text: chain_text(t),
+        opened: true,
     }
 }
 
@@ -1405,33 +1415,42 @@ async fn s07_names_the_premise_change_that_invalidated_a_check() {
 }
 
 #[tokio::test]
-async fn the_official_view_lists_premise_changes_under_the_current_record_only() {
+async fn the_official_view_lists_premise_changes_as_causes_of_the_reconsideration_they_open() {
     let f = Fixture::new().await;
     f.propose(vec![f.premise]).await;
     f.officialize(1).await;
-    let before = f.official(C).await.current.expect("official v1");
+    let before_view = f.official(C).await;
+    let before = before_view.current.clone().expect("official v1");
     assert_eq!(before.premises, [f.p_wire()]);
-    assert!(before.premise_changes.is_empty());
+    assert_eq!(before_view.agreement, None);
+    assert!(before_view.reconsiderations.is_empty());
     let t0 = before.topic_version;
 
     f.review(B, f.dependency, IF_PREMISE).await;
     let t = f.version().await;
     let official = f.official(A).await;
     let current = official.current.clone().expect("official v1");
-    assert_eq!(current.premise_changes, [chain_change(&f, t)]);
-    // The official record itself is unchanged.
+    // The official record itself is unchanged; the premise change is a
+    // cause of the reconsideration it opened.
+    assert_eq!(current, before);
     assert_eq!(
-        ideapot_wire::agreement::OfficialRecordWire {
-            premise_changes: Vec::new(),
-            ..current.clone()
-        },
-        before
+        official.agreement,
+        Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: t,
+        })
     );
+    let [reconsideration] = official.reconsiderations.as_slice() else {
+        panic!("one reconsideration");
+    };
+    assert_eq!(reconsideration.causes, [chain_cause(t)]);
     assert!(t > t0);
     for viewer in VIEWERS {
+        let read = f.official(viewer).await;
+        assert_eq!(read.current, Some(current.clone()), "viewer {viewer}");
         assert_eq!(
-            f.official(viewer).await.current,
-            Some(current.clone()),
+            read.reconsiderations[0].causes,
+            [chain_cause(t)],
             "viewer {viewer}"
         );
     }
@@ -1465,16 +1484,25 @@ async fn the_official_view_lists_premise_changes_under_the_current_record_only()
         [chain_change(&f, t)]
     );
 
-    // A newer official version replaces it; changes before it are not its own.
+    // A newer official version replaces it and closes the reconsideration.
     f.revise(1, vec![f.premise]).await;
     f.officialize(2).await;
     let official = f.official(C).await;
+    assert_eq!(official.agreement, None);
+    assert_eq!(
+        official
+            .reconsiderations
+            .iter()
+            .map(|item| (item.reconsideration, item.status, item.reofficialized_as))
+            .collect::<Vec<_>>(),
+        [(1, ReconsiderationStatusWire::Reofficialized, Some(2))]
+    );
     let current = official.current.expect("official v2");
     assert_eq!(current.wording_version, 2);
     assert_eq!(current.premises, [f.p_wire()]);
-    assert!(current.premise_changes.is_empty());
+    assert_eq!(current.closed_reconsideration, Some(1));
     assert_eq!(official.past.len(), 1);
-    assert!(official.past[0].premise_changes.is_empty());
+    assert_eq!(official.past[0].closed_reconsideration, None);
     assert_eq!(official.past[0].premises, [f.p_wire()]);
 }
 
@@ -1498,9 +1526,13 @@ async fn an_official_only_target_shows_only_in_the_official_view() {
         );
         assert_eq!(decision.premise_review, None, "viewer {viewer}");
         assert!(d6(&f.attention(viewer).await).is_empty(), "viewer {viewer}");
-        let current = f.official(viewer).await.current.unwrap();
-        assert_eq!(current.wording_version, 1);
-        assert_eq!(current.premise_changes, [chain_change(&f, t)]);
+        let official = f.official(viewer).await;
+        assert_eq!(official.current.unwrap().wording_version, 1);
+        assert_eq!(
+            official.reconsiderations[0].causes,
+            [chain_cause(t)],
+            "viewer {viewer}"
+        );
     }
     let content = f.official_content(A).await;
     assert_eq!(
@@ -1519,12 +1551,26 @@ async fn an_overlapping_target_is_explained_by_each_view_s_own_wording() {
     f.revise(1, vec![f.unlinked]).await;
     f.review(B, f.dependency, IF_PREMISE).await;
     let t = f.version().await;
+    let s08 = f
+        .view(A)
+        .await
+        .decision
+        .unwrap()
+        .premise_review
+        .unwrap()
+        .changes;
     for viewer in VIEWERS {
-        let current = f.official(viewer).await.current.expect("official v1");
-        assert_eq!(current.wording_version, 1);
+        let official = f.official(viewer).await;
+        assert_eq!(official.current.expect("official v1").wording_version, 1);
+        // The reconsideration cause reads the shared context sentence; the
+        // application record keeps the official wording's own explanation.
         assert_eq!(
-            current.premise_changes,
-            [chain_change(&f, t)],
+            official.reconsiderations[0].causes,
+            [ReconsiderationCauseWire {
+                topic_version: t,
+                text: s08[0].text.clone(),
+                opened: true,
+            }],
             "viewer {viewer}"
         );
     }

@@ -2910,6 +2910,55 @@ async fn handle_workbench_inner(
             DomainEvent::TopicContextAdvanced(advanced),
         ));
     }
+    // Derive causes from the exact batch carriers, preserving their order.
+    // An invariant revision is itself the topic advance; premise overlap can
+    // add a second topic event after the direct reaction.
+    let mut reconsideration_causes = Vec::new();
+    if let DomainEvent::TopicInvariantRevised(revised) = &event {
+        reconsideration_causes.push(ideapot_domain::cause::ChangeCause {
+            kind: ideapot_domain::cause::ChangeCauseKind::InvariantRevised,
+            target: ideapot_domain::cause::ChangeTarget::Invariant {
+                id: revised.invariant_id,
+            },
+            event_id: source_event_id,
+        });
+    }
+    reconsideration_causes.extend(
+        additional_events
+            .iter()
+            .filter_map(|(_, event)| match event {
+                DomainEvent::TopicContextAdvanced(advanced) => advanced.cause.clone(),
+                _ => None,
+            }),
+    );
+    if !reconsideration_causes.is_empty() {
+        let topic_events = additional_events
+            .iter()
+            .filter(|(stream, _)| *stream == request.topic_id)
+            .count() as u64
+            + u64::from(target_id == request.topic_id);
+        let reaction =
+            super::reconsideration::react(super::reconsideration::ReconsiderationReactionInput {
+                snapshot: &snapshot,
+                topic_id: request.topic_id,
+                topic_version: snapshot
+                    .access
+                    .facts
+                    .version
+                    .checked_add(topic_events)
+                    .ok_or(WorkbenchError::Conflict)?,
+                causes: reconsideration_causes,
+            })?;
+        expected.extend(
+            reaction
+                .expected
+                .into_iter()
+                .map(|item| (item.stream_id, item.version)),
+        );
+        // Keep the opening fact available here for subsequent atomic reactions.
+        let _opened = reaction.opened;
+        additional_events.extend(reaction.events);
+    }
     let result = WorkbenchResultWire {
         target_id: match &event {
             DomainEvent::TopicInvariantProposed(event) => event.invariant_id,

@@ -6,11 +6,15 @@
 //! check) differs. The only identifiers are `claim_id` and the `material_id`
 //! of a cause the viewer may see. Members appear as handles, former members as
 //! `a former member`. Optional fields always serialize (as `null`) so the key
-//! set of every type is fixed.
+//! set of every type is fixed; only the reconsideration additions are omitted
+//! when absent, so a topic without reconsideration keeps its earlier bytes.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
-use crate::{ExecutionJudgmentWire, ExecutionStateWire, ReversibilityWire, RoundStatusWire};
+use crate::{
+    ExecutionJudgmentWire, ExecutionStateWire, ReconsiderationWire, ReversibilityWire,
+    RoundStatusWire,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactReviewWire {
@@ -21,6 +25,9 @@ pub struct ImpactReviewWire {
     pub current: Option<ImpactCurrentWire>,
     /// Newest first (descending `topic_version`).
     pub changes: Vec<ImpactChangeWire>,
+    /// Reconsiderations of the topic's official versions, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reconsiderations: Vec<ReconsiderationWire>,
 }
 
 /// The decision state now: the new agreement and the current official version.
@@ -177,6 +184,17 @@ pub struct ImpactOfficialWire {
     pub current: bool,
     pub replaced_by: Option<u64>,
     pub determined: bool,
+    /// The reconsideration whose causes include this change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconsideration: Option<ImpactReconsiderationWire>,
+}
+
+/// Joins an S-09 row to a reconsideration, by number only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactReconsiderationWire {
+    pub reconsideration: u64,
+    /// True when this change opened it; false when it was added while open.
+    pub opened_by_this_change: bool,
 }
 
 /// An execution linked to the affected official version, read only.

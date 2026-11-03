@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Authorized official decision content, separate from verification and exploration.
+use crate::reconsideration::{is_open, no_change_line, not_current_line, ReconsiderationRecords};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
@@ -216,10 +217,11 @@ fn OfficialRecords(
     let Some(current) = &data.current else {
         return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
     };
+    let standing = Standing::of(&data, current);
     rsx! {
         h2 { id: "official-content-heading", "Official content" }
         p { "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content." }
-        h3 { id: "official-current-heading", "Official version {current.official_version} (current)" }
+        h3 { id: "official-current-heading", "Official version {current.official_version} ({standing.heading})" }
         p { "Decision wording v{current.wording_version} · Topic v{current.topic_version}" }
         p { class: "whitespace-pre-wrap", "{current.wording}" }
         h4 { "Conditions" } p { class: "whitespace-pre-wrap", "{current.conditions.as_deref().unwrap_or(\"None stated\")}" }
@@ -228,15 +230,14 @@ fn OfficialRecords(
             h4 { "Premises" }
             ul { id: "official-premises", for premise in &current.premises { li { key: "{premise.claim_id}", "{premise.state}: “{premise.claim}”" } } }
         }
-        if !current.premise_changes.is_empty() {
-            p { id: "official-premise-status", "Premise changed — review needed. A premise of this official content changed after it was officialized at Topic v{current.topic_version}." }
-            ol { id: "official-premise-changes", for change in &current.premise_changes { li { "{change.text}" } } }
-        }
         h4 { "Agreed by" } ul { id: "official-agreed-by", for handle in &current.agreed_by { li { "{handle}" } } }
         p { "Officialized by {current.officialized_by} · {crate::workbench::utc(current.officialized_at_micros)}" }
         p { id: "official-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
-        if current.topic_version != data.topic_version { p { id: "official-topic-fact", "Officialized at Topic v{current.topic_version}. The topic is now at Topic v{data.topic_version}." } }
-        if current.topic_version != data.topic_version || !current.premise_changes.is_empty() {
+        if let Some(line) = &standing.reconsideration { p { id: "official-reconsideration", "{line}" } }
+        if let Some(line) = &standing.not_current { p { id: "official-not-current", "{line}" } }
+        if let Some(line) = &standing.new_agreement { p { id: "official-new-agreement", "{line}" } }
+        if let Some(line) = &standing.no_change { p { id: "official-no-change", "{line}" } }
+        if current.topic_version != data.topic_version {
             a { id: "official-impact-link", class: "block underline", href: "{crate::impact::impact_href(&topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
         }
         if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
@@ -254,7 +255,8 @@ fn OfficialRecords(
             section { "aria-labelledby": "official-past-heading", h3 { id: "official-past-heading", "Past official versions" }
                 ol { id: "official-past-versions", for (index, record) in data.past.iter().enumerate() {
                     li { id: "official-version-{record.official_version}",
-                        {format!("Official version {} · Decision wording v{} · Topic v{} — replaced by official version {}", record.official_version, record.wording_version, record.topic_version, if index == 0 { current.official_version } else { data.past[index - 1].official_version })}
+                        {format!("Official version {} · Decision wording v{} · Topic v{} — replaced by official version {}", record.official_version, record.wording_version, record.topic_version, replacer(&data, current, index).official_version)}
+                        if let Some(line) = reconsidered_line(replacer(&data, current, index)) { p { "{line}" } }
                         p { class: "whitespace-pre-wrap", "{record.wording}" }
                         p { "Conditions: {record.conditions.as_deref().unwrap_or(\"None stated\")}" }
                         p { "Uncertainty: {record.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
@@ -265,7 +267,103 @@ fn OfficialRecords(
                 } }
             }
         }
+        if !data.reconsiderations.is_empty() {
+            section { "aria-labelledby": "official-reconsiderations-heading",
+                h3 { id: "official-reconsiderations-heading", "Reconsiderations" }
+                ReconsiderationRecords { prefix: "official", items: data.reconsiderations.clone(), topic_version: data.topic_version }
+            }
+        }
     }
+}
+
+/// Where the current official version stands now; these lines replace the
+/// 5.1 topic fact.
+struct Standing {
+    heading: &'static str,
+    reconsideration: Option<String>,
+    not_current: Option<String>,
+    new_agreement: Option<String>,
+    no_change: Option<String>,
+}
+
+impl Standing {
+    fn of(data: &OfficialContentWire, current: &OfficialRecordWire) -> Self {
+        let find = |number: u64| {
+            data.reconsiderations
+                .iter()
+                .find(|item| item.reconsideration == number)
+        };
+        let mut standing = Self {
+            heading: "current",
+            reconsideration: None,
+            not_current: None,
+            new_agreement: None,
+            no_change: None,
+        };
+        match data.agreement {
+            Some(OfficialAgreementStateWire::UnderReconsideration {
+                reconsideration,
+                since_topic_version,
+            }) => {
+                let agreed = find(reconsideration)
+                    .map_or(current.topic_version, |item| item.agreed_topic_version);
+                standing.heading = "under reconsideration";
+                standing.reconsideration = Some(format!("This is the past agreement, recorded at Topic v{agreed}. Reconsideration {reconsideration} opened at Topic v{since_topic_version} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized."));
+            }
+            Some(OfficialAgreementStateWire::NotCurrent {
+                agreed_topic_version,
+            }) => {
+                standing.not_current = Some(not_current_line(
+                    current.official_version,
+                    agreed_topic_version,
+                ));
+            }
+            None => {}
+        }
+        if let Some(number) = current.closed_reconsideration {
+            let previous = find(number)
+                .map(|item| item.official_version)
+                .or_else(|| data.past.first().map(|record| record.official_version));
+            if let Some(previous) = previous {
+                standing.new_agreement = Some(format!(
+                    "New agreement: officialized at Topic v{} after reconsideration {number} of official version {previous}.",
+                    current.topic_version
+                ));
+            }
+        }
+        // Newest first: the last closed reconsideration of this official version.
+        standing.no_change = data
+            .reconsiderations
+            .iter()
+            .filter(|item| item.official_version == current.official_version)
+            .find(|item| !is_open(item))
+            .filter(|item| item.status == ReconsiderationStatusWire::NoChangeNeeded)
+            .map(no_change_line);
+        standing
+    }
+}
+
+/// The record that replaced the past record at `index` (newest first).
+fn replacer<'a>(
+    data: &'a OfficialContentWire,
+    current: &'a OfficialRecordWire,
+    index: usize,
+) -> &'a OfficialRecordWire {
+    if index == 0 {
+        current
+    } else {
+        &data.past[index - 1]
+    }
+}
+
+/// The past line of a record a reconsideration ended with a new official version.
+fn reconsidered_line(replacer: &OfficialRecordWire) -> Option<String> {
+    replacer.closed_reconsideration.map(|number| {
+        format!(
+            "Reconsidered after a recorded change (reconsideration {number}); replaced by official version {} at Topic v{}.",
+            replacer.official_version, replacer.topic_version
+        )
+    })
 }
 
 #[cfg(test)]
@@ -350,7 +448,7 @@ mod tests {
             officialized_by: "a former member".into(),
             officialized_at_micros: 0,
             premises: Vec::new(),
-            premise_changes: Vec::new(),
+            closed_reconsideration: None,
         }
     }
 
@@ -363,6 +461,53 @@ mod tests {
         }
     }
 
+    fn content(
+        current: Option<OfficialRecordWire>,
+        past: Vec<OfficialRecordWire>,
+    ) -> OfficialContentWire {
+        OfficialContentWire {
+            schema_version: 1,
+            topic_version: 8,
+            read_at_micros: 0,
+            current_wording_version: Some(3),
+            current,
+            past,
+            agreement: None,
+            reconsiderations: Vec::new(),
+        }
+    }
+
+    fn reconsideration(
+        number: u64,
+        official_version: u64,
+        status: ReconsiderationStatusWire,
+    ) -> ReconsiderationWire {
+        let closed = status != ReconsiderationStatusWire::Open;
+        ReconsiderationWire {
+            reconsideration: number,
+            official_version,
+            agreed_topic_version: 6,
+            opened_topic_version: 7,
+            opened_at_micros: 0,
+            status,
+            closed_topic_version: closed.then_some(8),
+            closed_at_micros: closed.then_some(0),
+            reofficialized_as: (status == ReconsiderationStatusWire::Reofficialized)
+                .then_some(official_version + 1),
+            causes: vec![ReconsiderationCauseWire {
+                topic_version: 7,
+                text: "“Pilot log” changed from v1 to v2 at Topic v7.".into(),
+                opened: true,
+            }],
+            confirmations: vec![],
+            confirmed: 0,
+            required: 2,
+            too_few: false,
+            viewer_may_confirm: true,
+            viewer_confirmed: false,
+        }
+    }
+
     #[component]
     fn Harness(data: OfficialContentWire, points: Vec<OpenPoint>) -> Element {
         let detail_request = use_signal(|| None::<String>);
@@ -370,14 +515,10 @@ mod tests {
     }
 
     fn render(current: bool) -> String {
-        render_data(OfficialContentWire {
-            schema_version: 1,
-            topic_version: 8,
-            read_at_micros: 0,
-            current_wording_version: Some(3),
-            current: current.then(|| record(2)),
-            past: if current { vec![record(1)] } else { vec![] },
-        })
+        render_data(content(
+            current.then(|| record(2)),
+            if current { vec![record(1)] } else { vec![] },
+        ))
     }
 
     fn render_data(data: OfficialContentWire) -> String {
@@ -390,6 +531,16 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
     }
 
     #[test]
@@ -409,7 +560,7 @@ mod tests {
         for text in [
             "Official version 2 (current)", "Decision wording v2 · Topic v6", "Wording 2",
             "Only reversible operations", "None stated", "a former member",
-            "Officializing is not verification.", "Officialized at Topic v6. The topic is now at Topic v8.",
+            "Officializing is not verification.",
             "Decision wording v3 is being discussed in S-08. The official content is still decision wording v2.",
             "Open decision and consensus (S-08)", "Unresolved points in this topic",
             "Objection by reviewer", "under review", "disputes", "Conditional assumption",
@@ -418,30 +569,44 @@ mod tests {
         ] { assert!(html.contains(text), "missing {text}: {html}"); }
         assert!(html.contains("href=\"#claim-"));
         assert!(!html.contains("Reason not used in official view"));
-        assert!(!html.contains("<article"));
-        assert!(!html.contains("role=\"status\""));
-        assert!(!html.contains("role=\"alert\""));
+        for absent in [
+            "official-topic-fact",
+            "The topic is now at",
+            "official-reconsideration",
+            "official-not-current",
+            "official-new-agreement",
+            "official-no-change",
+            "Reconsider",
+            "<article",
+            "role=\"status\"",
+            "role=\"alert\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
     }
 
     #[test]
-    fn the_impact_review_link_follows_the_topic_fact_only_when_the_context_moved() {
+    fn the_impact_review_link_follows_the_standing_lines_only_when_the_context_moved() {
         let link = "<a id=\"official-impact-link\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000001/impact\">Review the impact (S-09)</a>";
         let html = render(true);
         assert!(
-            html.contains(&format!("The topic is now at Topic v8.</p>{link}")),
+            html.contains(&format!("disputes stay open.</p>{link}")),
+            "{html}"
+        );
+        let mut data = content(Some(record(2)), vec![]);
+        data.agreement = Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version: 6,
+        });
+        let html = render_data(data);
+        assert!(
+            html.contains(&format!("It stays the official content.</p>{link}")),
             "{html}"
         );
         let mut same = record(2);
         same.topic_version = 8;
-        let html = render_data(OfficialContentWire {
-            schema_version: 1,
-            topic_version: 8,
-            read_at_micros: 0,
-            current_wording_version: Some(2),
-            current: Some(same),
-            past: vec![],
-        });
-        assert!(!html.contains("official-topic-fact"), "{html}");
+        let mut data = content(Some(same), vec![]);
+        data.current_wording_version = Some(2);
+        let html = render_data(data);
         assert!(!html.contains("Review the impact"), "{html}");
         assert!(!render(false).contains("Review the impact"));
     }
@@ -456,43 +621,198 @@ mod tests {
     }
 
     #[test]
-    fn current_and_past_records_show_premises_and_current_premise_changes() {
-        let change = "Premise changed — review needed: “Pilot log” changed from v1 to v2 at Topic v8; it is cited by decision premise “Most decisions are written down”.";
+    fn current_and_past_records_show_premises_without_the_replaced_premise_change_lines() {
         let mut current = record(2);
         current.premises = vec![premise(10, "Most decisions are written down")];
-        current.premise_changes = vec![PremiseChangeWire {
-            topic_version: 8,
-            premise_claim_id: Uuid::from_u128(10),
-            text: change.into(),
-            path: vec!["Most decisions are written down".into()],
-        }];
         let mut past = record(1);
         past.premises = vec![
             premise(10, "Most decisions are written down"),
             premise(11, "Teams keep notes"),
         ];
-        let html = render_data(OfficialContentWire {
-            schema_version: 1,
-            topic_version: 8,
-            read_at_micros: 0,
-            current_wording_version: Some(2),
-            current: Some(current),
-            past: vec![past],
-        });
+        let mut data = content(Some(current), vec![past]);
+        data.current_wording_version = Some(2);
+        let html = render_data(data);
         assert!(html.contains("<h4>Premises</h4>"));
         assert!(html.contains("<ul id=\"official-premises\">"));
         assert!(html.contains("<li>Conditional assumption: “Most decisions are written down”</li>"));
-        assert!(html.contains("id=\"official-premise-status\""));
-        assert!(html.contains("Premise changed — review needed. A premise of this official content changed after it was officialized at Topic v6."));
-        assert!(html.contains("<ol id=\"official-premise-changes\">"));
-        assert!(html.contains(&format!("<li>{change}</li>")));
         assert!(html.contains("Premises: “Most decisions are written down”; “Teams keep notes”"));
         assert!(html.find("Uncertainty").unwrap() < html.find("official-premises").unwrap());
         assert!(html.find("official-premises").unwrap() < html.find("official-agreed-by").unwrap());
+        assert!(!html.contains("official-premise-status"), "{html}");
+        assert!(!html.contains("official-premise-changes"), "{html}");
         assert!(!html.contains(&Uuid::from_u128(10).to_string()));
         assert!(!html.contains("<article"));
         assert!(!html.contains("role=\"status\""));
         assert!(!html.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn an_open_reconsideration_marks_the_heading_and_keeps_the_official_content() {
+        let mut data = content(Some(record(1)), vec![]);
+        data.agreement = Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 7,
+        });
+        data.reconsiderations = vec![reconsideration(1, 1, ReconsiderationStatusWire::Open)];
+        let html = render_data(data);
+        assert_in_order(
+            &html,
+            &[
+                "<h3 id=\"official-current-heading\">Official version 1 (under reconsideration)</h3>",
+                "Wording 1",
+                "Only reversible operations",
+                "<p id=\"official-reconsideration\">This is the past agreement, recorded at Topic v6. Reconsideration 1 opened at Topic v7 after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.</p>",
+                "official-impact-link",
+                "<section aria-labelledby=\"official-reconsiderations-heading\">",
+                "<h3 id=\"official-reconsiderations-heading\">Reconsiderations</h3>",
+                "<ol id=\"official-reconsiderations\"",
+                "<li id=\"official-reconsideration-1\" data-reconsideration-state=\"open\">",
+                "Opened reconsideration — Topic v7: “Pilot log” changed from v1 to v2 at Topic v7.",
+            ],
+        );
+        for absent in [
+            "(current)",
+            "official-topic-fact",
+            "official-not-current",
+            "official-new-agreement",
+            "official-no-change",
+            "<article",
+            "role=\"status\"",
+            "role=\"alert\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_topic_change_without_a_cause_says_not_current_under_the_current_heading() {
+        let mut data = content(Some(record(1)), vec![]);
+        data.agreement = Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version: 6,
+        });
+        let html = render_data(data);
+        assert!(html.contains("Official version 1 (current)"), "{html}");
+        assert!(html.contains(&format!(
+            "<p id=\"official-not-current\">{}</p>",
+            not_current_line(1, 6)
+        )));
+        assert!(!html.contains("official-reconsideration"), "{html}");
+        assert!(!html.contains("Reconsiderations"), "{html}");
+    }
+
+    #[test]
+    fn a_new_agreement_and_the_reconsidered_past_version_are_told_apart() {
+        let mut current = record(2);
+        current.topic_version = 8;
+        current.closed_reconsideration = Some(1);
+        let mut data = content(Some(current), vec![record(1)]);
+        data.reconsiderations = vec![reconsideration(
+            1,
+            1,
+            ReconsiderationStatusWire::Reofficialized,
+        )];
+        let html = render_data(data);
+        assert_in_order(
+            &html,
+            &[
+                "Official version 2 (current)",
+                "<p id=\"official-new-agreement\">New agreement: officialized at Topic v8 after reconsideration 1 of official version 1.</p>",
+                "<li id=\"official-version-1\">Official version 1 · Decision wording v1 · Topic v6 — replaced by official version 2<p>Reconsidered after a recorded change (reconsideration 1); replaced by official version 2 at Topic v8.</p>",
+                "Wording 1",
+                "<li id=\"official-reconsideration-1\" data-reconsideration-state=\"reofficialized\">Reconsideration 1 of official version 1 — closed by official version 2 at Topic v8",
+            ],
+        );
+        assert!(!html.contains("official-no-change"), "{html}");
+        assert!(!html.contains("under reconsideration"), "{html}");
+        // A replacement without a reconsideration keeps the 5.1 past line only.
+        assert!(!render(true).contains("Reconsidered after"));
+    }
+
+    #[test]
+    fn a_joint_no_change_closure_keeps_the_version_current_and_says_so() {
+        let mut data = content(Some(record(1)), vec![]);
+        let mut closed = reconsideration(1, 1, ReconsiderationStatusWire::NoChangeNeeded);
+        closed.confirmations = vec![NoChangeConfirmationWire {
+            member: "owner".into(),
+            reason: "Mirrored elsewhere".into(),
+            topic_version: 8,
+            confirmed_at_micros: 0,
+            counts: true,
+        }];
+        data.reconsiderations = vec![closed];
+        let html = render_data(data);
+        assert_in_order(
+            &html,
+            &[
+                "Official version 1 (current)",
+                "<p id=\"official-no-change\">Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.</p>",
+                "data-reconsideration-state=\"no_change_needed\"",
+                "<li>owner: Mirrored elsewhere · Topic v8 · 1970-01-01 00:00:00 UTC</li>",
+            ],
+        );
+        // Only a closure of the current official version is stated.
+        let mut data = content(Some(record(2)), vec![record(1)]);
+        data.reconsiderations = vec![reconsideration(
+            1,
+            1,
+            ReconsiderationStatusWire::NoChangeNeeded,
+        )];
+        assert!(!render_data(data).contains("official-no-change"));
+    }
+
+    #[component]
+    fn PageHarness(data: OfficialContentWire, item: ReconsiderationWire) -> Element {
+        let detail_request = use_signal(|| None::<String>);
+        let controller = crate::reconsideration::use_no_change_controller(0);
+        rsx! {
+            crate::reconsideration::ReconsiderationPanel { topic_id: Uuid::from_u128(1), topic_version: 8, item, controller, onconfirm: move |_| {} }
+            crate::reconsideration::NoChangeOutcome { controller, onrecover: move |_| {} }
+            OfficialRecords { topic_id: Uuid::from_u128(1).to_string(), data, points: Vec::new(), detail_request }
+        }
+    }
+
+    #[test]
+    fn the_s08_panel_and_the_official_view_share_no_id_on_one_page() {
+        let item = reconsideration(2, 2, ReconsiderationStatusWire::Open);
+        let mut current = record(2);
+        current.closed_reconsideration = Some(1);
+        let mut data = content(Some(current), vec![record(1)]);
+        data.agreement = Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 2,
+            since_topic_version: 7,
+        });
+        data.reconsiderations = vec![
+            item.clone(),
+            reconsideration(1, 1, ReconsiderationStatusWire::Reofficialized),
+        ];
+        let mut dom = VirtualDom::new_with_props(PageHarness, PageHarnessProps { data, item });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let mut ids = Vec::new();
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find(" id=\"") {
+            rest = &rest[at + 5..];
+            let end = rest.find('"').expect("closed attribute");
+            ids.push(rest[..end].to_owned());
+            rest = &rest[end..];
+        }
+        assert!(
+            ids.contains(&"decision-reconsideration".to_owned()),
+            "{html}"
+        );
+        assert!(
+            ids.contains(&"official-reconsideration".to_owned()),
+            "{html}"
+        );
+        assert!(
+            ids.contains(&"official-reconsideration-2".to_owned()),
+            "{html}"
+        );
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "duplicate ids in {ids:?}");
+        assert!(!html.contains("<article"), "{html}");
     }
 
     #[test]

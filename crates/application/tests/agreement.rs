@@ -1368,6 +1368,7 @@ async fn the_s08_read_reports_the_current_official_record_and_omits_it_before_on
         official_version: 1,
         wording_version: 1,
         topic_version: version,
+        agreement: None,
     });
     for viewer in [f.owner, f.member, f.observer] {
         let view = f.service().read(viewer, f.topic).await.unwrap();

@@ -1811,3 +1811,142 @@ async fn premise_change_replays_topic_to_current_members_only() {
         }
     }
 }
+
+/// Topic 100's reconsideration lifecycle on its official stream: opened by a
+/// material revision, one "no change needed" confirmation and the closing
+/// confirmation's closure, each naming only the topic.
+fn reconsideration_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        ChangeCause, ChangeCauseKind, ChangeTarget, NoChangeConfirmation, NoChangeConfirmed,
+        ReconsiderationClosed, ReconsiderationEvent, ReconsiderationOpened,
+    };
+    let topic = Uuid::from_u128(100);
+    let reason = ContentRef {
+        content_id: Uuid::from_u128(950),
+        version: 1,
+    };
+    let events = [
+        ReconsiderationEvent::ReconsiderationOpened(ReconsiderationOpened {
+            reconsideration: 1,
+            topic_id: topic,
+            decision_id: ideapot_application::agreement::decision_stream_id(topic),
+            official_version: 1,
+            official_event_id: Uuid::from_u128(951),
+            agreed_topic_version: 1,
+            topic_version: 2,
+            causes: vec![ChangeCause {
+                kind: ChangeCauseKind::MaterialRevised,
+                target: ChangeTarget::Material {
+                    id: Uuid::from_u128(952),
+                },
+                event_id: Uuid::from_u128(953),
+            }],
+        }),
+        ReconsiderationEvent::NoChangeConfirmed(NoChangeConfirmed {
+            reconsideration: 1,
+            topic_id: topic,
+            topic_version: 2,
+            member: Uuid::from_u128(1),
+            reason: reason.clone(),
+        }),
+        ReconsiderationEvent::ReconsiderationClosed(ReconsiderationClosed {
+            reconsideration: 1,
+            topic_id: topic,
+            topic_version: 2,
+            confirmations: vec![
+                NoChangeConfirmation {
+                    member: Uuid::from_u128(1),
+                    confirmation_id: Uuid::from_u128(2),
+                },
+                NoChangeConfirmation {
+                    member: Uuid::from_u128(2),
+                    confirmation_id: Uuid::from_u128(3),
+                },
+            ],
+        }),
+    ];
+    events
+        .into_iter()
+        .zip(1u64..)
+        .map(|(event, position)| {
+            let mut sequenced = material(position, false);
+            sequenced.stream_version = position;
+            sequenced.recorded.header.stream_id = ideapot_application::official_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::Reconsideration(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn reconsideration_replays_agreement_to_current_members_only() {
+    // Topic 100: related members 1 and 2 and non-related member 3; principal
+    // 4 belongs only to topic 101, whose public material is the fence. Member
+    // 1 is removed in the second pass: the same replay is judged on the
+    // current facts, so they hear none of it.
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = reconsideration_page();
+            page.push(other_topic_sentinel(4));
+            let (state, _, reads) = fixture_as(page, 4, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                    facts.members.remove(&Uuid::from_u128(1));
+                    facts.related.remove(&Uuid::from_u128(1));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None),
+                "viewer {viewer}, removed {removed}"
+            );
+            if !matches!((viewer, removed), (4, _) | (1, true)) {
+                // Every current member, related or not, hears one content-free
+                // existing `agreement` change per event, naming only the topic.
+                for position in 1..=3 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Agreement,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // Outsiders' and removed members' very next frame is the fence.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(4),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}

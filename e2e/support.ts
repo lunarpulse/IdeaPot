@@ -34,6 +34,12 @@ export async function settledTopicText(page: Page, scope: Locator = page.locator
   if (await decision.getByRole("heading", { name: /^Decision wording v/ }).count()) {
     await expect(wordingClarification(page).getByRole("heading", { name: "AI wording suggestions (private)", exact: true })).toBeVisible();
   }
+  // An open reconsideration (5.8) renders its causes and tally from the same decision read; wait until its section is complete.
+  const reconsideration = reconsiderationPanel(page);
+  if (await reconsideration.count()) {
+    await expect(reconsideration.locator("#decision-reconsideration-causes > li").first()).toBeVisible();
+    await expect(reconsideration.locator("#decision-no-change-tally")).toBeVisible();
+  }
   return scope.innerText();
 }
 
@@ -1000,4 +1006,42 @@ export async function impactRead<T>(page: Page, accept: (value: T) => boolean, t
   }, { timeout });
   const dto = await response.json();
   return { value: dto.value as T, text: JSON.stringify(dto), cursor: dto.cursor };
+}
+
+// Reconsideration (5.8).
+export type NoChangePayload = { request: { command_id: string; topic_id: string; reconsideration: number; topic_version: number; reason: string } };
+export type NoChangeResult = { reconsideration: number; closed: boolean; cursor: string };
+
+/** The S-08 section of the open reconsideration; it is absent while no reconsideration is open. */
+export const reconsiderationPanel = (page: Page) => decisionPanel(page).locator("section#decision-reconsideration");
+/** Reconsideration `number` in one screen's reconsideration list (`prefix` = the screen's id prefix). */
+export const reconsiderationRecord = (scope: Locator, prefix: "decision" | "official" | "impact", number: number) =>
+  scope.locator(`ol#${prefix}-reconsiderations > li#${prefix}-reconsideration-${number}`);
+
+/** Opens the S-08 "Confirm no change needed" form and fills its reason, without submitting. */
+export async function fillNoChange(page: Page, reason: string): Promise<Locator> {
+  const confirm = await form(reconsiderationPanel(page), "Confirm no change needed");
+  await confirm.getByRole("textbox", { name: "Why no change is needed", exact: true }).fill(reason);
+  return confirm;
+}
+
+/** Confirms through S-08 that no change is needed, requires success, waits for the focused result line and the refreshed decision read. */
+export async function confirmNoChange(page: Page, reason: string): Promise<{ payload: NoChangePayload; request: Request; result: NoChangeResult }> {
+  const confirm = await fillNoChange(page, reason);
+  // Register both listeners before submitting: the refreshed read starts as soon as the commit completes.
+  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_agreement_reflected"));
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("confirm_no_change_needed")),
+    confirm.getByRole("button", { name: "Confirm no change needed", exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  const result = await response.json() as NoChangeResult;
+  const status = decisionPanel(page).locator("#no-change-status");
+  await expect(status).toHaveText(result.closed
+    ? `No change needed recorded. Reconsideration ${result.reconsideration} is closed: every related member confirmed that no change is needed.`
+    : `No change needed recorded. Reconsideration ${result.reconsideration} stays open until every related member confirms.`);
+  await expect(status).toHaveAttribute("role", "status");
+  await expect(status).toBeFocused();
+  await (await refresh).finished();
+  return { payload: response.request().postDataJSON() as NoChangePayload, request: response.request(), result };
 }

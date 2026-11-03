@@ -406,6 +406,7 @@ mod tests {
             context_change: None,
             official: None,
             premise_candidates: vec![],
+            reconsideration: None,
         }
     }
     fn render(data: TopicAgreementWire) -> String {

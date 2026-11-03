@@ -92,6 +92,7 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::DecisionRevised(_)
         | DomainEvent::DecisionStatementRecorded(_)
         | DomainEvent::DecisionOfficialized(_)
+        | DomainEvent::Reconsideration(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

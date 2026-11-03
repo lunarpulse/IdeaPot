@@ -30,6 +30,9 @@ pub struct ImpactReview {
     pub topic_version: u64,
     pub current: Option<ImpactCurrent>,
     pub changes: Vec<ImpactChange>,
+    /// Reconsiderations of the topic's official versions, newest first; rows
+    /// join them by cause event id in `ImpactOfficialWire.reconsideration`.
+    pub reconsiderations: Vec<super::reconsideration::ReconsiderationView>,
 }
 
 /// Source identities stay in the application layer for subsequent reconsideration.
@@ -118,7 +121,16 @@ impl ImpactReviewService {
             inner: self.content.as_ref(),
             bodies: Mutex::new(BTreeMap::new()),
         };
-        let review = resolve(viewer, &snapshot, facts, &content).await?;
+        let mut review = resolve(viewer, &snapshot, facts, &content).await?;
+        let (_, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
+        review.reconsiderations = super::reconsideration::reconsideration_views(
+            viewer,
+            &snapshot,
+            &content,
+            &reconsideration,
+        )
+        .await?;
+        join_reconsiderations(&mut review);
         let access = AccessService::new(self.access.clone())
             .topic_access(viewer, topic_id)
             .await?
@@ -145,9 +157,37 @@ impl ImpactReviewService {
                 read_at_micros: self.clock.now_micros(),
                 current: review.current,
                 changes: review.changes.into_iter().map(Into::into).collect(),
+                reconsiderations: review
+                    .reconsiderations
+                    .iter()
+                    .map(super::official::reconsideration_wire)
+                    .collect(),
             },
             position,
         ))
+    }
+}
+
+/// Marks each row whose source is a cause of a reconsideration, by number
+/// and whether that cause opened it. The join uses event ids that never
+/// leave the application.
+fn join_reconsiderations(review: &mut ImpactReview) {
+    for change in &mut review.changes {
+        let Some(official) = change.official.as_mut() else {
+            continue;
+        };
+        official.reconsideration = review.reconsiderations.iter().find_map(|view| {
+            let mut causes = view
+                .causes
+                .iter()
+                .filter(|cause| cause.event_id == change.source_event_id)
+                .peekable();
+            causes.peek()?;
+            Some(ImpactReconsiderationWire {
+                reconsideration: view.number,
+                opened_by_this_change: causes.any(|cause| cause.opened),
+            })
+        });
     }
 }
 
@@ -944,6 +984,8 @@ async fn resolve(
                         .wording_versions
                         .contains(&official.wording_version)
                 }),
+                // Joined after resolution, from the same snapshot.
+                reconsideration: None,
             });
             for record in &facts.executions.executions {
                 if record.registered.official_version != official.official_version {
@@ -1015,5 +1057,6 @@ async fn resolve(
         topic_version: snapshot.access.facts.version,
         current,
         changes,
+        reconsiderations: Vec::new(),
     })
 }

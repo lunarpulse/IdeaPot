@@ -124,6 +124,53 @@ impl TopicAgreementService {
             recorded_at_micros,
         })
     }
+    /// The S-08 reconsideration: the open one, else the last closed one of
+    /// the current official record (closed without change about it, or
+    /// closed by officializing it). Only that one's texts are read.
+    async fn reconsideration_detail(
+        &self,
+        principal: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+        official: &agreement::OfficialState,
+        state: &agreement::reconsideration::ReconsiderationState,
+    ) -> Result<Option<ReconsiderationWire>, WorkbenchError> {
+        let Some(current) = official
+            .records
+            .last()
+            .map(|record| record.official_version)
+        else {
+            return Ok(None);
+        };
+        let chosen = state
+            .reconsiderations
+            .iter()
+            .rev()
+            .find(|record| match &record.closure {
+                None => true,
+                Some(agreement::reconsideration::Closure::NoChangeNeeded { .. }) => {
+                    record.opened.official_version == current
+                }
+                Some(agreement::reconsideration::Closure::Reofficialized {
+                    official_version,
+                    ..
+                }) => *official_version == current,
+            });
+        let Some(chosen) = chosen else {
+            return Ok(None);
+        };
+        let only = agreement::reconsideration::ReconsiderationState {
+            agreed: state.agreed,
+            reconsiderations: vec![chosen.clone()],
+        };
+        let views = super::reconsideration::reconsideration_views(
+            principal,
+            snapshot,
+            self.content.as_ref(),
+            &only,
+        )
+        .await?;
+        Ok(views.first().map(super::official::reconsideration_wire))
+    }
     pub async fn read(
         &self,
         principal: Uuid,
@@ -176,15 +223,14 @@ impl TopicAgreementService {
             return Err(WorkbenchError::NotFound);
         }
         let fold = Fold::from_snapshot(&snapshot);
+        let (official, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
         let mut state = agreement::DecisionState::default();
-        let mut official = agreement::OfficialState::default();
         let mut wording_times = BTreeMap::new();
         let mut statements = Vec::new();
         let mut latest_statements = BTreeMap::new();
         let mut latest_alignment = None;
         for recorded in &snapshot.events {
             agreement::evolve(&mut state, &recorded.event);
-            agreement::evolve_official(&mut official, &recorded.event);
             match &recorded.event {
                 DomainEvent::DecisionProposed(_) => {
                     wording_times.insert(1, recorded.header.recorded_at);
@@ -509,6 +555,14 @@ impl TopicAgreementService {
                 });
             }
         }
+        // Only the S-08 server read carries the reconsideration texts; every
+        // other agreement read (attention included) reads no extra body.
+        let reconsideration_detail = if INCLUDE_CANDIDATES {
+            self.reconsideration_detail(principal, &snapshot, &official, &reconsideration)
+                .await?
+        } else {
+            None
+        };
         let view = TopicAgreementWire {
             schema_version: 1,
             topic_id,
@@ -532,6 +586,12 @@ impl TopicAgreementService {
                 official_version: record.official_version,
                 wording_version: record.wording_version,
                 topic_version: record.topic_version,
+                agreement: super::official::agreement_wire(
+                    &super::reconsideration::official_agreement_state(
+                        &snapshot.access.facts,
+                        &reconsideration,
+                    ),
+                ),
             }),
             premise_candidates: if INCLUDE_CANDIDATES
                 && snapshot.access.facts.related.contains(&principal)
@@ -552,6 +612,7 @@ impl TopicAgreementService {
             } else {
                 Vec::new()
             },
+            reconsideration: reconsideration_detail,
         };
         let decision = AccessService::new(self.access.clone())
             .topic_access(principal, topic_id)

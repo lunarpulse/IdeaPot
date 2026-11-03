@@ -1,5 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-08 records explicit decision statements independently of understanding.
+use crate::reconsideration::{
+    closed_line, is_open, not_current_line, use_no_change_controller, NoChangeOutcome,
+    ReconsiderationPanel,
+};
 use crate::wording_clarification::{
     adoptable, adopted_refinement, adoption_step, clarification_failure, failure_resets_request,
     heading_id, next_request, AdoptionStep, ClarificationRequestState, WordingClarifications,
@@ -212,6 +216,10 @@ pub fn TopicAgreement(
     let mut refinement_success = use_signal(|| None::<u64>);
     let mut rebase_refinement = use_signal(|| false);
     let mut refinement_restore_focus = use_signal(|| false);
+    // The "no change needed" request is owned here, not by the reconsideration
+    // panel, which closes with the reconsideration; live updates and "Reload
+    // decision" never drop a retained request.
+    let no_change = use_no_change_controller(reload());
     // A new key remounts the editor, so a suggestion replaces its fields.
     let mut editor_generation = use_signal(|| 0_u64);
     // The AI wording suggestion request is owned here, not by the region, so
@@ -262,6 +270,18 @@ pub fn TopicAgreement(
             result
         }
     }));
+    // The panel's confirmation and outcome-unknown recovery share this path,
+    // spawned from this stable scope; recovery supplies the exact retained
+    // request. A success or a conflict reads the decision again.
+    let send_no_change = move |request: ConfirmNoChangeNeededWire| {
+        no_change.sending();
+        spawn(async move {
+            let sent = crate::reconsideration::confirm_no_change_needed(request).await;
+            if no_change.settle(sent) {
+                resource.restart();
+            }
+        });
+    };
     // Both the preview action and outcome-unknown recovery use this same
     // submission path; recovery supplies the exact retained request.
     let mut submit_official = move |request: OfficializeDecisionWire| {
@@ -482,6 +502,10 @@ pub fn TopicAgreement(
                             a { id: "decision-impact-link", class: "underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
                         }
                     }
+                    if let Some(item) = data.reconsideration.clone().filter(is_open) {
+                        ReconsiderationPanel { topic_id: data.topic_id, topic_version: data.topic_version, item, controller: no_change, onconfirm: move |request: ConfirmNoChangeNeededWire| send_no_change(request) }
+                    }
+                    NoChangeOutcome { controller: no_change, onrecover: move |_| { if let Some(request) = no_change.recover() { send_no_change(request); } } }
                     if failed { p { role: "alert", "Agreement updates could not be loaded. Your inputs are retained." } }
                     button { r#type: "button", onclick: move |_| { rebase_refinement.set(true); reload += 1; resource.restart(); }, "Reload decision" }
                     if let Some(decision) = &data.decision {
@@ -562,8 +586,8 @@ pub fn TopicAgreement(
                     }
                     h3 { class: "mt-5 font-semibold", "Officialization" }
                     p { "Official content can be previewed only after every related member has explicitly agreed." }
-                    if let Some(official) = &data.official {
-                        p { id: "decision-official-status", "Official version {official.official_version} records decision wording v{official.wording_version} at Topic v{official.topic_version}. Read it in the Official view of the topic workbench." }
+                    if let Some(official) = data.official.clone() {
+                        OfficialStatus { official, reconsideration: data.reconsideration.clone() }
                     }
                     button { id: "agreement-preview-opener", r#type: "button", "aria-disabled": "{data.consensus.outcome != \"Consensus\" || preview_invalidated}", "aria-describedby": "agreement-preview-reason",
                         onclick: { let allowed = data.consensus.outcome == "Consensus"; let versions = Preview::Open { topic_version: data.topic_version, wording_version: data.decision.as_ref().map_or(0, |decision| decision.wording_version) }; move |_| { if allowed && !matches!(*preview.peek(), Some(Preview::Invalidated { .. })) { preview.set(Some(versions)); } } }, "Preview official content"
@@ -620,6 +644,7 @@ pub fn TopicAgreement(
                                         topic_version: data.topic_version, wording_version: decision.wording_version,
                                         pending: official_pending(), recovering: official_unknown(),
                                         refinement_changed: refinement().as_ref().is_some_and(Refinement::changed),
+                                        closes_reconsideration: data.reconsideration.as_ref().filter(|item| is_open(item)).map(|item| (item.reconsideration, item.official_version)),
                                         onofficialize: {
                                                 let topic_id = data.topic_id;
                                                 let topic_version = data.topic_version;
@@ -708,6 +733,25 @@ fn officialization_failure(error: &ServerFnError) -> String {
     }.into()
 }
 
+/// The current official record in S-08: where it is, whether it is still the
+/// current agreement, and how the last reconsideration closed. An open
+/// reconsideration is stated by its own section instead.
+#[component]
+fn OfficialStatus(
+    official: OfficialStatusWire,
+    reconsideration: Option<ReconsiderationWire>,
+) -> Element {
+    rsx! {
+        p { id: "decision-official-status", "Official version {official.official_version} records decision wording v{official.wording_version} at Topic v{official.topic_version}. Read it in the Official view of the topic workbench." }
+        if let Some(OfficialAgreementStateWire::NotCurrent { agreed_topic_version }) = official.agreement {
+            p { id: "decision-official-not-current", "{not_current_line(official.official_version, agreed_topic_version)}" }
+        }
+        if let Some(line) = reconsideration.as_ref().and_then(closed_line) {
+            p { id: "decision-reconsideration-closed", "{line}" }
+        }
+    }
+}
+
 /// Recovery remains outside the preview so live context/wording changes cannot
 /// discard an unconfirmed command or make the user submit a different one.
 #[component]
@@ -729,6 +773,10 @@ fn OfficializeControls(
     pending: bool,
     #[props(default)] recovering: bool,
     #[props(default)] refinement_changed: bool,
+    /// The open reconsideration (number, official version) a new official
+    /// version would close.
+    #[props(default)]
+    closes_reconsideration: Option<(u64, u64)>,
     onofficialize: EventHandler<MouseEvent>,
 ) -> Element {
     if refinement_changed {
@@ -751,6 +799,9 @@ fn OfficializeControls(
     rsx! {
         p { "Officializing records this wording, its conditions and uncertainty, Topic v{topic_version} and the members who agreed as the decision's official content." }
         p { id: "officialize-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
+        if let Some((reconsideration, official_version)) = closes_reconsideration {
+            p { id: "officialize-closes-reconsideration", "Officializing closes reconsideration {reconsideration}. Official version {official_version} then stays as a past official version." }
+        }
         button { id: "officialize-decision", r#type: "button", "aria-describedby": "officialize-not-verification", disabled: pending, onclick: move |event| onofficialize.call(event),
             if pending { "Officializing…" } else { "Officialize decision" }
         }
@@ -1231,6 +1282,7 @@ mod officialization_tests {
                         official_version: 1,
                         topic_version: 7,
                         wording_version: 2,
+                        agreement: None,
                     }),
                     viewer_related,
                     pending: false,
@@ -1272,6 +1324,7 @@ mod officialization_tests {
             official_version: 3,
             wording_version: 2,
             topic_version: 7,
+            agreement: None,
         };
         let html = render(true, Some(status.clone()), false);
         assert!(
@@ -1305,6 +1358,7 @@ mod officialization_tests {
                 official_version: 3,
                 wording_version: 2,
                 topic_version: 7,
+                agreement: None,
             }),
         ] {
             for pending in [false, true] {
@@ -1347,6 +1401,122 @@ mod officialization_tests {
             ("unavailable", "Outcome unknown: officialization may or may not have been recorded."),
         ] {
             assert!(officialization_failure(&ServerFnError::new(error)).contains(expected));
+        }
+    }
+
+    #[component]
+    fn ClosesHarness(closes_reconsideration: Option<(u64, u64)>) -> Element {
+        rsx! { OfficializeControls { official: None, viewer_related: true, topic_version: 9, wording_version: 2, pending: false, closes_reconsideration, onofficialize: move |_| {} } }
+    }
+
+    #[test]
+    fn officializing_during_reconsideration_says_it_closes_it_after_the_not_verification_line() {
+        let render = |closes_reconsideration| {
+            let mut dom = VirtualDom::new_with_props(
+                ClosesHarness,
+                ClosesHarnessProps {
+                    closes_reconsideration,
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let html = render(Some((1, 1)));
+        let line = "<p id=\"officialize-closes-reconsideration\">Officializing closes reconsideration 1. Official version 1 then stays as a past official version.</p>";
+        assert!(
+            html.contains(&format!(
+                "stay open.</p>{line}<button id=\"officialize-decision\""
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains("aria-describedby=\"officialize-not-verification\""),
+            "the action keeps its description: {html}"
+        );
+        assert!(!render(None).contains("officialize-closes-reconsideration"));
+    }
+
+    fn reconsideration(status: ReconsiderationStatusWire) -> ReconsiderationWire {
+        ReconsiderationWire {
+            reconsideration: 1,
+            official_version: 1,
+            agreed_topic_version: 6,
+            opened_topic_version: 7,
+            opened_at_micros: 0,
+            status,
+            closed_topic_version: (status != ReconsiderationStatusWire::Open).then_some(8),
+            closed_at_micros: (status != ReconsiderationStatusWire::Open).then_some(0),
+            reofficialized_as: (status == ReconsiderationStatusWire::Reofficialized).then_some(2),
+            causes: vec![],
+            confirmations: vec![],
+            confirmed: 0,
+            required: 2,
+            too_few: false,
+            viewer_may_confirm: false,
+            viewer_confirmed: false,
+        }
+    }
+
+    #[component]
+    fn StatusHarness(
+        official: OfficialStatusWire,
+        reconsideration: Option<ReconsiderationWire>,
+    ) -> Element {
+        rsx! { OfficialStatus { official, reconsideration } }
+    }
+
+    fn render_status(
+        agreement: Option<OfficialAgreementStateWire>,
+        reconsideration: Option<ReconsiderationWire>,
+    ) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            StatusHarness,
+            StatusHarnessProps {
+                official: OfficialStatusWire {
+                    official_version: 1,
+                    wording_version: 2,
+                    topic_version: 6,
+                    agreement,
+                },
+                reconsideration,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_official_status_states_not_current_and_closed_reconsiderations_only() {
+        let status = "<p id=\"decision-official-status\">Official version 1 records decision wording v2 at Topic v6. Read it in the Official view of the topic workbench.</p>";
+        let current = render_status(None, None);
+        assert_eq!(current, status);
+        let html = render_status(
+            Some(OfficialAgreementStateWire::NotCurrent {
+                agreed_topic_version: 6,
+            }),
+            None,
+        );
+        assert_eq!(html, format!("{status}<p id=\"decision-official-not-current\">Official version 1 is no longer the current agreement: the topic changed after Topic v6 without a change that opens reconsideration. It stays the official content.</p>"));
+        let open = render_status(
+            Some(OfficialAgreementStateWire::UnderReconsideration {
+                reconsideration: 1,
+                since_topic_version: 7,
+            }),
+            Some(reconsideration(ReconsiderationStatusWire::Open)),
+        );
+        assert_eq!(open, status, "the open reconsideration has its own section");
+        let html = render_status(
+            None,
+            Some(reconsideration(ReconsiderationStatusWire::NoChangeNeeded)),
+        );
+        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\">Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.</p>"), "{html}");
+        let html = render_status(
+            None,
+            Some(reconsideration(ReconsiderationStatusWire::Reofficialized)),
+        );
+        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\">Reconsideration 1 closed when the decision was officialized again as official version 2.</p>"), "{html}");
+        for html in [current, open] {
+            assert!(!html.contains("role="), "{html}");
         }
     }
 }

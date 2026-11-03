@@ -17,6 +17,12 @@ pub use ideapot_domain::{
     agreement::{
         self, official_stream_id,
         premise::{PremiseGraph, PremiseHit},
+        reconsideration::{
+            AgreedOfficial, Closure, ConfirmNoChange, NoChangeConfirmation, NoChangeConfirmed,
+            NoChangeTally, OpenReconsideration, ReconsiderationClosed, ReconsiderationError,
+            ReconsiderationEvent, ReconsiderationOpened, ReconsiderationRecord,
+            ReconsiderationState,
+        },
         AgreementError, ConsensusBlockReason, ConsensusOutcome, ConsensusTally,
         DecisionOfficialized, DecisionPosition, DecisionProposed, DecisionRevised, DecisionState,
         DecisionStatementRecorded, DecisionVersion, OfficialAgreement, OfficialState,
@@ -216,6 +222,11 @@ pub use services::official::{
     OfficialRecord, OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest,
 };
 pub use services::premise::{PremiseSourceKind, RecordedPremiseChange};
+pub use services::reconsideration::{
+    confirm_no_change_needed, fold_reconsiderations, official_agreement_state,
+    ConfirmNoChangeRequest, NoChangeConfirmationView, NoChangeReceipt, OfficialAgreementState,
+    ReconsiderationCauseView, ReconsiderationPorts, ReconsiderationStatus, ReconsiderationView,
+};
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,

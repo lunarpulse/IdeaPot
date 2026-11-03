@@ -1479,6 +1479,7 @@ fn topic_agreement(
         context_change: None,
         official,
         premise_candidates: Vec::new(),
+        reconsideration: None,
     }
 }
 
@@ -1510,6 +1511,7 @@ fn topic_agreement_omits_an_absent_official_status_and_keeps_its_bytes() {
         official_version: 2,
         wording_version: 3,
         topic_version: 7,
+        agreement: None,
     };
     assert_eq!(
         keys(&status),
@@ -1603,7 +1605,7 @@ fn official_record(official_version: u64) -> ideapot_wire::OfficialRecordWire {
         officialized_by: "junho".into(),
         officialized_at_micros: 8,
         premises: Vec::new(),
-        premise_changes: Vec::new(),
+        closed_reconsideration: None,
     }
 }
 
@@ -1625,6 +1627,8 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         current_wording_version: None,
         current: None,
         past: Vec::new(),
+        agreement: None,
+        reconsiderations: Vec::new(),
     };
     assert_eq!(keys(&empty), content_keys);
     let text = serde_json::to_string(&empty).unwrap();
@@ -1644,6 +1648,8 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         current_wording_version: Some(2),
         current: Some(official_record(2)),
         past: vec![official_record(1)],
+        agreement: None,
+        reconsiderations: Vec::new(),
     };
     assert_eq!(keys(&full), content_keys);
     assert_eq!(
@@ -1808,7 +1814,7 @@ fn premise_dtos_are_absent_without_premises_and_round_trip_with_exact_keys() {
     );
     let review = PremiseReviewWire {
         review_needed: true,
-        changes: vec![change.clone()],
+        changes: vec![change],
     };
     assert_eq!(keys(&review), ["changes", "review_needed"]);
     let candidate = PremiseCandidateWire {
@@ -1846,12 +1852,13 @@ fn premise_dtos_are_absent_without_premises_and_round_trip_with_exact_keys() {
 
     let mut record = official_record(2);
     record.premises = vec![premise];
-    record.premise_changes = vec![change];
     let mut record_keys = keys(&official_record(2));
-    record_keys.extend(["premise_changes".to_string(), "premises".to_string()]);
+    record_keys.push("premises".to_string());
     record_keys.sort_unstable();
     assert_eq!(keys(&record), record_keys);
+    // The premise changes after a record now read as reconsideration causes.
     let text = serde_json::to_string(&record).unwrap();
+    assert!(!text.contains("premise_changes"), "{text}");
     assert_eq!(
         serde_json::from_str::<OfficialRecordWire>(&text).unwrap(),
         record
@@ -2389,6 +2396,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
             current: false,
             replaced_by: Some(2),
             determined: true,
+            reconsideration: None,
         }),
         executions: vec![ImpactExecutionWire {
             number: 1,
@@ -2442,6 +2450,7 @@ fn impact_review_without_changes_keeps_its_exact_bytes() {
         read_at_micros: 9,
         current: None,
         changes: vec![],
+        reconsiderations: vec![],
     };
     let text = serde_json::to_string(&empty).unwrap();
     assert_eq!(
@@ -2649,6 +2658,7 @@ fn impact_review_rows_keep_fixed_key_sets_with_null_optional_fields() {
         read_at_micros: 9,
         current: Some(current),
         changes: vec![sparse.clone(), full.clone()],
+        reconsiderations: vec![],
     };
     let text = serde_json::to_string(&review).unwrap();
     assert_eq!(
@@ -2741,4 +2751,316 @@ fn impact_enums_are_snake_case() {
         (AttentionScreenWire::Impact, r#""impact""#),
     ]);
     assert!(serde_json::from_str::<ImpactCauseKindWire>(r#""MaterialRevised""#).is_err());
+}
+
+fn open_reconsideration() -> ideapot_wire::ReconsiderationWire {
+    use ideapot_wire::{
+        NoChangeConfirmationWire, ReconsiderationCauseWire, ReconsiderationStatusWire,
+        ReconsiderationWire,
+    };
+    ReconsiderationWire {
+        reconsideration: 1,
+        official_version: 1,
+        agreed_topic_version: 6,
+        opened_topic_version: 7,
+        opened_at_micros: 10,
+        status: ReconsiderationStatusWire::Open,
+        closed_topic_version: None,
+        closed_at_micros: None,
+        reofficialized_as: None,
+        causes: vec![
+            ReconsiderationCauseWire {
+                topic_version: 7,
+                text: "“Pilot log” changed.".into(),
+                opened: true,
+            },
+            ReconsiderationCauseWire {
+                topic_version: 8,
+                text: "Invariant revised.".into(),
+                opened: false,
+            },
+        ],
+        confirmations: vec![NoChangeConfirmationWire {
+            member: "a former member".into(),
+            reason: "Mirrored elsewhere".into(),
+            topic_version: 7,
+            confirmed_at_micros: 11,
+            counts: false,
+        }],
+        confirmed: 0,
+        required: 2,
+        too_few: false,
+        viewer_may_confirm: true,
+        viewer_confirmed: false,
+    }
+}
+
+#[test]
+fn reconsideration_dtos_keep_fixed_key_sets_with_null_optional_fields() {
+    use ideapot_wire::{ReconsiderationStatusWire, ReconsiderationWire};
+    let open = open_reconsideration();
+    let reconsideration_keys = [
+        "agreed_topic_version",
+        "causes",
+        "closed_at_micros",
+        "closed_topic_version",
+        "confirmations",
+        "confirmed",
+        "official_version",
+        "opened_at_micros",
+        "opened_topic_version",
+        "reconsideration",
+        "reofficialized_as",
+        "required",
+        "status",
+        "too_few",
+        "viewer_confirmed",
+        "viewer_may_confirm",
+    ];
+    assert_eq!(keys(&open), reconsideration_keys);
+    assert_eq!(keys(&open.causes[0]), ["opened", "text", "topic_version"]);
+    assert_eq!(
+        keys(&open.confirmations[0]),
+        [
+            "confirmed_at_micros",
+            "counts",
+            "member",
+            "reason",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&open).unwrap();
+    assert_eq!(
+        text,
+        r#"{"reconsideration":1,"official_version":1,"agreed_topic_version":6,"opened_topic_version":7,"opened_at_micros":10,"status":"open","closed_topic_version":null,"closed_at_micros":null,"reofficialized_as":null,"causes":[{"topic_version":7,"text":"“Pilot log” changed.","opened":true},{"topic_version":8,"text":"Invariant revised.","opened":false}],"confirmations":[{"member":"a former member","reason":"Mirrored elsewhere","topic_version":7,"confirmed_at_micros":11,"counts":false}],"confirmed":0,"required":2,"too_few":false,"viewer_may_confirm":true,"viewer_confirmed":false}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ReconsiderationWire>(&text).unwrap(),
+        open
+    );
+    // No identifier of any kind is carried.
+    assert!(!text.contains("00000000-"), "{text}");
+
+    let reofficialized = ReconsiderationWire {
+        status: ReconsiderationStatusWire::Reofficialized,
+        closed_topic_version: Some(9),
+        closed_at_micros: Some(12),
+        reofficialized_as: Some(2),
+        confirmations: Vec::new(),
+        viewer_may_confirm: false,
+        ..open
+    };
+    assert_eq!(keys(&reofficialized), reconsideration_keys);
+    let text = serde_json::to_string(&reofficialized).unwrap();
+    assert!(
+        text.contains(r#""status":"reofficialized","closed_topic_version":9,"closed_at_micros":12,"reofficialized_as":2"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ReconsiderationWire>(&text).unwrap(),
+        reofficialized
+    );
+}
+
+#[test]
+fn reconsideration_enums_are_snake_case_and_externally_tagged() {
+    use ideapot_wire::{OfficialAgreementStateWire, ReconsiderationStatusWire};
+    for (value, text) in [
+        (ReconsiderationStatusWire::Open, r#""open""#),
+        (
+            ReconsiderationStatusWire::NoChangeNeeded,
+            r#""no_change_needed""#,
+        ),
+        (
+            ReconsiderationStatusWire::Reofficialized,
+            r#""reofficialized""#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&value).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<ReconsiderationStatusWire>(text).unwrap(),
+            value
+        );
+    }
+    for (value, text) in [
+        (
+            OfficialAgreementStateWire::UnderReconsideration {
+                reconsideration: 2,
+                since_topic_version: 9,
+            },
+            r#"{"under_reconsideration":{"reconsideration":2,"since_topic_version":9}}"#,
+        ),
+        (
+            OfficialAgreementStateWire::NotCurrent {
+                agreed_topic_version: 6,
+            },
+            r#"{"not_current":{"agreed_topic_version":6}}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&value).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<OfficialAgreementStateWire>(text).unwrap(),
+            value
+        );
+    }
+}
+
+#[test]
+fn confirm_no_change_request_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{ConfirmNoChangeNeededWire, NoChangeResultWire};
+    let request = ConfirmNoChangeNeededWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        reconsideration: 1,
+        topic_version: 8,
+        reason: "R".into(),
+    };
+    assert_eq!(
+        keys(&request),
+        [
+            "command_id",
+            "reason",
+            "reconsideration",
+            "topic_id",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","reconsideration":1,"topic_version":8,"reason":"R"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ConfirmNoChangeNeededWire>(&text).unwrap(),
+        request
+    );
+    let extra = text.replace(r#""reason":"R""#, r#""reason":"R","member":"m""#);
+    assert!(serde_json::from_str::<ConfirmNoChangeNeededWire>(&extra).is_err());
+
+    let result = NoChangeResultWire {
+        reconsideration: 1,
+        closed: true,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&result), ["closed", "cursor", "reconsideration"]);
+    let text = serde_json::to_string(&result).unwrap();
+    assert_eq!(text, r#"{"reconsideration":1,"closed":true,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<NoChangeResultWire>(&text).unwrap(),
+        result
+    );
+}
+
+#[test]
+fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
+    use ideapot_wire::{
+        ImpactReconsiderationWire, ImpactReviewWire, OfficialAgreementStateWire,
+        OfficialContentWire, OfficialStatusWire, TopicAgreementWire,
+    };
+    let status = OfficialStatusWire {
+        official_version: 1,
+        wording_version: 1,
+        topic_version: 6,
+        agreement: Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version: 6,
+        }),
+    };
+    assert_eq!(
+        serde_json::to_string(&status).unwrap(),
+        r#"{"official_version":1,"wording_version":1,"topic_version":6,"agreement":{"not_current":{"agreed_topic_version":6}}}"#
+    );
+    let mut agreement = topic_agreement(Some(status));
+    agreement.reconsideration = Some(open_reconsideration());
+    let mut expected = keys(&topic_agreement(None));
+    expected.extend(["official".to_string(), "reconsideration".to_string()]);
+    expected.sort_unstable();
+    assert_eq!(keys(&agreement), expected);
+    let text = serde_json::to_string(&agreement).unwrap();
+    assert_eq!(
+        serde_json::from_str::<TopicAgreementWire>(&text).unwrap(),
+        agreement
+    );
+
+    let mut current = official_record(2);
+    current.closed_reconsideration = Some(1);
+    let mut record_keys = keys(&official_record(2));
+    record_keys.push("closed_reconsideration".to_string());
+    record_keys.sort_unstable();
+    assert_eq!(keys(&current), record_keys);
+    let content = OfficialContentWire {
+        schema_version: 1,
+        topic_version: 9,
+        read_at_micros: 9,
+        current_wording_version: Some(2),
+        current: Some(current),
+        past: vec![official_record(1)],
+        agreement: Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 2,
+            since_topic_version: 9,
+        }),
+        reconsiderations: vec![open_reconsideration()],
+    };
+    assert_eq!(
+        keys(&content),
+        [
+            "agreement",
+            "current",
+            "current_wording_version",
+            "past",
+            "read_at_micros",
+            "reconsiderations",
+            "schema_version",
+            "topic_version",
+        ]
+    );
+    let text = serde_json::to_string(&content).unwrap();
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
+        content
+    );
+
+    let mut change = full_impact_change();
+    let mut official = change.official.unwrap();
+    let legacy = serde_json::to_string(&official).unwrap();
+    assert!(!legacy.contains("reconsideration"), "{legacy}");
+    official.reconsideration = Some(ImpactReconsiderationWire {
+        reconsideration: 1,
+        opened_by_this_change: true,
+    });
+    assert_eq!(
+        keys(&official.reconsideration.unwrap()),
+        ["opened_by_this_change", "reconsideration"]
+    );
+    let text = serde_json::to_string(&official).unwrap();
+    assert!(
+        text.ends_with(
+            r#","determined":true,"reconsideration":{"reconsideration":1,"opened_by_this_change":true}}"#
+        ),
+        "{text}"
+    );
+    change.official = Some(official);
+    let review = ImpactReviewWire {
+        schema_version: 1,
+        topic_version: 9,
+        read_at_micros: 9,
+        current: None,
+        changes: vec![change],
+        reconsiderations: vec![open_reconsideration()],
+    };
+    assert_eq!(
+        keys(&review),
+        [
+            "changes",
+            "current",
+            "read_at_micros",
+            "reconsiderations",
+            "schema_version",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&review).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ImpactReviewWire>(&text).unwrap(),
+        review
+    );
 }

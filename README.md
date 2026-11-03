@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 36 spec files and 91 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 37 spec files and 94 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -873,12 +873,13 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `epic-facilitation-depth.spec.ts` (the epic's three-member integration: an explicit clarification question, an own re-ask and a shared answer offered to the related expert but not the bystander, a previewed expert request answered with attribution and answer reuse limited to the two parties, each member's own attention items with the unresolved dissent shown to all, a breadth and depth check whose adopted private questions hold only their owner's alignment until a marked disagreement aligns it, a cited-evidence revision and withdrawal making the answer, check and private questions stale and then revoked, an exhausted session that still adopts questions and receives an expert answer while a limit-blocked request stays unresolved until a limit raise, resume and explicit send debit the originating session, and the expert's removal hiding the request, answer and attention items live and in `Last-Event-ID` replay; nothing records anyone's understanding, stance or agreement; requires `IDEAPOT_QUESTION_LIMIT` ≥ 4),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
-`officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version and neutral wording- and topic-change lines),
-`premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons and the premise change under the current official version while an unrelated material adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
+`officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version, a neutral wording-change line and a later recorded topic change opening reconsideration of official version 2 with both versions unchanged),
+`premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons, which open reconsideration of the official version as its two causes, while an unrelated material joins that reconsideration as a cause and adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
 `execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
 `wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing **Reload decision**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
 `wording-clarification.spec.ts` (requester-only S-08 AI wording suggestions, a lost-response retry retaining the exact command through live updates and Reload with one debit, unchanged Q&A and consensus, nonowner/SSE isolation behind a public-material fence, filling and protecting the human refinement editor before a human-authored revision with retained premises and required restatement; cited evidence staleness, free conflict rejection, last-question exhaustion, processing approval and existence-hiding session ownership),
 `impact-review.spec.ts` (S-09 at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the decision-premise attention link to the row, and the same unknown-topic answer for a topic the member is not in and a random topic),
+`reconsideration.spec.ts` (a **Topic members** material revision after officialization opening reconsideration 1 in the same commit, shown live in S-08 and the official view of every member with its cause, **(under reconsideration)**, the unchanged official content, content-free `topic` and `agreement` notifications and an attention item for the two related members only, a second revision joining it as **Added while open**, and both related members agreeing again and officializing version 2 as the new agreement with version 1 as the reconsidered past agreement and only topic and material identifiers in the reads; a key question without a recorded cause showing only the not-current line without reconsideration or attention item, then an access-loss report opening reconsideration, the owner's no-change confirmation with its exact request, refusal for the unrelated member in the browser and on the server, the observer's closing confirmation whose lost response is recovered outside the closed section after live updates and a reload by resending the exact request, both confirmations and reasons shown alike, and a later confirmation refused with nothing open; and a second topic's official content, S-08 and S-09 unchanged by the first topic's revisions while a later revision makes the owner's confirmation not count and S-09 marks which change opened the reconsideration),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -887,7 +888,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 35 baseline specifications first;
+The `existing` Playwright project runs the 36 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1522,12 +1523,44 @@ already show that wording as official or invalidate the preview. This recovery
 replays the retained request, not a new officialization. Every current member receives a content-free
 `agreement` notification, and the section then states which official version
 records which wording and topic version. A wording already official at the
-current topic version cannot be officialized again. Later wording or topic
-changes leave the official version current and are stated neutrally in the
-official view; a revised wording that every related member agrees to again
-becomes the next official version, and earlier versions stay readable.
-Conditional consensus, reconsideration and withdrawing an officialization are
-not available.
+current topic version cannot be officialized again. A later wording change
+leaves the official version current and is stated neutrally in the official
+view; a revised wording that every related member agrees to again becomes the
+next official version, and earlier versions stay readable. Later topic changes
+are handled by reconsideration (below). Conditional consensus, opening or
+closing reconsideration by hand and withdrawing an officialization are not
+available.
+
+Once a decision is official, a topic change with a recorded cause — a **Topic
+members** material revised, withdrawn or reported without its original
+location, a claim corrected after an accepted objection, an invariant revision
+or a decision premise change — opens reconsideration of the current official
+version in the same commit: the official record gains the reconsideration with
+its causes, and a cause recorded while it is open joins its causes (**Added
+while open**) without opening another. S-08 then shows **Reconsideration … is
+open for official version …**, its causes, how many related members confirmed
+at the current topic version that no change is needed, and, for a related
+member, **Confirm no change needed** with a required reason (1–1000 characters,
+visible to every topic member). The official view titles the version **(under
+reconsideration)**, keeps its content as the past agreement and lists every
+reconsideration with its causes and confirmations. Reconsideration closes only
+when the decision is officialized again — the new version reads **New
+agreement: …** and the earlier one **Reconsidered after a recorded change …** —
+or when every related member (at least two) confirms at the same topic version
+that no change is needed; the last confirmation closes it and the official
+version is current again. A later topic change makes earlier confirmations not
+count. Silence, one confirmation, a removed member and the topic owner alone
+never close it, and no official version is deleted. A topic change without a
+recorded cause (key questions, members, relatedness, purpose, new invariants)
+opens nothing; S-08 and the official view then say the official version is no
+longer the current agreement. Related members get the attention item
+**Official version … is under reconsideration after a recorded change.** until
+they confirm or state on the current wording again. Only people can confirm,
+members who are not related are refused and a retried request returns its first
+receipt. An outcome-unknown confirmation keeps its exact request outside the
+reconsideration section, across live updates that close the section and
+**Reload decision**, and **Confirm no change needed again to confirm** resends
+it. Other topics' official content is unaffected.
 
 Related members can link the claims a wording depends on: the proposal and
 revision forms list this topic's claims under **Premises (optional)** (a
@@ -1658,6 +1691,18 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/wording-refinement.spec.ts --repeat-each=3
 ```
 
+`reconsideration.spec.ts` is a configured Playwright specification. Each of its
+three scenarios seeds its own topics with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related, records a **Topic members** material through the CLI, takes the
+topic to official version 1 through S-07 and S-08 and changes it through the
+CLI and S-02. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/reconsideration.spec.ts --repeat-each=3
+```
+
 ### S-09 impact review
 
 **Impact review** is a read-only screen at `/topics/<topic-uuid>/impact`, linked
@@ -1706,9 +1751,13 @@ has no commands. The attention items for an understanding check, a claim review
 need from a recorded change, a statement that is no longer current and a changed
 decision premise end with **Review the impact (S-09)**, which opens the row of
 that change; S-07's change reasons, S-08's **Not current** section and premise
-changes, the official view's topic and premise lines, and S-02's invariant
+changes, the official view's line after a topic change, and S-02's invariant
 history, material withdrawal and access-loss lines and claim **Not current**
-lines link to the top of the screen.
+lines link to the top of the screen. When a change reached official content,
+its official version line says **This change opened reconsideration …** or
+that the reconsideration was already open and the change joined its causes, and
+a **Reconsideration** section after the rows lists the topic's reconsiderations
+with a link to S-08.
 
 `impact-review.spec.ts` is a configured Playwright specification. Each of its
 three scenarios seeds its own topic with `tracer_owner` (the topic owner) and

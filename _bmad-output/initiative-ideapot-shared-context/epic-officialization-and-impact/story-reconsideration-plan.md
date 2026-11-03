@@ -3,8 +3,8 @@ title: '재논의 자동 열림과 과거·새 합의 구분'
 type: 'feature'
 ticket: '8'
 created: '2026-11-02'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'f3091bfeffedb8ddd044ee4064214e49bbe45544'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -189,7 +189,67 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현 기준은 승인된 기본값 13개와 `f3091bfeffedb8ddd044ee4064214e49bbe45544`이다. `<intent-contract>`와 `status: in-progress`는 그대로 보존했다. 커밋·스테이징은 하지 않았다.
+- 도메인: 공식 stream의 nested `Reconsideration` 이벤트 3종, canonical 인코딩, 열림/확인/공동 닫힘 결정, 재공식화에 의한 fold 닫힘, 현재 버전 확인 tally를 구현했다. 기존 `OfficialState.version`을 재사용하여 재논의 이벤트도 stream 버전에 포함한다. 새 golden은 `agreement_reconsideration_opened`, `agreement_no_change_confirmed`, `agreement_reconsideration_closed` 세 파일뿐이며 기존 golden diff는 없다.
+- 원자 반응: 현재 port/request-struct 방식의 `handle_workbench_inner` 반응 경로에 `services::reconsideration::react`를 연결했다. 실제 batch의 불변 조건 개정 및 `TopicContextAdvanced.cause`를 순서대로 수집하고, 사안 stream 이벤트 수로 commit 뒤 버전을 구한다. 정렬 무효화·산출물 영향·5.4 전제 전진 뒤에 열림을 붙인다. 원인이 있으면 공식 기록이 없어도 공식 stream expected 0을 선언하고, 원인이 없으면 helper를 호출하지 않는다. `expected`는 처음부터 `Vec<ExpectedStreamVersion>`이므로 5.9는 호출부 변경 없이 실행 stream 반응을 확장할 수 있다.
+- 확인 명령: 사람/이유 검증 → command guard → 단일 snapshot → 구성원/관련 권한 → replay 순서를 지켰다. 사안·공식 stream expected만 선언하고 별도 topic guard는 추가하지 않았다. 확인 이유와 마지막 확인의 공동 닫힘을 같은 batch에 저장하며, 이전 사안 버전 확인은 현재 tally에서 제외한다.
+- 읽기·전달: 동일 snapshot에서 S-08 상세, 공식 뷰, S-09, attention을 구성한다. 원인 문장은 실제 `context_reason::causes_since`의 전제 변경 인수와 기존 권한 검증을 그대로 사용한다. 기존 `OfficialRecord.premise_changes`는 application 계약으로 남기고 wire/DOM에서는 재논의 원인 목록으로 교체했다. S-09의 기존 `#impact-change-v{t}-official-{o}-reconsideration`, `section#impact-reconsideration`과 `ImpactOfficialWire.reconsideration`을 사용했다. 알림은 기존 `Agreement`이며 본문/식별자를 추가하지 않았다.
+- 웹: S-08의 안정적인 상위 컴포넌트가 확인 요청과 비동기 작업을 소유한다. 마지막 확인으로 폼이 사라지거나 live 반영/Reload가 일어나도 unknown-outcome 요청을 보존하고, 폼 밖 복구 버튼이 정확히 같은 요청을 재전송한다. 관련 브라우저 회귀는 응답을 실제로 받은 뒤 abort하고 Reload 후에도 동일 요청으로 복구함을 검증한다. 공식 뷰·S-09는 읽기 전용이다.
+- 테스트: 도메인 결정표와 새 golden 3개, application 재논의 21개 테스트(원인 6종 및 중첩, 비원인, 권한/replay, 경쟁, attention, 알림, 전체 batch 불변식), 공용 `decision_reconsideration` conformance(rollback 및 경쟁 포함), wire 고정 키/생략, adapter codec/legacy identity, 서버 접근/SSE, 웹 렌더·controller 테스트를 추가했다. README 및 등록 수는 37 spec / `existing` 36 / stack당 94 test로 갱신했다.
+- 검증 로그 디렉터리: `/tmp/ideapot-story58-01a19f05-verification/`. 최종 Cargo 실행은 `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, `RUSTC_WRAPPER=/mnt/build/bin/sccache`, `SCCACHE_DIR=/mnt/build/sccache-magicpot`를 사용하고 `RUST_LOG`를 제거했다. 초기 Eval subprocess에 이 세 환경변수가 전달되지 않는 점을 발견하여 정확한 지정값을 복구한 뒤 아래 Cargo 검증을 모두 다시 수행했다. 초기 application 실패는 공식 기록 순번과 stream 이벤트 수를 혼동한 기존 테스트 helper, 서버 실패 두 건은 자기 자신의 Holder 이유 가시성과 합성 SSE stream 버전 gap을 잘못 가정한 신규 fixture 문제였으며 fixture를 수정했다.
+
+| 최종 검증 명령 | 결과 / 실행 시간 | 로그 |
+|---|---|---|
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | exit 0 / 33.23초 | `policy-workspace-check.log` |
+| `cargo fmt --all`, `cargo fmt --check` | exit 0 / 최종 check 1.26초 | `fmt-final.log`, `policy-fmt-check.log` |
+| `cargo test -p ideapot-domain` | exit 0 / 355 passed / 7.70초 | `policy-domain-tests.log` |
+| `cargo test -p ideapot-wire` | exit 0 / 94 passed / 5.94초 | `policy-wire-tests.log` |
+| `cargo test -p ideapot-application` | exit 0 / 645 passed / 55.83초 | `policy-application-tests.log` |
+| `cargo test -p ideapot-adapters --test event_wire` | exit 0 / 14.04초 | `policy-adapter-event-wire.log` |
+| `cargo test -p ideapot-adapters --lib legacy_identity` | exit 0 / 1.38초 | `policy-adapter-legacy-identity.log` |
+| `cargo test -p ideapot-web --features server` | exit 0 / 217 passed / 60.95초 | `policy-web-server-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --test reconsideration_access --test officialization_access --test topic_agreement_access --test impact_review_access` | exit 0 / 403.86초 | `policy-server-access-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --lib sse::tests` | exit 0 / 25 passed / 10.67초 | `policy-server-sse-tests.log` |
+| `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored` | exit 0 / 129.85초 | `policy-pg-conformance.log` |
+| `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` | exit 0 / 7 passed / 78.73초 | `policy-turso-conformance.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | exit 0 / 33.70초 | `policy-workspace-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0 / 11.09초 | `policy-wasm-clippy.log` |
+
+- PG compose는 실행 전용 프로젝트 `ideapot-story58-01a19f05-pg`에서 `docker compose --project-name ideapot-story58-01a19f05-pg --profile e2e build app-e2e seed rustfs-init playwright` 한 번으로 빌드했다(exit 0, 549.93초, `compose-image-build.log`). 이후 각 spec을 **별도 invocation**으로 `docker compose --project-name ideapot-story58-01a19f05-pg --profile e2e run --rm playwright /bin/sh -ec "npm ci --no-audit --no-fund && npx playwright test <spec>.spec.ts --project=existing --reporter=list"` 실행했다. 아래 15회 모두 exit 0이며 총 38개 테스트가 통과했다. 테스트 후 이 실행의 프로젝트만 `down --volumes`로 정리했다(exit 0, 11.72초).
+
+| spec (`e2e-<spec>.log`) | passed | invocation 전체 시간 / Playwright 시간 |
+|---|---:|---|
+| reconsideration | 3 | 48.77초 / 36.7초 |
+| officialization | 3 | 29.80초 / 22.5초 |
+| premise-links | 3 | 30.38초 / 25.4초 |
+| wording-refinement | 3 | 27.04초 / 22.6초 |
+| consensus | 3 | 17.21초 / 12.5초 |
+| impact-review | 3 | 36.26초 / 32.6초 |
+| attention-list | 3 | 31.58초 / 28.1초 |
+| execution-records | 3 | 37.89초 / 34.4초 |
+| s07-reasons | 3 | 8.16초 / 4.9초 |
+| ai-stale | 4 | 22.34초 / 19.1초 |
+| private-revision | 1 | 8.14초 / 4.9초 |
+| invariant-impact | 1 | 15.76초 / 12.1초 |
+| topic-workbench | 1 | 15.80초 / 12.2초 |
+| objection | 3 | 24.39초 / 20.2초 |
+| withdrawal | 1 | 23.19초 / 16.4초 |
+
+- 미실행/제약: 요청 범위인 targeted PG compose만 실행했으며 PG·Turso의 등록된 전체 e2e 94개씩은 실행하지 않았다. `cargo deny check licenses bans`는 호스트에 cargo-deny가 없어 exit 101(`license-policy.log`); 새 의존성은 추가하지 않았고 `NOTICE` baseline diff 검사는 exit 0(`notice-diff.log`)이다. 기존 golden baseline diff는 비어 있고 새 golden 파일 세 개만 추가되었다.
+
+
 ## Plan Change Log
+
+- 기존 구현 확인: `OfficialState.version`과 공식화/실행 등록의 `official.version` expected는 이미 구현되어 있어 중복 필드를 추가하거나 기존 digest/공식화 batch를 변경하지 않았다. 현재 workbench의 port/request 구조 및 5.4 premise 반응을 유지했다.
+- 5.9 확장 계약에 따라 `ReconsiderationReaction.expected`를 처음부터 Vec로 구현했다. 기존 계획의 단일 expected 표기는 frozen 본문을 수정하지 않고 이 로그로 보완한다. 공유 확인 조회는 `ReconsiderationRecord::confirmation_at`으로 모아 domain tally·읽기·attention이 같은 판정을 재사용한다.
+- Added lessons 우선 적용: unknown-outcome 안내를 단순 Reload 지시가 아닌 폼 외부의 명시적 동일 요청 복구 버튼으로 구현했다. 성공/실패 결과 줄도 닫힘으로 사라지는 section 밖에 두었다. 공용 기록 컴포넌트에는 무효화된 확인의 현재 사안 버전 문구를 위해 `topic_version` prop을 추가했다.
+- 기존 e2e 문구/shape 갱신 목록:
+  - `officialization.spec.ts` 시나리오 1·2 및 시나리오 3 초반: 제거된 `official-topic-fact`의 부재 검사를 새 상태 줄 두 개의 부재 검사로 교체했다. 시나리오 3 마지막 fence 개정 뒤에는 공식 v2 제목을 `(under reconsideration)`, 사실 줄을 `official-reconsideration`으로 교체했다. v2/v1 본문과 행동은 그대로다.
+  - `premise-links.spec.ts` 시나리오 2: `(current)`와 `official-premise-status`/`official-premise-changes`를 재논의 제목 및 자료·전제 원인 두 줄로 교체했다. 마지막 fence 뒤에는 추가 원인 한 줄과 재논의 1개를 검사한다. 명령과 fence는 그대로다.
+  - `impact-review.spec.ts` 시나리오 1·2: 새 선택 키 `reconsiderations`와 `official.reconsideration`의 정확한 shape 및 열림 연결을 기대값에 추가했다. 공유 읽기 비교에서는 원래 보는 사람마다 다른 확인 가능/확인 완료 플래그만 정규화하고 별도로 검사한다. 새 S-09 section에 같은 이름의 링크가 생겨 기존 링크 선택자를 `#impact-current` 안으로 한정했다.
+- whole-page text 안정화는 기존 `settledTopicText`에 재논의 원인·tally 대기를 더하는 방식으로 처리했다. `ai-stale`, `private-revision`, `invariant-impact`, `topic-workbench`, `consensus`의 실제 targeted e2e도 모두 통과했다.
+- 서버의 공식 뷰 “같은 읽기”는 의도적으로 보는 사람별인 `viewer_may_confirm`·`viewer_confirmed`만 정규화한 뒤 비교하고 두 플래그를 따로 검증한다. 기존 S-08에서는 Holder 이유의 작성자 본인 가시성을 유지한다(공식 뷰에는 해당 이유가 없다). 새 확인 요청의 unknown key 거부는 기존 공식화 요청의 보수적 규칙을 재사용했다.
+
 
 ## Review Triage Log
 
@@ -260,3 +320,11 @@ deferred: []
 13. 옛 데이터 — 기본값: 5.8 이전 원인에 소급 열림 없음(같은 "현재 합의 아님" 줄). 대안: 읽을 때 "재논의 기록 이전의 원인 있는 변경" 표시 추가.
 
 deferred-work 항목은 더하지 않는다(결정별·전제별 정밀도는 "사안 안 여러 결정과 결정별 무효화 정밀도"로 이미 기록되어 있고, 위 대안은 승인 대상이며 실제 미룸이 아니다).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-03.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1554 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 94 passed, e2e_turso 94 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, 결함 0건(원인 반영 단일 경로 확인, 공식 stream 기대 버전 경쟁 양방향 확인, 변경된 기존 assertion이 약해지지 않음 확인).
+- 새 이벤트 3종(`Reconsideration`)과 golden 3개(기존 golden 변경 없음), 마이그레이션·의존성 없음.
+- 환경 메모: 구현 에이전트의 Eval 하위 프로세스가 build-cache 환경 변수를 상속하지 못해 저장소 루트에 48 GB `target/`(gitignore됨)이 생긴 것을 발견했다. 규칙 파일에 하드 가드를 추가했고 `target/` 삭제는 사용자 확인 대기.

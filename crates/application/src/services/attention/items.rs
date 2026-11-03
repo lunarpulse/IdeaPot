@@ -841,6 +841,77 @@ pub(super) fn decision_premise_item(read: &TopicRead<'_>) -> Option<Draft> {
     Some(item)
 }
 
+/// An open reconsideration of the official version, for a current related
+/// member who has neither confirmed at the current topic version that no
+/// change is needed nor stated a position on the current wording at it.
+/// Computed from `s0` only: no further snapshot and no body read.
+pub(super) fn reconsideration_item(read: &TopicRead<'_>) -> Result<Option<Draft>, AttentionError> {
+    let (_, state) = crate::services::reconsideration::fold_reconsiderations(read.s0)?;
+    let Some(open) = state.open() else {
+        return Ok(None);
+    };
+    let facts = &read.s0.access.facts;
+    if !facts.members.contains(&read.viewer) || !facts.related.contains(&read.viewer) {
+        return Ok(None);
+    }
+    let now = facts.version;
+    if open.confirmation_at(read.viewer, now).is_some() {
+        return Ok(None);
+    }
+    let restated = read.agreement.decision.as_ref().is_some_and(|decision| {
+        read.agreement.related_members.iter().any(|member| {
+            member.is_viewer
+                && member.statement.as_ref().is_some_and(|statement| {
+                    statement.wording_version == decision.wording_version
+                        && statement.topic_version == now
+                })
+        })
+    });
+    if restated {
+        return Ok(None);
+    }
+    let revision = context_reason::causes_since(
+        read.viewer,
+        read.s0,
+        read.premise_changes,
+        open.opened.agreed_topic_version,
+        None,
+    )
+    .last()
+    .map(|cause| cause.event_id())
+    .or_else(|| open.opened.causes.last().map(|cause| cause.event_id))
+    .unwrap_or(open.opened_event_id);
+    let Some(since) = read
+        .event_time(revision)
+        .or_else(|| read.event_time(open.opened_event_id))
+    else {
+        return Ok(None);
+    };
+    let mut item = read.draft(
+        "reconsideration_open",
+        AttentionCategory::DissentAndPremises,
+        ideapot_domain::agreement::official_stream_id(read.topic_id),
+        revision,
+        since,
+        [
+            format!(
+                "Official version {} is under reconsideration after a recorded change.",
+                open.opened.official_version
+            ),
+            format!(
+                "It was agreed at Topic v{}; the topic is now at Topic v{now}. It stays the official content until the decision is officialized again or every related member confirms that no change is needed.",
+                open.opened.agreed_topic_version
+            ),
+            "Review the causes, then confirm that no change is needed or state your position on the decision again.".into(),
+        ],
+    );
+    item.links = vec![
+        link("Open decision and consensus", "decision".into()),
+        impact_link(read, Some(revision)),
+    ];
+    Ok(Some(item))
+}
+
 /// D4: a conclusion depends on a conditional premise that a later review
 /// changed, and the conclusion was not reviewed since.
 pub(super) async fn premise_items(

@@ -37,6 +37,7 @@ where
             | DomainEvent::ExpertExchange(_)
             | DomainEvent::Notification(_)
             | DomainEvent::Execution(_)
+            | DomainEvent::Reconsideration(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

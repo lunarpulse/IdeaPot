@@ -44,8 +44,8 @@ use ideapot_wire::{
         KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
     },
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
-    ImpactAgreementOutcomeWire, ImpactCauseKindWire, ImpactReviewWire, ImpactUnderstandingWire,
-    ReflectedReadWire,
+    ImpactAgreementOutcomeWire, ImpactCauseKindWire, ImpactReconsiderationWire, ImpactReviewWire,
+    ImpactUnderstandingWire, ReconsiderationStatusWire, ReflectedReadWire,
 };
 use serde::de::IgnoredAny;
 use std::{
@@ -87,12 +87,16 @@ fn uuids(text: &str) -> BTreeSet<Uuid> {
         .collect()
 }
 
-/// The read without its clock and the viewer's own checks: what every
-/// member must read alike.
+/// The read without its clock and the viewer's own checks and own
+/// "no change needed" state: what every member must read alike.
 fn shared(mut read: ImpactReviewWire) -> String {
     read.read_at_micros = 0;
     for change in &mut read.changes {
         change.my_understanding = None;
+    }
+    for reconsideration in &mut read.reconsiderations {
+        reconsideration.viewer_may_confirm = false;
+        reconsideration.viewer_confirmed = false;
     }
     serde_json::to_string(&read).expect("impact DTO")
 }
@@ -630,6 +634,10 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
 
     // Every member reads the same rows apart from the read time and their own
     // check; each read takes one snapshot, one access re-check and each body once.
+    // The change after official version 1 opened reconsideration 1.
+    let mut opened_keys = top_keys.to_vec();
+    opened_keys.push("reconsiderations");
+    opened_keys.sort_unstable();
     let change_keys = [
         "artifacts",
         "causes",
@@ -667,7 +675,7 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
             );
         }
         let json = serde_json::to_string(&review).expect("impact DTO");
-        assert_eq!(keys(&json), top_keys, "reader {who}");
+        assert_eq!(keys(&json), opened_keys, "reader {who}");
         assert_eq!(review.schema_version, 1);
         assert_eq!(review.topic_version, t);
         assert_eq!(review.changes.len(), 1, "reader {who}");
@@ -704,11 +712,27 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
                 "current",
                 "determined",
                 "official_version",
+                "reconsideration",
                 "replaced_by",
                 "topic_version",
                 "wording_version"
             ]
         );
+        assert_eq!(
+            change.official.unwrap().reconsideration,
+            Some(ImpactReconsiderationWire {
+                reconsideration: 1,
+                opened_by_this_change: true,
+            }),
+            "reader {who}"
+        );
+        let [reconsideration] = review.reconsiderations.as_slice() else {
+            panic!("reader {who}: one reconsideration");
+        };
+        assert_eq!(reconsideration.status, ReconsiderationStatusWire::Open);
+        assert_eq!(reconsideration.official_version, 1);
+        assert_eq!(reconsideration.opened_topic_version, t);
+        assert_eq!(reconsideration.viewer_may_confirm, who != observer);
         assert_eq!(
             keys_of(&change.claims[0]),
             [

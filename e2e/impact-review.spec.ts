@@ -27,13 +27,14 @@ type ImpactChange = {
   changed_by: string | null; material_id: string | null; claims: ImpactClaim[]; objections: ImpactObjection[];
   my_understanding: { checked_at_topic_version: number; checked_again_at_topic_version: number | null } | null;
   decision: { wording_version: number; determined: boolean; premise_changes: string[]; chain: string[]; before: Agreement } | null;
-  official: (OfficialRecord & { current: boolean; replaced_by: number | null; determined: boolean }) | null;
+  official: (OfficialRecord & { current: boolean; replaced_by: number | null; determined: boolean; reconsideration?: { reconsideration: number; opened_by_this_change: boolean } }) | null;
   executions: Record<string, unknown>[]; artifacts: { number: number; artifact_version: number }[];
   people: { handle: string; owner: boolean; related: boolean; assignee_of: number[] }[];
 };
 type ImpactReviewRead = {
   schema_version: number; topic_version: number; read_at_micros: number;
   current: { agreement: Agreement | null; official: OfficialRecord | null } | null; changes: ImpactChange[];
+  reconsiderations?: { viewer_may_confirm: boolean; viewer_confirmed: boolean }[];
 };
 type WorkbenchRead = { claims: { claim_id: string; version: number }[]; invariants: { invariant_id: string; version: number }[] };
 
@@ -149,7 +150,7 @@ test("a material revision shows its cause, the affected claim and objection, the
         wording_version: 1, determined: false, premise_changes: [], chain: [],
         before: { wording_version: 1, topic_version: t0, outcome: "agreement", related: 2, agree: 2, agreed_by: [handles[1], handles[0]] },
       },
-      official: { official_version: 1, wording_version: 1, topic_version: t0, current: true, replaced_by: null, determined: false },
+      official: { official_version: 1, wording_version: 1, topic_version: t0, current: true, replaced_by: null, determined: false, reconsideration: { reconsideration: 1, opened_by_this_change: true } },
       executions: [{
         number: 1, name: text.execution, assignee: handles[1], state: "not_judged", reversibility: "irreversible", treated_as_irreversible: true,
         round_status: "not_stated", held: null, completed: false,
@@ -207,7 +208,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(row.getByRole("heading", { name: "Your understanding", exact: true })).toHaveCount(0);
     await expect(view.locator("#impact-current-agreement")).toHaveText(noAgreement(t, 0, 2, 1));
     await expect(view.locator("#impact-current-official")).toHaveText(currentOfficial(1, 1, t0));
-    await expect(view.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", `/topic/${topic}#decision`);
+    await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", `/topic/${topic}#decision`);
     await expect(view.locator("ol#impact-changes > li")).toHaveCount(1);
 
     // The owner follows the attention item's appended S-09 link to the row.
@@ -429,7 +430,7 @@ test("an accepted objection's correction and an invariant revision show correcte
     for (const page of [owner, observer]) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
     const replaced = impactRead<ImpactReviewRead>(consultant, value => value.current?.official?.official_version === 2);
     await officializeVersion(observer, [owner, observer], 2, t1);
-    expect((await replaced).value.changes[0].official).toEqual({ official_version: 1, wording_version: 1, topic_version: t0, current: false, replaced_by: 2, determined: false });
+    expect((await replaced).value.changes[0].official).toEqual({ official_version: 1, wording_version: 1, topic_version: t0, current: false, replaced_by: 2, determined: false, reconsideration: { reconsideration: 1, opened_by_this_change: true } });
     const past = row1.locator(`#impact-change-v${t1}-official-1`);
     await expect(past).toHaveAttribute("data-official-state", "past");
     for (const line of [officialWhen(1, 1, t0), replacedBy(2), officialUndetermined]) await expect(past).toContainText(line);
@@ -636,9 +637,12 @@ async function unavailable(page: Page, topic: string): Promise<string> {
   return `${response.status()} ${body}`;
 }
 
-/** The read without the read time and the viewer's own understanding check, to compare what members see. */
+/** The read without the read time and the viewer's own understanding check and reconsideration permissions, to compare what members see. */
 function shared(value: ImpactReviewRead) {
-  return { ...value, read_at_micros: 0, changes: value.changes.map(change => ({ ...change, my_understanding: null })) };
+  return {
+    ...value, read_at_micros: 0, changes: value.changes.map(change => ({ ...change, my_understanding: null })),
+    reconsiderations: value.reconsiderations?.map(item => ({ ...item, viewer_may_confirm: false, viewer_confirmed: false })),
+  };
 }
 
 /** Every identifier in the read is one of `allowed` (the test's unique marker inside texts is not an identifier of the read). */
@@ -652,7 +656,8 @@ function onlyIds(value: ImpactReviewRead, unique: string, allowed: string[]) {
 const keys = (value: object) => Object.keys(value).sort();
 
 function expectShape(value: ImpactReviewRead) {
-  expect(keys(value)).toEqual(readKeys);
+  // A reconsideration list (5.8) is present only once a recorded change reached official content.
+  expect(keys(value)).toEqual(value.reconsiderations ? [...readKeys, "reconsiderations"].sort() : readKeys);
   expect(value.schema_version).toBe(1);
   if (value.current) {
     expect(keys(value.current)).toEqual(["agreement", "official"]);
@@ -671,7 +676,10 @@ function expectShape(value: ImpactReviewRead) {
       expect(keys(change.decision)).toEqual(decisionKeys);
       expect(keys(change.decision.before)).toEqual(agreementKeys);
     }
-    if (change.official) expect(keys(change.official)).toEqual(officialKeys);
+    if (change.official) {
+      expect(keys(change.official)).toEqual(change.official.reconsideration ? [...officialKeys, "reconsideration"].sort() : officialKeys);
+      if (change.official.reconsideration) expect(keys(change.official.reconsideration)).toEqual(["opened_by_this_change", "reconsideration"]);
+    }
     for (const execution of change.executions) expect(keys(execution)).toEqual(executionKeys);
     for (const artifact of change.artifacts) expect(keys(artifact)).toEqual(artifactKeys);
     for (const person of change.people) expect(keys(person)).toEqual(personKeys);

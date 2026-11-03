@@ -59,6 +59,10 @@ pub struct TopicAgreementWire {
     /// S-08 server read for related members fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub premise_candidates: Vec<PremiseCandidateWire>,
+    /// The open reconsideration, else the last closed one of the current official record;
+    /// only the S-08 server read fills it, absent keeps the earlier key set and bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconsideration: Option<ReconsiderationWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionContextChangeWire {
@@ -204,6 +208,9 @@ pub struct OfficialStatusWire {
     pub official_version: u64,
     pub wording_version: u64,
     pub topic_version: u64,
+    /// Absent while the official record is the current agreement (the 5.1 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<OfficialAgreementStateWire>,
 }
 /// S-02 official view: the current official version and earlier ones, without identifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +222,12 @@ pub struct OfficialContentWire {
     pub current: Option<OfficialRecordWire>,
     /// Replaced official versions, newest first.
     pub past: Vec<OfficialRecordWire>,
+    /// Absent while the current official record is the current agreement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<OfficialAgreementStateWire>,
+    /// Reconsiderations of any official version, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reconsiderations: Vec<ReconsiderationWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficialRecordWire {
@@ -230,7 +243,86 @@ pub struct OfficialRecordWire {
     pub officialized_at_micros: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub premises: Vec<DecisionPremiseWire>,
-    /// Premise changes after this record; only the current record carries them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub premise_changes: Vec<PremiseChangeWire>,
+    /// The reconsideration this officialization closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_reconsideration: Option<u64>,
+}
+
+/// Request to confirm, at one topic version, that the open reconsideration
+/// needs no change to the decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmNoChangeNeededWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub reconsideration: u64,
+    pub topic_version: u64,
+    pub reason: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoChangeResultWire {
+    pub reconsideration: u64,
+    /// True when this confirmation closed the reconsideration.
+    pub closed: bool,
+    pub cursor: String,
+}
+/// Where the current official record stands when it is not the current agreement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfficialAgreementStateWire {
+    UnderReconsideration {
+        reconsideration: u64,
+        since_topic_version: u64,
+    },
+    NotCurrent {
+        agreed_topic_version: u64,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconsiderationStatusWire {
+    Open,
+    NoChangeNeeded,
+    Reofficialized,
+}
+/// One reconsideration of an official version, without identifiers. Optional
+/// fields always serialize (as `null`) so the key set is fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconsiderationWire {
+    pub reconsideration: u64,
+    pub official_version: u64,
+    pub agreed_topic_version: u64,
+    pub opened_topic_version: u64,
+    pub opened_at_micros: i64,
+    pub status: ReconsiderationStatusWire,
+    pub closed_topic_version: Option<u64>,
+    pub closed_at_micros: Option<i64>,
+    /// The official version that closed it, when `status` is `reofficialized`.
+    pub reofficialized_as: Option<u64>,
+    /// Authorized cause sentences in topic order.
+    pub causes: Vec<ReconsiderationCauseWire>,
+    pub confirmations: Vec<NoChangeConfirmationWire>,
+    /// Current related members who confirmed at the current topic version.
+    pub confirmed: usize,
+    pub required: usize,
+    pub too_few: bool,
+    pub viewer_may_confirm: bool,
+    pub viewer_confirmed: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconsiderationCauseWire {
+    pub topic_version: u64,
+    pub text: String,
+    /// True for a cause recorded by the change that opened the reconsideration.
+    pub opened: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoChangeConfirmationWire {
+    /// A current member's handle, else `a former member`.
+    pub member: String,
+    pub reason: String,
+    pub topic_version: u64,
+    pub confirmed_at_micros: i64,
+    /// Whether it counts toward closing at the current topic version.
+    pub counts: bool,
 }

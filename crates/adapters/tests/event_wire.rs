@@ -950,6 +950,131 @@ fn execution_variants_roundtrip_with_exact_payload_keys() {
     }
 }
 
+#[test]
+fn reconsideration_variants_roundtrip_with_exact_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        agreement::decision_stream_id, official_stream_id, ChangeCause, ChangeCauseKind,
+        ChangeTarget, ContentRef, NoChangeConfirmation, NoChangeConfirmed, ReconsiderationClosed,
+        ReconsiderationEvent, ReconsiderationOpened,
+    };
+    let id = Uuid::from_u128;
+    let cases = [
+        (
+            ReconsiderationEvent::ReconsiderationOpened(ReconsiderationOpened {
+                reconsideration: 1,
+                topic_id: id(1),
+                decision_id: decision_stream_id(id(1)),
+                official_version: 1,
+                official_event_id: id(2),
+                agreed_topic_version: 5,
+                topic_version: 7,
+                causes: vec![
+                    ChangeCause {
+                        kind: ChangeCauseKind::MaterialRevised,
+                        target: ChangeTarget::Material { id: id(3) },
+                        event_id: id(4),
+                    },
+                    ChangeCause {
+                        kind: ChangeCauseKind::PremiseChanged,
+                        target: ChangeTarget::Decision {
+                            id: decision_stream_id(id(1)),
+                        },
+                        event_id: id(4),
+                    },
+                ],
+            }),
+            vec![
+                "agreed_topic_version",
+                "causes",
+                "decision_id",
+                "official_event_id",
+                "official_version",
+                "reconsideration",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ReconsiderationEvent::NoChangeConfirmed(NoChangeConfirmed {
+                reconsideration: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                member: id(5),
+                reason: ContentRef {
+                    content_id: id(6),
+                    version: 1,
+                },
+            }),
+            vec![
+                "member",
+                "reason",
+                "reconsideration",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ReconsiderationEvent::ReconsiderationClosed(ReconsiderationClosed {
+                reconsideration: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                confirmations: vec![
+                    NoChangeConfirmation {
+                        member: id(5),
+                        confirmation_id: id(8),
+                    },
+                    NoChangeConfirmation {
+                        member: id(9),
+                        confirmation_id: id(10),
+                    },
+                ],
+            }),
+            vec![
+                "confirmations",
+                "reconsideration",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+    ];
+    for (event, expected_keys) in cases {
+        let variant = match &event {
+            ReconsiderationEvent::ReconsiderationOpened(_) => "ReconsiderationOpened",
+            ReconsiderationEvent::NoChangeConfirmed(_) => "NoChangeConfirmed",
+            ReconsiderationEvent::ReconsiderationClosed(_) => "ReconsiderationClosed",
+        };
+        let domain = DomainEvent::Reconsideration(event);
+        let recorded = record_of(&domain, official_stream_id(id(1)));
+        let wire = recorded_event_to_wire(&recorded).expect("reconsideration wire");
+        assert_eq!(wire.kind, "Reconsideration");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[variant].as_object().expect("reconsideration fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
+        if let Some(confirmations) = fields.get("confirmations") {
+            for confirmation in confirmations.as_array().expect("confirmations") {
+                let mut keys: Vec<&str> = confirmation
+                    .as_object()
+                    .expect("confirmation fields")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["confirmation_id", "member"]);
+            }
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt =
+            reconstruct_event("Reconsideration", &metadata).expect("reconsideration codec");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("Reconsideration", &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}
+
 fn premise_decision_proposed(premises: Option<Vec<Uuid>>) -> ideapot_application::DecisionProposed {
     let id = Uuid::from_u128;
     ideapot_application::DecisionProposed {

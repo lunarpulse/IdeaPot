@@ -1310,6 +1310,7 @@ async fn apply_topic_projection(
         | DomainEvent::ExpertExchange(_)
         | DomainEvent::Notification(_)
         | DomainEvent::Execution(_)
+        | DomainEvent::Reconsideration(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

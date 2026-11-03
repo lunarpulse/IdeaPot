@@ -122,7 +122,7 @@ test("any related member officializes the agreed wording, every member reads it 
     await expectPoint(official, "objection", `Objection by tracer_consultant to “${claims.writtenBody}” — under review`, claims.written);
     await expectPoint(official, "dispute", `“${claims.coverageBody}” disputes “${claims.writtenBody}” — unresolved`, claims.coverage);
     await expectPoint(official, "conditional", `Conditional assumption: “${claims.writtenBody}”`, claims.written);
-    await expect(official.locator("#official-topic-fact")).toHaveCount(0);
+    for (const id of ["#official-reconsideration", "#official-not-current"]) await expect(official.locator(id)).toHaveCount(0);
     await expect(official.locator("#official-wording-fact")).toHaveCount(0);
     await expect(official.getByRole("heading", { name: "Past official versions", exact: true })).toHaveCount(0);
     await expect(official.locator("#official-past-versions")).toHaveCount(0);
@@ -289,7 +289,7 @@ test("officialization is refused without explicit agreement at the current topic
     await expect(error).toHaveCount(0);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(view.getByText(`Decision wording v1 · Topic v${now}`, { exact: true })).toBeVisible();
-    await expect(view.locator("#official-topic-fact")).toHaveCount(0);
+    for (const id of ["#official-reconsideration", "#official-not-current"]) await expect(view.locator(id)).toHaveCount(0);
 
     // Retrying the successful request returns its receipt and records nothing new.
     const again = await replay(observer, accepted.request, accepted.payload);
@@ -335,7 +335,7 @@ test("a revised wording agreed again becomes official version 2 while official v
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(view.getByText(`Decision wording v1 · Topic v${t}`, { exact: true })).toBeVisible();
     await expect(view.getByText(flow.wording, { exact: true })).toBeVisible();
-    await expect(view.locator("#official-topic-fact")).toHaveCount(0);
+    for (const id of ["#official-reconsideration", "#official-not-current"]) await expect(view.locator(id)).toHaveCount(0);
     await expect(observer.locator("#decision-official-status")).toHaveText(statusLine(1, 1, t));
 
     // The topic version did not change, so both alignments still allow agreeing to v2.
@@ -354,8 +354,8 @@ test("a revised wording agreed again becomes official version 2 while official v
     await openOfficialView(consultant);
     const past = `Official version 1 · Decision wording v1 · Topic v${t} — replaced by official version 2`;
     const pastLines = [flow.wording, `Conditions: ${flow.conditions}`, `Uncertainty: ${flow.uncertainty}`, `Agreed by: ${agreedBy.join(", ")}`, /^Officialized by tracer_owner · .+ UTC$/];
-    const expectHistory = async (official: Locator) => {
-      await expect(official.locator("#official-current-heading")).toHaveText("Official version 2 (current)");
+    const expectHistory = async (official: Locator, heading = "Official version 2 (current)") => {
+      await expect(official.locator("#official-current-heading")).toHaveText(heading);
       await expect(official.getByText(`Decision wording v2 · Topic v${t}`, { exact: true })).toBeVisible();
       await expect(official.getByText(revised, { exact: true })).toBeVisible();
       await expect(official.locator("#official-agreed-by > li")).toHaveText(agreedBy);
@@ -369,14 +369,14 @@ test("a revised wording agreed again becomes official version 2 while official v
     };
     for (const page of fixture.pages) {
       await expectHistory(officialContent(page));
-      await expect(officialContent(page).locator("#official-topic-fact")).toHaveCount(0);
+      for (const id of ["#official-reconsideration", "#official-not-current"]) await expect(officialContent(page).locator(id)).toHaveCount(0);
     }
 
-    // A later topic change leaves both official versions as recorded and states the newer topic version.
+    // A later recorded topic change opens reconsideration 1 of official version 2 and leaves both official versions as recorded.
     workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: fence, version: 1, filename: "fence.md", body: `# Fence revised ${unique}`, reason: `The fence changed the topic ${unique}` } });
     for (const page of fixture.pages) {
-      await expect(officialContent(page).locator("#official-topic-fact")).toHaveText(`Officialized at Topic v${t}. The topic is now at Topic v${t + 1}.`);
-      await expectHistory(officialContent(page));
+      await expect(officialContent(page).locator("#official-reconsideration")).toHaveText(`This is the past agreement, recorded at Topic v${t}. Reconsideration 1 opened at Topic v${t + 1} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.`);
+      await expectHistory(officialContent(page), "Official version 2 (under reconsideration)");
     }
     const settled = await reloadReflected<OfficialContentRead>(observer, view, "Reload official content", "read_official_content_reflected");
     expect(settled).toMatchObject({ topic_version: t + 1, current_wording_version: 2 });

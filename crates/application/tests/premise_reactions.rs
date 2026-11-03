@@ -711,6 +711,7 @@ async fn a_chain_state_change_advances_once_and_invalidates_the_alignment() {
             (decision_stream_id(f.topic), 1),
             (f.p, 2),
             (alignment, 1),
+            (ideapot_application::official_stream_id(f.topic), 0),
         ])
     );
     assert_eq!(batch.topic_guard, None);
@@ -1003,6 +1004,7 @@ async fn every_cited_topic_members_material_change_adds_one_premise_advance() {
                 (f.p, 2),
                 (f.q, 1),
                 (alignment, 1),
+                (ideapot_application::official_stream_id(f.topic), 0),
             ]),
             "{change:?}: the existing streams plus the decision and every target chain claim"
         );

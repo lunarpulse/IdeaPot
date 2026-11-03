@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod premise;
+pub mod reconsideration;
 
 /// Stable namespace for the one decision stream owned by each topic.
 const DECISION_NAMESPACE: Uuid = Uuid::from_bytes([
@@ -638,10 +639,17 @@ pub fn evolve_statement(state: &mut StatementState, event: &crate::DomainEvent) 
     }
 }
 /// Fold one official-stream event; callers pass only events from that stream.
+/// Every official-stream event moves `version`; only official records are kept.
 pub fn evolve_official(state: &mut OfficialState, event: &crate::DomainEvent) {
-    if let crate::DomainEvent::DecisionOfficialized(record) = event {
-        state.records.push(record.clone());
-        state.version = state.version.saturating_add(1);
+    match event {
+        crate::DomainEvent::DecisionOfficialized(record) => {
+            state.records.push(record.clone());
+            state.version = state.version.saturating_add(1);
+        }
+        crate::DomainEvent::Reconsideration(_) => {
+            state.version = state.version.saturating_add(1);
+        }
+        _ => {}
     }
 }
 

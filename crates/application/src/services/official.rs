@@ -4,6 +4,10 @@
 //! members read the official record history. Officializing never changes a
 //! claim's review state, an alignment or the topic context.
 use super::member_name;
+use super::reconsideration::{
+    fold_reconsiderations, official_agreement_state, reconsideration_views, OfficialAgreementState,
+    ReconsiderationStatus, ReconsiderationView,
+};
 use super::workbench::{domain_error, WorkbenchError};
 use crate::{
     AccessReadPort, AccessService, ActorKind, ClockPort, CommitBatch, CommitPort, ContentRef,
@@ -11,12 +15,15 @@ use crate::{
     IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid,
     WorkbenchReadPort,
 };
-use ideapot_domain::agreement;
+use ideapot_domain::agreement::{self, reconsideration::Closure};
 use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
-use ideapot_wire::agreement::{OfficialContentWire, OfficialRecordWire};
+use ideapot_wire::agreement::{
+    NoChangeConfirmationWire, OfficialAgreementStateWire, OfficialContentWire, OfficialRecordWire,
+    ReconsiderationCauseWire, ReconsiderationStatusWire, ReconsiderationWire,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -285,6 +292,8 @@ pub struct OfficialRecord {
     pub agreements: Vec<OfficialMemberRecord>,
     pub officialized_by: OfficialMemberRecord,
     pub officialized_at_micros: i64,
+    /// The reconsideration this officialization closed, if any.
+    pub closed_reconsideration: Option<u64>,
 }
 
 /// A topic's official content at one topic version.
@@ -296,11 +305,97 @@ pub struct OfficialContent {
     pub current_wording_version: Option<u64>,
     /// Newest first; `records[0]` is the current official version.
     pub records: Vec<OfficialRecord>,
+    /// Where the current official record stands; `Current` without one.
+    pub agreement: OfficialAgreementState,
+    /// Every reconsideration of the topic's official versions, newest first.
+    pub reconsiderations: Vec<ReconsiderationView>,
+}
+
+/// The wire form of an official record's agreement state; `Current` is
+/// absent so a current record keeps its earlier bytes.
+pub(crate) fn agreement_wire(state: &OfficialAgreementState) -> Option<OfficialAgreementStateWire> {
+    match *state {
+        OfficialAgreementState::Current => None,
+        OfficialAgreementState::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        } => Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        }),
+        OfficialAgreementState::NotCurrent {
+            agreed_topic_version,
+        } => Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version,
+        }),
+    }
+}
+
+/// The wire form of one reconsideration: numbers, versions, times and
+/// authorized texts only; member, event and confirmation ids stay here.
+pub(crate) fn reconsideration_wire(view: &ReconsiderationView) -> ReconsiderationWire {
+    let (status, closed_topic_version, closed_at_micros, reofficialized_as) = match view.status {
+        ReconsiderationStatus::Open => (ReconsiderationStatusWire::Open, None, None, None),
+        ReconsiderationStatus::NoChangeNeeded {
+            topic_version,
+            at_micros,
+        } => (
+            ReconsiderationStatusWire::NoChangeNeeded,
+            Some(topic_version),
+            Some(at_micros),
+            None,
+        ),
+        ReconsiderationStatus::Reofficialized {
+            official_version,
+            topic_version,
+            at_micros,
+        } => (
+            ReconsiderationStatusWire::Reofficialized,
+            Some(topic_version),
+            Some(at_micros),
+            Some(official_version),
+        ),
+    };
+    ReconsiderationWire {
+        reconsideration: view.number,
+        official_version: view.official_version,
+        agreed_topic_version: view.agreed_topic_version,
+        opened_topic_version: view.opened_topic_version,
+        opened_at_micros: view.opened_at_micros,
+        status,
+        closed_topic_version,
+        closed_at_micros,
+        reofficialized_as,
+        causes: view
+            .causes
+            .iter()
+            .map(|cause| ReconsiderationCauseWire {
+                topic_version: cause.topic_version,
+                text: cause.text.clone(),
+                opened: cause.opened,
+            })
+            .collect(),
+        confirmations: view
+            .confirmations
+            .iter()
+            .map(|confirmation| NoChangeConfirmationWire {
+                member: confirmation.name.clone(),
+                reason: confirmation.reason.clone(),
+                topic_version: confirmation.topic_version,
+                confirmed_at_micros: confirmation.confirmed_at_micros,
+                counts: confirmation.counts,
+            })
+            .collect(),
+        confirmed: view.tally.confirmed,
+        required: view.tally.required,
+        too_few: view.tally.too_few,
+        viewer_may_confirm: view.viewer_may_confirm,
+        viewer_confirmed: view.viewer_confirmed,
+    }
 }
 
 async fn record_wire(
     record: OfficialRecord,
-    viewer: Uuid,
     snapshot: &crate::WorkbenchSnapshot,
     content: &dyn ContentStorePort,
 ) -> Result<OfficialRecordWire, WorkbenchError> {
@@ -319,13 +414,7 @@ async fn record_wire(
         officialized_by: record.officialized_by.handle,
         officialized_at_micros: record.officialized_at_micros,
         premises: super::premise::premises_wire(snapshot, content, &record.premises).await?,
-        premise_changes: super::premise::changes_wire(
-            viewer,
-            snapshot,
-            content,
-            &record.premise_changes,
-        )
-        .await?,
+        closed_reconsideration: record.closed_reconsideration,
     })
 }
 
@@ -411,6 +500,7 @@ impl OfficialContentService {
         // Explained by the official wording at each source; only changes
         // after the newest record are its own, so that wording is this record's.
         let premise_changes = super::premise::official_changes(&snapshot);
+        let (_, reconsideration) = fold_reconsiderations(&snapshot)?;
         let mut records = Vec::with_capacity(official.records.len());
         for (event, (event_id, recorded_at)) in official.records.iter().zip(headers).rev() {
             let mut agreements: Vec<OfficialMemberRecord> = event
@@ -461,6 +551,17 @@ impl OfficialContentService {
                     handle: member_name(&snapshot, event.officialized_by),
                 },
                 officialized_at_micros: recorded_at,
+                closed_reconsideration: reconsideration
+                    .reconsiderations
+                    .iter()
+                    .find(|record| {
+                        matches!(
+                            record.closure,
+                            Some(Closure::Reofficialized { official_version, .. })
+                                if official_version == event.official_version
+                        )
+                    })
+                    .map(|record| record.opened.reconsideration),
             });
         }
         let content = OfficialContent {
@@ -471,6 +572,14 @@ impl OfficialContentService {
                 .as_ref()
                 .map(|current| current.wording_version),
             records,
+            agreement: official_agreement_state(&snapshot.access.facts, &reconsideration),
+            reconsiderations: reconsideration_views(
+                viewer,
+                &snapshot,
+                self.content.as_ref(),
+                &reconsideration,
+            )
+            .await?,
         };
         Ok((content, snapshot))
     }
@@ -503,7 +612,7 @@ impl OfficialContentService {
         let (content, snapshot) = self.official_content_snapshot(viewer, topic_id).await?;
         let mut records = Vec::with_capacity(content.records.len());
         for record in content.records {
-            records.push(record_wire(record, viewer, &snapshot, self.content.as_ref()).await?);
+            records.push(record_wire(record, &snapshot, self.content.as_ref()).await?);
         }
         self.recheck_access(viewer, &snapshot).await?;
         let mut records = records.into_iter();
@@ -516,6 +625,12 @@ impl OfficialContentService {
                 current_wording_version: content.current_wording_version,
                 current,
                 past: records.collect(),
+                agreement: agreement_wire(&content.agreement),
+                reconsiderations: content
+                    .reconsiderations
+                    .iter()
+                    .map(reconsideration_wire)
+                    .collect(),
             },
             snapshot.access.authorization_position,
         ))

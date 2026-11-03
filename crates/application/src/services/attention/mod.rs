@@ -43,8 +43,8 @@ mod settings;
 
 use items::{
     claim_review_items, conditions_item, decision_premise_item, dispute_items, dissent_items,
-    expert_items, objection_items, premise_items, statement_item, understanding_item, Draft,
-    ExpertInputs, TopicRead,
+    expert_items, objection_items, premise_items, reconsideration_item, statement_item,
+    understanding_item, Draft, ExpertInputs, TopicRead,
 };
 use pinned::{Pinned, PinnedSessions};
 use settings::delivery_wire;
@@ -498,6 +498,7 @@ impl AttentionService<'_> {
                     context_change: None,
                     official: None,
                     premise_candidates: Vec::new(),
+                    reconsideration: None,
                 },
                 Vec::new(),
             )
@@ -595,6 +596,7 @@ impl AttentionService<'_> {
         items.extend(dissent_items(&read));
         items.extend(conditions_item(&read));
         items.extend(decision_premise_item(&read));
+        items.extend(reconsideration_item(&read)?);
         items.extend(premise_items(&read, ports.content.as_ref()).await?);
         Ok(TopicResult { items, position })
     }
