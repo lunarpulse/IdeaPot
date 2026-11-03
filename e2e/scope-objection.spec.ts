@@ -5,11 +5,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionItems, attentionRead, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
-  executionRequest, executions, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
+  attentionItems, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
+  executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
   impactScope, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent, officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview,
-  previewOpener, probe, raiseScopeObjection, ready, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, run, scopeJudgedLine,
+  previewOpener, probe, raiseScopeObjection, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, run, scopeJudgedLine,
   scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
+  openTopicAttention, relatedMembers, impactAt,
 } from "./support";
 import type { JudgeScopeObjectionRequest, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
 
@@ -597,24 +598,7 @@ async function signInAll(pages: Page[]) {
   for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
 }
 
-/** Opens the topic workbench (S-02) and returns the attention list its fresh load read. */
-async function openTopic(page: Page, topic: string): Promise<AttentionList> {
-  const loaded = attentionRead<AttentionList>(page, topic, () => true);
-  await page.goto(`/topic/${topic}`);
-  const { list } = await loaded;
-  await ready(page);
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-  await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-  return list;
-}
-
-/** The S-02 related-member reasons (`#related-member-{handle}`). */
-const relatedMembers = (page: Page) => page.locator('p[id^="related-member-"]');
-
-/** The open S-09 shows `version` as its topic version. */
-async function impactAt(page: Page, version: number, options?: { timeout: number }) {
-  await expect(impactReview(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
-}
+const openTopic = (page: Page, topic: string) => openTopicAttention<AttentionList>(page, topic);
 
 /** Opens S-09 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
 async function unavailable(page: Page, topic: string): Promise<string> {

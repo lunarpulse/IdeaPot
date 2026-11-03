@@ -3,13 +3,13 @@ title: '에픽 통합 e2e suite: KF-3'
 type: 'feature'
 ticket: '12'
 created: '2026-11-03'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '411378a6ddbb66545dba99507d583bd4d896abe5'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -115,7 +115,47 @@ deferred: []
 
 ## Implementation Notes
 
+- 2026-11-03: `status: in-progress`, 기준 `411378a6ddbb66545dba99507d583bd4d896abe5`, `<intent-contract>`를 보존했다. 제품 Rust·이벤트·저장 형식·golden·fixture·환경 파일 변경 없음. 호스트 cargo 명령도 실행하지 않았다. 저장소 루트 `target/` 부재를 확인했다.
+- 구현 파일: `e2e/epic-officialization.spec.ts`(T1·T2, 다섯 계정, 격리 context, UI 여정, 단계별 단정), `e2e/support.ts`, `e2e/scope-objection.spec.ts`, `e2e/playwright.config.ts`, `README.md`. 엔트리 11은 `live`·실행 문구 등의 공통 상수는 옮겼지만 이 계획의 세 helper는 아직 scope spec에 있었다. 따라서 `openTopicAttention<L>`·`relatedMembers`·`impactAt`만 계획대로 이동했다. 기존 테스트 본문·단정은 바꾸지 않았다. README는 40개 spec / existing 39개 spec / 전체 102개 테스트와 설명·targeted 실행 절로 갱신했다.
+- 검증 로그의 공통 접두는 `/tmp/ideapot-kf3-impl512-`다. `build.log`: `docker compose --project-name ideapot-kf3-pg-impl512 --profile e2e build playwright app-e2e seed`, exit 0, 465.60초. 첫 PG 실행에서 빠져 있던 `rustfs-init` 이미지가 Compose에 의해 자동 빌드되었다(`pg-new-2.log`, 준비·실패 테스트를 합쳐 553.12초). 이후에는 `--no-deps`와 기존 이미지를 사용했으며, Turso는 PG에서 만든 앱·Playwright 이미지를 tag하여 재사용했다. Docker 빌드에는 기존 dx/Dioxus 버전 진단·wasm-opt 진단·unused epoch 경고가 있었지만 이미지 빌드는 exit 0이었다.
+- 최종 PG: `docker compose --project-name ideapot-kf3-pg-impl512 --profile e2e run --rm --no-deps playwright sh -ec "PLAYWRIGHT_JSON_OUTPUT_FILE=/e2e/test-results/kf3-pg.json npx playwright test epic-officialization.spec.ts --repeat-each=2 --reporter=list,json"` → exit 0, **4 passed**, 총 93.49초(브라우저 suite 약 1.5분). T1 **32.690 / 31.599초**, T2 **13.398 / 13.016초**. T1은 240초를 넘지 않았다. 로그 `pg-final.log`, 보존한 단계별 결과 `pg-steps.json`.
+- PG 회귀는 같은 Playwright 컨테이너 안에서 별도의 `npx playwright test` 명령으로 순서대로 실행했다(`pg-regressions.log`, exit 0, 총 187.87초): `scope-objection.spec.ts` **3 passed / 41.6초**, `impact-review.spec.ts` **3 / 22.8초**, `reconsideration.spec.ts` **3 / 20.0초**, `execution-freeze.spec.ts` **3 / 40.9초**, `officialization.spec.ts` **5 / 58.6초**. 마지막 CLI 필터는 이름의 부분 정규식이라 새 통합 테스트 둘도 함께 실행했으며, 기존 officialization 세 테스트도 모두 통과했다.
+- 최종 Turso: `docker compose --project-name ideapot-kf3-turso-impl512 --profile turso-e2e up -d --no-build app-e2e-turso` → exit 0, 준비 4.13초. 이어 `run --rm --no-deps playwright-turso sh -ec "PLAYWRIGHT_JSON_OUTPUT_FILE=/e2e/test-results/kf3-turso.json npx playwright test epic-officialization.spec.ts --repeat-each=2 --reporter=list,json && npx playwright test --list"` → exit 0, **4 passed**, 총 78.89초. T1 **28.415 / 28.620초**, T2 **9.042 / 9.549초**. 로그 `turso-final.log`, 단계 결과 `turso-steps.json`.
+- 프로필 정리: PG·Turso 각각 `docker compose --project-name <위 프로젝트명> --profile <각 프로필> down -v` → 모두 exit 0(`pg-down.log` 10.94초, `turso-down.log` 10.58초).
+- 목록 비교: 변경 전 실제 HEAD와 별도로 기준 commit의 `e2e`·`config`·`demo`를 실행 소유 임시 디렉터리에 추출해 `--list`했다. 기준 **100 tests / 39 files**, 현재 로컬·PG·Turso 각각 **102 tests / 40 files**. 행·열을 제외한 `(project, file, name)` 비교는 기존 100개 동일·삭제 0개·새 통합 테스트 2개만 추가였다(`baseline-list-ready.log`, `list.log`, 각 stack 로그). 초기 더미 env 목록 실행은 DEMO_JUNHO_PASSWORD/입력 예산 누락으로 exit 1이었고, 필수 env를 채운 뒤 성공했다. 기준 임시 추출의 첫 실행은 config/demo 누락으로 exit 1이었고 해당 기준 파일을 추가한 뒤 성공했다.
+- 임시 TypeScript 검사: `/tmp/ideapot-kf3-impl512-types/node_modules/.bin/tsc --noEmit --strict --target esnext --module nodenext --moduleResolution nodenext --types node --typeRoots /tmp/ideapot-kf3-impl512-types/node_modules/@types e2e/epic-officialization.spec.ts e2e/scope-objection.spec.ts` → exit 0(`types-final.log`). 저장소 의존성 변경 없음. 최초 임시 검사 명령의 node types/lib 설정 누락은 검사 설정을 고쳐 해결했다.
+- 기준 diff의 `*.hex`·golden 출력은 비었고, scope spec diff는 세 helper 정의의 삭제·import·한 줄 특수화뿐이었다(새/변경 `test(`/`expect(` 없음). 기준 commit 존재·HEAD의 조상 여부도 exit 0이었다.
+- **발견한 제품 결함: 없음.** 초기 PG 실패는 계획의 Q 행 접미 문구 누락(`pg-new-2.log`), 테스트 작성 중 workbench에 맞지 않는 버전 helper 적용(`pg-new-3.log`), 페이지 재방문으로 없어진 테스트 probe를 뒤늦게 읽는 순서(`pg-new-4.log`)였다. 계약을 약화하거나 제품 live 동작을 reload로 가리지 않았으며, 아래 로그의 근거에 따라 테스트 관찰 지점만 바로잡았다. `run --no-build`는 이 호스트 Compose에서 미지원이라 실행 전 exit 1이었고, 이미 준비된 이미지에 일반 `run`/`--no-deps`를 사용했다.
+
+**수락·문구 후보의 실제 화면 검증(아래 모두 PG·Turso 반복 실행 통과).**
+
+| 후보 / 수락 항목 | 실제 통과한 단계·단정 |
+|---|---|
+| 1: 관련 전문가의 UI 검토 → 재논의·동일 commit 실행 정지 | T1 5–8: `t = a + 1`, 전제 원인·사슬, 열린 재논의 1, E1 halted·E2 judgment_needed, 두 관련자 attention과 두 비관련자 부재 |
+| 2: 불변 조건 개정의 열린 재논의 합류·산출물 영향 | T1 11–12: `ti = t + 1`, `Added while open`(마침표 없음), `already open`, artifact 1/v1 사실, 두 실행 요청의 원래 t 유지, artifact id/본문 부재 |
+| 3: 참여 범위 수용의 합류 | T1 13–18: 2/3 미해결 뒤 전원 Accept, `t2 = ti + 2`, 세 관련자, 원인 세 줄·재논의 기록 하나 |
+| 4: 세 번째 판단자 | T1 13–21: C의 재논의·실행 attention, 세 판단자 목록, Stop 2/3 동안 halted 유지, 셋째에 stopped |
+| 5: 현재 관련자의 과거 이유 접근 | T1 18: C에게 과거 O RelatedMembers 이유의 실제 양성 대조군, J Holder 이유 비공개, M에게 O 이유 비공개 |
+| 6: 재논의 중 AI·v2 stale·전제 보존 | T1 22–25: J 화면의 실제 generated wording와 두 Synthetic point 양성 대조군, 예산 -1, revision 요청 `[P]`, v2 공개 fence 뒤 C/M의 AI 본문·ai_session 부재, J의 stale 줄 |
+| 7: 다듬은 v2 재공식화·과거 버전 | T1 24–27: conditions before/after, 전원 재표명, 공식 2 / 문구 2, 옛 조건 보존, 새 합의와 과거 합의의 독립 표시, 재논의 closed by official 2 |
+| 8: 조건만 바뀐 전제·미해결 이의·미분류 정지 | T2 3–9: 조건 원인 문장, Hold의 미리보기 거절, 재공식화 뒤 2/3 미해결과 관련자 2명 유지, haltedClosed와 판단 없음·진행 폼 없음 |
+| 9: 실행 유지 ≠ 합의 | T1 19–21: Maintain 전원 성립 뒤 `3 not stated`, S-09 0/3 합의 없음, 재논의 유지 |
+| 10: 외부인·누출·무관한 사안 | T1 27–30: O의 실제 execution SSE 뒤 X의 이 사안 알림 0, 실제/무작위 id의 동일 unavailable 응답, M의 공식 2 양성 대조군 뒤 private 본문·판단 항목 부재, 다른 사안 텍스트 동일·S-09 changes 빈 배열 |
+
+- 위 단계 결과는 두 JSON에 보존했다. T1의 모든 단계 묶음과 T2의 전체 조건 변경·침묵 단정이 실제 통과했다. 이번 위임의 명시된 검증 순서에 따라 targeted suite와 sibling 회귀까지만 실행했으므로 **전체 102개 실행 gate는 여기서 실행했다고 주장하지 않는다**. 전체 suite gate는 Main 검증 영역이다.
+
+- 2026-11-03 독립 리뷰의 patch 6건을 모두 반영했다. (1) 판단을 쓰지 않은 M의 화면에서 Stop·Maintain·Resume 각각의 `#execution-N-held ul > li` 세 행을 재확인하며 판단자 handle·이유·조건(Stop은 `None stated`)·재검토 조건을 정확히 단정했다. 새 판단자 C의 행도 빠짐없이 포함한다. (2) C의 최종 S-09 누출 검사를 유지하고 S-02 복귀·공식 상태 양성 fence 뒤에 동일한 검사를 한 번 더 두어 S-07 답/확인 이유와 Holder 표명 이유를 실제 마운트된 화면에서도 확인한다. (3) 외부인의 실제 사안·무작위 사안 두 unavailable 화면 모두에서 이동 전 `noLeaks`를 실행한다. (4) C/M의 독립 probe 각각에 다듬기 공개 `agreement` 알림이 실제 도착한 뒤에만 `ai_session` 부재를 단정한다. (5) 실행 attention 사라짐 검사를 일회성 문자열 배열 대신 `toHaveCount(0, live)`로 바꿨다. (6) grep으로 사용처가 import뿐임을 확인한 scope spec의 `attentionRead`·`executions`·`ready` import를 제거했다.
+- 리뷰 수정 뒤 재검증은 요청한 targeted 명령만 실행했고 기존 이미지를 재사용했다. PG: `docker compose --project-name ideapot-kf3-pg-impl512 --profile e2e run --rm playwright sh -ec "npm ci --no-audit --no-fund && npx playwright test epic-officialization.spec.ts --repeat-each=2 && npx playwright test scope-objection.spec.ts"` → exit 0, 새 spec **4 passed**(T1 **30.2 / 30.8초**, T2 **12.4 / 12.5초**), scope spec **3 passed / 38.4초**, 준비 포함 총 **135.47초**. Turso: `docker compose --project-name ideapot-kf3-turso-impl512 --profile turso-e2e run --rm playwright-turso sh -ec "npx playwright test epic-officialization.spec.ts --repeat-each=2"` → exit 0, **4 passed**(T1 **28.5 / 28.8초**, T2 **9.9 / 9.3초**), 준비 포함 총 **82.93초**. 로그는 `/tmp/ideapot-kf3-impl512-review-pg.log`·`review-turso.log`다. 각 프로필의 `down -v`도 exit 0(PG **10.84초**, Turso **10.59초**; `review-pg-down.log`·`review-turso-down.log`). 제품 변경·단정 약화·추가 전체 gate는 없다.
+
+
+
 ## Plan Change Log
+
+- 2026-11-03: T1 9단계의 Q 행에 계획이 생략한 `Review needed.`와 실제 링크 텍스트 `Open claim`을 포함해 전체 문구를 엄격히 단정했다. 근거: `crates/web/src/impact.rs`의 `claim_text`(190–220)·행 렌더(562–569), `crates/application/src/services/impact.rs`(883–891)의 `last_review > source` 규칙. 원인이 된 바로 그 검토는 원인 **뒤** 검토가 아니므로 Q도 review-needed다. PG 실제 출력이 이를 확인했다. 상태·영향 계약은 바꾸지 않았다.
+- 2026-11-03: T1 29단계의 SSE 양성/음성 대조군을 28단계 말미의 `openTopicAttention` 재방문 직전으로 옮겼다. 페이지 이동이 `window.sseProbeEvents`를 지워 테스트 계측만 유실하던 문제다. 진행 commit 뒤 O가 실제 execution 알림을 받고 X는 받지 않는 단정을 그대로 유지했고, UI 여정·commit 순서·제품 live 대기는 바꾸지 않았다.
+- 2026-11-03: 현 위임의 명시 검증 지시에 따라 전체 suite 대신 PG의 새 spec 반복·지정 sibling 개별 실행, 이어 동일 새 spec의 Turso 반복을 실행했다. 두 stack의 전체 등록 수는 별도로 `--list`로 검증했다. frozen 계약과 원래 전체 gate 기준은 수정하지 않았다.
+- 2026-11-03: 독립 리뷰 patch 6건은 기존 수락 기준의 관측 누락을 닫는 단정 강화·검사 위치 보완·대기 안정화·미사용 import 삭제다. 판단 이유/조건/재검토 조건의 비작성자 읽기, C의 마운트된 S-02 privacy, 두 outsider 화면, 실제 공개 알림을 받은 probe, 실행 attention live 반영을 명시적으로 확인한다. 제품 계약·여정·timeout·frozen 내용은 변경하지 않았다.
+
 
 ## Review Triage Log
 
@@ -253,3 +293,10 @@ S-09 영향 (KF-3 2–3단계, 엔트리 7)
 
 - 옮긴 helper 셋의 `support.ts` 본문과 scope-objection에서 지운 본문을 나란히 비교해 반환 타입 generic 외 차이가 없는지 본다.
 - 새 spec에 locator const·대기 함수 정의가 없고(`setup`·타입·문구 상수만) 모든 helper가 `./support`에서 오는지 본다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-03.
+- 게이트: fmt, e2e_pg 102 passed, e2e_turso 102 passed 통과(스택당 102 테스트, 40 spec 파일). Rust 코드 변경이 없어 workspace/clippy/conformance 단계는 5.11 전체 게이트(1693 passed, 전부 통과)를 그대로 유효한 것으로 보고 다시 돌리지 않았다.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 5건·low 1건(판단 설명 기록 검증, 구성원 비공개 스캔 위치, 외부인 DOM 스캔, 비공개 AI SSE 프로브 유효성, 주의 항목 소멸 재시도, 미사용 import)을 모두 패치했다.
+- 제품 결함 발견 없음.

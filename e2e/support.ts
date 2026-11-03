@@ -1115,6 +1115,25 @@ export async function judgeScopeObjection(page: Page, number: number, judgment: 
   return command;
 }
 
+/** Opens the topic workbench (S-02) and returns the attention list its fresh load read. */
+export async function openTopicAttention<L>(page: Page, topic: string): Promise<L> {
+  const loaded = attentionRead<L>(page, topic, () => true);
+  await page.goto(`/topic/${topic}`);
+  const { list } = await loaded;
+  await ready(page);
+  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  return list;
+}
+
+/** The S-02 related-member reasons (`#related-member-{handle}`). */
+export const relatedMembers = (page: Page) => page.locator('p[id^="related-member-"]');
+
+/** The open S-09 shows `version` as its topic version. */
+export async function impactAt(page: Page, version: number, options?: { timeout: number }) {
+  await expect(impactReview(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+}
+
 // Shared expectations (epic 5).
 // Waits for another browser's live refresh, or a CLI-triggered one.
 export const live = { timeout: 30_000 };
