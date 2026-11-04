@@ -968,16 +968,32 @@ export const impactReview = (page: Page) => page.locator('[data-component="impac
 /** One S-09 change row, keyed by the first topic version of its source event. */
 export const impactChange = (page: Page, version: number) => impactReview(page).locator(`li#impact-change-v${version}`);
 
-export type ImpactRead<T> = { value: T; text: string; cursor: string };
+export type ImpactRead<T> = AppliedRead<T>;
 
 /**
  * Runs `navigate` (by default a visit to the topic's S-09) and returns the impact review read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow a link to S-09.
  */
 export async function openImpactReview<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/impact`)): Promise<ImpactRead<T>> {
-  const reads = new Map<string, ImpactRead<T>>();
+  return openAppliedRead<T>(page, impactReview(page), "read_impact_review_reflected", topic, navigate);
+}
+
+/** Waits for the open S-09's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function impactRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<ImpactRead<T>> {
+  return settledRead<T>(page, "read_impact_review_reflected", accept, timeout);
+}
+
+/** A reflected read a screen applied or settled on, with its JSON text and cursor. */
+type AppliedRead<T> = { value: T; text: string; cursor: string };
+
+/**
+ * Runs `navigate` and returns the `endpoint` read of `topic` that `surface` applied, picked by its `data-reflected-cursor`: every
+ * ready read of that topic is remembered by cursor.
+ */
+async function openAppliedRead<T>(page: Page, surface: Locator, endpoint: string, topic: string, navigate: () => Promise<unknown>): Promise<AppliedRead<T>> {
+  const reads = new Map<string, AppliedRead<T>>();
   const remember = async (response: Response) => {
-    if (!response.ok() || !response.url().includes("read_impact_review_reflected")) return;
+    if (!response.ok() || !response.url().includes(endpoint)) return;
     if (response.request().postDataJSON()?.topic_id !== topic) return;
     // A read still in flight when the page closes rejects; that must not fail the test.
     const dto = await response.json().catch(() => null);
@@ -986,10 +1002,10 @@ export async function openImpactReview<T>(page: Page, topic: string, navigate: (
   page.on("response", remember);
   try {
     await navigate();
-    await expect(impactReview(page)).toHaveAttribute("data-hydrated", "true");
-    let applied: ImpactRead<T> | undefined;
+    await expect(surface).toHaveAttribute("data-hydrated", "true");
+    let applied: AppliedRead<T> | undefined;
     await expect.poll(async () => {
-      const cursor = await impactReview(page).locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
       applied = cursor ? reads.get(cursor) : undefined;
       return applied !== undefined;
     }).toBe(true);
@@ -999,10 +1015,10 @@ export async function openImpactReview<T>(page: Page, topic: string, navigate: (
   }
 }
 
-/** Waits for the open S-09's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
-export async function impactRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<ImpactRead<T>> {
+/** Waits for the next settled `endpoint` read whose value satisfies `accept`; start it before the action that causes the read. */
+async function settledRead<T>(page: Page, endpoint: string, accept: (value: T) => boolean, timeout: number): Promise<AppliedRead<T>> {
   const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_impact_review_reflected") || !candidate.ok()) return false;
+    if (!candidate.url().includes(endpoint) || !candidate.ok()) return false;
     const body = await candidate.json().catch(() => null);
     return body?.status === "ready" && accept(body.value);
   }, { timeout });
@@ -1157,3 +1173,75 @@ export const closedByOfficial = (r: number, m: number) => `Reconsideration ${r} 
 export const statusLine = (official: number, topic: number) => `Official version ${official} records decision wording v1 at Topic v${topic}. Read it in the Official view of the topic workbench.`;
 export const opened = (x: number, text: string) => `Opened reconsideration — Topic v${x}: ${text}`;
 export const reofficializedLine = (r: number, n: number, m: number, c: number) => `Reconsideration ${r} of official version ${n} — closed by official version ${m} at Topic v${c}`;
+
+// Client relay (6.1, S-11 at `/topics/{topic}/client-relay`).
+export type ClientAnswerInput = { quote: string; speaker: string; channel: "meeting" | "call" | "email" | "message" | "other"; date: string };
+export type ClientRelayResult = { question: number; statement: number | null; cursor: string };
+export type ClientRelayCommand<P> = { payload: { request: P }; request: Request; result: ClientRelayResult };
+
+/** The failure line of a question or answer whose response was lost. */
+export const clientRelayUnknown = "Outcome unknown. Reload the client relay before trying again.";
+export const clientRelay = (page: Page) => page.locator('section[data-component="client-relay"]');
+/** Client question `number` in the open S-11's question list. */
+export const clientQuestion = (page: Page, number: number) => clientRelay(page).locator(`ol#client-questions-list > li#client-question-${number}`);
+
+/**
+ * Runs `navigate` (by default a visit to the topic's S-11) and returns the client relay read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ */
+export async function openClientRelay<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/client-relay`)): Promise<AppliedRead<T>> {
+  return openAppliedRead<T>(page, clientRelay(page), "read_client_relay_reflected", topic, navigate);
+}
+
+/** Waits for the open S-11's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function clientRelayRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_client_relay_reflected", accept, timeout);
+}
+
+/** Reloads the open S-11 through its button and returns the read it applied. */
+export async function reloadClientRelay<T>(page: Page): Promise<T> {
+  return reloadReflected<T>(page, clientRelay(page), "Reload client relay", "read_client_relay_reflected");
+}
+
+/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
+async function clientRelayCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ClientRelayCommand<P>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
+    target.getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ClientRelayResult };
+}
+
+/** Saves `question` through the S-11 question form and waits for its focused result line. */
+export async function poseClientQuestion<P>(page: Page, question: string): Promise<ClientRelayCommand<P>> {
+  const pose = await form(clientRelay(page), "Add a question for the client");
+  await pose.getByRole("textbox", { name: "Question for the client", exact: true }).fill(question);
+  const command = await clientRelayCommand<P>(page, pose, "Save question", "pose_client_question");
+  const result = clientRelay(page).locator("#client-question-result");
+  await expect(result).toHaveText(`Question ${command.result.question} saved. No client answer is recorded yet.`);
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Opens the answer form of question `number` and fills it with `input`, without submitting. */
+export async function fillClientAnswer(page: Page, number: number, input: ClientAnswerInput): Promise<Locator> {
+  const answer = await form(clientQuestion(page, number), `Record the client's answer to question ${number}`);
+  await answer.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
+  await answer.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
+  await answer.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await answer.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  return answer;
+}
+
+/** Records a client answer to question `number` through S-11 and waits for its focused result line. */
+export async function recordClientAnswer<P>(page: Page, number: number, input: ClientAnswerInput): Promise<ClientRelayCommand<P>> {
+  const answer = await fillClientAnswer(page, number, input);
+  const command = await clientRelayCommand<P>(page, answer, "Record answer", "record_client_answer");
+  const result = clientQuestion(page, number).locator(`#client-answer-${number}-result`);
+  await expect(result).toHaveText(`Client answer recorded for question ${number} as statement ${command.result.statement}.`);
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}

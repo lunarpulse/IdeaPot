@@ -3,6 +3,7 @@ pub mod app;
 pub mod app_state;
 pub mod attention;
 pub mod breadth_depth;
+pub mod client_relay;
 pub(crate) mod command;
 pub mod components;
 pub mod execution;

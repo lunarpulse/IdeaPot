@@ -20,10 +20,12 @@ use std::{
     sync::Arc,
 };
 
+mod client_relay;
 mod execution;
 mod officialization;
 mod scope_objection;
 
+use client_relay::client_relay;
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1120,6 +1122,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     decision_reconsideration(h, owner, second_principal, &mut transcript).await;
     execution_freeze(h, owner, second_principal, &mut transcript).await;
     participation_scope_objection(h, owner, second_principal, &mut transcript).await;
+    client_relay(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

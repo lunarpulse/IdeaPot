@@ -25,7 +25,7 @@ const IMPACT_KINDS: &[ChangeKind] = &[
 /// The minimum of the next read and whether it came from a live change: a
 /// confirmed command's cursor until a later live change replaces the
 /// minimum it was confirmed under, so the read after a command reflects it.
-fn read_minimum(
+pub(crate) fn read_minimum(
     live: Option<String>,
     committed: Option<(Option<String>, String)>,
 ) -> (Option<String>, bool) {

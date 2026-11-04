@@ -1281,3 +1281,119 @@ async fn participation_objections_notify_current_members_only_with_participation
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
 }
+
+#[tokio::test]
+async fn client_relay_records_notify_current_members_only_with_client_relay() {
+    use ideapot_application::{
+        client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent as R,
+        ClientStatementKind, ClientStatementRecorded,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let posed = |topic_id: Uuid| {
+        DomainEvent::ClientRelay(R::ClientQuestionPosed(ClientQuestionPosed {
+            question: 1,
+            topic_id,
+            topic_version: 4,
+            author: consultant,
+            body: content(900),
+        }))
+    };
+    let recorded = |topic_id: Uuid| {
+        DomainEvent::ClientRelay(R::ClientStatementRecorded(ClientStatementRecorded {
+            statement: 1,
+            statement_id: Uuid::from_u128(800),
+            topic_id,
+            topic_version: 4,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: content(901),
+            speaker: content(902),
+            channel: ClientChannel::Email,
+            source_time_micros: 1_762_128_000_000_000,
+            recorder: owner,
+        }))
+    };
+    let relay = client_relay_stream_id(topic);
+    // A question kept by a member who is not related, then the owner's
+    // record of the client's answer.
+    let page = vec![
+        sequenced(1, relay, posed(topic)),
+        sequenced(2, relay, recorded(topic)),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(2),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![Some((N::ClientRelay, topic)); 2];
+    // Related or not, every current member is told only that the client
+    // relay changed (no question, words or speaker); one page reads facts
+    // once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    // Another topic's relay records tell nobody here.
+    let elsewhere = vec![
+        sequenced(3, client_relay_stream_id(other_topic), posed(other_topic)),
+        sequenced(
+            4,
+            client_relay_stream_id(other_topic),
+            recorded(other_topic),
+        ),
+    ];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None; 2],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+}

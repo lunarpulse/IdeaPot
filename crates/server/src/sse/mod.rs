@@ -359,6 +359,7 @@ pub async fn subscribe(
                             NotificationDecision::ParticipationScope => {
                                 ChangeKind::ParticipationScope
                             }
+                            NotificationDecision::ClientRelay => ChangeKind::ClientRelay,
                             NotificationDecision::None => unreachable!("filtered by AccessService"),
                         };
                         let topic_id = (kind != ChangeKind::AccessRecheck).then_some(topic_id);

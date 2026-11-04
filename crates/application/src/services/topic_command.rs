@@ -1,8 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! The prelude shared by the topic-scoped commands (officialization,
-//! executions, reconsideration and participation-scope objections): the person
-//! check, input refusals, length-prefixed digest fields, the idempotency key
-//! and the command guard with the one member snapshot the command is judged on.
+//! executions, reconsideration, participation-scope objections and the client
+//! relay): the person check, input refusals, length-prefixed digest fields,
+//! the idempotency key and the command guard with the one member snapshot the
+//! command is judged on.
 use super::workbench::WorkbenchError;
 use super::LineProblem;
 use crate::{

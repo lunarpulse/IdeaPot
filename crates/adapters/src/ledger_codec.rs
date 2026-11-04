@@ -290,6 +290,12 @@ pub fn reconstruct_event(
                     .map_err(|e| format!("ScopeObjection deserialize: {e}"))?;
             Ok(DomainEvent::ScopeObjection(event))
         }
+        "ClientRelay" => {
+            let event: ideapot_application::ClientRelayEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("ClientRelay deserialize: {e}"))?;
+            Ok(DomainEvent::ClientRelay(event))
+        }
         "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
             anchor_receipt_recorded_from_json(event_json)?,
         )),

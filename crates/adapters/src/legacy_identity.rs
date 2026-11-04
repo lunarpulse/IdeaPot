@@ -209,10 +209,10 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// `ComposeSummary.generation`).
 /// Objection review links, claim-correction causes, invariant-revision causes,
 /// artifact link/impact facts, sharing policy facts, reconsideration facts
-/// (official record, cause and confirmation event ids) and participation scope
-/// objection facts (objection, party and judgment event ids) were introduced
-/// after durable UUID identities; they have no historical numeric
-/// representation.
+/// (official record, cause and confirmation event ids), participation scope
+/// objection facts (objection, party and judgment event ids) and client relay
+/// facts (question, statement, author and recorder ids) were introduced after
+/// durable UUID identities; they have no historical numeric representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -657,5 +657,39 @@ mod tests {
         })
         .unwrap();
         assert_eq!(payload, advanced);
+    }
+
+    #[test]
+    fn client_relay_references_do_not_acquire_legacy_rewrites() {
+        let body = json!({ "content_id": Uuid::from_u128(97), "version": 1 });
+        let quote = json!({ "content_id": Uuid::from_u128(98), "version": 1 });
+        let speaker = json!({ "content_id": Uuid::from_u128(99), "version": 1 });
+        let posed = json!({ "ClientQuestionPosed": {
+            "question": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "author": Uuid::from_u128(95),
+            "body": body
+        }});
+        let recorded = json!({ "ClientStatementRecorded": {
+            "statement": 1,
+            "statement_id": Uuid::from_u128(96),
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 6,
+            "kind": { "Answer": { "question": 1 } },
+            "quote": quote,
+            "speaker": speaker,
+            "channel": "Email",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "recorder": Uuid::from_u128(94)
+        }});
+        for original in [posed, recorded] {
+            let mut payload = json!({ "ClientRelay": original.clone() });
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, json!({ "ClientRelay": original }));
+        }
     }
 }

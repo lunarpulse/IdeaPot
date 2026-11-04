@@ -420,6 +420,25 @@ fn change_notification_contract_and_unknown_kind() {
         ChangeKind::ParticipationScope
     );
     assert_eq!(
+        serde_json::to_value(ChangeKind::ClientRelay).unwrap(),
+        serde_json::json!("client_relay")
+    );
+    assert_eq!(
+        serde_json::from_value::<ChangeKind>(serde_json::json!("client_relay")).unwrap(),
+        ChangeKind::ClientRelay
+    );
+    let relay: ChangeNotificationWire = serde_json::from_value(serde_json::json!({
+        "schema_version": 1, "kind": "client_relay",
+        "topic_id": "00000000-0000-0000-0000-000000000002", "cursor": "opaque"
+    }))
+    .unwrap();
+    assert_eq!(relay.kind, ChangeKind::ClientRelay);
+    assert_eq!(relay.topic_id, Some(Uuid::from_u128(2)));
+    assert_eq!(
+        keys(&relay),
+        ["cursor", "kind", "schema_version", "topic_id"]
+    );
+    assert_eq!(
         serde_json::from_value::<ChangeKind>(serde_json::json!("execution")).unwrap(),
         ChangeKind::Execution
     );
@@ -3593,4 +3612,214 @@ fn impact_row_names_its_participation_objection_only_when_it_is_the_cause() {
         serde_json::from_str::<ImpactChangeWire>(&text).unwrap(),
         accepted
     );
+}
+
+#[test]
+fn client_relay_requests_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientRelayResultWire, PoseClientQuestionWire, RecordClientAnswerWire,
+    };
+    let pose = PoseClientQuestionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        question: "Q".into(),
+    };
+    assert_eq!(keys(&pose), ["command_id", "question", "topic_id"]);
+    let text = serde_json::to_string(&pose).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","question":"Q"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<PoseClientQuestionWire>(&text).unwrap(),
+        pose
+    );
+    let extra = text.replace(r#""question":"Q""#, r#""question":"Q","author":"m""#);
+    assert!(serde_json::from_str::<PoseClientQuestionWire>(&extra).is_err());
+
+    let answer = RecordClientAnswerWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        question: 1,
+        quote: "W".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+    };
+    assert_eq!(
+        keys(&answer),
+        [
+            "channel",
+            "command_id",
+            "question",
+            "quote",
+            "source_time_micros",
+            "speaker",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&answer).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","question":1,"quote":"W","speaker":"S","channel":"email","source_time_micros":1762128000000000}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientAnswerWire>(&text).unwrap(),
+        answer
+    );
+    let extra = text.replace(r#""speaker":"S""#, r#""speaker":"S","recorder":"m""#);
+    assert!(serde_json::from_str::<RecordClientAnswerWire>(&extra).is_err());
+    let free_channel = text.replace(r#""channel":"email""#, r#""channel":"fax""#);
+    assert!(serde_json::from_str::<RecordClientAnswerWire>(&free_channel).is_err());
+
+    let question = ClientRelayResultWire {
+        question: 1,
+        statement: None,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&question), ["cursor", "question", "statement"]);
+    assert_eq!(
+        serde_json::to_string(&question).unwrap(),
+        r#"{"question":1,"statement":null,"cursor":"c"}"#
+    );
+    let recorded = ClientRelayResultWire {
+        statement: Some(1),
+        ..question
+    };
+    let text = serde_json::to_string(&recorded).unwrap();
+    assert_eq!(text, r#"{"question":1,"statement":1,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<ClientRelayResultWire>(&text).unwrap(),
+        recorded
+    );
+}
+
+const CLIENT_RELAY_KEYS: [&str; 4] = [
+    "questions",
+    "read_at_micros",
+    "schema_version",
+    "topic_version",
+];
+
+const CLIENT_QUESTION_KEYS: [&str; 7] = [
+    "answers",
+    "author",
+    "posed_at_micros",
+    "question",
+    "status",
+    "text",
+    "topic_version",
+];
+
+const CLIENT_ANSWER_KEYS: [&str; 8] = [
+    "channel",
+    "quote",
+    "recorded_at_micros",
+    "recorder",
+    "source_time_micros",
+    "speaker",
+    "statement",
+    "topic_version",
+];
+
+#[test]
+fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
+    use ideapot_wire::{
+        ClientAnswerWire, ClientChannelWire, ClientQuestionStatusWire, ClientQuestionWire,
+        ClientRelayWire,
+    };
+    let empty = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![],
+    };
+    assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
+    assert_eq!(
+        serde_json::to_string(&empty).unwrap(),
+        r#"{"schema_version":1,"topic_version":3,"read_at_micros":5,"questions":[]}"#
+    );
+    let answer = ClientAnswerWire {
+        statement: 1,
+        quote: "We need the pilot by March.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_owner".into(),
+        topic_version: 3,
+        recorded_at_micros: 1_762_200_000_000_000,
+    };
+    let relay = ClientRelayWire {
+        questions: vec![
+            ClientQuestionWire {
+                question: 2,
+                text: "Who signs off?".into(),
+                author: "a former member".into(),
+                topic_version: 3,
+                posed_at_micros: 2,
+                status: ClientQuestionStatusWire::NoAnswerRecorded,
+                answers: vec![],
+            },
+            ClientQuestionWire {
+                question: 1,
+                text: "When is the pilot due?".into(),
+                author: "tracer_consultant".into(),
+                topic_version: 2,
+                posed_at_micros: 1,
+                status: ClientQuestionStatusWire::AnswerRecorded,
+                answers: vec![answer],
+            },
+        ],
+        ..empty
+    };
+    assert_eq!(keys(&relay), CLIENT_RELAY_KEYS);
+    for question in &relay.questions {
+        assert_eq!(keys(question), CLIENT_QUESTION_KEYS);
+    }
+    assert_eq!(keys(&relay.questions[1].answers[0]), CLIENT_ANSWER_KEYS);
+    let text = serde_json::to_string(&relay).unwrap();
+    assert!(
+        text.contains(r#""status":"no_answer_recorded","answers":[]"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""channel":"meeting""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        relay
+    );
+    // No member, account, event, question, statement or content id is carried.
+    assert!(!text.contains("00000000-"), "{text}");
+    assert!(!text.contains("_id"), "{text}");
+}
+
+#[test]
+fn client_relay_enums_are_snake_case() {
+    use ideapot_wire::{ClientChannelWire, ClientQuestionStatusWire};
+    fn check<T>(cases: &[(T, &str)])
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug + Copy,
+    {
+        for (value, text) in cases {
+            assert_eq!(serde_json::to_string(value).unwrap(), *text);
+            assert_eq!(serde_json::from_str::<T>(text).unwrap(), *value);
+        }
+    }
+    check(&[
+        (ClientChannelWire::Meeting, r#""meeting""#),
+        (ClientChannelWire::Call, r#""call""#),
+        (ClientChannelWire::Email, r#""email""#),
+        (ClientChannelWire::Message, r#""message""#),
+        (ClientChannelWire::Other, r#""other""#),
+    ]);
+    check(&[
+        (
+            ClientQuestionStatusWire::NoAnswerRecorded,
+            r#""no_answer_recorded""#,
+        ),
+        (
+            ClientQuestionStatusWire::AnswerRecorded,
+            r#""answer_recorded""#,
+        ),
+    ]);
+    assert!(serde_json::from_str::<ClientChannelWire>(r#""Email""#).is_err());
 }

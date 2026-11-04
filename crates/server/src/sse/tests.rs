@@ -2243,3 +2243,126 @@ fn participation_scope_change_kind_is_snake_case_on_the_wire() {
         r#""participation_scope""#
     );
 }
+
+/// Questions and the client's verbatim answer share topic 100's relay stream.
+fn client_relay_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
+        ClientStatementKind, ClientStatementRecorded,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    [
+        ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
+            question: 1,
+            topic_id: topic,
+            topic_version: 1,
+            author: Uuid::from_u128(3),
+            body: reference(970),
+        }),
+        ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+            statement: 1,
+            statement_id: Uuid::from_u128(971),
+            topic_id: topic,
+            topic_version: 1,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: reference(972),
+            speaker: reference(973),
+            channel: ClientChannel::Email,
+            source_time_micros: 1_762_128_000_000_000,
+            recorder: Uuid::from_u128(1),
+        }),
+    ]
+    .into_iter()
+    .zip(1u64..)
+    .map(|(event, position)| {
+        let mut sequenced = material(position, false);
+        sequenced.stream_version = position;
+        sequenced.recorded.header.stream_id = client_relay_stream_id(topic);
+        sequenced.recorded.event = DomainEvent::ClientRelay(event);
+        sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+        sequenced
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn client_relay_replays_client_relay_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = client_relay_page();
+            page.push(other_topic_sentinel(3));
+            let (state, _, reads) = fixture_as(page, 3, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    topics
+                        .get_mut(&Uuid::from_u128(100))
+                        .unwrap()
+                        .access
+                        .facts
+                        .members
+                        .remove(&Uuid::from_u128(3));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=2 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::ClientRelay,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // A positive fence proves removed members and outsiders heard no
+            // relay notification, not just that a timeout happened.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(3),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn client_relay_change_kind_is_snake_case_on_the_wire() {
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::ClientRelay).unwrap(),
+        r#""client_relay""#
+    );
+}

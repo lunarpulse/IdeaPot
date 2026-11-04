@@ -414,6 +414,7 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::Execution(_)
         | DomainEvent::Reconsideration(_)
         | DomainEvent::ScopeObjection(_)
+        | DomainEvent::ClientRelay(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

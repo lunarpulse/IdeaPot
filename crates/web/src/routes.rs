@@ -24,6 +24,7 @@
 
 use dioxus::prelude::*;
 
+use crate::client_relay::ClientRelay;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::shell::{SheetPanel, Shell};
@@ -1552,6 +1553,8 @@ pub enum Route {
     SharingSettings { topic_id: String },
     #[route("/topics/:topic_id/impact")]
     ImpactReview { topic_id: String },
+    #[route("/topics/:topic_id/client-relay")]
+    ClientRelay { topic_id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -2031,6 +2034,12 @@ fn Topic(id: String) -> Element {
                             id: "impact-review-link",
                             class: "ml-4 text-ui text-ink-soft underline",
                             "Impact review (S-09)"
+                        }
+                        Link {
+                            to: Route::ClientRelay { topic_id: id.clone() },
+                            id: "client-relay-link",
+                            class: "ml-4 text-ui text-ink-soft underline",
+                            "Client relay (S-11)"
                         }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",

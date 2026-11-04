@@ -58,6 +58,7 @@ impl ProjectionFold for CommentThreadSummary {
                 | DomainEvent::Execution(_)
                 | DomainEvent::Reconsideration(_)
                 | DomainEvent::ScopeObjection(_)
+                | DomainEvent::ClientRelay(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::SharingAdminDesignated(_)
                 | DomainEvent::SharingAdminRevoked(_)

@@ -1086,7 +1086,7 @@ fn optional(fields: &Fields, name: &str) -> Option<String> {
 const AUTHORED_ON: &str = "Authored on (UTC date)";
 
 /// Midnight UTC of an ISO `YYYY-MM-DD` date as Unix microseconds.
-fn date_micros(value: &str) -> Option<i64> {
+pub(crate) fn date_micros(value: &str) -> Option<i64> {
     let mut parts = value.trim().splitn(3, '-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
@@ -1102,7 +1102,7 @@ fn date_micros(value: &str) -> Option<i64> {
     (era * 146_097 + doe - 719_468).checked_mul(86_400_000_000)
 }
 
-fn utc_date(micros: i64) -> String {
+pub(crate) fn utc_date(micros: i64) -> String {
     let stamp = utc(micros);
     match stamp.split_once(' ') {
         Some((date, _)) => format!("{date} UTC"),

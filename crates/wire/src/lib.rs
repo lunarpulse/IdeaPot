@@ -26,6 +26,8 @@ pub mod agreement;
 pub use agreement::*;
 pub mod attention;
 pub use attention::*;
+pub mod client_relay;
+pub use client_relay::*;
 pub mod execution;
 pub use execution::*;
 pub mod impact;
@@ -459,6 +461,8 @@ pub enum ChangeKind {
     Execution,
     /// Participation objections of one topic; wakes only S-09 and attention.
     ParticipationScope,
+    /// Client relay records of one topic; wakes only S-11.
+    ClientRelay,
     #[serde(other)]
     Unknown,
 }

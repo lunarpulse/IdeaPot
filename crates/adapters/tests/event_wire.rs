@@ -1464,3 +1464,94 @@ fn participation_scope_carrier_roundtrips_the_ledger_codec() {
     verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
         .expect("canonical payload preserved");
 }
+
+#[test]
+fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
+        ClientStatementKind, ClientStatementRecorded, ContentRef,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    // The same values as the domain goldens.
+    let cases = [
+        (
+            ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
+                question: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                author: id(3),
+                body: reference(5),
+            }),
+            vec!["author", "body", "question", "topic_id", "topic_version"],
+            include_str!("../../domain/tests/golden/client_relay_question_posed.canonical.hex"),
+        ),
+        (
+            ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+                statement: 1,
+                statement_id: id(2),
+                topic_id: id(1),
+                topic_version: 7,
+                kind: ClientStatementKind::Answer { question: 1 },
+                quote: reference(6),
+                speaker: reference(7),
+                channel: ClientChannel::Email,
+                source_time_micros: 1_762_128_000_000_000,
+                recorder: id(4),
+            }),
+            vec![
+                "channel",
+                "kind",
+                "quote",
+                "recorder",
+                "source_time_micros",
+                "speaker",
+                "statement",
+                "statement_id",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!("../../domain/tests/golden/client_relay_statement_recorded.canonical.hex"),
+        ),
+    ];
+    for (event, expected_keys, golden) in cases {
+        let variant = match &event {
+            ClientRelayEvent::ClientQuestionPosed(_) => "ClientQuestionPosed",
+            ClientRelayEvent::ClientStatementRecorded(_) => "ClientStatementRecorded",
+        };
+        let domain = DomainEvent::ClientRelay(event);
+        let recorded = record_of(&domain, client_relay_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden));
+        let wire = recorded_event_to_wire(&recorded).expect("client relay wire");
+        assert_eq!(wire.kind, "ClientRelay");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[variant].as_object().expect("client relay fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
+        if let Some(kind) = fields.get("kind") {
+            assert_eq!(kind, &serde_json::json!({ "Answer": { "question": 1 } }));
+            assert_eq!(fields["channel"].as_str(), Some("Email"));
+            for content in ["quote", "speaker"] {
+                let mut keys: Vec<&str> = fields[content]
+                    .as_object()
+                    .expect("content reference fields")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["content_id", "version"]);
+            }
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("ClientRelay", &metadata).expect("client relay codec");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("ClientRelay", &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}

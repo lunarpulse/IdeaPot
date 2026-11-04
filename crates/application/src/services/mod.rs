@@ -11,6 +11,7 @@ pub mod attachments;
 pub mod attention;
 pub mod authorization_filter;
 pub mod breadth_depth;
+pub mod client_relay;
 pub mod command_handler;
 pub mod comment_handler;
 pub mod context_assembler;

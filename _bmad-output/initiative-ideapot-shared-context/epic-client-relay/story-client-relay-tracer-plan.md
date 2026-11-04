@@ -3,13 +3,13 @@ title: '고객 중계 tracer: 고객 확인 질문과 기록된 고객 답을 S-
 type: 'feature'
 ticket: '1'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'd8365c4f7dae7424e1e79592ef7ea778dcf4874a'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -273,7 +273,100 @@ deferred: []
 
 ## Implementation Notes
 
+### 구현 결과
+
+- 승인된 기본값 19개와 `<intent-contract>`를 그대로 유지했다. 실제 기반 커밋은 `d8365c4f7dae7424e1e79592ef7ea778dcf4874a`이며 상태는 요청대로 `in-progress`로 남겼다. staging·commit은 하지 않았다.
+- 최상위 `client_relay` 도메인, 사안당 단일 중계 stream, 질문·답 이벤트, 독립 번호, canonical·serde·오류 문구를 구현했다. 새 golden은 `client_relay_question_posed.canonical.hex`와 `client_relay_statement_recorded.canonical.hex` 두 개뿐이며 기존 golden을 재생성하지 않았다.
+- `topic_command` prelude를 재사용했다. 사람 판정·순수 검증 뒤 snapshot 하나에서 구성원 권한을 확인하고 replay를 조회한다. 명령마다 시계는 한 번만 읽으며, expected는 사안·중계 stream 두 개이고 `topic_guard`는 없다. 사안 버전·결정·표명·정렬·공식·실행 stream은 바뀌지 않는다.
+- 읽기는 full snapshot 1회와 마지막 light 접근 재확인 1회다. 본문은 ref마다 한 번 읽고 이름은 현재 handle 또는 `a former member`로만 내보낸다. DTO에는 계정·구성원·이벤트·진술·본문 UUID가 없다.
+- canonical, `event_wire`, `ledger_codec`, PG/Turso 귀속·projection no-op, memory `belongs`의 숨은 fallback 앞 arm, 공용 conformance, legacy identity, 알림 판정, SSE 매핑을 연결했다. 기존 `ContextAssembler`의 `_ => continue`·`_ => false` 경로는 중계 이벤트를 계속 제외하므로 수정하지 않았다.
+- S-11 route·서버 함수·닫힌 질문/답 폼·고정 표지·출처 줄을 구현했다. 질문 controller는 항상 mount된 기록 component가, 답 controller는 질문 번호로 key된 항목이 소유한다. 실브라우저에서 응답 유실 → live 반영 → Reload → 보존한 본문 그대로 복구 → 같은 receipt·답 1개를 확인했다. S-02에는 머리 링크 하나만 추가했고 읽기와 live 종류는 늘리지 않았다.
+- 공용 e2e helper를 추출하되 기존 `openImpactReview`·`impactRead` 서명과 동작은 유지했다. 기존 spec의 단정은 변경하지 않았다. README의 S-11 설명·S-02 링크·목록·수를 갱신했다.
+
+### 최초 구현 검증 근거
+
+모든 cargo 명령은 상속한 `/mnt/build/cargo-magicpot`·sccache 설정을 확인한 뒤 하나씩 실행했다. `RUST_LOG`를 해제하고 `RUST_BACKTRACE=1`을 사용했으며 저장소 루트 `target/`은 만들지 않았다. 전체 로그 위치는 `/tmp/ideapot-client-relay-tracer-20261104/`이다.
+
+| 실행 명령 | 결과 | 총 소요 | 로그 |
+|---|---|---:|---|
+| `cargo fmt --all` | 종료 0 | 1.35초 | `fmt.log` |
+| `cargo fmt --check` | 종료 0 | 1.16초 | `fmt-check.log` |
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | 종료 0 | 16.33초 | `workspace-check-fixed.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | 종료 0 | 27.87초 | `workspace-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | 종료 0 | 13.92초 | `wasm-clippy.log` |
+| `cargo test -p ideapot-domain` | 417 통과 | 4.57초 | `domain-tests.log` |
+| `cargo test -p ideapot-wire` | 103 통과 | 4.73초 | `wire-tests.log` |
+| `cargo test -p ideapot-application` | memory conformance 포함 721 통과 | 49.41초 | `application-tests.log` |
+| `cargo test -p ideapot-adapters --test event_wire` | 18 통과 | 13.90초 | `event-wire-tests.log` |
+| `cargo test -p ideapot-adapters --features pg --lib legacy_identity` | 13 통과 | 2.06초 | `legacy-identity-tests.log` |
+| `cargo test -p ideapot-web --features server` | 253 통과 | 34.50초 | `web-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --test client_relay_access` | 1 통과 | 41.68초 | `server-access-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --lib sse::tests` | 30 통과 | 43.48초 | `server-sse-tests.log` |
+| `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored` | 1 통과 | 176.73초 | `pg-conformance.log` |
+| `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` | 7 통과 | 86.80초 | `turso-conformance.log` |
+
+- Rust 검증 합계는 1,564개 통과·실패 0개다. 새 전용 테스트는 domain 16개, application 19개, web 12개이며 wire DTO·알림·adapter round-trip·legacy identity·서버 접근·SSE 회귀도 실행했다. 공용 `client_relay` conformance가 memory·PG·Turso에서 모두 통과했다.
+- 최초 workspace check는 web 테스트의 지역 변수 `probe`가 같은 이름의 helper를 가린 `E0618` 한 건으로 실패했다. 지역 변수만 `mounted`로 고친 뒤 위 check·fmt check·clippy·테스트를 통과했다. 최초 시간 측정 wrapper는 `/usr/bin/time`이 없어 cargo 실행 전에 종료 127이었고, shell 내장 `time -p`로 바꿨다. 이 두 최초 실패는 숨기지 않고 원 로그와 실행 기록에 남겼다.
+- 읽기 전용 backend·frontend 리뷰에서 수정할 구체적 결함은 남지 않았다. I/O 표의 권한·검증·replay·경합·rollback·다른 사안·옛 데이터 행은 domain/application/server/conformance로, 응답 유실 행은 web 단위 테스트와 새 브라우저 시나리오로 확인했다.
+
+### 최초 구현 PG compose 브라우저 회귀
+
+`docker compose --profile e2e down -v` 후 `docker compose --profile e2e build`를 **한 번만** 실행했다(502.74초). 아래 각 spec은 별도 `docker compose --profile e2e run --rm playwright /bin/sh -ec "npm ci --no-audit --no-fund && npx playwright test <spec>.spec.ts --project=existing --reporter=list"` 호출이며 모두 첫 실행에서 종료 0이었다. 총 시간에는 compose 준비·npm 설치가 포함되고 브라우저 시간은 Playwright가 보고한 값으로 분리했다.
+
+| spec | 통과 | 브라우저 시간 | 총 시간 |
+|---|---:|---:|---:|
+| `client-relay` | 2 | 11.3초 | 22.15초 |
+| `topic-workbench` | 1 | 8.2초 | 11.35초 |
+| `impact-review` | 3 | 22.0초 | 25.11초 |
+| `scope-objection` | 3 | 38.7초 | 41.83초 |
+| `officialization` | 5 | 55.4초 | 58.54초 |
+| `attention-list` | 3 | 25.2초 | 28.37초 |
+| `consensus` | 3 | 8.3초 | 11.39초 |
+| `ai-stale` | 4 | 19.5초 | 22.63초 |
+| `private-revision` | 1 | 4.9초 | 7.98초 |
+| `invariant-impact` | 1 | 11.2초 | 14.33초 |
+| `live-updates` | 1 | 3.8초 | 6.90초 |
+| `epic-officialization` | 2 | 46.2초 | 49.74초 |
+
+- 합계 **12 spec·29 test 통과**다. 각 로그는 `e2e-<spec>.log`다. 전체 페이지 텍스트 비교를 하는 `ai-stale`·`invariant-impact`, workbench 범위의 `private-revision`·`epic-officialization`, 거부 화면을 비교하는 `topic-workbench`·`live-updates`를 포함했다.
+- `npx playwright test --list --reporter=list`는 `Total: 104 tests in 41 files`를 보고했다(`e2e-registration-list.log`). `existing` 40 spec 등록과 README의 41/40/104 수를 확인했다. 이는 전체 실행 결과가 아니라 등록 수 확인이다.
+- 전체 PG·Turso compose suite와 license deny·NOTICE gate는 요청대로 오케스트레이터에게 남긴다. 여기서는 새 의존성·migration·projection 열·port 메서드를 추가하지 않았다.
+- 마지막 `docker compose --profile e2e down -v`도 종료 0으로 완료했다(10.86초, `compose-after-down.log`). 기존 standalone PG/RustFS 컨테이너는 건드리지 않았다.
+- 변경 manifest는 `/tmp/ideapot-client-relay-tracer-20261104/owned-changed-files.txt`의 49개 파일이다. 기존 golden 변경 0개·새 golden 2개를 확인했다. 별도로 관찰된 다음 엔트리의 `story-context-changing-statement-plan.md` 변경은 사용자 소유로 보존하고 이 구현의 manifest·diff에서 제외했다.
+
+
+### 독립 리뷰 보정 및 재검증
+
+- 추가 독립 리뷰의 patch 3건을 보정했다. `scope_objection`·`execution`과 공용 text helper·web `check`도 trim 뒤 제어문자를 검사하는 것을 확인했으므로 다른 명령의 동작은 바꾸지 않았다. 중계 전용 원문 precheck를 추가해 질문·원문은 `\n`만 허용하고 진술자는 모든 제어문자를 거부한 뒤 기존 trim·길이 검사를 재사용한다.
+- application·web 테스트에 TAB·CR·VT·FF·NEL 각각의 앞/뒤 위치를 세 필드 모두에 추가했고 진술자의 앞/뒤 LF도 확인했다. application spy는 모든 경우 guard·snapshot·replay·commit 호출, id 발급과 clock 읽기가 0임을 확인한다. web의 순수 검증은 정확한 필드 오류를 반환하며 브라우저에서는 질문·원문·진술자 앞 TAB이 요청 0회로 거부됨을 확인했다.
+- `source_time_micros.rem_euclid(86_400_000_000) != 0`이면 application의 순수 검증 단계에서 기존 날짜 문구 `Enter the date the client said it as YYYY-MM-DD.`로 거부한다. 저장된 receipt가 있는 같은 command id에도 port 조회 전에 거부하며 server-fn 회귀에서 `1`, `-1`, 극값 등으로 확인했다. 음수·epoch의 정상 자정과 정렬된 +1일 허용 경계는 유지했다. +1일+1µs는 날짜 형식 오류, 정렬된 +2일은 기존 미래 날짜 오류로 각각 검증한다.
+- UTC 날짜 표현의 사용자 입력 검증은 application 경계가 소유하도록 했고 domain의 오류 집합·시간 판정 순서는 바꾸지 않았다. domain의 `i64::MIN`·포화 산술 테스트는 내부 시간 판정의 검증이며 서버가 그 입력을 허용한다는 뜻이 아니다. 기존 +1일/+1µs·포화 경계 단정은 그대로 실행했다.
+- `said_on`은 숫자 parser를 부르기 전에 정확히 10바이트인 ASCII `YYYY-MM-DD` 모양과 네 자리 연도를 확인한다. 실제 달력 날짜의 왕복 검사는 유지했다. `9223372036854775807-03-01` 등 큰 연도, 음수·다섯 자리 연도·비ASCII 숫자는 오류로 반환하며 정상 경계 연도·윤일·epoch는 유지한다. 공용 `workbench::date_micros`와 다른 화면은 수정하지 않았다.
+- 이 절은 보정 **후** 재실행한 범위이며 앞의 1,564개·12 spec 기록은 최초 구현 시점의 검증이다. 보정 로그는 `/tmp/ideapot-client-relay-review-patches-20261104/`에 있다.
+
+| 실행 명령 | 결과 | 총 소요 | 로그 |
+|---|---|---:|---|
+| `cargo fmt --all` | 종료 0 | 1.19초 | `fmt.log` |
+| `cargo fmt --check` | 종료 0 | 1.10초 | `fmt-check.log` |
+| `cargo clippy -p ideapot-domain -p ideapot-application -p ideapot-web -p ideapot-server --all-targets --features ideapot-web/server,ideapot-server/test-kit -- -D warnings` | 종료 0 | 19.63초 | `targeted-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | 종료 0 | 8.09초 | `wasm-clippy.log` |
+| `cargo test -p ideapot-application --test client_relay` | 21 통과 | 9.18초 | `application-client-relay-tests.log` |
+| `cargo test -p ideapot-domain` | 417 통과 | 0.67초 | `domain-tests.log` |
+| `cargo test -p ideapot-web --features server` | 255 통과 | 25.37초 | `web-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --test client_relay_access` | 1 통과 | 31.33초 | `server-access-tests.log` |
+
+- 보정 후 Rust 테스트는 합계 **694개 통과·실패 0개**다. application·web의 새 단위 테스트 각 2개와 server-fn의 비자정 날짜 회귀를 포함한다. 저장 구조·codec·귀속·persistence 코드는 바뀌지 않아 요청대로 PG/Turso conformance는 재실행하지 않았다. golden·의존성·frozen 계약·상태도 바꾸지 않았다.
+- 폼의 거부 동작이 달라져 PG compose image를 한 번 새로 build했다(413.05초). 그 뒤 `client-relay.spec.ts`만 한 번 실행해 **2개 통과**했다(Playwright 11.8초, 준비 포함 21.51초). 앞 TAB의 세 필드·큰 연도 입력의 요청 0회와 raw 비자정 replay 거부를 기존 시나리오에 더했고, 원래의 live·응답 유실·정확한 본문 복구·권한 철회 단정은 유지했다. 브라우저 등록 수는 그대로다.
+- build 전과 검증 후 `docker compose --profile e2e down -v`가 모두 종료 0이었다. 마지막 teardown은 10.96초이며 volume 제거를 확인했다. 루트 `target/`은 없고 staging·commit은 하지 않았다.
+
 ## Plan Change Log
+
+- 2026-11-04: 승인된 19개 기본값과 frozen 계약의 변경은 없다. 실제 S-02 DOM을 확인해 e2e 기준 버전 줄은 `[data-component="topic-workbench"] > header > p`의 `Purpose v{p} · Topic v{t}`를 사용했다. 계획의 첫 `[data-reflected-cursor] > p`는 다른 패널의 `Read at`을 포함하므로, 같은 의미의 실제 고정 버전 줄을 택했다.
+- 2026-11-04: e2e의 미래 날짜 거부는 먼저 실제 답 폼으로 +3일 날짜를 보내 서버 endpoint·요청 본문을 확보하고 나머지 거부 replay의 template로 재사용했다. 없는 endpoint 이름을 가정하지 않았고 검증 범위·기대 문구는 줄이지 않았다.
+- 2026-11-04: 날짜의 잘못된 형식을 보수적으로 해석해 `date_micros`와 `utc_date` 왕복 결과가 입력 `YYYY-MM-DD`와 같은지도 확인했다. 따라서 `2025-02-30`·`2025-1-3`은 계획의 날짜 오류 문구로 거부한다. 이름이 정해져 있지 않던 e2e 타입 3개는 `ClientAnswerInput`·`ClientRelayResult`·`ClientRelayCommand<P>`로 정했다. 추가 사용자 기능이나 호환 shim은 없다.
+
+
+- 2026-11-04: 독립 리뷰 patch 3건을 반영했다. 제어문자가 trim으로 사라지지 않도록 중계 경계에서 원문을 먼저 검사하고, UTC 날짜 표현을 application 순수 검증에서 강제하며, web 날짜 parser 앞에 네 자리 ASCII 연도·고정 모양 검사를 두었다. 다른 명령의 공용 helper·domain 오류 어휘·기존 golden은 유지했다. 앞/뒤 제어문자, 비자정·극값 날짜, 큰 연도 회귀를 추가했고 필드 문구와 정상 날짜·1일 허용 경계를 보존했다. frozen 계약은 편집하지 않았다.
 
 ## Review Triage Log
 
@@ -479,3 +572,11 @@ deferred: []
 17. 화면 문구 — 기본값: Design Notes의 영어 문구 전부. 특히 표지 `Team question (written by the team)`·`Client answer (client statement, verbatim)`·`No client answer recorded`와 경계 문장 `p#client-relay-boundary`. 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 18. 웹 명령 부품 — 기본값: `crate::command`를 재사용하고 `Controller`·`Recovery`·`OutcomeLine`은 모듈 안 사본(기존 3개 모듈과 같음)으로 두며, 통합은 엔트리 10 후보다. 대안: 이 엔트리에서 `crate::command`로 올림(기존 3개 모듈 수정).
 19. e2e 범위 — 기본값: 2개 시나리오, 2개 계정(소유자·관련, 컨설턴트·비관련 기록자) + 바깥 사안. stack당 +1 spec·+2 test. 대안: 관련 구성원 관찰자를 더한 3인 시나리오.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-04.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1754 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 104 passed, e2e_turso 104 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 2건(raw 입력 제어문자 사전 검사, 서버의 UTC 자정 날짜 검증)과 low 1건(웹 날짜 파서 오버플로)을 패치했다.
+- 새 이벤트 2종과 새 golden 2개(기존 golden 변경 없음), 마이그레이션·의존성 없음.
+- 남은 위험: 기존 공유 텍스트 헬퍼(`one_line`/`text_block`, web `command::check`)와 5.x 명령들은 여전히 제어문자 검사 전에 trim한다. client_relay만 원문을 먼저 검사한다(deferred-work 참조).
