@@ -3,7 +3,7 @@ title: '에픽 통합 e2e suite: KF-3'
 type: 'feature'
 ticket: '12'
 created: '2026-11-03'
-status: 'built'
+status: done
 baseline_revision: '411378a6ddbb66545dba99507d583bd4d896abe5'
 route: 'full'
 route_source: 'auto'

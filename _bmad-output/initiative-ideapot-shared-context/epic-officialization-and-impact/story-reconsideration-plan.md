@@ -3,7 +3,7 @@ title: '재논의 자동 열림과 과거·새 합의 구분'
 type: 'feature'
 ticket: '8'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'f3091bfeffedb8ddd044ee4064214e49bbe45544'
 route: 'full'
 route_source: 'auto'

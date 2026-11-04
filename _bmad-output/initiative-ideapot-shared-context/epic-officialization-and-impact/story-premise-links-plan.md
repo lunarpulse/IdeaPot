@@ -3,7 +3,7 @@ title: '결정 전제 연결과 전제 변경에서 의존 합의 찾기'
 type: 'feature'
 ticket: '4'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: 'd7df3b31bcb00d314ea47aef244d42294815d10c'
 route: 'full'
 route_source: 'auto'

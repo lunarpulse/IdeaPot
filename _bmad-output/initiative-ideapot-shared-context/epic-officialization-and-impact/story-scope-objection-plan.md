@@ -3,7 +3,7 @@ title: '참여 범위 이의와 범위·근거 재검토'
 type: 'feature'
 ticket: '10'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'fa4e91031f05d258793510b47000b27649e40cf5'
 route: 'full'
 route_source: 'auto'

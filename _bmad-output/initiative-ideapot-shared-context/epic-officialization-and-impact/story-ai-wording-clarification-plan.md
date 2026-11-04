@@ -3,7 +3,7 @@ title: 'AI 공식 표현 명료화 제안'
 type: 'feature'
 ticket: '6'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'ae0e49c5741f339a2bed2b09dbffca92292d24f9'
 route: 'full'
 route_source: 'auto'

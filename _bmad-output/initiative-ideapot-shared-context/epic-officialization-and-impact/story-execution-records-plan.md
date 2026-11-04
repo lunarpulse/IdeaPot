@@ -3,7 +3,7 @@ title: '실행 항목과 유지·제한·중단·재개 공동 판단 기록'
 type: 'feature'
 ticket: '3'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: 'b7130d9907a3b443a719f1100a7896cc4fd4b762'
 route: 'full'
 route_source: 'auto'

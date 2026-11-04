@@ -3,7 +3,7 @@ title: 'S-09 영향 재검토 화면'
 type: 'feature'
 ticket: '7'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'eb4c0bd20d6c0786da83bf8164d4715acd8cbf5f'
 route: 'full'
 route_source: 'auto'

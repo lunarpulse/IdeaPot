@@ -3,7 +3,7 @@ title: '공식 표현 다듬기와 의미·조건 변경의 재검토'
 type: 'feature'
 ticket: '5'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: '74ae271e3dd0f73cc7a65dd78fb88e1eaf397627'
 route: 'full'
 route_source: 'auto'

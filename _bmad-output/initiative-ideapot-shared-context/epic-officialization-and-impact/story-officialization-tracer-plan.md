@@ -3,7 +3,7 @@ title: '공식화 tracer: 합의된 결정을 공식 내용으로 기록하고 �
 type: 'feature'
 ticket: '1'
 created: '2026-11-01'
-status: 'built'
+status: done
 baseline_revision: '0da27d75c1463e9376032a7365d78a42a2260081'
 route: 'full'
 route_source: 'auto'

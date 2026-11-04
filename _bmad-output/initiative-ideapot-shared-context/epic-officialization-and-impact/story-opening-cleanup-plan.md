@@ -3,7 +3,7 @@ title: '여는 정리: 명령 인자 묶음과 안전한 구성원 식별'
 type: 'refactor'
 ticket: '2'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'a1b574bdbe8354366cf5c2ad106a117c24c75a6d'
 route: 'one-shot'
 route_source: 'pinned'

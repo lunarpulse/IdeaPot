@@ -3,7 +3,7 @@ title: '재논의 중 영향받은 비가역 실행 정지와 판단 요청'
 type: 'feature'
 ticket: '9'
 created: '2026-11-02'
-status: 'built'
+status: done
 baseline_revision: 'efeca72eded68729a92f6846bd87e609bc9262d5'
 route: 'full'
 route_source: 'auto'
