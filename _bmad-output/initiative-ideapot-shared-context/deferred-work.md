@@ -215,3 +215,9 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
   summary: 테스트 `Recording` spy와 server `actor` 복사본의 testkit 이동.
   evidence: spy의 ports()가 명령별 port 타입에 묶이고 변형 본문이 다르며 server actor는 대부분 에픽 5 이전의 짧은 helper라 이번 동일 본문 이동에서 제외했다.
+
+## Deferred from: epic-client-relay inception (2026-11-04, 기본안, 사용자 승인 대기)
+
+- 고객 진술의 AI 맥락 조립 포함: 에픽 6 기본안(D2)은 고객 중계 기록을 `ContextAssembler` 입력에 넣지 않는다. 넣으려면 AD-9 조립 규칙에 고객 진술·팀 해석·미확인 의도의 구분 표지와 근거 사용 기록(AD-10)이 필요하다.
+- S-04 외부 대상 공유 미리보기: KF-1 9단계의 "고객/외부 대상에 허용된 내용만 선택"은 `sharing`에 외부 수신자가 없어 에픽 6 기본안(D7)에서 공식 버전 중계 미리보기로만 다룬다. 외부 전달은 epic-artifacts-and-handoff의 `delivery`와 함께 다시 본다.
+- 컨설턴트 역할·고객 연락처 관리: 에픽 6 기본안(D4)은 현재 사안 구성원 누구나 기록하고 고객 쪽 진술자는 계정이 아닌 표시 텍스트다. 지정 역할이나 고객 연락처 레코드는 S-12 권한 모델 변경이 필요하다.

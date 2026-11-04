@@ -1,0 +1,146 @@
+# tickets.toml — epic-client-relay의 엔트리 (사용자 승인 2026-11-04)
+
+[[entry]]
+id = 1
+type = "story"
+title = "고객 중계 tracer: 고객 확인 질문과 기록된 고객 답을 S-11에서 구분해 보기"
+description = "새 `client_relay` 도메인 모듈(AD-3, `crates/domain/src/client_relay.rs`)에 사안당 하나인 중계 stream(`client_relay_stream_id(topic_id)`, 사안 workbench snapshot에 귀속)과 `DomainEvent::ClientRelay` 중첩 변형(`ClientQuestionPosed`: 질문 번호·질문 ContentRef·작성자·사안 버전, `ClientStatementRecorded`: 진술 번호·종류 Answer(질문 번호)·고객 원문 인용 ContentRef·고객 쪽 진술자 표시(계정 아님)·전달 채널·고객이 말한 시점 `source_time`(AD-7)·기록자)을 새 이벤트 exhaustive-match 체크리스트 전부(5.3·5.10 선례)와 새 golden 파일만으로 더하고, `services/client_relay.rs`가 `topic_command` prelude(사람 판정 → `member_snapshot` → 구성원 권한 → replay → decide → 원자 commit, 제어 문자·빈 인용 거부)로 현재 사안 구성원의 질문 보관과 고객 답 기록을 받으며, 새 `Route::ClientRelay`(`/topics/:topic_id/client-relay`, `crates/web/src/client_relay.rs`, `crates/wire/src/client_relay.rs`)의 S-11이 S-02 링크에서 열려 '팀이 작성한 질문'·'고객 답(고객 진술, 원문)'·'답 미기록'을 출처(채널·말한 시점·기록자 handle)와 함께 서로 다른 고정 표지로 보이고, 새 `NotificationDecision::ClientRelay`와 live 종류로 열린 S-11이 다시 읽는다. 고객은 로그인하지 않으며 이 기록은 사안 맥락·정렬·합의를 바꾸지 않는다."
+verify = "한 구성원이 S-11에서 질문을 보관하고 그 질문에 대한 고객 답을 원문·채널·말한 시점과 함께 기록하면 모든 현재 구성원의 S-11에 질문·고객 답·답 미기록 질문이 서로 다른 표지와 기록자 handle로 보이고(DTO·DOM·SSE에 topic id 외 UUID 없음), 비구성원·없는 사안은 같은 not found, 제어 문자·빈 인용은 쓰기 0으로 거부되며, 사안 버전·정렬·합의가 바뀌지 않음이 새 golden, 메모리·PG·Turso conformance와 두 사용자 e2e로 확인된다."
+covers = ["CAP-25"]
+after = ["5.11"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["고객 진술과 질문은 관련 여부와 무관하게 현재 사안 구성원 누구나 기록하고 기록자 handle이 보인다. 고객 계정·로그인·고객용 화면은 없다(D4, 사용자 승인 2026-11-04).", "S-11은 사안별 별도 화면(`/topics/:topic_id/client-relay`)이고 S-02·S-09에서 링크로 연다(D1, 사용자 승인 2026-11-04).", "고객 중계 기록은 모든 현재 사안 구성원이 같은 내용으로 보고, 비구성원은 없는 사안과 같은 not found다. 이 에픽에서 AI 맥락 조립에는 넣지 않는다(D2, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-3", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-7", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-15", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-scope-objection-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-execution-records-plan.md"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "여는 정리: topic 명령 Ports 묶음 통합"
+description = "5.11이 미룬 대로 같은 네 필드(commit·reads·ids·clock)를 가진 `OfficializationPorts`·`ExecutionPorts`·`ReconsiderationPorts`·`ScopeObjectionPorts`와 1의 client relay ports를 `services/topic_command.rs`의 묶음 struct 하나로 합치고 web·server·테스트 호출부를 맞춰, 이 에픽이 더하는 중계 명령이 다섯 번째 사본 없이 한 규약을 쓰게 한다(동작 변경 없음)."
+verify = "topic 명령 ports struct가 하나만 남은 상태에서 fmt·clippy·workspace test·conformance와 PG·Turso compose e2e suite가 변경 없이 통과한다."
+covers = []
+after = [1]
+hitl = false
+risk = "low"
+notes = ["에픽 5가 미룬 네 topic 명령 `*Ports` 통합을 이 에픽의 여는 정리로 처리한다(사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "기존 맥락을 바꾸는 고객 진술의 영향 재검토와 재논의 열기"
+description = "기록자가 고객 진술을 기록할 때 그것이 바꾸는 기존 주장·불변 조건·결정을 사람이 골라 '기존 맥락을 바꿈'으로 표시하면(AI 추론 없음, AD-5), 5.4·5.10의 원인 어휘 확장 규약대로 새 원인 `ChangeCauseKind::ClientStatementRecorded`·`ChangeTarget::ClientStatement`(encode arm·`valid_context_change`·`context_reason::valid_cause`·`resolve`·`workbench::cause_wire`·`ai_impact::impacted_derivatives`·`impact.rs` 사상·`ImpactCauseKindWire`·`ChangeTargetWire`)를 더해 같은 batch에서 topic `TopicContextAdvanced`(원인)와 `reconsideration::react`(공식 내용이 있으면 재논의 열림과 5.9 실행 정지)를 commit하고(정렬·표명이 현재가 아니게 되는 것은 기존 규칙), S-09에 고객 진술 원인 행(원문·기록자·말한 시점·고른 대상)이 보이며 S-11 진술과 서로 링크된다. 표시하지 않은 진술은 맥락을 전진시키지 않는다. 4·5·8이 이 원인과 경로를 쓴다."
+verify = "주장·결정을 골라 '기존 맥락을 바꿈'으로 기록한 고객 답은 같은 commit에서 사안 맥락을 전진시키고 공식 내용이 있으면 재논의를 열며 S-09에 원인 행으로 보이고, 표시하지 않은 답은 사안 버전·정렬·공식 내용을 바꾸지 않으며 이전 golden이 그대로 decode됨이 메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [1, 2, "5.4", "5.7", "5.8", "5.9"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["고객 진술이 기존 맥락을 바꾸는지는 기록자가 대상 주장·불변 조건·결정을 골라 표시할 때만 정해진다. AI 추론과 모든 진술의 자동 전진은 쓰지 않는다(D5, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-3", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-premise-links-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-reconsideration-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-impact-review-plan.md"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "고객 의견과 팀 해석의 분리 기록"
+description = "`ClientStatementRecorded`에 질문에 매이지 않은 종류 Opinion을 더하고(같은 출처 필드, 3의 '기존 맥락을 바꿈' 경로 재사용), 팀 해석은 claim 모듈의 주장으로 남겨 `ClaimRecorded`·`ClaimReviewed`에 기본값 있는 선택 필드(해석하는 고객 진술 id 목록)를 더해 이전 golden을 유지하며, S-02 주장 폼에서 해석하는 진술을 고르게 하고, S-11이 각 진술 아래 '팀 해석(팀 작성, 고객 진술 아님)'을 작성자 handle·인식 상태(조건부 가정·불확실성 등)와 함께 따로 보이며 해석이 없는 진술은 '팀 해석 없음'으로 보인다. 고객 진술 인용만으로 주장이 검증된 사실이 되지 않고(기존 검증 규칙), 해석을 고치거나 검토해도 진술은 바뀌지 않는다. 5가 이 인용을 재검토 대상 찾기에 쓴다."
+verify = "같은 질문에 대한 고객 답, 질문과 무관한 고객 의견, 두 구성원의 해석 주장이 S-11에서 서로 다른 표지·작성자로 따로 보이고, 해석을 검토·정정해도 고객 진술 본문·출처가 바뀌지 않으며, 고객 진술만 인용한 주장은 검증된 사실로 기록되지 않고 이전 주장 golden이 그대로 decode됨이 테스트와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [1, 3]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+notes = ["팀 해석은 claim 모듈의 주장이며 해석하는 고객 진술을 인용한다. 고객 진술 기록에 해석을 섞지 않는다(D8, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-premise-links-plan.md"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "고객 진술 정정과 고객의 이후 진술"
+description = "기록자 본인의 전사 오류는 이유를 붙인 `ClientStatementCorrected`(이전 문안은 과거 버전으로 남음)로, 고객이 뒤에 다르게 말한 것은 이전 진술을 대체한다고 표시한 새 `ClientStatementRecorded`로만 기록하고(삭제·덮어쓰기 없음), 정정·대체된 진술이 맥락을 바꾼 진술(3)이거나 해석 주장(4)에 인용되었으면 같은 batch에서 3의 원인(원인 event = 정정·대체 이벤트)으로 사안 맥락을 전진시켜 `reconsideration::react`를 받으며, 인용한 주장의 작성자에게 `claim_review_need`의 새 사유(인용한 고객 진술이 바뀜)와 attention 항목(4.7)이 가고, S-11·S-09가 이전/현재 진술과 정정 이유·주체를 구분해 보인다."
+verify = "맥락을 바꾼 고객 답을 정정하거나 고객의 이후 진술로 대체하면 이전 문안이 과거 버전으로 남은 채 같은 commit에서 맥락이 전진하고 재논의가 열리며 인용 주장의 작성자에게 재검토 표시가 가고, 기록자가 아닌 구성원의 정정은 쓰기 0으로 거부되며 맥락과 무관하고 인용되지 않은 진술의 정정은 사안 버전을 바꾸지 않음이 메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [3, 4, "4.7"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["고객 진술은 지우거나 덮어쓰지 않는다. 전사 오류는 기록자 본인이 이유와 함께 정정하고, 고객이 뒤에 다르게 말한 것은 이전 진술을 대체하는 새 진술이다(D6, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-7", "_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "질문 전달·무응답 기록과 고객 미확인 표시"
+description = "보관한 질문을 고객에게 전달한 사실(`ClientQuestionRelayed`: 채널·전달 시점·전달자)과 고객이 답하지 않은 사실(`ClientNoResponseRecorded`: 확인 시점·이유)을 기록하게 하고, S-11의 질문 상태를 보관·전달됨·답 기록됨·무응답 기록으로 구분해 답이 없는 질문은 '고객 미확인'으로 남게 하며(경과 시간·읽음·팀 합의·공식화로 상태를 추론하지 않음), 무응답 기록은 진술·수용으로 세지 않고 맥락을 전진시키지 않으며, 무응답 뒤에 기록된 답만 그 질문을 '답 기록됨'으로 바꾼다."
+verify = "전달했지만 답이 없는 질문과 무응답을 기록한 질문이 S-11에 '고객 미확인'·'무응답 기록(답·합의·수용 아님)'으로 보이고 팀이 합의·공식화해도 바뀌지 않으며, 무응답 기록이 사안 버전·정렬·합의·수용 상태를 바꾸지 않고 뒤에 기록한 답만 질문을 '답 기록됨'으로 바꿈이 테스트와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [1, 5]
+hitl = false
+risk = "medium"
+notes = ["무응답은 구성원이 명시적으로 기록하며, 답 기한이나 시간 경과에 따른 자동 무응답 전환은 두지 않는다(D3, 사용자 승인 2026-11-04)."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "결과 검토 중계: 공식 버전 중계 미리보기와 중계 기록"
+description = "구성원이 5.1 `OfficialContentService::official_content`의 현재 공식 버전을 골라 S-11 중계 미리보기에서 고객에게 전할 정확한 내용(공식 문구·조건·불확실성·공식/맥락 버전만, 입장·이유·구성원 handle·비공개 내용 제외)과 '내부 합의와 고객의 수용은 별개입니다.'를 확인한 뒤 전달 사실(`ResultReviewRelayed`: 공식 버전·전달 채널·전달 시점·전달자)을 기록하게 하고(시스템은 고객에게 보내지 않음), S-02 공식 뷰(`crates/web/src/official.rs`)와 S-11에 팀 합의·공식 상태와 다른 줄로 '고객 검토: 중계됨(공식 vN) — 고객 응답 미기록'을 보이며, 재공식화·재논의(5.8) 뒤에는 이전 중계가 과거 공식 버전의 중계로 보이게 한다. 8이 이 중계에 고객 응답을 기록한다."
+verify = "공식 버전을 중계로 기록하면 미리보기와 기록이 공식 문구·조건·불확실성만 담고 S-02 공식 뷰에 '고객 응답 미기록'이 팀 합의와 별도 줄로 보이며, 공식 내용이 없거나 미리보기 뒤 공식 버전이 바뀌면 기록이 거부되고 재공식화 뒤 이전 중계가 과거 버전으로 보임이 테스트와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [6, "5.1", "5.8"]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+notes = ["결과 검토 중계 내용은 현재 공식 버전의 문구·조건·불확실성뿐이며, 시스템이 고객에게 보내지 않고 구성원이 전달한 사실만 기록한다. S-04 외부 대상 공유는 이 에픽에서 만들지 않는다(D7, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-officialization-tracer-plan.md", "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/mockups/s04-sharing-preview.html"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "고객 검토 응답과 고객 수용 기록"
+description = "7의 중계마다 고객의 검토 응답을 고객 원문 인용·채널·말한 시점·기록자와 함께 기록하고, 고객 수용은 AD-6의 독립 상태(`ClientReviewRecorded`의 결과: 수용·조건부 수용(조건)·미수용·변경 요청)로 고객이 명시적으로 말했을 때만 기록하며(등록된 자료 버전을 근거로 선택 인용), 응답이 없으면 '고객 응답 미기록'이고 팀 합의·공식화·무응답·경과 시간은 어떤 화면·DTO에서도 수용으로 보이지 않으며, 수용은 그 공식 버전에만 매여 재공식화·재논의 뒤에는 '과거 공식 vN 수용 — 현재 버전은 고객 미검토'로 보이고, 미수용·변경 요청 응답은 3의 '기존 맥락을 바꿈' 경로로 재검토를 연다."
+verify = "중계한 공식 버전에 고객 수용을 기록하면 S-02 공식 뷰·S-11에 그 버전의 고객 수용이 팀 합의와 다른 줄로 보이고, 수용 기록이 없으면 관련 구성원 전원 동의·공식화 뒤에도 '고객 응답 미기록'이며, 재공식화 뒤 이전 수용이 과거 버전으로 보이고, 변경 요청을 맥락 변경으로 기록하면 재논의가 열림이 메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [3, 7]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["고객 수용은 구성원이 고객의 명시적 수용 발언을 원문 인용과 함께 공식 버전 하나에 기록할 때만 성립한다. 근거 자료 인용은 선택이며 서명·두 사람 확인은 요구하지 않는다(D3, OQ-8, 기본안, 사용자 승인 대기)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6", "_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "S-02 고객 중계 요약과 attention·알림"
+description = "S-02(`crates/web/src/workbench.rs`)에 사안의 고객 중계 요약(고객 미확인 질문 수, 무응답 기록 수, 현재 공식 버전의 고객 검토 상태)을 팀 합의 표시와 다른 줄로 두어 S-11로 링크하고, 4.7 attention(`services/attention/items.rs`)에 고정 문장·번호만 담은 항목(맥락을 바꾼 고객 진술(3·5)은 관련 구성원에게 ChangesAffectingMe, 고객 검토 응답·수용 기록(8)은 관련 구성원에게, 자기가 작성한 질문에 답이 기록되면 작성자에게)과 S-01 묶음을 더하며, 무응답·미응답 질문은 누구에게도 독촉 항목을 만들지 않고, 개인 알림 설정(즉시·하루 한 번)을 따르며 SSE `client_relay` 알림은 내용 없는 현재 구성원 대상 그대로다."
+verify = "고객 답이 맥락을 바꾸면 관련 구성원 attention에, 자기 질문에 답이 기록되면 작성자 attention에 진술 본문·UUID 없는 항목이 생기고 S-02 요약이 S-11로 이어지며, 비관련 구성원에게는 맥락 변경 항목이 없고 비구성원에게는 아무것도 없으며 무응답만으로는 항목이 생기지 않음이 서버 접근 테스트와 e2e로 확인된다."
+covers = ["CAP-25"]
+after = [5, 8, "4.7"]
+hitl = false
+risk = "medium"
+notes = ["attention은 맥락을 바꾼 고객 진술과 고객 검토 응답은 관련 구성원에게, 답 기록은 질문 작성자에게만 보낸다. 무응답 독촉 항목은 두지 않는다(D2, 사용자 승인 2026-11-04)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-8", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-15", "_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Refactor sweep"
+description = "에픽 중 미뤄진 정리 항목을 시작 시점의 plan과 리뷰 결과로 범위를 정해 처리한다(정리만)."
+verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate와 RustFS를 쓰는 PG·Turso compose e2e suite가 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 11
+type = "story"
+title = "에픽 통합 e2e suite: KF-1 중계 단계"
+description = "민서(컨설턴트)가 S-11에 고객 확인 질문을 보관하고(KF-1 2단계) 전달·고객 답과 의견 기록·팀 해석 주장 분리·무응답 기록을 거쳐(5단계) 맥락을 바꾼 답으로 S-09 재검토와 재논의가 열리고, 재합의·재공식화한 공식 버전을 중계해 고객 검토 응답과 수용을 기록하며(9단계), S-02에서 고객 미확인·미수용 사실이 팀 합의와 따로 분명한(10단계) 흐름을 하나의 다중 사용자 suite로 잇는다(S-10 산출물·외부 전달은 epic 7)."
+verify = "다중 사용자 end-to-end가 KF-1 중계 단계를 무관한 사안 무변화, 고객 진술·팀 해석·고객 수용의 혼동 없음, 무응답·팀 합의의 수용 추정 없음, DTO·DOM의 구성원 UUID 없음과 함께 PG·Turso compose 프로필에서 모두 통과한다."
+covers = ["CAP-25"]
+after = [10]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-kf3-integration-suite-plan.md"]

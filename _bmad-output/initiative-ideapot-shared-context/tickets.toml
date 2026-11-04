@@ -60,7 +60,7 @@ id = 6
 slug = "epic-client-relay"
 title = "고객 의도 확인과 결과 검토 중계"
 covers = ["CAP-25"]
-after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·원인 어휘 확장 규약(5.4)·S-09 영향 재검토(5.7)·재논의 열기(5.8)" }]
+after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·원인 어휘 확장 규약(5.4)·S-09 영향 재검토(5.7)·재논의 열기(5.8)·실행 정지 반응(5.9)·topic 명령 prelude(5.11)" }, { epic = 4, needs = "attention list와 주장 재검토 판정 `claim_review_need`(4.7)" }]
 
 [[epic]]
 id = 7
