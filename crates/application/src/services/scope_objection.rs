@@ -19,13 +19,14 @@ use super::execution::topic_owner;
 use super::reconsideration::{react, ReconsiderationReactionInput};
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+    TopicCommandPorts,
 };
 use super::workbench::WorkbenchError;
 use super::{member_name, text_block};
 use crate::{
-    ClockPort, CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
+    CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
     ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, Principal,
-    RecordedDomainEvent, TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    RecordedDomainEvent, TopicAccessFacts, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     cause::{ChangeCause, ChangeCauseKind, ChangeTarget},
@@ -80,15 +81,6 @@ const JUDGMENT_MESSAGES: [&str; 3] = [
 /// What S-09 shows of a topic's participation scope for one viewer: handles
 /// and bodies only, with no member, account, event, objection or content id.
 pub type ParticipationScopeView = ParticipationScopeWire;
-
-/// The ports a participation-scope command reads and commits through.
-#[derive(Clone, Copy)]
-pub struct ScopeObjectionPorts<'a> {
-    pub commit: &'a dyn CommitPort,
-    pub reads: &'a dyn WorkbenchReadPort,
-    pub ids: &'a dyn IdPort,
-    pub clock: &'a dyn ClockPort,
-}
 
 /// Objects to being left out of the related members, with how the decision
 /// affects the caller and why they should take part.
@@ -237,7 +229,7 @@ struct Judged {
 }
 
 async fn commit_judged(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     key: IdempotencyKey,
     digest: [u8; 32],
@@ -327,7 +319,7 @@ pub fn fold_scope_objections(
 /// only then an idempotent replay. The batch declares the topic and
 /// objection streams and no topic-wide guard; the topic version is unchanged.
 pub async fn raise_scope_objection(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RaiseScopeObjectionRequest,
 ) -> Result<ScopeObjectionReceipt, WorkbenchError> {
@@ -342,7 +334,7 @@ pub async fn raise_scope_objection(
 }
 
 async fn raise_inner(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RaiseScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
@@ -424,7 +416,7 @@ async fn raise_inner(
 /// reconsideration reaction declares for an acceptance, and no topic-wide
 /// guard.
 pub async fn judge_scope_objection(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: JudgeScopeObjectionRequest,
 ) -> Result<ScopeObjectionReceipt, WorkbenchError> {
@@ -439,7 +431,7 @@ pub async fn judge_scope_objection(
 }
 
 async fn judge_inner(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: JudgeScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
@@ -538,7 +530,7 @@ async fn judge_inner(
 /// reaction adds every stream it declares and every event it returns
 /// (opening and execution freeze) unchanged.
 fn acceptance(
-    ports: &ScopeObjectionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     snapshot: &WorkbenchSnapshot,
     record: &ObjectionRecord,
     principal_id: Uuid,

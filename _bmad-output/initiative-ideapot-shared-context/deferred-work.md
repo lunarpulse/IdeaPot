@@ -203,6 +203,7 @@
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
   summary: 네 topic 명령 `*Ports` struct 통합.
   evidence: 공개 이름 변경이 20개 파일 115곳에 퍼지고 5.2의 명령별 port 묶음 규약을 바꾸므로 다음 규약 정리와 함께 다룬다.
+  resolved: 2026-11-04 에픽 6 엔트리 2에서 `TopicCommandPorts`와 `topic_command_ports`로 다섯 묶음과 web builder를 통합했다. 옛 이름 소스 검색 0건.
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-refactor-sweep-plan.md`
   summary: 서비스 `body`/`optional_body` wrapper 7벌과 에픽 5 이전 명령의 inline prelude·길이 접두 공통화.

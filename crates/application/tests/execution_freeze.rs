@@ -39,15 +39,15 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AttentionReadPorts, AttentionService, ChangeCause,
     ChangeCauseKind, ChangeTarget, ClockPort, CommandExecutionGuard, CommitBatch, CommitPort,
     CommitReceipt, ConfirmNoChangeRequest, DomainEvent, EventHeader, ExecutionEvent,
-    ExecutionJudgment, ExecutionJudgmentRequested, ExecutionPorts, ExecutionReceipt,
-    ExecutionService, ExecutionState, ExecutionView, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    ExecutionJudgment, ExecutionJudgmentRequested, ExecutionReceipt, ExecutionService,
+    ExecutionState, ExecutionView, ExpectedStreamVersion, IdPort, IdempotencyKey,
     IdempotencyRecord, JudgmentRequestEffect, JudgmentRequestView, LedgerPosition,
-    MembershipAction, MembershipRequest, NoChangeReceipt, OfficializationPorts,
-    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal, ReconsiderationEvent,
-    ReconsiderationOpened, ReconsiderationPorts, RecordExecutionProgressRequest,
-    RecordedDomainEvent, RegisterExecutionRequest, Reversibility, StateExecutionJudgmentRequest,
-    TopicAccessSnapshot, TopicContextAdvanced, TopicListItem, TopicListPort, TopicSnapshotGuard,
-    UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    MembershipAction, MembershipRequest, NoChangeReceipt, OfficializeDecisionRequest,
+    OpenTopicRequest, PortError, Principal, ReconsiderationEvent, ReconsiderationOpened,
+    RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
+    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicCommandPorts, TopicContextAdvanced,
+    TopicListItem, TopicListPort, TopicSnapshotGuard, UnderstandingReads, Uuid, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
@@ -409,8 +409,8 @@ impl Recording {
         })
     }
 
-    fn ports<'a>(&'a self, f: &'a Fixture) -> ExecutionPorts<'a> {
-        ExecutionPorts {
+    fn ports<'a>(&'a self, f: &'a Fixture) -> TopicCommandPorts<'a> {
+        TopicCommandPorts {
             commit: self,
             reads: self,
             ids: &f.ids,
@@ -775,7 +775,7 @@ impl Fixture {
     /// A officializes the current wording at the current topic version.
     async fn officialize_now(&self) -> u64 {
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -982,8 +982,8 @@ impl Fixture {
             .map_or(0, |record| record.version)
     }
 
-    fn ports(&self) -> ExecutionPorts<'_> {
-        ExecutionPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,
@@ -1142,7 +1142,7 @@ impl Fixture {
             reason: "Nothing the pilot relies on moved".into(),
         };
         confirm_no_change_needed(
-            &ReconsiderationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,

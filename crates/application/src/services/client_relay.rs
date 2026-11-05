@@ -13,6 +13,7 @@
 //! alignment, agreement or official content. There is no topic-wide guard.
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+    TopicCommandPorts,
 };
 use super::workbench::WorkbenchError;
 use super::{member_name, one_line, recheck_topic_access, text_block, LineProblem};
@@ -64,15 +65,6 @@ const SPEAKER_MESSAGES: [&str; 3] = [
     "Remove control characters and line breaks from who said it.",
     "Keep who said it to 120 characters or fewer.",
 ];
-
-/// The ports a client relay command reads and commits through.
-#[derive(Clone, Copy)]
-pub struct ClientRelayPorts<'a> {
-    pub commit: &'a dyn CommitPort,
-    pub reads: &'a dyn WorkbenchReadPort,
-    pub ids: &'a dyn IdPort,
-    pub clock: &'a dyn ClockPort,
-}
 
 /// Keeps a question the team wants to confirm with the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +245,7 @@ struct Judged {
 }
 
 async fn commit_judged(
-    ports: &ClientRelayPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     key: IdempotencyKey,
     digest: [u8; 32],
@@ -321,7 +313,7 @@ pub fn fold_client_relay(snapshot: &WorkbenchSnapshot) -> Result<ClientRelayStat
 /// declares the topic and relay streams and no topic-wide guard; the topic
 /// version is unchanged.
 pub async fn pose_client_question(
-    ports: &ClientRelayPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: PoseClientQuestionRequest,
 ) -> Result<ClientRelayReceipt, WorkbenchError> {
@@ -336,7 +328,7 @@ pub async fn pose_client_question(
 }
 
 async fn pose_inner(
-    ports: &ClientRelayPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: PoseClientQuestionRequest,
 ) -> Result<(ClientRelayReceipt, bool), WorkbenchError> {
@@ -393,7 +385,7 @@ async fn pose_inner(
 /// after the recording. The batch declares the topic and relay streams and
 /// no topic-wide guard; the topic version is unchanged.
 pub async fn record_client_answer(
-    ports: &ClientRelayPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RecordClientAnswerRequest,
 ) -> Result<ClientRelayReceipt, WorkbenchError> {
@@ -408,7 +400,7 @@ pub async fn record_client_answer(
 }
 
 async fn record_inner(
-    ports: &ClientRelayPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RecordClientAnswerRequest,
 ) -> Result<(ClientRelayReceipt, bool), WorkbenchError> {

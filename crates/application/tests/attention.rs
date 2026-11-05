@@ -33,14 +33,14 @@ use ideapot_application::{
     withdraw_expert_answer, withdraw_expert_request, AccessReadPort, Actor, ActorKind,
     AiSessionReadPort, ApproveDataProcessing, AttentionCommandPorts, AttentionError,
     AttentionItemKey, AttentionReadPorts, AttentionService, DomainEvent, ExecutionJudgment,
-    ExecutionPorts, ExpertRequestStatus, ExpertRequestSummary, IdPort, LedgerPosition,
-    LedgerReaderPort, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
-    ModelRequest, NotificationDelivery, NotificationEvent, OfficializationPorts,
-    OfficializeDecisionRequest, OpenTopicRequest, PartialPerspective, PortError, Principal,
-    RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
-    ShareItemsPorts, SharingService, StateExecutionJudgmentRequest, TopicAccessSnapshot,
-    TopicAgreementService, TopicListItem, TopicListPort, TopicUnderstandingService,
-    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    ExpertRequestStatus, ExpertRequestSummary, IdPort, LedgerPosition, LedgerReaderPort,
+    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    NotificationDelivery, NotificationEvent, OfficializeDecisionRequest, OpenTopicRequest,
+    PartialPerspective, PortError, Principal, RecordExecutionProgressRequest, RecordedDomainEvent,
+    RegisterExecutionRequest, Reversibility, ShareItemsPorts, SharingService,
+    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts,
+    TopicListItem, TopicListPort, TopicUnderstandingService, TopicWorkbenchService,
+    UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -3044,7 +3044,7 @@ async fn officializing_adds_no_item_and_changes_no_members_list() {
         "the dispute is listed for every member"
     );
     let receipt = officialize_decision(
-        &OfficializationPorts {
+        &TopicCommandPorts {
             commit: w.store.as_ref(),
             reads: w.store.as_ref(),
             ids: &w.ids,
@@ -3173,7 +3173,7 @@ async fn executions_and_their_judgments_add_no_item_and_change_no_members_list()
         w.state(member, 1, "Agree").await;
     }
     officialize_decision(
-        &OfficializationPorts {
+        &TopicCommandPorts {
             commit: w.store.as_ref(),
             reads: w.store.as_ref(),
             ids: &w.ids,
@@ -3199,7 +3199,7 @@ async fn executions_and_their_judgments_add_no_item_and_change_no_members_list()
     );
     let events = w.store.event_count();
 
-    let ports = ExecutionPorts {
+    let ports = TopicCommandPorts {
         commit: w.store.as_ref(),
         reads: w.store.as_ref(),
         ids: &w.ids,
@@ -3269,8 +3269,8 @@ const SCOPE_KINDS: [&str; 4] = ["S1", "S2", "S3 accepted", "S3 rejected"];
 const SCOPE_LINK: &str = "Open the participation objection (S-09)";
 
 impl World {
-    fn scope_ports(&self) -> ideapot_application::ScopeObjectionPorts<'_> {
-        ideapot_application::ScopeObjectionPorts {
+    fn scope_ports(&self) -> ideapot_application::TopicCommandPorts<'_> {
+        ideapot_application::TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,

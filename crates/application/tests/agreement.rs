@@ -1347,7 +1347,7 @@ async fn the_s08_read_reports_the_current_official_record_and_omits_it_before_on
     assert!(!json.contains("\"official\""), "{json}");
 
     let receipt = officialize_decision(
-        &OfficializationPorts {
+        &TopicCommandPorts {
             commit: f.store.as_ref(),
             reads: f.store.as_ref(),
             ids: f.ids.as_ref(),

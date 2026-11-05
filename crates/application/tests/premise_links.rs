@@ -34,9 +34,9 @@ use ideapot_application::{
     CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, DomainEvent, EpistemicState,
     EventHeader, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
     MembershipAction, MembershipRequest, OfficialContent, OfficialContentService,
-    OfficializationPorts, OfficializeDecisionRequest, OpenTopicRequest, PortError, PremiseHit,
-    PremiseSourceKind, Principal, RecordedDomainEvent, RecordedPremiseChange, TopicAccessSnapshot,
-    TopicAgreementService, TopicContextAdvanced, TopicListItem, TopicListPort,
+    OfficializeDecisionRequest, OpenTopicRequest, PortError, PremiseHit, PremiseSourceKind,
+    Principal, RecordedDomainEvent, RecordedPremiseChange, TopicAccessSnapshot,
+    TopicAgreementService, TopicCommandPorts, TopicContextAdvanced, TopicListItem, TopicListPort,
     TopicUnderstandingService, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
     WorkbenchSnapshot,
 };
@@ -567,7 +567,7 @@ impl Fixture {
             self.state(member, wording_version, "Agree").await;
         }
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,

@@ -26,23 +26,6 @@ use ideapot_wire::ChangeKind;
 const CLIENT_RELAY_KINDS: &[ChangeKind] = &[ChangeKind::Topic, ChangeKind::ClientRelay];
 
 #[cfg(feature = "server")]
-fn ports() -> Result<ideapot_application::ClientRelayPorts<'static>, ServerFnError> {
-    let state = crate::app_state::app_state();
-    Ok(ideapot_application::ClientRelayPorts {
-        commit: state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        reads: state
-            .workbench_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        ids: state.id_port.as_ref(),
-        clock: state.clock_port.as_ref(),
-    })
-}
-
-#[cfg(feature = "server")]
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::workbench::principal()
         .await
@@ -106,7 +89,7 @@ pub async fn pose_client_question(
 ) -> Result<ClientRelayResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::pose_client_question(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::PoseClientQuestionRequest {
             topic_id: request.topic_id,
@@ -127,7 +110,7 @@ pub async fn record_client_answer(
 ) -> Result<ClientRelayResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::record_client_answer(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::RecordClientAnswerRequest {
             topic_id: request.topic_id,

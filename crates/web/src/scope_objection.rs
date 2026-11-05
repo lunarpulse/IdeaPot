@@ -22,23 +22,6 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::scope_objection::*;
 
 #[cfg(feature = "server")]
-fn ports() -> Result<ideapot_application::ScopeObjectionPorts<'static>, ServerFnError> {
-    let state = crate::app_state::app_state();
-    Ok(ideapot_application::ScopeObjectionPorts {
-        commit: state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        reads: state
-            .workbench_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        ids: state.id_port.as_ref(),
-        clock: state.clock_port.as_ref(),
-    })
-}
-
-#[cfg(feature = "server")]
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::workbench::principal()
         .await
@@ -66,7 +49,7 @@ pub async fn raise_scope_objection(
 ) -> Result<ScopeObjectionResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::raise_scope_objection(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::RaiseScopeObjectionRequest {
             topic_id: request.topic_id,
@@ -88,7 +71,7 @@ pub async fn judge_scope_objection(
 ) -> Result<ScopeObjectionResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::judge_scope_objection(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::JudgeScopeObjectionRequest {
             topic_id: request.topic_id,

@@ -3,13 +3,13 @@ title: '여는 정리: topic 명령 Ports 묶음 통합'
 type: 'refactor'
 ticket: '2'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '21739260a4437cb3697a93bcd148271ce6bb7b20'
 route: 'full'
 route_source: 'auto'
 risk: 'low'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -137,7 +137,7 @@ deferred: []
 
 **Execution:**
 
-- [ ] 0. 정리 전 기준을 baseline에서 **측정**해 Implementation Notes에 적는다. 숫자를 지어내거나 옮겨 적지 않는다.
+- [x] 0. 정리 전 기준을 baseline에서 **측정**해 Implementation Notes에 적는다. 숫자를 지어내거나 옮겨 적지 않는다.
   - 기준은 엔트리 1 gate 수다. 참고값은 엔트리 1 Implementation Notes에 있는 domain 417, web(server) 255, e2e `--list` `Total: 104 tests in 41 files`다. 엔트리 1 Auto Run Result의 workspace_test 수가 있으면 그것과 대조한다. 측정값과 다르면 측정값을 쓴다.
   - 측정할 것:
     - workspace 테스트 이름 multiset
@@ -145,12 +145,12 @@ deferred: []
     - `git grep -c '#\[allow(' -- crates xtask`의 합과 파일별 수
     - memory conformance transcript
     - e2e `--list`
-- [ ] 1. `services/topic_command.rs`, `services/mod.rs`, `lib.rs` -- `TopicCommandPorts`, `pub(crate) mod`, re-export 교체 -- 공유 묶음 하나와 공개 경로 하나.
-- [ ] 2. `services/{official,execution,reconsideration,scope_objection,client_relay}.rs` -- 정의 삭제, 서명·destructure 타입 교체, import 정리 -- 다섯 사본 제거.
-- [ ] 3. `testkit/conformance/persistence/{client_relay,execution,officialization,scope_objection}.rs`, `tests/` 11개 파일 -- 타입·import 교체, 중복 import 정리 -- clean cutover.
-- [ ] 4. `crates/web/src/command.rs` + web 다섯 파일 -- `topic_command_ports` 하나로 합치고 같은 자리에서 호출 -- builder 사본 제거.
-- [ ] 5. `deferred-work.md` -- resolved 줄.
-- [ ] 6. 아래 Verification을 실행하고, 실행한 명령·exit·수를 Implementation Notes에 적는다.
+- [x] 1. `services/topic_command.rs`, `services/mod.rs`, `lib.rs` -- `TopicCommandPorts`, `pub(crate) mod`, re-export 교체 -- 공유 묶음 하나와 공개 경로 하나.
+- [x] 2. `services/{official,execution,reconsideration,scope_objection,client_relay}.rs` -- 정의 삭제, 서명·destructure 타입 교체, import 정리 -- 다섯 사본 제거.
+- [x] 3. `testkit/conformance/persistence/{client_relay,execution,officialization,scope_objection}.rs`, `tests/` 11개 파일 -- 타입·import 교체, 중복 import 정리 -- clean cutover.
+- [x] 4. `crates/web/src/command.rs` + web 다섯 파일 -- `topic_command_ports` 하나로 합치고 같은 자리에서 호출 -- builder 사본 제거.
+- [x] 5. `deferred-work.md` -- resolved 줄.
+- [x] 6. 아래 Verification을 실행하고, 실행한 명령·exit·수를 Implementation Notes에 적는다.
 
 **Acceptance Criteria:**
 
@@ -168,8 +168,62 @@ deferred: []
 - Given 바뀐 테스트·testkit 파일, when diff를 보면, then 바뀐 줄은 `use` 목록, 타입 이름, fully-qualified 경로뿐이다. `#[test]`·`#[tokio::test]`·`assert*`·`panic!`·`expect(` 줄은 바뀌지 않는다.
 
 ## Implementation Notes
+- 2026-11-04 구현. baseline `21739260a4437cb3697a93bcd148271ce6bb7b20`의 옛 이름 검색을 다시 실행했다: **26개 파일, 130회**(`ExecutionPorts` 40, `OfficializationPorts` 37, `ScopeObjectionPorts` 24, `ClientRelayPorts` 17, `ReconsiderationPorts` 12). 로그 `before-old-names.log`에 실제 파일·행을 보존했다.
+- `TopicCommandPorts` 하나를 `services/topic_command.rs`에 두고 루트에서 한 번 공개했다. 다섯 서비스의 정의·옛 공개 경로를 삭제하고 application/testkit/테스트 호출부를 전환했다. web builder는 `command.rs::topic_command_ports` 하나이며 principal 이후 원래 위치에서 호출한다. 필드 순서·trait lifetime·`Clone, Copy`, commit→reads 오류 우선순위와 `"unavailable"`을 보존했다. `deferred-work.md`에 resolved 줄을 추가했다. 새 테스트·golden·호환 alias는 없다.
+- 증거 디렉터리: `/tmp/ideapot-e6-2-ports-20261104/`. 아래 로그는 전체 stdout/stderr를 보존한다. Cargo Finished와 각 test result의 시간으로 빌드와 실행을 구분한다. 첫 cargo 전에 지정된 target/sccache 세 변수를 확인했다. Eval에는 상속 변수가 없어 **지정된 동일 값만** 복구했고 `RUST_LOG` 제거, `RUST_BACKTRACE=1`을 적용했다. 루트 `target/`는 마지막에도 없다.
+- 정리 전 모든 crate를 하나씩 실행한 실측과 정리 후 같은 명령의 실측:
+
+| package (`cargo test -p …`) | before passed | after passed | before / after 초 | 로그 |
+|---|---:|---:|---|---|
+| ideapot-kernel | 18 | 18 | 0.95 / 0.17 | `before-ideapot-kernel.log`, `after-ideapot-kernel.log` |
+| ideapot-wire | 103 | 103 | 4.57 / 0.66 | 같은 package 이름 로그 |
+| ideapot-domain | 417 | 417 | 6.10 / 0.67 | 같은 package 이름 로그 |
+| ideapot-application | 723 | 723 | 29.71 / 34.59 | 같은 package 이름 로그 |
+| ideapot-adapters (기본 feature) | 26 | 26 | 11.92 / 6.65 | 같은 package 이름 로그 |
+| ideapot-server | 68 | 68 | 1216.18 / 778.70 | `before-ideapot-server-retry.log`, `after-ideapot-server.log` |
+| ideapot-web **`--features server`** | 255 | 255 | 28.80 / 23.47 | `before-web-server.log`, `after-ideapot-web.log` |
+| ideapot-daemon | 0 | 0 | 54.31 / 25.79 | 같은 package 이름 로그 |
+| ideapot-cli | 12 | 12 | 36.44 / 30.55 | 같은 package 이름 로그 |
+| xtask | 33 | 33 | 40.31 / 30.22 | `before-xtask.log`, `after-xtask.log` |
+| 개별 명령 합 | **1655** | **1655** | — | 각 명령 exit 0 |
+
+- 이름 목록도 각 package에 위와 같은 feature를 붙여 `cargo test -p … -- --list`로 하나씩 측정했다(whole-workspace `--list` 실행 없음). `before-list-*.log`·`after-list-*.log`를 정렬한 **1657개 등록 이름 multiset**(ignored 포함)은 `cmp-names.log` exit 0이다. 각 list 명령도 exit 0이다. workspace feature 통합은 개별 package 기본 feature보다 adapter 테스트 **99개**를 더 실행한다. 실제 `cargo test --workspace`는 **1754 passed**, exit 0, 293.66초(`workspace-tests.log`)이며 baseline에 커밋된 엔트리 1 Auto Run Result의 **1754**와 같다. 통합 feature의 before runtime/name 전체를 새로 측정했다고 주장하지 않는다. 오케스트레이터 지시로 별도 baseline checkout 없이 이 구분을 기록하고 최종 통합 수 대조를 오케스트레이터 gate에 맡긴다.
+- 불변성 비교: `git grep -h -E '#\[(tokio::)?test|assert(_eq|_ne)?!|panic!|should_panic' -- crates`를 정렬한 **14320줄**, `git grep -c '#\[allow(' -- crates xtask`의 **25개 파일·합 31→31**, memory transcript **7453 bytes**, Playwright **104 tests / 41 files→104 tests / 41 files**는 모두 before/after `cmp` exit 0(`cmp-{asserts,allows,memory,playwright}.log`). Playwright는 파일 좌표만 정규화했다. PG와 Turso after transcript도 baseline memory와 각각 `cmp` exit 0(`cmp-pg-memory.log`, `cmp-turso-memory.log`).
+- 테스트·testkit와 다섯 서비스의 본문은 import·타입 이름·삭제된 중복 struct·공백만 정규화하여 baseline과 동일함을 확인했다. diff의 `#[test]`·`#[tokio::test]`·assert·panic·`.expect(` 변경 줄은 0건이다. fixture helper 이름·필드·`..ports`·guard binding과 helper 본문은 그대로다.
+- 소스 범위 old-name guard는 출력 없음(exit 1, 정상 no-match), `struct TopicCommandPorts`는 소스 한 줄, web literal은 `command.rs` 한 줄이다. 문서까지 포함한 bare `git grep 'struct TopicCommandPorts'`는 frozen 계약의 예시/명령도 찾으므로 구현 개수는 `-- crates xtask`로 확인했다. 금지 경로 diff, 새 allow/Value/deprecated/Ports alias/옛 이름 as-alias guard 모두 출력 없음. 로그: `guard-old-names.log`, `guard-single-source-struct.log`, `guard-single-web.log`, `guard-forbidden-paths.log`, `forbidden-additions.txt`, `old-aliases.txt`, `diff.log`.
+
+| 추가 검증 명령 | exit | 초 | 로그·결과 |
+|---|---:|---:|---|
+| `cargo metadata --no-deps --format-version 1` | 0 | 0.06 | `metadata.log`, package 이름 확인 |
+| `cargo fmt --all` / `cargo fmt --check` | 0 / 0 | 1.14 / 1.10 | `fmt.log`, `fmt-check.log` |
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | 0 | 46.67 | `workspace-check.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | 0 | 50.05 | `workspace-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | 0 | 9.68 | `wasm-clippy.log` |
+| `IDEAPOT_CONFORMANCE_REPORT=… cargo test -p ideapot-application --test persistence_conformance` before / after | 0 / 0 | 0.32 / 0.28 | `before-memory.log`, `after-memory.log`, 각 1 passed |
+| `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres IDEAPOT_CONFORMANCE_REPORT=… cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored` | 0 | 124.90 | `pg-conformance.log`, 1 passed |
+| `IDEAPOT_CONFORMANCE_REPORT=… cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` | 0 | 83.10 | `turso-conformance.log`, 7 passed |
+| `npx --prefix e2e playwright test --config=e2e/playwright.config.ts --list` before / after | 0 / 0 | 5.94 / 0.84 | `before-playwright-complete.log`, `after-playwright.log` |
+| `cargo metadata --format-version 1` | 0 | 0.70 | `resolved-metadata.log`, workspace adapter feature 통합 확인 |
+| `git cat-file -e <baseline>^{commit}` / `git merge-base --is-ancestor <baseline> HEAD` | 0 / 0 | <0.01 | `baseline-exists.log`, `baseline-ancestor.log` |
+
+- PG compose는 이미지 build **한 번**만 실행했다: `docker compose --profile e2e build app-e2e rustfs-init seed playwright` exit 0, **413.64초**(`compose-build.log`). `up -d app-e2e seed` exit 0, **7.60초**(`compose-start.log`). 각 spec을 `docker compose --profile e2e run --rm --no-deps playwright npx playwright test <spec>.spec.ts --project=existing`로 따로 실행했다:
+
+| spec | passed | invocation 초 / browser 초 | 로그 |
+|---|---:|---|---|
+| officialization | 5 | 58.93 / 56.9 | `e2e-officialization.log` |
+| execution-records | 3 | 35.91 / 34.8 | `e2e-execution-records.log` |
+| reconsideration | 3 | 21.24 / 20.1 | `e2e-reconsideration.log` |
+| scope-objection | 3 | 41.22 / 40.1 | `e2e-scope-objection.log` |
+| client-relay | 2 | 13.53 / 12.4 | `e2e-client-relay.log` |
+
+- 대표 e2e **16 passed**, 실패 0. 마지막 `docker compose --profile e2e down -v` exit 0, 10.94초(`compose-down.log`). 전체 PG/Turso 104개 suite는 계획대로 오케스트레이터 gate 범위다. stage/commit하지 않았고 status와 frozen 계약은 보존했다. 다른 작업자가 바꾼 result-review-relay/client-acceptance 계획은 이 구현 파일 집합에 포함하지 않는다.
+
 
 ## Plan Change Log
+- 2026-11-04: 사용자 지시대로 whole-workspace `--list` 대신 모든 package의 테스트와 목록을 순차 측정했다. 개별 합 1655와 workspace feature 통합 1754를 구분하고 엔트리 1의 커밋된 1754 gate와 대조했다. 오케스트레이터는 별도 baseline worktree 생성을 금지하고 최종 workspace 통합 수 검증을 맡았다.
+- 2026-11-04: 첫 server baseline은 여러 linker가 동시에 진행되는 동안 host load 약 460/IO full 약 16%에서 3600초 Eval 제한으로 중단됐다(`before-ideapot-server.log`, 성공으로 세지 않음). 이 실행의 process group 자식만 종료한 뒤 오케스트레이터의 명시 승인으로 **한 번** 재시도했다. `CARGO_BUILD_JOBS=2`·무기한 async로 1216.18초에 통과했고, 이후 server/workspace 명령에도 jobs=2를 썼다. target/sccache 값은 바꾸지 않았다.
+- 2026-11-04: plain `cargo test -p ideapot-web` baseline은 기존 sharing 테스트가 optional `serde_json`을 feature 없이 참조하여 E0433으로 실패했다(`before-ideapot-web.log`, exit 101). 범위 밖 코드를 고치지 않고 요구된 `--features server`로 before/after 255개를 측정했다. 첫 Playwright 목록은 DEMO_JUNHO_PASSWORD 누락으로 exit 1(`before-playwright.log`); 여섯 tracer/demo dummy 비밀번호·`IDEAPOT_CLI=/bin/true`·`IDEAPOT_CONTEXT_INPUT_BUDGET=4096`을 같은 before/after 환경에 넣어 통과했다. bare struct grep의 문서 포함 차이는 소스 범위 검색을 추가해 기록했다.
+
 
 ## Review Triage Log
 
@@ -215,3 +269,10 @@ deferred: []
 
 - `git diff <baseline> --word-diff -- crates/application/src/services`로 다섯 서비스에서 바뀐 단어가 타입 이름과 import뿐인지 본다.
 - `git diff <baseline> --color-moved=zebra -- crates/web/src`로 web builder 본문이 `command.rs`로 그대로 옮겨졌는지, 호출이 `principal()` 뒤 원래 자리에 있는지 본다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-05.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1754 passed(6.1 게이트 1754와 동일), local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 104 passed, e2e_turso 104 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, 결함 없음.
+- 동작 보존: golden·wire·DOM·e2e 개수 변경 없음, 새 `#[allow]` 없음(31 유지), 옛 이름 130→0.

@@ -167,11 +167,12 @@ pub(super) async fn decision_officialization(
 ) {
     use crate::agreement::{decision_stream_id, official_stream_id};
     use crate::services::official::{
-        officialize_decision, OfficialContentService, OfficialMemberRecord, OfficializationPorts,
+        officialize_decision, OfficialContentService, OfficialMemberRecord,
         OfficializeDecisionRequest,
     };
     use crate::services::workbench::WorkbenchError;
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::TopicCommandPorts;
     use crate::{AgreementError, DecisionOfficialized, OfficialAgreement};
     use ideapot_kernel::sha2::{Digest, Sha256};
 
@@ -231,7 +232,7 @@ pub(super) async fn decision_officialization(
     let p = h.fresh().await;
     officialization_fixture(&p, owner, member).await;
     let ids = FakeId::new(0x51100, 0x51100);
-    let ports = OfficializationPorts {
+    let ports = TopicCommandPorts {
         commit: p.commit.as_ref(),
         reads: p.workbench.as_ref(),
         ids: &ids,
@@ -437,7 +438,7 @@ pub(super) async fn decision_officialization(
     let before = replay(&p, "decision_officialization: guard").await;
     assert_eq!(
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: p.commit.as_ref(),
                 reads: &pinned,
                 ids: &ids,
@@ -464,7 +465,7 @@ pub(super) async fn decision_officialization(
     // Judged again on the current snapshot, the Dissent blocks consensus.
     assert_eq!(
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: p.commit.as_ref(),
                 reads: p.workbench.as_ref(),
                 ids: &ids,
@@ -488,7 +489,7 @@ pub(super) async fn decision_officialization(
         let p = h.fresh().await;
         officialization_fixture(&p, owner, member).await;
         let ids = FakeId::new(0x51300, 0x51300);
-        let ports = OfficializationPorts {
+        let ports = TopicCommandPorts {
             commit: p.commit.as_ref(),
             reads: p.workbench.as_ref(),
             ids: &ids,
@@ -1267,16 +1268,16 @@ pub(super) async fn decision_reconsideration(
 ) {
     use crate::agreement::{decision_stream_id, official_stream_id};
     use crate::services::official::{
-        officialize_decision, OfficialContentService, OfficializationPorts, OfficializationReceipt,
+        officialize_decision, OfficialContentService, OfficializationReceipt,
         OfficializeDecisionRequest,
     };
     use crate::services::reconsideration::{
         confirm_no_change_needed, fold_reconsiderations, official_agreement_state,
-        ConfirmNoChangeRequest, NoChangeReceipt, OfficialAgreementState, ReconsiderationPorts,
-        ReconsiderationStatus,
+        ConfirmNoChangeRequest, NoChangeReceipt, OfficialAgreementState, ReconsiderationStatus,
     };
     use crate::services::workbench::WorkbenchError;
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::TopicCommandPorts;
     use crate::{
         AgreedOfficial, Closure, NoChangeConfirmation, NoChangeConfirmed, ReconsiderationClosed,
         ReconsiderationEvent, ReconsiderationOpened,
@@ -1443,7 +1444,7 @@ pub(super) async fn decision_reconsideration(
             topic_version: u64,
         ) -> Result<OfficializationReceipt, WorkbenchError> {
             officialize_decision(
-                &OfficializationPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: self.p.workbench.as_ref(),
                     ids: self.ids,
@@ -1468,7 +1469,7 @@ pub(super) async fn decision_reconsideration(
             reason: &str,
         ) -> Result<NoChangeReceipt, WorkbenchError> {
             confirm_no_change_needed(
-                &ReconsiderationPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads,
                     ids: self.ids,

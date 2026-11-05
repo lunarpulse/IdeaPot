@@ -38,15 +38,15 @@ use ideapot_application::{
     AccessReadPort, AccessService, Actor, ActorKind, AttentionReadPorts, AttentionService,
     ChangeCause, ChangeCauseKind, ChangeTarget, ClockPort, CommandExecutionGuard, CommitBatch,
     CommitPort, CommitReceipt, ConfirmNoChangeRequest, ContentRef, DomainEvent, EventHeader,
-    ExecutionEvent, ExecutionPorts, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, JudgmentRequestEffect, LedgerPosition, MembershipAction, MembershipRequest,
+    ExecutionEvent, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
+    JudgmentRequestEffect, LedgerPosition, MembershipAction, MembershipRequest,
     NoChangeConfirmation, NoChangeConfirmed, NoChangeReceipt, OfficialAgreementState,
-    OfficialContent, OfficialContentService, OfficializationPorts, OfficializationReceipt,
-    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal, ReconsiderationClosed,
-    ReconsiderationEvent, ReconsiderationOpened, ReconsiderationPorts, ReconsiderationStatus,
-    RecordedDomainEvent, RegisterExecutionRequest, Reversibility, TopicAccessFacts,
-    TopicAccessSnapshot, TopicAgreementService, TopicListItem, TopicListPort, TopicSnapshotGuard,
-    UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    OfficialContent, OfficialContentService, OfficializationReceipt, OfficializeDecisionRequest,
+    OpenTopicRequest, PortError, Principal, ReconsiderationClosed, ReconsiderationEvent,
+    ReconsiderationOpened, ReconsiderationStatus, RecordedDomainEvent, RegisterExecutionRequest,
+    Reversibility, TopicAccessFacts, TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts,
+    TopicListItem, TopicListPort, TopicSnapshotGuard, UnderstandingReads, Uuid, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -587,7 +587,7 @@ impl Fixture {
             wording_version: 1,
         };
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -703,8 +703,8 @@ impl Fixture {
         &'a self,
         commit: &'a dyn CommitPort,
         reads: &'a dyn WorkbenchReadPort,
-    ) -> ReconsiderationPorts<'a> {
-        ReconsiderationPorts {
+    ) -> TopicCommandPorts<'a> {
+        TopicCommandPorts {
             commit,
             reads,
             ids: &self.ids,
@@ -2161,7 +2161,7 @@ async fn officializing_and_registering_executions_still_succeed_while_open() {
     };
     let recording = Recording::new(f.store.clone());
     register_execution(
-        &ExecutionPorts {
+        &TopicCommandPorts {
             commit: &recording,
             reads: f.store.as_ref(),
             ids: &f.ids,
@@ -2428,7 +2428,7 @@ impl Fixture {
     /// the objection's version after the commit.
     async fn judge_scope(&self, commit: &dyn CommitPort, who: u128, version: u64) -> u64 {
         ideapot_application::judge_scope_objection(
-            &ideapot_application::ScopeObjectionPorts {
+            &ideapot_application::TopicCommandPorts {
                 commit,
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -2467,7 +2467,7 @@ async fn a_participation_acceptance_opens_reconsideration_in_its_own_batch() {
         }
         let objections = ideapot_application::scope_objection_stream_id(f.topic);
         ideapot_application::raise_scope_objection(
-            &ideapot_application::ScopeObjectionPorts {
+            &ideapot_application::TopicCommandPorts {
                 commit: f.store.as_ref(),
                 reads: f.store.as_ref(),
                 ids: &f.ids,

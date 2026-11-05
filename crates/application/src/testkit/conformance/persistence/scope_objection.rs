@@ -22,7 +22,7 @@ pub(super) async fn participation_scope_objection(
 ) {
     use crate::agreement::{decision_stream_id, official_stream_id};
     use crate::services::execution::{
-        register_execution, ExecutionPorts, ExecutionReceipt, RegisterExecutionRequest,
+        register_execution, ExecutionReceipt, RegisterExecutionRequest,
     };
     use crate::services::impact::ImpactReviewService;
     use crate::services::official::OfficialContentService;
@@ -31,14 +31,15 @@ pub(super) async fn participation_scope_objection(
     };
     use crate::services::workbench::WorkbenchError;
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::TopicCommandPorts;
     use crate::{
         fold_scope_objections, judge_scope_objection, raise_scope_objection,
         scope_objection_stream_id, DecisionOfficialized, ExecutionEvent,
         ExecutionJudgmentRequested, JudgeScopeObjectionRequest, JudgmentRequestEffect,
         OfficialAgreement, RaiseScopeObjectionRequest, ReconsiderationEvent, ReconsiderationOpened,
         Reversibility, ScopeJudgment, ScopeJudgmentRef, ScopeObjectionError, ScopeObjectionEvent,
-        ScopeObjectionJudged, ScopeObjectionPorts, ScopeObjectionRaised, ScopeObjectionReceipt,
-        ScopeObjectionResolved, ScopeOutcome,
+        ScopeObjectionJudged, ScopeObjectionRaised, ScopeObjectionReceipt, ScopeObjectionResolved,
+        ScopeOutcome,
     };
     use ideapot_domain::topic::scope_objection::{
         objection_status, required_parties, ObjectionStatus,
@@ -249,7 +250,7 @@ pub(super) async fn participation_scope_objection(
         ) -> Result<ScopeObjectionReceipt, WorkbenchError> {
             let reads = self.named(None);
             raise_scope_objection(
-                &ScopeObjectionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,
@@ -276,7 +277,7 @@ pub(super) async fn participation_scope_objection(
         ) -> Result<ScopeObjectionReceipt, WorkbenchError> {
             let reads = self.named(pinned);
             judge_scope_objection(
-                &ScopeObjectionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,
@@ -298,7 +299,7 @@ pub(super) async fn participation_scope_objection(
         async fn register(&self, command: u128) -> Result<ExecutionReceipt, WorkbenchError> {
             let reads = self.named(None);
             register_execution(
-                &ExecutionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,

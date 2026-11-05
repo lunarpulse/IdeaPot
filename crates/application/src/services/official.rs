@@ -7,13 +7,13 @@ use super::reconsideration::{
     fold_reconsiderations, official_agreement_state, reconsideration_views, OfficialAgreementState,
     ReconsiderationStatus, ReconsiderationView,
 };
-use super::topic_command::{member_snapshot, person, topic_command_key};
+use super::topic_command::{member_snapshot, person, topic_command_key, TopicCommandPorts};
 use super::workbench::{domain_error, WorkbenchError};
 use super::{member_name, recheck_topic_access};
 use crate::{
-    AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyRecord,
-    LedgerPosition, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchReadPort,
+    AccessReadPort, AccessService, ClockPort, CommitBatch, ContentRef, ContentStorePort,
+    DomainEvent, ExpectedStreamVersion, IdempotencyRecord, LedgerPosition, Principal,
+    RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchReadPort,
 };
 use ideapot_domain::agreement::{self, reconsideration::Closure};
 use ideapot_kernel::{
@@ -31,15 +31,6 @@ const COMMAND_TYPE: &str = "OfficializeDecision";
 const NOT_HUMAN: &str = "Only a person can officialize a decision.";
 const NOT_RELATED: &str = "Only related members can officialize this decision.";
 const NO_DECISION: &str = "There is no decision wording to officialize.";
-
-/// The ports an officialization reads and commits through.
-#[derive(Clone, Copy)]
-pub struct OfficializationPorts<'a> {
-    pub commit: &'a dyn CommitPort,
-    pub reads: &'a dyn WorkbenchReadPort,
-    pub ids: &'a dyn IdPort,
-    pub clock: &'a dyn ClockPort,
-}
 
 /// One officialization command: the topic and decision wording versions the
 /// member previewed.
@@ -109,7 +100,7 @@ fn receipt(
 /// the judged position, so any topic-attributed commit after the judgement
 /// (a new statement stream included) makes it a `Conflict`.
 pub async fn officialize_decision(
-    ports: &OfficializationPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: OfficializeDecisionRequest,
 ) -> Result<OfficializationReceipt, WorkbenchError> {
@@ -124,11 +115,11 @@ pub async fn officialize_decision(
 }
 
 async fn officialize_decision_inner(
-    ports: &OfficializationPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: OfficializeDecisionRequest,
 ) -> Result<(OfficializationReceipt, bool), WorkbenchError> {
-    let OfficializationPorts {
+    let TopicCommandPorts {
         commit,
         reads,
         ids,

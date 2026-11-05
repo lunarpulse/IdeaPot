@@ -2,13 +2,14 @@
 //! Atomic reactions and joint confirmation of a recorded agreement's context.
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+    TopicCommandPorts,
 };
 use super::workbench::WorkbenchError;
 use super::{context_reason, member_name, text_block};
 use crate::{
-    ChangeCause, ClockPort, CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite,
-    DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyRecord, Principal, RecordedDomainEvent,
-    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    ChangeCause, CommitBatch, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
+    ExpectedStreamVersion, IdempotencyRecord, Principal, RecordedDomainEvent, TopicAccessFacts,
+    Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::{
     self,
@@ -113,14 +114,6 @@ pub(crate) fn react(
     })
 }
 
-#[derive(Clone, Copy)]
-pub struct ReconsiderationPorts<'a> {
-    pub commit: &'a dyn CommitPort,
-    pub reads: &'a dyn WorkbenchReadPort,
-    pub ids: &'a dyn IdPort,
-    pub clock: &'a dyn ClockPort,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmNoChangeRequest {
     pub topic_id: Uuid,
@@ -167,7 +160,7 @@ fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<NoChangeReceipt, 
 }
 
 pub async fn confirm_no_change_needed(
-    ports: &ReconsiderationPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: ConfirmNoChangeRequest,
 ) -> Result<NoChangeReceipt, WorkbenchError> {
@@ -181,7 +174,7 @@ pub async fn confirm_no_change_needed(
 }
 
 async fn confirm_inner(
-    ports: &ReconsiderationPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: ConfirmNoChangeRequest,
 ) -> Result<(NoChangeReceipt, bool), WorkbenchError> {

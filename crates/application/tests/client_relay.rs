@@ -29,12 +29,12 @@ use ideapot_application::{
         inspection::contains_uuid as has_uuid,
     },
     AccessReadPort, Actor, ActorKind, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
-    ClientRelayPorts, ClientRelayReceipt, ClientRelayService, ClientStatementKind,
-    ClientStatementRecorded, ClockPort, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ContentRef, ContentStorePort, DomainEvent, EventId, ExpectedStreamVersion,
-    IdPort, IdempotencyKey, MembershipAction, MembershipRequest, OpenTopicRequest, PortError,
-    PoseClientQuestionRequest, Principal, RecordClientAnswerRequest, RecordedDomainEvent,
-    TopicAccessSnapshot, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
+    ClientRelayReceipt, ClientRelayService, ClientStatementKind, ClientStatementRecorded,
+    ClockPort, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentRef,
+    ContentStorePort, DomainEvent, EventId, ExpectedStreamVersion, IdPort, IdempotencyKey,
+    MembershipAction, MembershipRequest, OpenTopicRequest, PortError, PoseClientQuestionRequest,
+    Principal, RecordClientAnswerRequest, RecordedDomainEvent, TopicAccessSnapshot,
+    TopicCommandPorts, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
     WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
@@ -253,8 +253,8 @@ impl Recording {
         }
     }
 
-    fn ports(&self) -> ClientRelayPorts<'_> {
-        ClientRelayPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self,
             reads: self,
             ids: &self.ids,
@@ -572,8 +572,8 @@ impl Fixture {
             .collect()
     }
 
-    fn ports(&self) -> ClientRelayPorts<'_> {
-        ClientRelayPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: self.ids.as_ref(),

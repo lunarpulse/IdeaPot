@@ -66,19 +66,7 @@ pub async fn officialize_decision(
     let principal = crate::workbench::principal()
         .await
         .map_err(|_| ServerFnError::new("not found"))?;
-    let state = crate::app_state::app_state();
-    let ports = ideapot_application::OfficializationPorts {
-        commit: state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        reads: state
-            .workbench_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        ids: state.id_port.as_ref(),
-        clock: state.clock_port.as_ref(),
-    };
+    let ports = crate::command::topic_command_ports()?;
     let receipt = ideapot_application::officialize_decision(
         &ports,
         &principal,

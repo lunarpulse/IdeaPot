@@ -15,12 +15,12 @@ pub(super) async fn execution_records(
     transcript: &mut String,
 ) {
     use crate::services::execution::{
-        record_execution_progress, register_execution, state_execution_judgment, ExecutionPorts,
-        ExecutionService, RecordExecutionProgressRequest, RegisterExecutionRequest,
-        StateExecutionJudgmentRequest,
+        record_execution_progress, register_execution, state_execution_judgment, ExecutionService,
+        RecordExecutionProgressRequest, RegisterExecutionRequest, StateExecutionJudgmentRequest,
     };
     use crate::services::workbench::WorkbenchError;
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::TopicCommandPorts;
     use crate::{ExecutionEvent, ExecutionJudgment, Reversibility};
 
     // Synthetic handles make the command fixture independent of whether the
@@ -117,7 +117,7 @@ pub(super) async fn execution_records(
     officialization_fixture(&p, owner, member).await;
     let official_ids = FakeId::new(0x53000, 0x53000);
     crate::officialize_decision(
-        &crate::OfficializationPorts {
+        &crate::TopicCommandPorts {
             commit: p.commit.as_ref(),
             reads: p.workbench.as_ref(),
             ids: &official_ids,
@@ -144,7 +144,7 @@ pub(super) async fn execution_records(
         batches: std::sync::Mutex::new(Vec::new()),
     };
     let ids = FakeId::new(0x53100, 0x53100);
-    let ports = ExecutionPorts {
+    let ports = TopicCommandPorts {
         commit: &observed,
         reads: reads.as_ref(),
         ids: &ids,
@@ -284,7 +284,7 @@ pub(super) async fn execution_records(
     let before = p.reader.load_events(stream).await.unwrap();
     assert_eq!(
         state_execution_judgment(
-            &ExecutionPorts {
+            &TopicCommandPorts {
                 reads: &pinned,
                 ..ports
             },
@@ -318,7 +318,7 @@ pub(super) async fn execution_records(
             owner,
             member,
         };
-        let fault_ports = ExecutionPorts {
+        let fault_ports = TopicCommandPorts {
             reads: &fault_reads,
             ..ports
         };
@@ -367,12 +367,13 @@ pub(super) async fn execution_freeze(
 ) {
     use crate::agreement::{decision_stream_id, official_stream_id};
     use crate::services::execution::{
-        record_execution_progress, register_execution, state_execution_judgment, ExecutionPorts,
-        ExecutionReceipt, ExecutionService, RecordExecutionProgressRequest,
-        RegisterExecutionRequest, StateExecutionJudgmentRequest,
+        record_execution_progress, register_execution, state_execution_judgment, ExecutionReceipt,
+        ExecutionService, RecordExecutionProgressRequest, RegisterExecutionRequest,
+        StateExecutionJudgmentRequest,
     };
     use crate::services::workbench::WorkbenchError;
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
+    use crate::TopicCommandPorts;
     use crate::{
         DecisionOfficialized, ExecutionEvent, ExecutionJudgment, ExecutionJudgmentRequested,
         JudgmentRequestEffect, OfficialAgreement, ReconsiderationEvent, Reversibility,
@@ -562,7 +563,7 @@ pub(super) async fn execution_freeze(
         ) -> Result<ExecutionReceipt, WorkbenchError> {
             let reads = self.named(None);
             register_execution(
-                &ExecutionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,
@@ -590,7 +591,7 @@ pub(super) async fn execution_freeze(
         ) -> Result<ExecutionReceipt, WorkbenchError> {
             let reads = self.named(None);
             record_execution_progress(
-                &ExecutionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,
@@ -617,7 +618,7 @@ pub(super) async fn execution_freeze(
         ) -> Result<ExecutionReceipt, WorkbenchError> {
             let reads = self.named(None);
             state_execution_judgment(
-                &ExecutionPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,

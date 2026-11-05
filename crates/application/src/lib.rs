@@ -190,8 +190,8 @@ pub use services::breadth_depth::{
     CheckBreadthDepthRequest, MissingMemberView,
 };
 pub use services::client_relay::{
-    fold_client_relay, pose_client_question, record_client_answer, ClientRelayPorts,
-    ClientRelayReceipt, ClientRelayService, PoseClientQuestionRequest, RecordClientAnswerRequest,
+    fold_client_relay, pose_client_question, record_client_answer, ClientRelayReceipt,
+    ClientRelayService, PoseClientQuestionRequest, RecordClientAnswerRequest,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -200,8 +200,8 @@ pub use services::context_assembler::{
 };
 pub use services::execution::{
     fold_executions, record_execution_progress, register_execution, state_execution_judgment,
-    topic_owner, ExecutionPorts, ExecutionReceipt, ExecutionService, ExecutionView, Executions,
-    HeldView, JudgeView, JudgmentRequestView, ProgressView, RecordExecutionProgressRequest,
+    topic_owner, ExecutionReceipt, ExecutionService, ExecutionView, Executions, HeldView,
+    JudgeView, JudgmentRequestView, ProgressView, RecordExecutionProgressRequest,
     RegisterExecutionRequest, StateExecutionJudgmentRequest, StatementView,
 };
 pub use services::expert_exchange::{
@@ -224,20 +224,21 @@ pub use services::key_questions::{
 };
 pub use services::official::{
     officialize_decision, OfficialContent, OfficialContentService, OfficialMemberRecord,
-    OfficialRecord, OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest,
+    OfficialRecord, OfficializationReceipt, OfficializeDecisionRequest,
 };
 pub use services::premise::{PremiseSourceKind, RecordedPremiseChange};
 pub use services::reconsideration::{
     confirm_no_change_needed, fold_reconsiderations, official_agreement_state,
     ConfirmNoChangeRequest, NoChangeConfirmationView, NoChangeReceipt, OfficialAgreementState,
-    ReconsiderationCauseView, ReconsiderationPorts, ReconsiderationStatus, ReconsiderationView,
+    ReconsiderationCauseView, ReconsiderationStatus, ReconsiderationView,
 };
 pub use services::reuse_candidates::ReuseCandidates;
 pub use services::scope_objection::{
     fold_scope_objections, judge_scope_objection, participation_scope_view, raise_scope_objection,
     JudgeScopeObjectionRequest, ParticipationScopeView, RaiseScopeObjectionRequest,
-    ScopeObjectionPorts, ScopeObjectionReceipt,
+    ScopeObjectionReceipt,
 };
+pub use services::topic_command::TopicCommandPorts;
 pub use services::topic_membership::{
     handle_membership, MembershipAction, MembershipError, MembershipRequest, MembershipResult,
 };

@@ -32,7 +32,7 @@ pub mod round_opening;
 pub mod scope_objection;
 pub mod sharing;
 pub mod sharing_policy;
-mod topic_command;
+pub(crate) mod topic_command;
 pub mod topic_membership;
 pub mod topic_opening;
 pub mod understanding;

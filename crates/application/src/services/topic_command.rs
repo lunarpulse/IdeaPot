@@ -3,14 +3,25 @@
 //! executions, reconsideration, participation-scope objections and the client
 //! relay): the person check, input refusals, length-prefixed digest fields,
 //! the idempotency key and the command guard with the one member snapshot the
-//! command is judged on.
+//! command is judged on, and the one ports bundle they share.
 use super::workbench::WorkbenchError;
 use super::LineProblem;
 use crate::{
-    AccessReadPort, AccessService, ActorKind, CommandExecutionGuard, CommitPort, IdempotencyKey,
-    Principal, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    AccessReadPort, AccessService, ActorKind, ClockPort, CommandExecutionGuard, CommitPort, IdPort,
+    IdempotencyKey, Principal, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
+
+/// The ports a topic-scoped command (officialization, executions,
+/// reconsideration, participation-scope objections, the client relay)
+/// reads and commits through.
+#[derive(Clone, Copy)]
+pub struct TopicCommandPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reads: &'a dyn WorkbenchReadPort,
+    pub ids: &'a dyn IdPort,
+    pub clock: &'a dyn ClockPort,
+}
 
 pub(super) fn invalid(message: &str) -> WorkbenchError {
     WorkbenchError::Invalid(message.into())

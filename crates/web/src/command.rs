@@ -6,6 +6,24 @@ use crate::workbench::Fields;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 
+#[cfg(feature = "server")]
+pub(crate) fn topic_command_ports(
+) -> Result<ideapot_application::TopicCommandPorts<'static>, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(ideapot_application::TopicCommandPorts {
+        commit: state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        reads: state
+            .workbench_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+    })
+}
+
 pub(crate) const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
 
 /// How a submission failed.

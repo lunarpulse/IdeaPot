@@ -15,6 +15,7 @@
 use super::reconsideration::fold_reconsiderations;
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+    TopicCommandPorts,
 };
 use super::workbench::WorkbenchError;
 use super::{member_name, one_line, recheck_topic_access, text_block};
@@ -94,15 +95,6 @@ const REVIEW_MESSAGES: [&str; 3] = [
     "Remove control characters from the review condition.",
     "Keep the review condition to 500 characters or fewer.",
 ];
-
-/// The ports an execution command reads and commits through.
-#[derive(Clone, Copy)]
-pub struct ExecutionPorts<'a> {
-    pub commit: &'a dyn CommitPort,
-    pub reads: &'a dyn WorkbenchReadPort,
-    pub ids: &'a dyn IdPort,
-    pub clock: &'a dyn ClockPort,
-}
 
 /// Registers an execution linked to the official version the member saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,7 +248,7 @@ struct Identity {
 }
 
 async fn commit_judged(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     topic_id: Uuid,
     identity: Identity,
@@ -401,7 +393,7 @@ fn related_by_handle(snapshot: &WorkbenchSnapshot, handle: &str) -> Option<Uuid>
 /// then an idempotent replay. The batch declares the topic, official and
 /// execution streams and no topic-wide guard.
 pub async fn register_execution(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RegisterExecutionRequest,
 ) -> Result<ExecutionReceipt, WorkbenchError> {
@@ -433,7 +425,7 @@ fn register_digest(
 }
 
 async fn register_inner(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RegisterExecutionRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
@@ -551,7 +543,7 @@ async fn register_inner(
 /// or the assignee while a current member. The batch declares the topic and
 /// execution streams and no topic-wide guard.
 pub async fn record_execution_progress(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RecordExecutionProgressRequest,
 ) -> Result<ExecutionReceipt, WorkbenchError> {
@@ -582,7 +574,7 @@ fn progress_digest(request: &RecordExecutionProgressRequest, note: &str) -> [u8;
 }
 
 async fn progress_inner(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: RecordExecutionProgressRequest,
     command_type: &str,
@@ -656,7 +648,7 @@ async fn progress_inner(
 /// recomputed from the snapshot. The batch declares the topic and execution
 /// streams and no topic-wide guard.
 pub async fn state_execution_judgment(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: StateExecutionJudgmentRequest,
 ) -> Result<ExecutionReceipt, WorkbenchError> {
@@ -697,7 +689,7 @@ fn judgment_digest(
 }
 
 async fn judgment_inner(
-    ports: &ExecutionPorts<'_>,
+    ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     request: StateExecutionJudgmentRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {

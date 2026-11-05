@@ -31,8 +31,8 @@ use ideapot_application::{
     DecisionOfficialized, DecisionPosition, DomainEvent, EventHeader, ExpectedStreamVersion,
     IdPort, IdempotencyKey, IdempotencyRecord, LedgerPosition, MembershipAction, MembershipRequest,
     OfficialAgreement, OfficialContent, OfficialContentService, OfficialMemberRecord,
-    OfficializationPorts, OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest,
-    PortError, Principal, RecordedDomainEvent, TopicAccessSnapshot, TopicSnapshotGuard,
+    OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
+    RecordedDomainEvent, TopicAccessSnapshot, TopicCommandPorts, TopicSnapshotGuard,
     TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchError,
     WorkbenchReadPort, WorkbenchSnapshot,
 };
@@ -473,8 +473,8 @@ impl Fixture {
             .collect()
     }
 
-    fn ports(&self) -> OfficializationPorts<'_> {
-        OfficializationPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,
@@ -676,7 +676,7 @@ async fn a_related_member_records_the_agreed_wording_in_one_guarded_batch() {
     let recording = Recording::new(f.store.clone());
     let command = f.command();
     let receipt = officialize_decision(
-        &OfficializationPorts {
+        &TopicCommandPorts {
             commit: &recording,
             reads: &recording,
             ids: &f.ids,
@@ -1043,7 +1043,7 @@ async fn a_non_human_principal_is_refused_before_any_read_or_guard() {
     for kind in [ActorKind::Agent, ActorKind::System] {
         assert_eq!(
             officialize_decision(
-                &OfficializationPorts {
+                &TopicCommandPorts {
                     commit: &recording,
                     reads: &recording,
                     ids: &f.ids,

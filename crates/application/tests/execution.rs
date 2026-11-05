@@ -30,12 +30,12 @@ use ideapot_application::{
     },
     AccessReadPort, Actor, ActorKind, ClockPort, CommandExecutionGuard, CommentAdded,
     CommentVisibility, CommitBatch, CommitPort, CommitReceipt, DomainEvent, EventHeader,
-    ExecutionEvent, ExecutionJudgment, ExecutionPorts, ExecutionReceipt, ExecutionRegistered,
-    ExecutionService, ExpectedStreamVersion, HeldStatement, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, MembershipAction, MembershipRequest, OfficialContentService,
-    OfficializationPorts, OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
+    ExecutionEvent, ExecutionJudgment, ExecutionReceipt, ExecutionRegistered, ExecutionService,
+    ExpectedStreamVersion, HeldStatement, IdPort, IdempotencyKey, IdempotencyRecord,
+    LedgerPosition, MembershipAction, MembershipRequest, OfficialContentService,
+    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
     RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
-    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService,
+    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts,
     TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchError,
     WorkbenchReadPort, WorkbenchSnapshot,
 };
@@ -415,7 +415,7 @@ impl Fixture {
 
     async fn officialize_now(&self) {
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -616,8 +616,8 @@ impl Fixture {
             .map_or(0, |record| record.version)
     }
 
-    fn ports(&self) -> ExecutionPorts<'_> {
-        ExecutionPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,
@@ -773,8 +773,8 @@ impl Recording {
         }
     }
 
-    fn ports<'a>(&'a self, f: &'a Fixture) -> ExecutionPorts<'a> {
-        ExecutionPorts {
+    fn ports<'a>(&'a self, f: &'a Fixture) -> TopicCommandPorts<'a> {
+        TopicCommandPorts {
             commit: self,
             reads: self,
             ids: &f.ids,

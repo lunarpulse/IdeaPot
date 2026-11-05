@@ -31,10 +31,10 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AiSessionReadPort, AttentionReadPorts, AttentionService,
     CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, DecisionOfficialized,
     DomainEvent, ExpectedStreamVersion, IdempotencyKey, MembershipAction, MembershipRequest,
-    OfficialContentService, OfficializationPorts, OfficializationReceipt,
-    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal, TopicAgreementService,
-    TopicListItem, TopicListPort, TopicSnapshotGuard, TopicSnapshotGuardScope, UnderstandingReads,
-    Uuid, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    OfficialContentService, OfficializationReceipt, OfficializeDecisionRequest, OpenTopicRequest,
+    PortError, Principal, TopicAgreementService, TopicCommandPorts, TopicListItem, TopicListPort,
+    TopicSnapshotGuard, TopicSnapshotGuardScope, UnderstandingReads, Uuid, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -435,7 +435,7 @@ impl Fixture {
             wording_version,
         };
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,

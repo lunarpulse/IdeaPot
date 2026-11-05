@@ -30,7 +30,7 @@ use ideapot_application::{
     services::scope_objection::{
         fold_scope_objections, judge_scope_objection, participation_scope_view,
         raise_scope_objection, JudgeScopeObjectionRequest, RaiseScopeObjectionRequest,
-        ScopeObjectionPorts, ScopeObjectionReceipt,
+        ScopeObjectionReceipt,
     },
     testkit::{
         commit_memory::MemoryCommitPort,
@@ -41,11 +41,11 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AttentionReadPorts, AttentionService, ChangeCause,
     ChangeCauseKind, ChangeTarget, ClockPort, CommandExecutionGuard, CommitBatch, CommitPort,
     CommitReceipt, ContentRef, ContentStorePort, DomainEvent, EventHeader, ExecutionEvent,
-    ExecutionPorts, ExecutionService, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, ImpactReviewService, LedgerPosition, MembershipAction, MembershipRequest,
-    OfficialContentService, OfficializationPorts, OfficializeDecisionRequest, OpenTopicRequest,
-    PortError, Principal, ReconsiderationEvent, RecordedDomainEvent, RegisterExecutionRequest,
-    Reversibility, TopicAgreementService, TopicContextAdvanced, TopicListItem, TopicListPort,
+    ExecutionService, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
+    ImpactReviewService, LedgerPosition, MembershipAction, MembershipRequest,
+    OfficialContentService, OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
+    ReconsiderationEvent, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
+    TopicAgreementService, TopicCommandPorts, TopicContextAdvanced, TopicListItem, TopicListPort,
     TopicMemberRemoved, TopicUnderstandingService, TopicWorkbenchService, UnderstandingReads, Uuid,
     WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
 };
@@ -296,8 +296,8 @@ impl Recording {
         }
     }
 
-    fn ports<'a>(&'a self, f: &'a Fixture) -> ScopeObjectionPorts<'a> {
-        ScopeObjectionPorts {
+    fn ports<'a>(&'a self, f: &'a Fixture) -> TopicCommandPorts<'a> {
+        TopicCommandPorts {
             commit: self,
             reads: self,
             ids: &f.ids,
@@ -641,7 +641,7 @@ impl Fixture {
 
     async fn officialize(&self, who: u128) -> Result<u64, WorkbenchError> {
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -662,7 +662,7 @@ impl Fixture {
     /// B registers an irreversible execution of official version 1.
     async fn register_irreversible(&self) {
         register_execution(
-            &ExecutionPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -781,8 +781,8 @@ impl Fixture {
             .map_or(0, |record| record.version)
     }
 
-    fn ports(&self) -> ScopeObjectionPorts<'_> {
-        ScopeObjectionPorts {
+    fn ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,

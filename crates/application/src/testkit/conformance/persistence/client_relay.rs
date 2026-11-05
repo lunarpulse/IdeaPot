@@ -23,9 +23,9 @@ pub(super) async fn client_relay(
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
     use crate::{
         client_relay_stream_id, fold_client_relay, pose_client_question, record_client_answer,
-        ClientChannel, ClientQuestionPosed, ClientRelayError, ClientRelayEvent, ClientRelayPorts,
-        ClientRelayReceipt, ClientRelayService, ClientStatementKind, ClientStatementRecorded,
-        PoseClientQuestionRequest, RecordClientAnswerRequest,
+        ClientChannel, ClientQuestionPosed, ClientRelayError, ClientRelayEvent, ClientRelayReceipt,
+        ClientRelayService, ClientStatementKind, ClientStatementRecorded,
+        PoseClientQuestionRequest, RecordClientAnswerRequest, TopicCommandPorts,
     };
     use ideapot_kernel::sha2::{Digest, Sha256};
     use ideapot_wire::{
@@ -240,7 +240,7 @@ pub(super) async fn client_relay(
         ) -> Result<ClientRelayReceipt, WorkbenchError> {
             let reads = self.named(pinned);
             pose_client_question(
-                &ClientRelayPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,
@@ -264,7 +264,7 @@ pub(super) async fn client_relay(
         ) -> Result<ClientRelayReceipt, WorkbenchError> {
             let reads = self.named(pinned);
             record_client_answer(
-                &ClientRelayPorts {
+                &TopicCommandPorts {
                     commit: self.commit,
                     reads: &reads,
                     ids: self.ids,

@@ -38,14 +38,13 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AlignmentInvalidated, ArtifactImported,
     AttachmentReservation, BlobKey, ChangeCause, ChangeCauseKind, ChangeTarget, ClockPort,
     CommitBatch, CommitPort, ContentRef, ContentStorePort, ContentWrite, DomainEvent, EventHeader,
-    ExecutionEvent, ExecutionJudgment, ExecutionPorts, ExecutionService, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, ImpactReviewService, MaterialAttachment, MaterialAudience,
-    MembershipAction, MembershipRequest, ObjectionRaised, OfficializationPorts,
-    OfficializeDecisionRequest, OpenTopicRequest, PortError, Principal,
-    RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
-    ShareItemsPorts, SharingService, SourceKind, SourceRef, StateExecutionJudgmentRequest,
-    TopicAccessSnapshot, TopicContextAdvanced, UnderstandingReads, Uuid, WorkbenchError,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    ExecutionEvent, ExecutionJudgment, ExecutionService, ExpectedStreamVersion, IdempotencyKey,
+    IdempotencyRecord, ImpactReviewService, MaterialAttachment, MaterialAudience, MembershipAction,
+    MembershipRequest, ObjectionRaised, OfficializeDecisionRequest, OpenTopicRequest, PortError,
+    Principal, RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest,
+    Reversibility, ShareItemsPorts, SharingService, SourceKind, SourceRef,
+    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicCommandPorts, TopicContextAdvanced,
+    UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::canonical::Hash;
 use ideapot_wire::{
@@ -868,7 +867,7 @@ impl Fixture {
     /// B officializes the current wording at the current topic version.
     async fn officialize(&self) {
         officialize_decision(
-            &OfficializationPorts {
+            &TopicCommandPorts {
                 commit: self.store.as_ref(),
                 reads: self.store.as_ref(),
                 ids: &self.ids,
@@ -894,8 +893,8 @@ impl Fixture {
         self.officialize().await;
     }
 
-    fn execution_ports(&self) -> ExecutionPorts<'_> {
-        ExecutionPorts {
+    fn execution_ports(&self) -> TopicCommandPorts<'_> {
+        TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,
@@ -3111,8 +3110,8 @@ const SCOPE_IMPACT: &str = "My team runs the pilot rollout";
 const SCOPE_REASON: &str = "I operate the rollout scripts";
 
 impl Fixture {
-    fn scope_ports(&self) -> ideapot_application::ScopeObjectionPorts<'_> {
-        ideapot_application::ScopeObjectionPorts {
+    fn scope_ports(&self) -> ideapot_application::TopicCommandPorts<'_> {
+        ideapot_application::TopicCommandPorts {
             commit: self.store.as_ref(),
             reads: self.store.as_ref(),
             ids: &self.ids,

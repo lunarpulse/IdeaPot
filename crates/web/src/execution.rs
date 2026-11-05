@@ -38,23 +38,6 @@ fn service() -> Result<ideapot_application::ExecutionService, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
-fn ports() -> Result<ideapot_application::ExecutionPorts<'static>, ServerFnError> {
-    let state = crate::app_state::app_state();
-    Ok(ideapot_application::ExecutionPorts {
-        commit: state
-            .topic_commit
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        reads: state
-            .workbench_read
-            .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
-        ids: state.id_port.as_ref(),
-        clock: state.clock_port.as_ref(),
-    })
-}
-
-#[cfg(feature = "server")]
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::workbench::principal()
         .await
@@ -138,7 +121,7 @@ pub async fn register_execution(
 ) -> Result<ExecutionResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::register_execution(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::RegisterExecutionRequest {
             topic_id: request.topic_id,
@@ -161,7 +144,7 @@ pub async fn record_execution_progress(
 ) -> Result<ExecutionResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::record_execution_progress(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::RecordExecutionProgressRequest {
             topic_id: request.topic_id,
@@ -183,7 +166,7 @@ pub async fn state_execution_judgment(
 ) -> Result<ExecutionResultWire, ServerFnError> {
     let principal = principal().await?;
     let receipt = ideapot_application::state_execution_judgment(
-        &ports()?,
+        &crate::command::topic_command_ports()?,
         &principal,
         ideapot_application::StateExecutionJudgmentRequest {
             topic_id: request.topic_id,
