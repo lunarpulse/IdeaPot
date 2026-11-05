@@ -15,7 +15,7 @@ use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ClientChannelWire, ClientContextTargetWire, ClientStatementKindWire,
+    ClientChannelWire, ClientContextTargetWire, ClientStatementKindWire, ClientWordingWire,
     ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
     ParticipationScopeWire, ReconsiderationWire, ReversibilityWire, RoundStatusWire,
 };
@@ -103,10 +103,10 @@ pub struct ImpactChangeWire {
     pub client_statement: Option<ImpactClientStatementWire>,
 }
 
-/// The client statement a recorder marked as changing the existing context:
-/// the client's words verbatim, where they came from and what was marked,
-/// each target at its marked version. Addressed by statement and question
-/// number only.
+/// The client statement that is a row's cause: the client's words verbatim
+/// at the time of the cause, where they came from and what was marked, each
+/// target at its marked version, and for a correction or a supersession what
+/// it revised. Addressed by statement and question number only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactClientStatementWire {
     pub statement: u64,
@@ -126,6 +126,32 @@ pub struct ImpactClientStatementWire {
     pub recorded_at_micros: i64,
     /// Claims in record order, then invariants, then the decision.
     pub targets: Vec<ClientContextTargetWire>,
+    /// What a correction or a supersession revised; omitted for a recorded
+    /// statement so other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<ImpactClientRevisionWire>,
+}
+
+/// How the row's cause revised an earlier client statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactClientRevisionWire {
+    /// A transcription error corrected to wording `version`; `previous` is
+    /// the wording it replaced.
+    Corrected {
+        version: u64,
+        reason: String,
+        /// The corrector's handle.
+        corrected_by: String,
+        corrected_at_micros: i64,
+        previous: ClientWordingWire,
+    },
+    /// What the client said later instead of statement `statement`;
+    /// `previous` is that statement's wording when it was superseded.
+    Supersedes {
+        statement: u64,
+        previous: ClientWordingWire,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +189,9 @@ pub enum ImpactClaimRoleWire {
     PremiseChain,
     /// A claim the client statement of the row was marked as changing.
     ChangedByClientStatement,
+    /// A claim interpreting the client statement the row corrected or
+    /// superseded.
+    InterpretsClientStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

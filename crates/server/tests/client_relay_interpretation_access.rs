@@ -460,6 +460,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         text: CLAIM_P.into(),
         state: "Uncertainty".into(),
         author: "junho".into(),
+        cited_version: None,
     };
     let q_line = ClientInterpretationWire {
         claim_id: claim_q,
@@ -467,6 +468,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         text: CLAIM_Q.into(),
         state: "Uncertainty".into(),
         author: "jimin".into(),
+        cited_version: None,
     };
     let mut reads = Vec::new();
     for who in [owner, related, consultant] {
@@ -540,6 +542,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
             question: Some(1),
             recorder: "consultant".into(),
             source_time_micros: NOW - DAY,
+            superseded_by: None,
         },
         ClientStatementCandidateWire {
             statement: 2,
@@ -548,6 +551,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
             question: None,
             recorder: "consultant".into(),
             source_time_micros: NOW - DAY,
+            superseded_by: None,
         },
     ];
     for who in [owner, related, consultant] {

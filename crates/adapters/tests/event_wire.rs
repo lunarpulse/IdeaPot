@@ -1470,7 +1470,7 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
         client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
-        ClientStatementKind, ClientStatementRecorded, ContentRef,
+        ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded, ContentRef,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ContentRef {
@@ -1478,6 +1478,35 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         version: 1,
     };
     // The same values as the domain goldens.
+    let answer = ClientStatementRecorded {
+        statement: 1,
+        statement_id: id(2),
+        topic_id: id(1),
+        topic_version: 7,
+        kind: ClientStatementKind::Answer { question: 1 },
+        quote: reference(6),
+        speaker: reference(7),
+        channel: ClientChannel::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: id(4),
+        changes: None,
+        supersedes: None,
+    };
+    let statement_keys = vec![
+        "channel",
+        "kind",
+        "quote",
+        "recorder",
+        "source_time_micros",
+        "speaker",
+        "statement",
+        "statement_id",
+        "topic_id",
+        "topic_version",
+    ];
+    let mut superseding_keys = statement_keys.clone();
+    superseding_keys.push("supersedes");
+    superseding_keys.sort_unstable();
     let cases = [
         (
             ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
@@ -1491,38 +1520,58 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
             include_str!("../../domain/tests/golden/client_relay_question_posed.canonical.hex"),
         ),
         (
-            ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+            ClientRelayEvent::ClientStatementRecorded(answer.clone()),
+            statement_keys,
+            include_str!("../../domain/tests/golden/client_relay_statement_recorded.canonical.hex"),
+        ),
+        (
+            ClientRelayEvent::ClientStatementCorrected(ClientStatementCorrected {
                 statement: 1,
                 statement_id: id(2),
                 topic_id: id(1),
                 topic_version: 7,
-                kind: ClientStatementKind::Answer { question: 1 },
-                quote: reference(6),
-                speaker: reference(7),
+                version: 2,
+                quote: reference(8),
+                speaker: reference(9),
                 channel: ClientChannel::Email,
                 source_time_micros: 1_762_128_000_000_000,
-                recorder: id(4),
-                changes: None,
+                reason: reference(10),
+                corrected_by: id(4),
             }),
             vec![
                 "channel",
-                "kind",
+                "corrected_by",
                 "quote",
-                "recorder",
+                "reason",
                 "source_time_micros",
                 "speaker",
                 "statement",
                 "statement_id",
                 "topic_id",
                 "topic_version",
+                "version",
             ],
-            include_str!("../../domain/tests/golden/client_relay_statement_recorded.canonical.hex"),
+            include_str!(
+                "../../domain/tests/golden/client_relay_statement_corrected.canonical.hex"
+            ),
+        ),
+        (
+            ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+                statement: 2,
+                supersedes: Some(1),
+                ..answer
+            }),
+            superseding_keys,
+            include_str!(
+                "../../domain/tests/golden/client_relay_statement_recorded_supersedes.canonical.hex"
+            ),
         ),
     ];
     for (event, expected_keys, golden) in cases {
         let variant = match &event {
             ClientRelayEvent::ClientQuestionPosed(_) => "ClientQuestionPosed",
             ClientRelayEvent::ClientStatementRecorded(_) => "ClientStatementRecorded",
+            ClientRelayEvent::ClientStatementCorrected(_) => "ClientStatementCorrected",
         };
         let domain = DomainEvent::ClientRelay(event);
         let recorded = record_of(&domain, client_relay_stream_id(id(1)));
@@ -1535,6 +1584,23 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, expected_keys);
+        // Every payload key is a canonical key; the canonical map adds only
+        // `event_type`.
+        let stored = recorded.header.payload.as_bytes();
+        for key in &keys {
+            assert!(contains(stored, key.as_bytes()), "canonical key {key}");
+        }
+        assert!(contains(stored, variant.as_bytes()), "canonical event type");
+        if let Some(supersedes) = fields.get("supersedes") {
+            assert_eq!(supersedes, &serde_json::json!(1));
+        }
+        if let Some(reason) = fields.get("reason") {
+            assert_eq!(
+                reason,
+                &serde_json::json!({ "content_id": id(10), "version": 1 })
+            );
+            assert_eq!(fields["version"], serde_json::json!(2));
+        }
         if let Some(kind) = fields.get("kind") {
             assert_eq!(kind, &serde_json::json!({ "Answer": { "question": 1 } }));
             assert_eq!(fields["channel"].as_str(), Some("Email"));
@@ -1561,9 +1627,10 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
 fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
-        agreement::decision_stream_id, client_relay_stream_id, context_cause, ChangeCause,
-        ChangeCauseKind, ChangeTarget, ClientChannel, ClientContextTarget, ClientRelayEvent,
-        ClientStatementKind, ClientStatementRecorded, ContentRef, TopicContextAdvanced,
+        agreement::decision_stream_id, client_relay_stream_id, context_cause, revision_cause,
+        ChangeCause, ChangeCauseKind, ChangeTarget, ClientChannel, ClientContextTarget,
+        ClientRelayEvent, ClientStatementKind, ClientStatementRecorded, ContentRef,
+        TopicContextAdvanced,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ContentRef {
@@ -1584,6 +1651,7 @@ fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
         source_time_micros: 1_762_128_000_000_000,
         recorder: id(4),
         changes: None,
+        supersedes: None,
     };
     let marked = ClientStatementRecorded {
         changes: Some(vec![
@@ -1685,6 +1753,9 @@ fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
     };
     assert_eq!(context_cause(id(10), &marked), Some(cause.clone()));
     assert_eq!(context_cause(id(10), &unmarked), None);
+    // A correction or supersession writes the same carrier shape: the same
+    // golden bytes for the same target and source event.
+    assert_eq!(revision_cause(id(10), id(2)), cause);
     let domain = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
         schema_version: 1,
         topic_id: id(1),
@@ -1762,6 +1833,7 @@ fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_key
             source_time_micros: 1_762_128_000_000_000,
             recorder: id(4),
             changes: None,
+            supersedes: None,
         },
     ));
     let recorded = record_of(&opinion, client_relay_stream_id(id(1)));

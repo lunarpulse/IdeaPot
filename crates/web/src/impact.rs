@@ -217,6 +217,10 @@ fn claim_text(claim: &ImpactClaimWire) -> String {
             "“{}” — {}. Marked as changed by the client statement.",
             claim.claim, claim.state
         ),
+        ImpactClaimRoleWire::InterpretsClientStatement => format!(
+            "“{}” — {}. Interprets the changed client statement.",
+            claim.claim, claim.state
+        ),
     };
     match claim.review {
         ImpactClaimReviewWire::ReviewNeeded => format!("{role} Review needed."),
@@ -233,6 +237,7 @@ fn role_attr(role: ImpactClaimRoleWire) -> &'static str {
         ImpactClaimRoleWire::Premise => "premise",
         ImpactClaimRoleWire::PremiseChain => "premise_chain",
         ImpactClaimRoleWire::ChangedByClientStatement => "changed_by_client_statement",
+        ImpactClaimRoleWire::InterpretsClientStatement => "interprets_client_statement",
     }
 }
 
@@ -571,9 +576,26 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                     blockquote { id: "{id}-client-quote", class: "whitespace-pre-wrap", "{statement.quote}" }
                     p { id: "{id}-client-source", "Said by {statement.speaker} · {crate::client_relay::channel_text(&statement.channel)} · said on {utc_date(statement.source_time_micros)}" }
                     p { id: "{id}-client-recorder", "Recorded by {statement.recorder} at Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" }
-                    h3 { class: "mt-3 font-semibold", "Marked as changed" }
-                    ul { id: "{id}-client-targets",
-                        for (index, target) in statement.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                    match &statement.revision {
+                        None => rsx! {},
+                        Some(ImpactClientRevisionWire::Corrected { version: _, reason, corrected_by, corrected_at_micros, previous }) => rsx! {
+                            p { id: "{id}-client-correction", "Corrected by {corrected_by} · {utc(*corrected_at_micros)}. Reason: {reason}" }
+                            p { "Earlier wording (v{previous.version}):" }
+                            blockquote { id: "{id}-client-previous-quote", class: "whitespace-pre-wrap", "{previous.quote}" }
+                            p { id: "{id}-client-previous-source", "Said by {previous.speaker} · {crate::client_relay::channel_text(&previous.channel)} · said on {utc_date(previous.source_time_micros)}" }
+                        },
+                        Some(ImpactClientRevisionWire::Supersedes { statement: earlier, previous }) => rsx! {
+                            p { id: "{id}-client-supersedes", "Supersedes client statement {earlier}. What the client said earlier:" }
+                            blockquote { id: "{id}-client-previous-quote", class: "whitespace-pre-wrap", "{previous.quote}" }
+                            p { id: "{id}-client-previous-source", "Said by {previous.speaker} · {crate::client_relay::channel_text(&previous.channel)} · said on {utc_date(previous.source_time_micros)}" }
+                            a { class: "block underline", href: "{crate::client_relay::client_statement_href(topic_id, *earlier)}", "Open statement {earlier} (S-11)" }
+                        },
+                    }
+                    if !statement.targets.is_empty() {
+                        h3 { class: "mt-3 font-semibold", "Marked as changed" }
+                        ul { id: "{id}-client-targets",
+                            for (index, target) in statement.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                        }
                     }
                     a { class: "block underline", href: "{crate::client_relay::client_statement_href(topic_id, statement.statement)}", "Open the client statement (S-11)" }
                 }
@@ -1524,6 +1546,7 @@ mod tests {
                     text: "Archive every folder".into(),
                 },
             ],
+            revision: None,
         });
         change.claims = vec![
             claim(
@@ -1648,6 +1671,131 @@ mod tests {
         assert!(
             !html.contains("Client answer (client statement, verbatim)"),
             "{html}"
+        );
+    }
+
+    fn earlier_wording(version: u64) -> ideapot_wire::client_relay::ClientWordingWire {
+        ideapot_wire::client_relay::ClientWordingWire {
+            version,
+            quote: "We keep both teams.".into(),
+            speaker: "Ms. Han".into(),
+            channel: ideapot_wire::client_relay::ClientChannelWire::Email,
+            source_time_micros: 0,
+        }
+    }
+
+    #[test]
+    fn a_correction_row_shows_the_earlier_wording_the_reason_and_the_interpreting_claims() {
+        let mut change = client_statement_row(8);
+        change.causes = vec![
+            "Client statement 1 (an answer to question 2) was corrected to wording v2.".into(),
+        ];
+        let statement = change
+            .client_statement
+            .as_mut()
+            .expect("a client statement row");
+        statement.revision = Some(ImpactClientRevisionWire::Corrected {
+            version: 2,
+            reason: "Misheard the team count.".into(),
+            corrected_by: "consultant".into(),
+            corrected_at_micros: 7_000_000,
+            previous: earlier_wording(1),
+        });
+        // The corrected statement was never marked.
+        statement.targets.clear();
+        change.claims = vec![
+            claim(
+                10,
+                ImpactClaimRoleWire::InterpretsClientStatement,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+            claim(
+                12,
+                ImpactClaimRoleWire::InterpretsClientStatement,
+                ImpactClaimReviewWire::ReviewedSince,
+            ),
+        ];
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v8";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"client_statement_recorded\""),
+                &format!("<ul id=\"{row}-causes\"><li>Client statement 1 (an answer to question 2) was corrected to wording v2.</li></ul>"),
+                &format!("<div id=\"{row}-client-statement\"><p>Client answer (client statement, verbatim)</p>"),
+                &format!("<blockquote id=\"{row}-client-quote\" class=\"whitespace-pre-wrap\">We dropped the second team.\nOnly one team now.</blockquote>"),
+                &format!("<p id=\"{row}-client-recorder\">"),
+                &format!("<p id=\"{row}-client-correction\">Corrected by consultant · 1970-01-01 00:00:07 UTC. Reason: Misheard the team count.</p>"),
+                "<p>Earlier wording (v1):</p>",
+                &format!("<blockquote id=\"{row}-client-previous-quote\" class=\"whitespace-pre-wrap\">We keep both teams.</blockquote>"),
+                &format!("<p id=\"{row}-client-previous-source\">Said by Ms. Han · Email · said on 1970-01-01 UTC</p>"),
+                "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/client-relay#client-statement-1\">Open the client statement (S-11)</a></div>",
+                "Affected claims",
+                "data-claim-role=\"interprets_client_statement\"",
+                "“Claim 10” — Verified fact. Interprets the changed client statement. Review needed. ",
+                "data-claim-role=\"interprets_client_statement\"",
+                "“Claim 12” — Verified fact. Interprets the changed client statement. Reviewed since this change. ",
+            ],
+        );
+        // No marks: no "Marked as changed" heading or list, and no
+        // supersession block.
+        for absent in [
+            "Marked as changed".to_owned(),
+            format!("{row}-client-targets"),
+            format!("{row}-client-supersedes"),
+        ] {
+            assert!(!html.contains(&absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_supersession_row_shows_what_the_client_said_earlier_and_links_both_statements() {
+        let mut change = client_statement_row(9);
+        change.causes = vec![
+            "Client statement 3 (an answer to question 2) supersedes client statement 1.".into(),
+        ];
+        let statement = change
+            .client_statement
+            .as_mut()
+            .expect("a client statement row");
+        statement.statement = 3;
+        statement.revision = Some(ImpactClientRevisionWire::Supersedes {
+            statement: 1,
+            previous: earlier_wording(2),
+        });
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v9";
+        let relay = "/topics/00000000-0000-0000-0000-000000000007/client-relay";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<div id=\"{row}-client-statement\"><p>Client answer (client statement, verbatim)</p>"),
+                &format!("<p id=\"{row}-client-recorder\">"),
+                &format!("<p id=\"{row}-client-supersedes\">Supersedes client statement 1. What the client said earlier:</p>"),
+                &format!("<blockquote id=\"{row}-client-previous-quote\" class=\"whitespace-pre-wrap\">We keep both teams.</blockquote>"),
+                &format!("<p id=\"{row}-client-previous-source\">Said by Ms. Han · Email · said on 1970-01-01 UTC</p>"),
+                &format!("<a class=\"block underline\" href=\"{relay}#client-statement-1\">Open statement 1 (S-11)</a>"),
+                // The new statement's own marks follow.
+                "<h3 class=\"mt-3 font-semibold\">Marked as changed</h3>",
+                &format!("<ul id=\"{row}-client-targets\">"),
+                &format!("<a class=\"block underline\" href=\"{relay}#client-statement-3\">Open the client statement (S-11)</a></div>"),
+            ],
+        );
+        assert!(
+            !html.contains(&format!("{row}-client-correction")),
+            "{html}"
+        );
+        assert_eq!(
+            claim_text(&claim(
+                10,
+                ImpactClaimRoleWire::InterpretsClientStatement,
+                ImpactClaimReviewWire::NotApplicable
+            )),
+            "“Claim 10” — Verified fact. Interprets the changed client statement."
+        );
+        assert_eq!(
+            role_attr(ImpactClaimRoleWire::InterpretsClientStatement),
+            "interprets_client_statement"
         );
     }
 

@@ -2244,16 +2244,31 @@ fn participation_scope_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
-/// Questions and the client's verbatim answer share topic 100's relay stream.
+/// Questions, the client's verbatim answer, its correction and what the
+/// client said later share topic 100's relay stream.
 fn client_relay_page() -> Vec<SequencedEvent> {
     use ideapot_application::{
         client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
-        ClientStatementKind, ClientStatementRecorded,
+        ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded,
     };
     let topic = Uuid::from_u128(100);
     let reference = |n: u128| ContentRef {
         content_id: Uuid::from_u128(n),
         version: 1,
+    };
+    let answer = ClientStatementRecorded {
+        statement: 1,
+        statement_id: Uuid::from_u128(971),
+        topic_id: topic,
+        topic_version: 1,
+        kind: ClientStatementKind::Answer { question: 1 },
+        quote: reference(972),
+        speaker: reference(973),
+        channel: ClientChannel::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: Uuid::from_u128(1),
+        changes: None,
+        supersedes: None,
     };
     [
         ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
@@ -2263,18 +2278,28 @@ fn client_relay_page() -> Vec<SequencedEvent> {
             author: Uuid::from_u128(3),
             body: reference(970),
         }),
-        ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+        ClientRelayEvent::ClientStatementRecorded(answer.clone()),
+        ClientRelayEvent::ClientStatementCorrected(ClientStatementCorrected {
             statement: 1,
             statement_id: Uuid::from_u128(971),
             topic_id: topic,
             topic_version: 1,
-            kind: ClientStatementKind::Answer { question: 1 },
-            quote: reference(972),
-            speaker: reference(973),
-            channel: ClientChannel::Email,
+            version: 2,
+            quote: reference(974),
+            speaker: reference(975),
+            channel: ClientChannel::Call,
             source_time_micros: 1_762_128_000_000_000,
-            recorder: Uuid::from_u128(1),
-            changes: None,
+            reason: reference(976),
+            corrected_by: Uuid::from_u128(1),
+        }),
+        ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+            statement: 2,
+            statement_id: Uuid::from_u128(977),
+            quote: reference(978),
+            speaker: reference(979),
+            recorder: Uuid::from_u128(2),
+            supersedes: Some(1),
+            ..answer
         }),
     ]
     .into_iter()
@@ -2295,8 +2320,8 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
     for removed in [false, true] {
         for viewer in [1, 2, 3, 4] {
             let mut page = client_relay_page();
-            page.push(other_topic_sentinel(3));
-            let (state, _, reads) = fixture_as(page, 3, viewer);
+            page.push(other_topic_sentinel(5));
+            let (state, _, reads) = fixture_as(page, 5, viewer);
             {
                 let mut topics = reads.topics.lock();
                 let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
@@ -2330,7 +2355,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
                 (ChangeKind::AccessRecheck, None)
             );
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=2 {
+                for position in 1..=4 {
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
                         (decoded(&change), change.kind, change.topic_id),
@@ -2350,7 +2375,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(3),
+                    LedgerPosition(5),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),
@@ -2411,6 +2436,7 @@ fn marked_client_answer_page() -> Vec<SequencedEvent> {
                     channel: ClientChannel::Meeting,
                     source_time_micros: 1_762_128_000_000_000,
                     recorder: Uuid::from_u128(3),
+                    supersedes: None,
                     changes: Some(vec![
                         ClientContextTarget::Claim {
                             id: Uuid::from_u128(990),

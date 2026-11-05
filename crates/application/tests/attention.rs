@@ -15,14 +15,14 @@ use std::{
 
 use async_trait::async_trait;
 use ideapot_application::{
-    answer_expert_request, approve_data_processing, ask_question, decline_expert_request,
-    dispatch_expert_request, handle_agreement, handle_membership, handle_open_topic,
-    handle_share_items, handle_understanding, handle_workbench, mark_attention_read,
-    notification_preferences_stream_id, officialize_decision, open_ai_session,
+    answer_expert_request, approve_data_processing, ask_question, correct_client_statement,
+    decline_expert_request, dispatch_expert_request, handle_agreement, handle_membership,
+    handle_open_topic, handle_share_items, handle_understanding, handle_workbench,
+    mark_attention_read, notification_preferences_stream_id, officialize_decision, open_ai_session,
     ports::topic::TopicListSnapshot,
-    raise_question_limit, read_notification_settings, record_execution_progress,
-    register_execution, request_expert_clarification, resume_ai_session, set_notification_settings,
-    state_execution_judgment,
+    pose_client_question, raise_question_limit, read_notification_settings, record_client_answer,
+    record_execution_progress, register_execution, request_expert_clarification, resume_ai_session,
+    set_notification_settings, state_execution_judgment, supersede_client_statement,
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
@@ -32,13 +32,15 @@ use ideapot_application::{
     },
     withdraw_expert_answer, withdraw_expert_request, AccessReadPort, Actor, ActorKind,
     AiSessionReadPort, ApproveDataProcessing, AttentionCommandPorts, AttentionError,
-    AttentionItemKey, AttentionReadPorts, AttentionService, DomainEvent, ExecutionJudgment,
-    ExpertRequestStatus, ExpertRequestSummary, IdPort, LedgerPosition, LedgerReaderPort,
-    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    NotificationDelivery, NotificationEvent, OfficializeDecisionRequest, OpenTopicRequest,
-    PartialPerspective, PortError, Principal, RecordExecutionProgressRequest, RecordedDomainEvent,
-    RegisterExecutionRequest, Reversibility, ShareItemsPorts, SharingService,
-    StateExecutionJudgmentRequest, TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts,
+    AttentionItemKey, AttentionReadPorts, AttentionService, ClientChannel,
+    CorrectClientStatementRequest, DomainEvent, ExecutionJudgment, ExpertRequestStatus,
+    ExpertRequestSummary, IdPort, LedgerPosition, LedgerReaderPort, MembershipAction,
+    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, NotificationDelivery,
+    NotificationEvent, OfficializeDecisionRequest, OpenTopicRequest, PartialPerspective, PortError,
+    PoseClientQuestionRequest, Principal, RecordClientAnswerRequest,
+    RecordExecutionProgressRequest, RecordedDomainEvent, RegisterExecutionRequest, Reversibility,
+    ShareItemsPorts, SharingService, StateExecutionJudgmentRequest,
+    SupersedeClientStatementRequest, TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts,
     TopicListItem, TopicListPort, TopicUnderstandingService, TopicWorkbenchService,
     UnderstandingReads, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
@@ -50,9 +52,9 @@ use ideapot_wire::{
     },
     AttentionCategoryWire as Category, AttentionImportanceWire as Importance, AttentionItemWire,
     AttentionListWire, AttentionPremiseWire, AttentionScreenWire as Screen, AttentionSummaryWire,
-    ClaimReviewNeedWire, MaterialCitationWire, NotificationDeliveryWire as Delivery,
-    NotificationSettingsWire, ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire,
-    WorkbenchActionWire, WorkbenchCommandWire,
+    ClaimReviewNeedWire, ClientStatementCitationWire, MaterialCitationWire,
+    NotificationDeliveryWire as Delivery, NotificationSettingsWire, ShareItemsWire,
+    ShareSelectionWire, SharingPreviewRequestWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use parking_lot::Mutex;
 
@@ -78,6 +80,8 @@ const NEW_YEARS_EVE_MS: i64 = 1_735_603_200_000;
 const CHANGED: &str = "Evidence you cited changed after you recorded this claim.";
 const UNAVAILABLE: &str = "Evidence you cited was withdrawn or became unavailable.";
 const PRIVATE_REVISED: &str = "Your Only-me material cited here was revised.";
+const STATEMENT_CHANGED: &str =
+    "A client statement your claim interprets was corrected or superseded.";
 const INVALID_KEYS: &str = "Choose an item to mark as read";
 const IMPACT_LINK: &str = "Review the impact (S-09)";
 
@@ -3093,6 +3097,16 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
     w.withdraw_material(OWNER, gone).await;
     let withdrawn_at = w.topic_version().await;
     assert!(withdrawn_at > revised_at);
+    // The bystander records a client statement the related member's claim
+    // interprets, then corrects it: that claim's contributor's item only.
+    w.client_question(OWNER).await;
+    let statement = w.client_answer(B, "SECRET-CLIENT-WORDS").await;
+    w.interpreting_claim(R, &[(statement, 1)]).await;
+    let corrected_at = w
+        .correct_statement(B, statement, 1)
+        .await
+        .expect("a cited statement advances the context");
+    assert!(corrected_at > withdrawn_at);
 
     let workbench = TopicWorkbenchService::new(
         w.store.clone(),
@@ -3131,6 +3145,9 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
                         }
                         // An Only-me revision is no S-09 change.
                         ClaimReviewNeedWire::PrivateMaterialRevised => (PRIVATE_REVISED, None),
+                        ClaimReviewNeedWire::CitedClientStatementChanged => {
+                            (STATEMENT_CHANGED, Some(impact_anchor(corrected_at)))
+                        }
                     };
                     assert_eq!(items[0].reason, reason);
                     let links: Vec<(&str, &str, Screen)> = items[0]
@@ -3157,6 +3174,7 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
         ClaimReviewNeedWire::CitedEvidenceChanged,
         ClaimReviewNeedWire::EvidenceUnavailable,
         ClaimReviewNeedWire::PrivateMaterialRevised,
+        ClaimReviewNeedWire::CitedClientStatementChanged,
     ] {
         assert!(needs.contains(&need), "{need:?} exercised");
     }
@@ -3263,6 +3281,207 @@ async fn executions_and_their_judgments_add_no_item_and_change_no_members_list()
     for (viewer, list) in MEMBERS.into_iter().zip(&before) {
         assert_eq!(&w.list(viewer).await, list, "viewer {viewer}");
     }
+}
+
+// ── Client statements a claim interprets ────────────────────────────────────
+
+/// 2024-02-27T00:00:00Z, the day before `BASE_MS`: when the client spoke.
+const SAID_MICROS: i64 = (BASE_MS - DAY_MS) * 1_000;
+
+fn statement_citations(statements: &[(u64, u64)]) -> Vec<ClientStatementCitationWire> {
+    statements
+        .iter()
+        .map(|&(statement, version)| ClientStatementCitationWire { statement, version })
+        .collect()
+}
+
+impl World {
+    /// `who` keeps client question 1.
+    async fn client_question(&self, who: u128) {
+        pose_client_question(
+            &self.scope_ports(),
+            &human(who),
+            PoseClientQuestionRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                question: "SECRET-CLIENT-QUESTION".into(),
+            },
+        )
+        .await
+        .expect("question kept");
+    }
+
+    /// `who` records the client's unmarked answer to question 1; its
+    /// statement number.
+    async fn client_answer(&self, who: u128, quote: &str) -> u64 {
+        record_client_answer(
+            &self.scope_ports(),
+            &human(who),
+            RecordClientAnswerRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                question: 1,
+                quote: quote.into(),
+                speaker: "SECRET-SPEAKER".into(),
+                channel: ClientChannel::Email,
+                source_time_micros: SAID_MICROS,
+                changes: Vec::new(),
+            },
+        )
+        .await
+        .expect("answer recorded")
+        .statement
+        .expect("a statement")
+    }
+
+    /// `who` corrects statement `statement` at wording `version`; the topic
+    /// version the correction advanced the context to, if it did.
+    async fn correct_statement(&self, who: u128, statement: u64, version: u64) -> Option<u64> {
+        correct_client_statement(
+            &self.scope_ports(),
+            &human(who),
+            CorrectClientStatementRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                statement,
+                version,
+                quote: "SECRET-CORRECTED-WORDS".into(),
+                speaker: "SECRET-SPEAKER".into(),
+                channel: ClientChannel::Email,
+                source_time_micros: SAID_MICROS,
+                reason: "SECRET-CORRECTION-REASON".into(),
+            },
+        )
+        .await
+        .expect("statement corrected")
+        .context_topic_version
+    }
+
+    /// `who` records what the client said later instead of `supersedes`,
+    /// unmarked; the new statement number and the topic version it advanced
+    /// the context to, if it did.
+    async fn supersede_statement(&self, who: u128, supersedes: u64) -> (u64, Option<u64>) {
+        let receipt = supersede_client_statement(
+            &self.scope_ports(),
+            &human(who),
+            SupersedeClientStatementRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                supersedes,
+                quote: "SECRET-LATER-WORDS".into(),
+                speaker: "SECRET-SPEAKER".into(),
+                channel: ClientChannel::Call,
+                source_time_micros: SAID_MICROS,
+                changes: Vec::new(),
+            },
+        )
+        .await
+        .expect("later statement recorded");
+        assert_eq!(receipt.supersedes, supersedes);
+        (receipt.statement, receipt.context_topic_version)
+    }
+
+    /// `who`'s uncertainty interpreting `(statement, version)` citations.
+    async fn interpreting_claim(&self, who: u128, statements: &[(u64, u64)]) -> Uuid {
+        let mut action =
+            Self::claim_action("Uncertainty", "SECRET-INTERPRETATION", None, Vec::new());
+        if let WorkbenchActionWire::RecordClaim { interprets, .. } = &mut action {
+            *interprets = statement_citations(statements);
+        }
+        self.wb(who, action).await
+    }
+
+    /// `who` reviews claim `claim_id` at `version`, citing `statements`
+    /// instead.
+    async fn reinterpret(
+        &self,
+        who: u128,
+        claim_id: Uuid,
+        version: u64,
+        statements: &[(u64, u64)],
+    ) {
+        let action = WorkbenchActionWire::ReviewClaim {
+            claim_id,
+            version,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: Vec::new(),
+            result: "SECRET-REVIEW-RESULT".into(),
+            interprets: Some(statement_citations(statements)),
+        };
+        self.wb(who, action).await;
+    }
+}
+
+#[tokio::test]
+async fn a_corrected_or_superseded_client_statement_is_the_interpreting_contributors_item() {
+    let w = World::new(4).await;
+    w.client_question(OWNER).await;
+    let first = w.client_answer(R, "SECRET-CLIENT-WORDS").await;
+    let spare = w.client_answer(R, "SECRET-CLIENT-SPARE").await;
+    let own = w.interpreting_claim(OWNER, &[(first, 1)]).await;
+    let other = w.interpreting_claim(B, &[(first, 1)]).await;
+    // The recorder's own claim interprets a statement that never changes.
+    w.interpreting_claim(R, &[(spare, 1)]).await;
+    w.none_of(&MEMBERS, "C2").await;
+
+    // The recorder corrects the cited statement: the topic advances, and
+    // each citing contributor, only that one, gets an item keyed on the
+    // correction and linking to its S-09 row.
+    w.at(BASE_MS + 10_000);
+    let corrected_at = w
+        .correct_statement(R, first, 1)
+        .await
+        .expect("a cited statement advances the context");
+    let corrected = |claim| {
+        c2(STATEMENT_CHANGED, claim, micros(BASE_MS + 10_000))
+            .with_impact(impact_anchor(corrected_at))
+    };
+    let corrected_key = w.shows(&[OWNER], &corrected(own)).await;
+    w.shows(&[B], &corrected(other)).await;
+    w.hides(&[R, B], &corrected(own)).await;
+    w.hides(&[OWNER, R], &corrected(other)).await;
+    w.none_of(&[R], "C2").await;
+
+    // Citing the current wording again clears the contributor's item only.
+    w.reinterpret(OWNER, own, 1, &[(first, 2)]).await;
+    w.hides(&[OWNER], &corrected(own)).await;
+    w.shows(&[B], &corrected(other)).await;
+
+    // A later statement superseding the cited one is now the latest change:
+    // both items are keyed on it and link to its S-09 row.
+    w.at(BASE_MS + 20_000);
+    let (later, superseded_at) = w.supersede_statement(OWNER, first).await;
+    let superseded_at = superseded_at.expect("a cited statement advances the context");
+    assert!(superseded_at > corrected_at);
+    let superseded = |claim| {
+        c2(STATEMENT_CHANGED, claim, micros(BASE_MS + 20_000))
+            .with_impact(impact_anchor(superseded_at))
+    };
+    let superseded_key = w.shows(&[OWNER], &superseded(own)).await;
+    assert_ne!(superseded_key, corrected_key);
+    w.shows(&[B], &superseded(other)).await;
+    w.none_of(&[R], "C2").await;
+
+    // Interpreting the end of the chain as well clears it.
+    w.reinterpret(OWNER, own, 2, &[(first, 2), (later, 1)])
+        .await;
+    w.hides(&[OWNER], &superseded(own)).await;
+    w.shows(&[B], &superseded(other)).await;
+
+    // A later statement superseding an unrelated statement advances nothing;
+    // a claim citing only the earlier statement afterwards is keyed on that
+    // later statement, without an S-09 link since it has no row.
+    w.at(BASE_MS + 30_000);
+    let aside = w.client_answer(R, "SECRET-CLIENT-ASIDE").await;
+    let before = w.topic_version().await;
+    let (_, advanced) = w.supersede_statement(B, aside).await;
+    assert_eq!((advanced, w.topic_version().await), (None, before));
+    w.at(BASE_MS + 40_000);
+    let past = w.interpreting_claim(B, &[(aside, 1)]).await;
+    w.shows(&[B], &c2(STATEMENT_CHANGED, past, micros(BASE_MS + 30_000)))
+        .await;
+    w.none_of(&[R], "C2").await;
 }
 
 // ── Participation objections ────────────────────────────────────────────────

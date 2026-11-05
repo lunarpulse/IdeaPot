@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ideapot_domain::{
-    claim::{EpistemicState, ObjectionStatus, RelationKind},
+    claim::{ClientStatementCitation, EpistemicState, ObjectionStatus, RelationKind},
+    client_relay::{client_relay_stream_id, ClientRelayEvent},
     expert_exchange::ExpertExchangeStatus,
     notification::{AttentionCategory, AttentionItemKey},
 };
@@ -372,24 +373,33 @@ pub(super) fn claim_review_items(
         let Some(need) = read.workbench.claim_review_need(claim) else {
             continue;
         };
-        let cited: BTreeSet<Uuid> = refs
-            .current
-            .evidence
-            .iter()
-            .map(|citation| citation.material_id)
-            .filter(|id| allowed.contains(id))
-            .collect();
-        let change = read.s0.events.iter().rev().find_map(|record| {
-            let material = match &record.event {
-                DomainEvent::MaterialRevised(event) => event.material_id,
-                DomainEvent::MaterialWithdrawn(event) => event.material_id,
-                DomainEvent::MaterialAccessLost(event) => event.material_id,
-                _ => return None,
-            };
-            cited
-                .contains(&material)
-                .then_some((record.header.event_id, record.header.recorded_at))
-        });
+        let change = match need {
+            ClaimReviewNeedWire::CitedClientStatementChanged => {
+                cited_statement_change(read, claim, refs.current.interprets.as_deref())
+            }
+            ClaimReviewNeedWire::CitedEvidenceChanged
+            | ClaimReviewNeedWire::EvidenceUnavailable
+            | ClaimReviewNeedWire::PrivateMaterialRevised => {
+                let cited: BTreeSet<Uuid> = refs
+                    .current
+                    .evidence
+                    .iter()
+                    .map(|citation| citation.material_id)
+                    .filter(|id| allowed.contains(id))
+                    .collect();
+                read.s0.events.iter().rev().find_map(|record| {
+                    let material = match &record.event {
+                        DomainEvent::MaterialRevised(event) => event.material_id,
+                        DomainEvent::MaterialWithdrawn(event) => event.material_id,
+                        DomainEvent::MaterialAccessLost(event) => event.material_id,
+                        _ => return None,
+                    };
+                    cited
+                        .contains(&material)
+                        .then_some((record.header.event_id, record.header.recorded_at))
+                })
+            }
+        };
         let recorded = || {
             read.s0
                 .events
@@ -417,6 +427,9 @@ pub(super) fn claim_review_items(
             ClaimReviewNeedWire::PrivateMaterialRevised => {
                 "Your Only-me material cited here was revised."
             }
+            ClaimReviewNeedWire::CitedClientStatementChanged => {
+                "A client statement your claim interprets was corrected or superseded."
+            }
         };
         let mut item = read.draft(
             "claim_review_needed",
@@ -433,14 +446,56 @@ pub(super) fn claim_review_items(
         item.premise = claim_premise(claim);
         item.links = vec![link("Open your claim", format!("claim-{}", claim.claim_id))];
         // Only a change with an S-09 row links there: Only-me revisions,
-        // withdrawals and lost locations advance no topic version, so they
-        // have no row and get no link (no heading fallback for C2).
+        // withdrawals, lost locations and corrections or later statements
+        // that changed no context advance no topic version, so they have no
+        // row and get no link (no heading fallback for C2).
         if let Some(anchor) = impact_anchor(read, change.map(|(event_id, _)| event_id)) {
             item.links.push(impact_link_to(anchor));
         }
         items.push(item);
     }
     items
+}
+
+/// The last correction of, or later client statement superseding, a client
+/// statement the claim currently interprets, on this topic's relay stream:
+/// `(event id, recorded at)` keying a `CitedClientStatementChanged` item.
+/// Statements are matched by entity id for corrections and by S-11 number
+/// for later statements; computed from `s0` only.
+fn cited_statement_change(
+    read: &TopicRead<'_>,
+    claim: &ClaimWire,
+    interprets: Option<&[ClientStatementCitation]>,
+) -> Option<(Uuid, i64)> {
+    let ids: BTreeSet<Uuid> = interprets
+        .unwrap_or_default()
+        .iter()
+        .map(|citation| citation.statement_id)
+        .collect();
+    let numbers: BTreeSet<u64> = claim
+        .interprets
+        .iter()
+        .map(|citation| citation.statement)
+        .collect();
+    let stream_id = client_relay_stream_id(read.topic_id);
+    read.s0.events.iter().rev().find_map(|record| {
+        if record.header.stream_id != stream_id {
+            return None;
+        }
+        let changed = match &record.event {
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementCorrected(event)) => {
+                event.topic_id == read.topic_id && ids.contains(&event.statement_id)
+            }
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(event)) => {
+                event.topic_id == read.topic_id
+                    && event
+                        .supersedes
+                        .is_some_and(|superseded| numbers.contains(&superseded))
+            }
+            _ => false,
+        };
+        changed.then_some((record.header.event_id, record.header.recorded_at))
+    })
 }
 
 pub(super) fn objection_items(

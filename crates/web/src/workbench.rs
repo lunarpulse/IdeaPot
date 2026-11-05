@@ -419,6 +419,9 @@ pub fn TopicWorkbench(
                                     a { class: "block underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
                                 }
                                 if data.claim_evidence_unavailable(claim) { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
+                                if data.claim_cited_client_statement_changed(claim) {
+                                    {client_statement_review(data, claim)}
+                                }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
                                 details { id: "claim-history-{claim.claim_id}",
                                     summary { "Review history" }
@@ -1346,13 +1349,25 @@ const REVIEW_CITATIONS_HELP: &str = "Current citations start selected. Uncheckin
 const MAX_CITED_STATEMENTS: usize = 8;
 const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
 
-/// The client statements a claim cites, by number, at the cited version. A
-/// review starts from the target claim's current citations, a new claim
-/// from none.
-fn initial_citations(mode: &str, target: Option<Uuid>, claims: &[ClaimWire]) -> BTreeMap<u64, u64> {
+/// The client statements a claim cites, by number. A review starts from the
+/// target claim's current citations, each at the statement's current
+/// wording version, so keeping a citation of a since-corrected statement
+/// re-cites its current wording; a new claim starts from none.
+fn initial_citations(
+    mode: &str,
+    target: Option<Uuid>,
+    claims: &[ClaimWire],
+    statements: &[ClientStatementCandidateWire],
+) -> BTreeMap<u64, u64> {
     current_client_citations(mode, target, claims)
         .iter()
-        .map(|citation| (citation.statement, citation.version))
+        .map(|citation| {
+            let version = statements
+                .iter()
+                .find(|candidate| candidate.statement == citation.statement)
+                .map_or(citation.version, |candidate| candidate.version);
+            (citation.statement, version)
+        })
         .collect()
 }
 
@@ -1384,7 +1399,8 @@ fn cited(selected: &BTreeMap<u64, u64>) -> Result<Vec<ClientStatementCitationWir
 }
 
 /// A review replaces the claim's citations only when the choice differs
-/// from them; an unchanged choice sends nothing and keeps them.
+/// from them, a different wording version of the same statement included;
+/// an unchanged choice sends nothing and keeps them.
 fn review_citations(
     chosen: Vec<ClientStatementCitationWire>,
     current: &[ClientStatementCitationWire],
@@ -1407,19 +1423,77 @@ fn statement_kind_text(kind: ClientStatementKindWire, question: Option<u64>) -> 
 }
 
 /// The accessible name of a citable statement: its number, its kind, when
-/// the client said it and who recorded it; never its words.
+/// the client said it and who recorded it, its wording version once
+/// corrected and the statement that superseded it; never its words.
 fn statement_choice(statement: &ClientStatementCandidateWire) -> String {
     let stamp = utc(statement.source_time_micros);
     let date = stamp
         .split_once(' ')
         .map_or(stamp.as_str(), |(date, _)| date);
-    format!(
+    let mut name = format!(
         "Client statement {} — {} · said on {} · recorded by {}",
         statement.statement,
         statement_kind_text(statement.kind, statement.question),
         date,
         statement.recorder
-    )
+    );
+    if statement.version > 1 {
+        name.push_str(&format!(" · wording v{}", statement.version));
+    }
+    if let Some(later) = statement.superseded_by {
+        name.push_str(&format!(" · superseded by statement {later}"));
+    }
+    name
+}
+
+/// Each cited client statement that was corrected after it was cited, or
+/// superseded without the claim citing the latest statement of its chain,
+/// with the link text that says which; a corrected one says so first.
+fn client_statement_changes(data: &TopicWorkbenchWire, claim: &ClaimWire) -> Vec<(u64, String)> {
+    claim
+        .interprets
+        .iter()
+        .filter_map(|citation| {
+            let candidate = data
+                .client_statements
+                .iter()
+                .find(|candidate| candidate.statement == citation.statement)?;
+            let s = citation.statement;
+            if candidate.version != citation.version {
+                return Some((
+                    s,
+                    format!(
+                        "Client statement {s} (now wording v{}; cited v{})",
+                        candidate.version, citation.version
+                    ),
+                ));
+            }
+            candidate.superseded_by?;
+            let head = data.client_statement_head(s);
+            (!claim.interprets.iter().any(|cited| cited.statement == head)).then(|| {
+                (
+                    s,
+                    format!("Client statement {s} (superseded by statement {head})"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The review line of a claim whose cited client statement was corrected or
+/// superseded, then a link to each such statement on S-11.
+fn client_statement_review(data: &TopicWorkbenchWire, claim: &ClaimWire) -> Element {
+    let id = format!("claim-{}", claim.claim_id);
+    rsx! {
+        p { id: "{id}-client-statement-changed", "Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed." }
+        ul { id: "{id}-client-statement-changes",
+            for (statement, text) in client_statement_changes(data, claim) {
+                li { key: "{statement}",
+                    a { class: "underline", href: "{crate::client_relay::client_statement_href(data.topic_id, statement)}", "{text}" }
+                }
+            }
+        }
+    }
 }
 
 /// A cited statement's link text, named by its number and kind as read.
@@ -1927,7 +2001,7 @@ fn WorkbenchForm(
     let mut registration_generation = use_signal(|| 0_u64);
     let mut field_errors = use_signal(Fields::new);
     let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
-    let mut citations = use_signal(|| initial_citations(mode, target, &claims));
+    let mut citations = use_signal(|| initial_citations(mode, target, &claims, &statements));
     // Keep the citation baseline with the draft version, not the latest live
     // props: an unknown replacement/clear must reconstruct the same action.
     let mut citation_baseline =
@@ -1944,7 +2018,7 @@ fn WorkbenchForm(
     let mut applied_reload = use_signal(|| reload_generation);
     let mut message = use_signal(|| None::<String>);
     use_effect(use_reactive!(
-        |viewed_version, initial_fields, claims, materials, reload_generation| {
+        |viewed_version, initial_fields, claims, materials, statements, reload_generation| {
             let _ = viewed_version;
             let reloading = *applied_reload.peek() != reload_generation;
             applied_reload.set(reload_generation);
@@ -1973,7 +2047,7 @@ fn WorkbenchForm(
                 fields.write().extend(initial_fields);
                 if mode == "Review claim" || mode == "Record claim" {
                     evidence.set(initial_evidence(mode, target, &claims, &materials));
-                    citations.set(initial_citations(mode, target, &claims));
+                    citations.set(initial_citations(mode, target, &claims, &statements));
                     let current = current_client_citations(mode, target, &claims);
                     if citation_baseline.peek().as_slice() != current {
                         citation_baseline.set(current.to_vec());
@@ -3762,6 +3836,7 @@ mod interpretation_tests {
             question,
             recorder: "consultant".into(),
             source_time_micros: 86_400_000_000,
+            superseded_by: None,
         }
     }
 
@@ -4044,12 +4119,184 @@ mod interpretation_tests {
         assert_eq!(review_citations(vec![cite(1)], &[]), Some(vec![cite(1)]));
         // A review starts from the target claim's citations; a new claim from none.
         let claims = [claim(vec![cite(1), cite(3)])];
+        let statements = [candidate(1, Some(1)), candidate(3, None)];
         assert_eq!(
-            initial_citations("Review claim", Some(Uuid::from_u128(1)), &claims),
+            initial_citations(
+                "Review claim",
+                Some(Uuid::from_u128(1)),
+                &claims,
+                &statements
+            ),
             BTreeMap::from([(1, 1), (3, 1)])
         );
-        assert!(initial_citations("Record claim", Some(Uuid::from_u128(1)), &claims).is_empty());
-        assert!(initial_citations("Review claim", Some(Uuid::from_u128(9)), &claims).is_empty());
+        assert!(initial_citations(
+            "Record claim",
+            Some(Uuid::from_u128(1)),
+            &claims,
+            &statements
+        )
+        .is_empty());
+        assert!(initial_citations(
+            "Review claim",
+            Some(Uuid::from_u128(9)),
+            &claims,
+            &statements
+        )
+        .is_empty());
+    }
+
+    /// Statement 1 corrected to wording 2 after the claim cited wording 1:
+    /// the review starts from the current wording, so keeping the citation
+    /// re-cites it and clears the review need; a statement the read no
+    /// longer lists keeps its cited version.
+    #[test]
+    fn a_review_keeps_a_citation_at_the_current_wording_and_sends_it_when_the_version_moved() {
+        let target = Some(Uuid::from_u128(1));
+        let claims = [claim(vec![cite(1), cite(3)])];
+        let mut corrected = candidate(1, Some(1));
+        corrected.version = 2;
+        let selected = initial_citations("Review claim", target, &claims, &[corrected]);
+        assert_eq!(selected, BTreeMap::from([(1, 2), (3, 1)]));
+        let chosen = cited(&selected).expect("cited");
+        assert_eq!(
+            review_citations(
+                chosen.clone(),
+                current_client_citations("Review claim", target, &claims)
+            ),
+            Some(vec![
+                ClientStatementCitationWire {
+                    statement: 1,
+                    version: 2
+                },
+                cite(3)
+            ]),
+            "the same numbers at a newer wording are a change"
+        );
+        // Uncorrected statements start at their cited version: no change.
+        let selected = initial_citations(
+            "Review claim",
+            target,
+            &claims,
+            &[candidate(1, Some(1)), candidate(3, None)],
+        );
+        assert_eq!(
+            review_citations(
+                cited(&selected).expect("cited"),
+                current_client_citations("Review claim", target, &claims)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_checkbox_name_says_a_corrected_wording_and_a_supersession() {
+        let mut said = candidate(1, Some(1));
+        assert_eq!(statement_choice(&said), ANSWER_CHOICE);
+        said.version = 2;
+        assert_eq!(
+            statement_choice(&said),
+            format!("{ANSWER_CHOICE} · wording v2")
+        );
+        said.superseded_by = Some(3);
+        assert_eq!(
+            statement_choice(&said),
+            format!("{ANSWER_CHOICE} · wording v2 · superseded by statement 3")
+        );
+        said.version = 1;
+        assert_eq!(
+            statement_choice(&said),
+            format!("{ANSWER_CHOICE} · superseded by statement 3")
+        );
+    }
+
+    fn relay_workbench(statements: Vec<ClientStatementCandidateWire>) -> TopicWorkbenchWire {
+        TopicWorkbenchWire {
+            schema_version: 1,
+            topic_id: Uuid::from_u128(TOPIC),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+            purpose_version: 1,
+            purpose_change: None,
+            topic_version: 4,
+            read_at_micros: 0,
+            related_members: vec![],
+            invariants: vec![],
+            materials: vec![],
+            claims: vec![],
+            relations: vec![],
+            summary: vec![],
+            inaccessible_evidence_count: 0,
+            client_statements: statements,
+        }
+    }
+
+    #[component]
+    fn ReviewLineHarness(data: TopicWorkbenchWire, claim: ClaimWire) -> Element {
+        client_statement_review(&data, &claim)
+    }
+
+    #[test]
+    fn a_claim_citing_a_changed_statement_links_each_change_to_s11() {
+        let mut corrected = candidate(1, Some(1));
+        corrected.version = 2;
+        let mut superseded = candidate(2, None);
+        superseded.superseded_by = Some(4);
+        let mut middle = candidate(4, None);
+        middle.superseded_by = Some(5);
+        let data = relay_workbench(vec![corrected, superseded, middle, candidate(5, None)]);
+        let citing = claim(vec![cite(1), cite(2)]);
+        assert!(data.claim_cited_client_statement_changed(&citing));
+        assert_eq!(
+            client_statement_changes(&data, &citing),
+            vec![
+                (
+                    1,
+                    "Client statement 1 (now wording v2; cited v1)".to_owned()
+                ),
+                (
+                    2,
+                    "Client statement 2 (superseded by statement 5)".to_owned()
+                ),
+            ]
+        );
+        let mut vdom = VirtualDom::new_with_props(
+            ReviewLineHarness,
+            ReviewLineHarnessProps {
+                data: data.clone(),
+                claim: citing.clone(),
+            },
+        );
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        let id = "claim-00000000-0000-0000-0000-000000000001";
+        let relay = "/topics/00000000-0000-0000-0000-000000000003/client-relay";
+        assert_eq!(
+            html,
+            format!(
+                "<p id=\"{id}-client-statement-changed\">Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.</p><ul id=\"{id}-client-statement-changes\"><li><a class=\"underline\" href=\"{relay}#client-statement-1\">Client statement 1 (now wording v2; cited v1)</a></li><li><a class=\"underline\" href=\"{relay}#client-statement-2\">Client statement 2 (superseded by statement 5)</a></li></ul>"
+            )
+        );
+        // Citing the latest statement of the chain too interprets the change
+        // itself: only the correction is left.
+        let both = claim(vec![cite(1), cite(2), cite(5)]);
+        assert_eq!(
+            client_statement_changes(&data, &both),
+            vec![(
+                1,
+                "Client statement 1 (now wording v2; cited v1)".to_owned()
+            )]
+        );
+        // Current citations need no review.
+        let current = claim(vec![
+            ClientStatementCitationWire {
+                statement: 1,
+                version: 2,
+            },
+            cite(5),
+        ]);
+        assert!(!data.claim_cited_client_statement_changed(&current));
+        assert!(client_statement_changes(&data, &current).is_empty());
+        assert_eq!(data.claim_review_need(&current), None);
     }
 
     #[test]

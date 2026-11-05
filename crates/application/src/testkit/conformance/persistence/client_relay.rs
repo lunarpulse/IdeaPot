@@ -568,6 +568,7 @@ pub(super) async fn client_relay(
         source_time_micros: SAID_ON,
         recorder: owner,
         changes: None,
+        supersedes: None,
     };
     assert_eq!(
         relay_event(&answered_batch.events[0]),
@@ -783,6 +784,7 @@ pub(super) async fn client_relay(
             source_time_micros: SAID_ON,
             recorder: member,
             changes: None,
+            supersedes: None,
         }
     );
 
@@ -909,6 +911,9 @@ pub(super) async fn client_relay(
                         recorded_at_micros: relay_events[1].header.recorded_at,
                         context_change: None,
                         interpretations: vec![],
+                        corrections: vec![],
+                        superseded_by: None,
+                        supersedes: None,
                     },
                     ClientAnswerWire {
                         statement: 2,
@@ -921,6 +926,9 @@ pub(super) async fn client_relay(
                         recorded_at_micros: relay_events[3].header.recorded_at,
                         context_change: None,
                         interpretations: vec![],
+                        corrections: vec![],
+                        superseded_by: None,
+                        supersedes: None,
                     },
                 ],
             },

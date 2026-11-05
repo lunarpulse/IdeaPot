@@ -7,6 +7,10 @@ use crate::{
     AccessReadPort, AccessService, ChangeCause, ChangeCauseKind, ChangeTarget, ContentStorePort,
     DomainEvent, RecordedPremiseChange, Uuid, WorkbenchSnapshot,
 };
+use ideapot_domain::client_relay::{
+    self, client_relay_stream_id, context_cause, revision_cause, ClientRelayEvent,
+    ClientRelayState, ClientStatementCorrected, ClientStatementRecorded, StatementRecord,
+};
 
 pub(crate) const GENERIC_REASON: &str = "Topic context changed — review your understanding again.";
 
@@ -274,18 +278,70 @@ pub(crate) fn scope_objection_source<'a>(
     Some((raised, source))
 }
 
-/// A client-statement cause names a statement on this topic's relay stream
-/// that marked existing records as changed. Only current members get its
-/// reason; anyone else, and any forged carrier, gets the generic sentence.
+/// The relay-stream source of a client-statement cause, as the cause names
+/// it. Every variant is a current member's view of this topic's relay
+/// stream; the cause's target and source event are fixed by the variant.
+pub(crate) enum ClientStatementSource<'a> {
+    /// A statement the recorder marked as changing the existing context.
+    Recorded {
+        recorded: &'a ClientStatementRecorded,
+        record: &'a crate::RecordedDomainEvent,
+    },
+    /// A later statement that supersedes `superseded`, which is the earlier
+    /// statement as it stood just before the later one was recorded.
+    Superseding {
+        recorded: &'a ClientStatementRecorded,
+        superseded: Box<StatementRecord>,
+        record: &'a crate::RecordedDomainEvent,
+    },
+    /// A recorder's correction of `original`'s wording.
+    Corrected {
+        original: &'a ClientStatementRecorded,
+        corrected: &'a ClientStatementCorrected,
+        record: &'a crate::RecordedDomainEvent,
+    },
+}
+
+impl<'a> ClientStatementSource<'a> {
+    /// The source event: the statement recording or the correction.
+    pub(crate) fn record(&self) -> &'a crate::RecordedDomainEvent {
+        match self {
+            Self::Recorded { record, .. }
+            | Self::Superseding { record, .. }
+            | Self::Corrected { record, .. } => record,
+        }
+    }
+}
+
+/// This topic's relay state folded from the relay-stream events before
+/// `index` in the snapshot; `None` when that prefix does not fold.
+pub(crate) fn relay_state_before(
+    snapshot: &WorkbenchSnapshot,
+    index: usize,
+) -> Option<ClientRelayState> {
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = client_relay_stream_id(topic_id);
+    let mut state = ClientRelayState::default();
+    for record in snapshot.events.get(..index)? {
+        if let DomainEvent::ClientRelay(event) = &record.event {
+            if record.header.stream_id == stream_id && event.topic_id() == topic_id {
+                client_relay::evolve(&mut state, record.header.event_id, event).ok()?;
+            }
+        }
+    }
+    Some(state)
+}
+
+/// A client-statement cause names, on this topic's relay stream, a statement
+/// that marked existing records as changed, a later statement that
+/// superseded an earlier one, or a correction of a statement's wording. Only
+/// current members get its reason; anyone else, and any forged carrier, gets
+/// the generic sentence.
 pub(crate) fn client_statement_source<'a>(
     viewer: Uuid,
     snapshot: &'a WorkbenchSnapshot,
     cause: &ChangeCause,
-) -> Option<(
-    &'a ideapot_domain::client_relay::ClientStatementRecorded,
-    &'a crate::RecordedDomainEvent,
-)> {
-    use ideapot_domain::client_relay::{client_relay_stream_id, context_cause, ClientRelayEvent};
+) -> Option<ClientStatementSource<'a>> {
     if cause.kind != ChangeCauseKind::ClientStatementRecorded
         || !snapshot.access.facts.members.contains(&viewer)
     {
@@ -296,25 +352,69 @@ pub(crate) fn client_statement_source<'a>(
     };
     let topic_id = snapshot.access.facts.topic_id;
     let stream_id = client_relay_stream_id(topic_id);
-    snapshot
-        .events
-        .iter()
-        .find_map(|record| match &record.event {
-            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(event))
-                if record.header.event_id == cause.event_id
-                    && record.header.stream_id == stream_id
-                    && event.statement_id == id
-                    && event.topic_id == topic_id
-                    && event
-                        .changes
-                        .as_ref()
-                        .is_some_and(|changes| !changes.is_empty())
-                    && context_cause(record.header.event_id, event).as_ref() == Some(cause) =>
-            {
-                Some((event, record))
+    let (index, record) = snapshot.events.iter().enumerate().find(|(_, record)| {
+        record.header.event_id == cause.event_id && record.header.stream_id == stream_id
+    })?;
+    let DomainEvent::ClientRelay(event) = &record.event else {
+        return None;
+    };
+    match event {
+        ClientRelayEvent::ClientStatementRecorded(recorded)
+            if recorded.statement_id == id && recorded.topic_id == topic_id =>
+        {
+            match recorded.supersedes {
+                None => (recorded
+                    .changes
+                    .as_ref()
+                    .is_some_and(|changes| !changes.is_empty())
+                    && context_cause(record.header.event_id, recorded).as_ref() == Some(cause))
+                .then_some(ClientStatementSource::Recorded { recorded, record }),
+                Some(superseded) => {
+                    if revision_cause(record.header.event_id, recorded.statement_id) != *cause {
+                        return None;
+                    }
+                    // Statement n is on the relay before the later one; it
+                    // is kept as it stood then.
+                    let before = relay_state_before(snapshot, index)?
+                        .statements
+                        .into_iter()
+                        .find(|earlier| earlier.recorded.statement == superseded)?;
+                    Some(ClientStatementSource::Superseding {
+                        recorded,
+                        superseded: Box::new(before),
+                        record,
+                    })
+                }
             }
-            _ => None,
-        })
+        }
+        ClientRelayEvent::ClientStatementCorrected(corrected)
+            if corrected.statement_id == id
+                && corrected.topic_id == topic_id
+                && revision_cause(record.header.event_id, corrected.statement_id) == *cause =>
+        {
+            let original =
+                snapshot.events[..index]
+                    .iter()
+                    .find_map(|earlier| match &earlier.event {
+                        DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(
+                            recorded,
+                        )) if earlier.header.stream_id == stream_id
+                            && recorded.statement_id == id
+                            && recorded.topic_id == topic_id
+                            && recorded.statement == corrected.statement =>
+                        {
+                            Some(recorded)
+                        }
+                        _ => None,
+                    })?;
+            Some(ClientStatementSource::Corrected {
+                original,
+                corrected,
+                record,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
@@ -577,16 +677,37 @@ async fn resolve(
             )))
         }
         ChangeCauseKind::ClientStatementRecorded => {
-            let Some((statement, _)) = client_statement_source(viewer, snapshot, cause) else {
+            let Some(source) = client_statement_source(viewer, snapshot, cause) else {
                 return Ok(None);
             };
-            // The quote stays on S-11/S-09; a reason sentence never carries it.
-            Ok(Some(format!(
-                "Client statement {} recorded by {} changed the existing context at Topic v{}.",
-                statement.statement,
-                super::member_name(snapshot, statement.recorder),
-                context.topic_version
-            )))
+            // The quote and a correction's reason stay on S-11/S-09; a reason
+            // sentence never carries them.
+            Ok(Some(match source {
+                ClientStatementSource::Recorded { recorded, .. } => format!(
+                    "Client statement {} recorded by {} changed the existing context at Topic v{}.",
+                    recorded.statement,
+                    super::member_name(snapshot, recorded.recorder),
+                    context.topic_version
+                ),
+                ClientStatementSource::Superseding {
+                    recorded,
+                    superseded,
+                    ..
+                } => format!(
+                    "Client statement {} recorded by {}, which supersedes client statement {}, changed the existing context at Topic v{}.",
+                    recorded.statement,
+                    super::member_name(snapshot, recorded.recorder),
+                    superseded.recorded.statement,
+                    context.topic_version
+                ),
+                ClientStatementSource::Corrected { corrected, .. } => format!(
+                    "Client statement {} corrected by {} to wording v{} changed the existing context at Topic v{}.",
+                    corrected.statement,
+                    super::member_name(snapshot, corrected.corrected_by),
+                    corrected.version,
+                    context.topic_version
+                ),
+            }))
         }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,
@@ -792,7 +913,7 @@ mod client_statement_tests {
     use ideapot_domain::{
         client_relay::{
             client_relay_stream_id, context_cause, ClientChannel, ClientContextTarget,
-            ClientRelayEvent, ClientStatementKind, ClientStatementRecorded,
+            ClientQuestionPosed, ClientRelayEvent, ClientStatementKind, ClientStatementRecorded,
         },
         topic::TopicContextAdvanced,
     };
@@ -852,6 +973,7 @@ mod client_statement_tests {
                 id: id(8),
                 version: 1,
             }]),
+            supersedes: None,
         };
         let cause = context_cause(id(7), &statement).expect("a marked statement has a cause");
         let snapshot = WorkbenchSnapshot {
@@ -973,14 +1095,307 @@ mod client_statement_tests {
         statement(&mut unmarked).changes = None;
         let mut empty = snapshot.clone();
         statement(&mut empty).changes = Some(Vec::new());
+        let mut self_superseding = snapshot.clone();
+        statement(&mut self_superseding).supersedes = Some(1);
         let mut other_statement = snapshot;
         statement(&mut other_statement).statement_id = id(99);
-        for forged in [wrong_stream, other_topic, unmarked, empty, other_statement] {
+        for forged in [
+            wrong_stream,
+            other_topic,
+            unmarked,
+            empty,
+            self_superseding,
+            other_statement,
+        ] {
             assert!(client_statement_source(id(2), &forged, &cause).is_none());
             assert!(!valid_cause(id(2), &forged, &[], &cause, None, None));
             assert_eq!(
                 reason_for(id(2), &forged).await,
                 vec![GENERIC_REASON.to_owned()]
+            );
+        }
+    }
+
+    const TOPIC: u128 = 1;
+    const EARLIER_ID: u128 = 3;
+    const LATER_ID: u128 = 6;
+    const EARLIER: usize = 1;
+    const CORRECTION: usize = 2;
+    const LATER: usize = 4;
+
+    fn reference(content: u128) -> ContentRef {
+        ContentRef {
+            content_id: id(content),
+            version: 1,
+        }
+    }
+
+    fn relay(event_id: u128, event: ClientRelayEvent) -> RecordedDomainEvent {
+        recorded(
+            id(event_id),
+            client_relay_stream_id(id(TOPIC)),
+            DomainEvent::ClientRelay(event),
+        )
+    }
+
+    fn carrier(event_id: u128, cause: ChangeCause) -> RecordedDomainEvent {
+        recorded(
+            id(event_id),
+            id(TOPIC),
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: id(TOPIC),
+                material_id: None,
+                material_version: None,
+                cause: Some(cause),
+                advanced_by: id(2),
+            }),
+        )
+    }
+
+    fn answer(
+        statement: u64,
+        statement_id: u128,
+        recorder: u128,
+        supersedes: Option<u64>,
+    ) -> ClientStatementRecorded {
+        ClientStatementRecorded {
+            statement,
+            statement_id: id(statement_id),
+            topic_id: id(TOPIC),
+            topic_version: 0,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: reference(50 + u128::from(statement)),
+            speaker: reference(60),
+            channel: ClientChannel::Meeting,
+            source_time_micros: 0,
+            recorder: id(recorder),
+            changes: None,
+            supersedes,
+        }
+    }
+
+    fn relay_event(snapshot: &mut WorkbenchSnapshot, index: usize) -> &mut ClientRelayEvent {
+        match &mut snapshot.events[index].event {
+            DomainEvent::ClientRelay(event) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    fn correction(snapshot: &mut WorkbenchSnapshot) -> &mut ClientStatementCorrected {
+        match relay_event(snapshot, CORRECTION) {
+            ClientRelayEvent::ClientStatementCorrected(event) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    fn later(snapshot: &mut WorkbenchSnapshot) -> &mut ClientStatementRecorded {
+        match relay_event(snapshot, LATER) {
+            ClientRelayEvent::ClientStatementRecorded(event) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Unmarked statement 1 by recorder id(2), which id(2) corrects to
+    /// wording v2 (carrier at Topic v1), then statement 2 by member id(4)
+    /// that supersedes it (carrier at Topic v2). Returns the correction's
+    /// and the later statement's causes.
+    fn revisions() -> (WorkbenchSnapshot, ChangeCause, ChangeCause) {
+        let corrected = revision_cause(id(42), id(EARLIER_ID));
+        let superseding = revision_cause(id(44), id(LATER_ID));
+        let snapshot = WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: id(TOPIC),
+                    members: BTreeSet::from([id(2), id(4)]),
+                    related: BTreeSet::new(),
+                    version: 2,
+                },
+                authorization_position: LedgerPosition(10),
+            },
+            events: vec![
+                relay(
+                    40,
+                    ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
+                        question: 1,
+                        topic_id: id(TOPIC),
+                        topic_version: 0,
+                        author: id(2),
+                        body: reference(59),
+                    }),
+                ),
+                relay(
+                    41,
+                    ClientRelayEvent::ClientStatementRecorded(answer(1, EARLIER_ID, 2, None)),
+                ),
+                relay(
+                    42,
+                    ClientRelayEvent::ClientStatementCorrected(ClientStatementCorrected {
+                        statement: 1,
+                        statement_id: id(EARLIER_ID),
+                        topic_id: id(TOPIC),
+                        topic_version: 0,
+                        version: 2,
+                        quote: reference(70),
+                        speaker: reference(71),
+                        channel: ClientChannel::Call,
+                        source_time_micros: 0,
+                        reason: reference(72),
+                        corrected_by: id(2),
+                    }),
+                ),
+                carrier(43, corrected.clone()),
+                relay(
+                    44,
+                    ClientRelayEvent::ClientStatementRecorded(answer(2, LATER_ID, 4, Some(1))),
+                ),
+                carrier(45, superseding.clone()),
+            ],
+            handles: BTreeMap::from([(id(2), "recorder".into()), (id(4), "later".into())]),
+            artifact_streams: BTreeMap::new(),
+        };
+        (snapshot, corrected, superseding)
+    }
+
+    const CORRECTED_REASON: &str =
+        "Client statement 1 corrected by recorder to wording v2 changed the existing context at Topic v1.";
+    const SUPERSEDING_REASON: &str = "Client statement 2 recorded by later, which supersedes client statement 1, changed the existing context at Topic v2.";
+
+    #[tokio::test]
+    async fn a_correction_and_a_later_statement_read_their_own_sentences_for_every_member() {
+        let (snapshot, corrected, superseding) = revisions();
+        let causes = causes_since(id(2), &snapshot, &[], 0, None);
+        assert_eq!(causes.len(), 2);
+        assert_eq!(causes[0].cause(), &corrected);
+        assert_eq!(causes[0].topic_version, 1);
+        assert_eq!(causes[1].cause(), &superseding);
+        assert_eq!(causes[1].topic_version, 2);
+        assert!(causes.iter().all(ContextCause::valid));
+        for cause in [&corrected, &superseding] {
+            assert!(valid_cause(id(2), &snapshot, &[], cause, None, None));
+            assert!(!valid_cause(
+                id(2),
+                &snapshot,
+                &[],
+                cause,
+                Some(id(EARLIER_ID)),
+                None
+            ));
+            assert!(!valid_cause(id(2), &snapshot, &[], cause, None, Some(1)));
+        }
+        match client_statement_source(id(2), &snapshot, &corrected) {
+            Some(ClientStatementSource::Corrected {
+                original,
+                corrected,
+                record,
+            }) => {
+                assert_eq!(original.statement, 1);
+                assert_eq!(original.statement_id, id(EARLIER_ID));
+                assert_eq!(corrected.version, 2);
+                assert_eq!(record.header.event_id, id(42));
+            }
+            _ => panic!("the correction is the source"),
+        }
+        match client_statement_source(id(2), &snapshot, &superseding) {
+            Some(ClientStatementSource::Superseding {
+                recorded,
+                superseded,
+                record,
+            }) => {
+                assert_eq!(recorded.statement, 2);
+                assert_eq!(record.header.event_id, id(44));
+                // The earlier statement as it stood when it was superseded:
+                // corrected to wording v2, not superseded yet.
+                assert_eq!(superseded.recorded.statement, 1);
+                assert_eq!(superseded.version, 2);
+                assert_eq!(superseded.current.quote, reference(70));
+                assert_eq!(superseded.superseded_by, None);
+            }
+            _ => panic!("the later statement is the source"),
+        }
+        for viewer in [id(2), id(4)] {
+            assert_eq!(
+                reason_for(viewer, &snapshot).await,
+                vec![CORRECTED_REASON.to_owned(), SUPERSEDING_REASON.to_owned()]
+            );
+        }
+        // A viewer who is not a current member gets no specific reason.
+        assert!(client_statement_source(id(99), &snapshot, &corrected).is_none());
+        assert!(client_statement_source(id(99), &snapshot, &superseding).is_none());
+        assert_eq!(
+            reason_for(id(99), &snapshot).await,
+            vec![GENERIC_REASON.to_owned(), GENERIC_REASON.to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn forged_corrections_fall_back_to_the_generic_reason() {
+        let (snapshot, corrected, _) = revisions();
+        let mut wrong_stream = snapshot.clone();
+        wrong_stream.events[CORRECTION].header.stream_id = id(99);
+        let mut other_statement = snapshot.clone();
+        correction(&mut other_statement).statement_id = id(99);
+        let mut other_topic = snapshot.clone();
+        correction(&mut other_topic).topic_id = id(99);
+        let mut other_number = snapshot.clone();
+        correction(&mut other_number).statement = 2;
+        // A correction before any recording of its statement.
+        let mut not_recorded_before = snapshot.clone();
+        not_recorded_before.events.swap(EARLIER, CORRECTION);
+        // The carrier names the unmarked recording, not the correction.
+        let mut recording_source = snapshot;
+        if let DomainEvent::TopicContextAdvanced(event) = &mut recording_source.events[3].event {
+            event.cause = Some(revision_cause(id(41), id(EARLIER_ID)));
+        }
+        for forged in [
+            wrong_stream,
+            other_statement,
+            other_topic,
+            other_number,
+            not_recorded_before,
+        ] {
+            assert!(client_statement_source(id(2), &forged, &corrected).is_none());
+            assert!(!valid_cause(id(2), &forged, &[], &corrected, None, None));
+            assert_eq!(reason_for(id(2), &forged).await[0], GENERIC_REASON);
+        }
+        assert!(client_statement_source(
+            id(2),
+            &recording_source,
+            &revision_cause(id(41), id(EARLIER_ID))
+        )
+        .is_none());
+        assert_eq!(
+            reason_for(id(2), &recording_source).await[0],
+            GENERIC_REASON
+        );
+    }
+
+    #[tokio::test]
+    async fn forged_later_statements_fall_back_to_the_generic_reason() {
+        let (snapshot, _, superseding) = revisions();
+        let mut wrong_stream = snapshot.clone();
+        wrong_stream.events[LATER].header.stream_id = id(99);
+        let mut supersedes_itself = snapshot.clone();
+        later(&mut supersedes_itself).supersedes = Some(2);
+        let mut supersedes_unknown = snapshot.clone();
+        later(&mut supersedes_unknown).supersedes = Some(9);
+        // Neither superseding nor marked: no cause at all.
+        let mut plain = snapshot.clone();
+        later(&mut plain).supersedes = None;
+        let mut other_statement = snapshot;
+        later(&mut other_statement).statement_id = id(99);
+        for forged in [
+            wrong_stream,
+            supersedes_itself,
+            supersedes_unknown,
+            plain,
+            other_statement,
+        ] {
+            assert!(client_statement_source(id(2), &forged, &superseding).is_none());
+            assert!(!valid_cause(id(2), &forged, &[], &superseding, None, None));
+            assert_eq!(
+                reason_for(id(2), &forged).await,
+                vec![CORRECTED_REASON.to_owned(), GENERIC_REASON.to_owned()]
             );
         }
     }

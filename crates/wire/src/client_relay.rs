@@ -12,10 +12,11 @@
 //! members as `a former member`). The client's speaker is display text, never
 //! an account. Optional fields always serialize (as `null`) so the key set of
 //! every type is fixed; only the context-change additions (`changes`,
-//! `context_topic_version`, `context_change`, `context_targets`) and the
-//! opinion and interpretation additions (`opinions`, `interpretations`) are
-//! omitted when absent or empty, so a relay without them keeps its earlier
-//! bytes.
+//! `context_topic_version`, `context_change`, `context_targets`), the
+//! opinion and interpretation additions (`opinions`, `interpretations`) and
+//! the correction and supersession additions (`corrections`, `superseded_by`,
+//! `supersedes`, `cited_version`) are omitted when absent or empty, so a
+//! relay without them keeps its earlier bytes.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +103,46 @@ pub enum ClientContextMarkWire {
     Decision { wording_version: u64 },
 }
 
+/// Request to correct a transcription error in a recorded client statement:
+/// its whole new wording at the wording version on screen, and why. Only
+/// the member who recorded the statement can correct it.
+/// `source_time_micros` is UTC midnight of the day the client said it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectClientStatementWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub statement: u64,
+    /// The wording version on screen.
+    pub version: u64,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    pub source_time_micros: i64,
+    pub reason: String,
+}
+
+/// Request to record what the client said later instead of an earlier
+/// statement: a new statement of the same kind (an answer to the same
+/// question, or an opinion) that supersedes it.
+/// `source_time_micros` is UTC midnight of the day the client said it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupersedeClientStatementWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    /// The number of the statement the new one supersedes.
+    pub supersedes: u64,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    pub source_time_micros: i64,
+    /// What the client's words change, in the order marked; omitted when
+    /// nothing is marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ClientContextMarkWire>,
+}
+
 /// Result of a client relay command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayResultWire {
@@ -123,6 +164,34 @@ pub struct ClientOpinionResultWire {
     pub cursor: String,
     /// The topic version a marked opinion advanced the context to; omitted
     /// for an unmarked opinion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+}
+
+/// Result of correcting a client statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCorrectionResultWire {
+    pub statement: u64,
+    /// The new wording version.
+    pub version: u64,
+    pub cursor: String,
+    /// The topic version the correction advanced the context to; omitted
+    /// when the statement neither changed the context nor is cited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+}
+
+/// Result of recording what the client said later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientSupersessionResultWire {
+    /// The new statement's number.
+    pub statement: u64,
+    /// The number of the statement it supersedes.
+    pub supersedes: u64,
+    pub cursor: String,
+    /// The topic version the new statement advanced the context to; omitted
+    /// when nothing was marked and the superseded statement neither changed
+    /// the context nor is cited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_topic_version: Option<u64>,
 }
@@ -249,6 +318,25 @@ pub struct ClientAnswerWire {
     /// omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interpretations: Vec<ClientInterpretationWire>,
+    /// The corrections of a transcription error, ascending wording version;
+    /// the source fields above are the current wording. Omitted when the
+    /// statement was never corrected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<ClientCorrectionWire>,
+    /// The statement that records what the client said later instead;
+    /// omitted while this one is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u64>,
+    /// The earlier statement this one supersedes; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<ClientSupersedesWire>,
+}
+
+impl ClientAnswerWire {
+    /// The current wording version: 1 as recorded, then the last correction's.
+    pub fn version(&self) -> u64 {
+        wording_version(&self.corrections)
+    }
 }
 
 /// A client opinion: the same source fields as an answer, without a
@@ -275,6 +363,72 @@ pub struct ClientOpinionWire {
     /// omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interpretations: Vec<ClientInterpretationWire>,
+    /// The corrections of a transcription error, ascending wording version;
+    /// the source fields above are the current wording. Omitted when the
+    /// statement was never corrected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<ClientCorrectionWire>,
+    /// The statement that records what the client said later instead;
+    /// omitted while this one is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u64>,
+    /// The earlier statement this one supersedes; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<ClientSupersedesWire>,
+}
+
+impl ClientOpinionWire {
+    /// The current wording version: 1 as recorded, then the last correction's.
+    pub fn version(&self) -> u64 {
+        wording_version(&self.corrections)
+    }
+}
+
+fn wording_version(corrections: &[ClientCorrectionWire]) -> u64 {
+    corrections
+        .last()
+        .map_or(1, |correction| correction.version)
+}
+
+/// One wording of a client statement: the client's words, who said it, the
+/// channel and the day, at one wording version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientWordingWire {
+    pub version: u64,
+    /// The client's words, verbatim.
+    pub quote: String,
+    /// Who said it on the client side (display text).
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the client said it.
+    pub source_time_micros: i64,
+}
+
+/// One correction of a transcription error: the wording version it made
+/// current, why, by whom and when, and the wording it replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCorrectionWire {
+    pub version: u64,
+    pub reason: String,
+    /// The corrector's handle.
+    pub corrected_by: String,
+    pub corrected_at_micros: i64,
+    /// The topic version the correction advanced the context to; omitted
+    /// when it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    /// The wording this correction replaced (version `version - 1`).
+    pub previous: ClientWordingWire,
+}
+
+/// The earlier statement a statement supersedes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientSupersedesWire {
+    pub statement: u64,
+    /// The topic version recording the later statement advanced the context
+    /// to; omitted when it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
 }
 
 /// A team interpretation of a client statement: an S-02 claim that currently
@@ -290,4 +444,8 @@ pub struct ClientInterpretationWire {
     pub state: String,
     /// The claim author's handle.
     pub author: String,
+    /// The wording version the claim cites; omitted when it cites the
+    /// current wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cited_version: Option<u64>,
 }

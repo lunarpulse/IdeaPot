@@ -101,6 +101,7 @@ fn golden_opinion() -> ClientStatementRecorded {
         source_time_micros: SAID,
         recorder: id(4),
         changes: None,
+        supersedes: None,
     }
 }
 
@@ -327,6 +328,7 @@ fn statement(statement: u64, kind: ClientStatementKind, topic_id: Uuid) -> Clien
         source_time_micros: SAID,
         recorder: O,
         changes: None,
+        supersedes: None,
     }
 }
 
@@ -395,8 +397,11 @@ fn opinions_share_the_statement_numbers_and_are_never_answers() {
         Some(id(903))
     );
     assert!(state.statement_by_id(id(299)).is_none());
-    // Every statement is at wording version 1.
-    assert!(state.statements.iter().all(|record| record.version() == 1));
+    // Every statement is at wording version 1 with its recorded wording.
+    assert!(state.statements.iter().all(|record| record.version == 1
+        && record.corrections.is_empty()
+        && record.superseded_by.is_none()
+        && record.current.quote == record.recorded.quote));
 }
 
 #[test]
@@ -503,6 +508,7 @@ fn recording_an_opinion_needs_no_question_and_records_no_changes_unmarked() {
             source_time_micros: SAID,
             recorder: C,
             changes: None,
+            supersedes: None,
         })
     );
     let recorded = fx.decide(fx.command(O, Vec::new())).expect("unmarked");
@@ -740,9 +746,19 @@ fn every_statement_outside_this_topic_gets_the_same_refusal() {
     let other = fold(&[opined(1, OTHER), opined(2, OTHER)]).expect("other topic");
     // A state mixing another topic's statement after this topic's one.
     let mut mixed = fold(&[opined(1, TOPIC)]).expect("this topic");
+    let foreign = statement(2, ClientStatementKind::Opinion, OTHER);
     mixed.statements.push(StatementRecord {
         event_id: id(999),
-        recorded: statement(2, ClientStatementKind::Opinion, OTHER),
+        version: 1,
+        current: ClientWording {
+            quote: foreign.quote.clone(),
+            speaker: foreign.speaker.clone(),
+            channel: foreign.channel,
+            source_time_micros: foreign.source_time_micros,
+        },
+        corrections: Vec::new(),
+        superseded_by: None,
+        recorded: foreign,
     });
     let refusals = [
         cite_statements(&state, TOPIC, &[cite(999, 1)]),

@@ -190,9 +190,11 @@ pub use services::breadth_depth::{
     CheckBreadthDepthRequest, MissingMemberView,
 };
 pub use services::client_relay::{
-    fold_client_relay, pose_client_question, record_client_answer, record_client_opinion,
-    ClientOpinionReceipt, ClientRelayReceipt, ClientRelayService, PoseClientQuestionRequest,
-    RecordClientAnswerRequest, RecordClientOpinionRequest,
+    correct_client_statement, fold_client_relay, pose_client_question, record_client_answer,
+    record_client_opinion, supersede_client_statement, ClientCorrectionReceipt,
+    ClientOpinionReceipt, ClientRelayReceipt, ClientRelayService, ClientSupersessionReceipt,
+    CorrectClientStatementRequest, PoseClientQuestionRequest, RecordClientAnswerRequest,
+    RecordClientOpinionRequest, SupersedeClientStatementRequest,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -252,12 +254,15 @@ pub use ideapot_domain::claim::{
     ObjectionResolved, ObjectionStatus, RelationKind,
 };
 pub use ideapot_domain::client_relay::{
-    check_context_marks, cite_statements, client_relay_stream_id, context_cause,
-    decide_record_opinion, ClientChannel, ClientContextFacts, ClientContextMark,
-    ClientContextTarget, ClientQuestionPosed, ClientRelayError, ClientRelayEvent, ClientRelayState,
-    ClientStatementKind, ClientStatementRecorded, PoseClientQuestion, QuestionRecord,
+    authorize_correction, check_context_marks, cite_statements, client_relay_stream_id,
+    context_cause, decide_correct, decide_record_opinion, decide_supersede, revision_advances,
+    revision_cause, ClientChannel, ClientContextFacts, ClientContextMark, ClientContextTarget,
+    ClientQuestionPosed, ClientRelayError, ClientRelayEvent, ClientRelayState, ClientRevisionFacts,
+    ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded, ClientWording,
+    CorrectClientStatement, CorrectionRecord, PoseClientQuestion, QuestionRecord,
     RecordClientAnswer, RecordClientOpinion, StatementCite, StatementRecord,
-    CLIENT_RELAY_NAMESPACE, MAX_CITED_STATEMENTS, MAX_CONTEXT_TARGETS, SOURCE_TIME_LEEWAY_MICROS,
+    SupersedeClientStatement, CLIENT_RELAY_NAMESPACE, MAX_CITED_STATEMENTS, MAX_CONTEXT_TARGETS,
+    SOURCE_TIME_LEEWAY_MICROS,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

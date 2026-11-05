@@ -285,6 +285,7 @@ fn golden_recorded() -> ClientStatementRecorded {
         source_time_micros: SAID,
         recorder: id(4),
         changes: None,
+        supersedes: None,
     }
 }
 

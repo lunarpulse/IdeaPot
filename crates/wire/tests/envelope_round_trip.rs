@@ -2938,6 +2938,10 @@ fn impact_enums_are_snake_case() {
             ImpactClaimRoleWire::ChangedByClientStatement,
             r#""changed_by_client_statement""#,
         ),
+        (
+            ImpactClaimRoleWire::InterpretsClientStatement,
+            r#""interprets_client_statement""#,
+        ),
     ]);
     check(&[
         (ImpactClaimReviewWire::ReviewNeeded, r#""review_needed""#),
@@ -3681,6 +3685,7 @@ fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
                 text: "Ship the pilot.".into(),
             },
         ],
+        revision: None,
     };
     assert_eq!(
         keys(&statement),
@@ -3999,6 +4004,9 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         recorded_at_micros: 1_762_200_000_000_000,
         context_change: None,
         interpretations: vec![],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: None,
     };
     let relay = ClientRelayWire {
         questions: vec![
@@ -4153,6 +4161,9 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
             ],
         }),
         interpretations: vec![],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: None,
     };
     let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
     expected.push("context_change".into());
@@ -4352,6 +4363,7 @@ fn opinions_and_interpretations_add_only_their_keys() {
         text: "The pilot slips to April.".into(),
         state: "Uncertainty".into(),
         author: "tracer_observer".into(),
+        cited_version: None,
     };
     assert_eq!(keys(&interpretation), CLIENT_INTERPRETATION_KEYS);
     let opinion = ClientOpinionWire {
@@ -4365,6 +4377,9 @@ fn opinions_and_interpretations_add_only_their_keys() {
         recorded_at_micros: 1_762_200_000_000_000,
         context_change: None,
         interpretations: vec![],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: None,
     };
     // An opinion has exactly an answer's keys.
     assert_eq!(keys(&opinion), CLIENT_ANSWER_KEYS);
@@ -4379,6 +4394,9 @@ fn opinions_and_interpretations_add_only_their_keys() {
         recorded_at_micros: 1_762_200_000_000_000,
         context_change: None,
         interpretations: vec![interpretation.clone()],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: None,
     };
     let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
     expected.push("interpretations".into());
@@ -4593,6 +4611,7 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
             question: Some(1),
             recorder: "tracer_consultant".into(),
             source_time_micros: 1_762_128_000_000_000,
+            superseded_by: None,
         },
         ClientStatementCandidateWire {
             statement: 2,
@@ -4601,6 +4620,7 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
             question: None,
             recorder: "a former member".into(),
             source_time_micros: 1_762_128_000_000_000,
+            superseded_by: None,
         },
     ];
     for candidate in &candidates {
@@ -4635,4 +4655,348 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
     );
     // Only the topic id is an id; statements carry none.
     assert_eq!(text.matches("00000000-").count(), 1, "{text}");
+}
+
+#[test]
+fn correction_and_supersession_requests_and_results_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextMarkWire, ClientCorrectionResultWire,
+        ClientSupersessionResultWire, CorrectClientStatementWire, SupersedeClientStatementWire,
+    };
+    let correct = CorrectClientStatementWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        statement: 1,
+        version: 1,
+        quote: "W".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        reason: "Typo".into(),
+    };
+    assert_eq!(
+        keys(&correct),
+        [
+            "channel",
+            "command_id",
+            "quote",
+            "reason",
+            "source_time_micros",
+            "speaker",
+            "statement",
+            "topic_id",
+            "version"
+        ]
+    );
+    let text = serde_json::to_string(&correct).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","statement":1,"version":1,"quote":"W","speaker":"S","channel":"email","source_time_micros":1762128000000000,"reason":"Typo"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<CorrectClientStatementWire>(&text).unwrap(),
+        correct
+    );
+    // Unknown fields fail: a correction never changes the kind, the question
+    // or the marks, and names no corrector.
+    for extra in [
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","question":2"#),
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","changes":[]"#),
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","corrected_by":"m""#),
+    ] {
+        assert!(
+            serde_json::from_str::<CorrectClientStatementWire>(&extra).is_err(),
+            "{extra}"
+        );
+    }
+    let missing = text.replace(r#","reason":"Typo""#, "");
+    assert!(serde_json::from_str::<CorrectClientStatementWire>(&missing).is_err());
+
+    let supersede = SupersedeClientStatementWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        supersedes: 1,
+        quote: "W".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        changes: vec![],
+    };
+    assert_eq!(
+        keys(&supersede),
+        [
+            "channel",
+            "command_id",
+            "quote",
+            "source_time_micros",
+            "speaker",
+            "supersedes",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&supersede).unwrap();
+    assert_eq!(
+        serde_json::from_str::<SupersedeClientStatementWire>(&text).unwrap(),
+        supersede
+    );
+    let empty = text.replace('}', r#","changes":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<SupersedeClientStatementWire>(&empty).unwrap(),
+        supersede
+    );
+    for extra in [
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","question":1"#),
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","recorder":"m""#),
+    ] {
+        assert!(
+            serde_json::from_str::<SupersedeClientStatementWire>(&extra).is_err(),
+            "{extra}"
+        );
+    }
+    let marked = SupersedeClientStatementWire {
+        changes: vec![ClientContextMarkWire::Decision { wording_version: 1 }],
+        ..supersede.clone()
+    };
+    let mut expected = keys(&supersede);
+    expected.push("changes".into());
+    expected.sort();
+    assert_eq!(keys(&marked), expected);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert!(
+        text.ends_with(r#""changes":[{"decision":{"wording_version":1}}]}"#),
+        "{text}"
+    );
+
+    let corrected = ClientCorrectionResultWire {
+        statement: 1,
+        version: 2,
+        cursor: "c".into(),
+        context_topic_version: None,
+    };
+    assert_eq!(keys(&corrected), ["cursor", "statement", "version"]);
+    let advanced = ClientCorrectionResultWire {
+        context_topic_version: Some(5),
+        ..corrected.clone()
+    };
+    assert_eq!(
+        keys(&advanced),
+        ["context_topic_version", "cursor", "statement", "version"]
+    );
+    for result in [corrected, advanced] {
+        let text = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClientCorrectionResultWire>(&text).unwrap(),
+            result
+        );
+    }
+    let recorded = ClientSupersessionResultWire {
+        statement: 3,
+        supersedes: 1,
+        cursor: "c".into(),
+        context_topic_version: None,
+    };
+    assert_eq!(keys(&recorded), ["cursor", "statement", "supersedes"]);
+    let advanced = ClientSupersessionResultWire {
+        context_topic_version: Some(5),
+        ..recorded.clone()
+    };
+    assert_eq!(
+        serde_json::to_string(&advanced).unwrap(),
+        r#"{"statement":3,"supersedes":1,"cursor":"c","context_topic_version":5}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientSupersessionResultWire>(
+            &serde_json::to_string(&recorded).unwrap()
+        )
+        .unwrap(),
+        recorded
+    );
+}
+
+#[test]
+fn corrections_and_supersession_add_only_their_keys_to_a_statement() {
+    use ideapot_wire::{
+        ClientAnswerWire, ClientChannelWire, ClientCorrectionWire, ClientInterpretationWire,
+        ClientOpinionWire, ClientSupersedesWire, ClientWordingWire,
+    };
+    let answer = ClientAnswerWire {
+        statement: 1,
+        quote: "We need the pilot by April.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_consultant".into(),
+        topic_version: 3,
+        recorded_at_micros: 1_762_200_000_000_000,
+        context_change: None,
+        interpretations: vec![],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: None,
+    };
+    assert_eq!(keys(&answer), CLIENT_ANSWER_KEYS);
+    assert_eq!(answer.version(), 1);
+    let previous = ClientWordingWire {
+        version: 1,
+        quote: "We need the pilot by March.".into(),
+        speaker: "Ms. Han".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_041_600_000_000,
+    };
+    assert_eq!(
+        keys(&previous),
+        [
+            "channel",
+            "quote",
+            "source_time_micros",
+            "speaker",
+            "version"
+        ]
+    );
+    let correction = ClientCorrectionWire {
+        version: 2,
+        reason: "Misheard the month.".into(),
+        corrected_by: "tracer_consultant".into(),
+        corrected_at_micros: 1_762_300_000_000_000,
+        context_topic_version: None,
+        previous,
+    };
+    assert_eq!(
+        keys(&correction),
+        [
+            "corrected_at_micros",
+            "corrected_by",
+            "previous",
+            "reason",
+            "version"
+        ]
+    );
+    let advanced = ClientCorrectionWire {
+        context_topic_version: Some(4),
+        ..correction.clone()
+    };
+    assert_eq!(
+        serde_json::to_string(&advanced).unwrap(),
+        r#"{"version":2,"reason":"Misheard the month.","corrected_by":"tracer_consultant","corrected_at_micros":1762300000000000,"context_topic_version":4,"previous":{"version":1,"quote":"We need the pilot by March.","speaker":"Ms. Han","channel":"email","source_time_micros":1762041600000000}}"#
+    );
+    let corrected = ClientAnswerWire {
+        corrections: vec![advanced],
+        superseded_by: Some(3),
+        ..answer.clone()
+    };
+    assert_eq!(corrected.version(), 2);
+    let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
+    expected.extend(["corrections".into(), "superseded_by".into()]);
+    expected.sort();
+    assert_eq!(keys(&corrected), expected);
+    let text = serde_json::to_string(&corrected).unwrap();
+    assert!(
+        text.ends_with(r#""source_time_micros":1762041600000000}}],"superseded_by":3}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientAnswerWire>(&text).unwrap(),
+        corrected
+    );
+    assert!(!text.contains("00000000-"), "{text}");
+
+    let superseding = ClientOpinionWire {
+        statement: 3,
+        quote: "Two teams are enough.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_observer".into(),
+        topic_version: 4,
+        recorded_at_micros: 1_762_400_000_000_000,
+        context_change: None,
+        interpretations: vec![],
+        corrections: vec![],
+        superseded_by: None,
+        supersedes: Some(ClientSupersedesWire {
+            statement: 1,
+            context_topic_version: None,
+        }),
+    };
+    assert_eq!(superseding.version(), 1);
+    let text = serde_json::to_string(&superseding).unwrap();
+    assert!(
+        text.ends_with(r#""recorded_at_micros":1762400000000000,"supersedes":{"statement":1}}"#),
+        "{text}"
+    );
+    let advanced = ClientSupersedesWire {
+        statement: 1,
+        context_topic_version: Some(5),
+    };
+    assert_eq!(
+        serde_json::to_string(&advanced).unwrap(),
+        r#"{"statement":1,"context_topic_version":5}"#
+    );
+
+    // An interpretation names the wording it cites only when it is not the
+    // current one.
+    let interpretation = ClientInterpretationWire {
+        claim_id: Uuid::from_u128(7),
+        version: 2,
+        text: "The pilot slips.".into(),
+        state: "Uncertainty".into(),
+        author: "tracer_owner".into(),
+        cited_version: None,
+    };
+    assert_eq!(keys(&interpretation), CLIENT_INTERPRETATION_KEYS);
+    let stale = ClientInterpretationWire {
+        cited_version: Some(1),
+        ..interpretation
+    };
+    let text = serde_json::to_string(&stale).unwrap();
+    assert!(
+        text.ends_with(r#""author":"tracer_owner","cited_version":1}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientInterpretationWire>(&text).unwrap(),
+        stale
+    );
+}
+
+#[test]
+fn an_impact_client_revision_is_externally_tagged_and_omitted_when_absent() {
+    use ideapot_wire::{ClientChannelWire, ClientWordingWire, ImpactClientRevisionWire};
+    let previous = ClientWordingWire {
+        version: 1,
+        quote: "W1".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 0,
+    };
+    let corrected = ImpactClientRevisionWire::Corrected {
+        version: 2,
+        reason: "R".into(),
+        corrected_by: "tracer_consultant".into(),
+        corrected_at_micros: 5,
+        previous: previous.clone(),
+    };
+    let text = serde_json::to_string(&corrected).unwrap();
+    assert_eq!(
+        text,
+        r#"{"corrected":{"version":2,"reason":"R","corrected_by":"tracer_consultant","corrected_at_micros":5,"previous":{"version":1,"quote":"W1","speaker":"S","channel":"email","source_time_micros":0}}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactClientRevisionWire>(&text).unwrap(),
+        corrected
+    );
+    let supersedes = ImpactClientRevisionWire::Supersedes {
+        statement: 1,
+        previous,
+    };
+    let text = serde_json::to_string(&supersedes).unwrap();
+    assert!(
+        text.starts_with(r#"{"supersedes":{"statement":1,"previous":{"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactClientRevisionWire>(&text).unwrap(),
+        supersedes
+    );
+    assert!(!text.contains("00000000-"), "{text}");
 }

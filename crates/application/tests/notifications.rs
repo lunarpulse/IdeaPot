@@ -1320,6 +1320,7 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
             source_time_micros: 1_762_128_000_000_000,
             recorder: owner,
             changes: None,
+            supersedes: None,
         }))
     };
     let relay = client_relay_stream_id(topic);
@@ -1430,6 +1431,7 @@ async fn client_opinions_and_interpretation_claims_notify_members_with_their_exi
             source_time_micros: 1_762_128_000_000_000,
             recorder: consultant,
             changes: None,
+            supersedes: None,
         }))
     };
     let cited = vec![ClientStatementCitation {
@@ -1581,6 +1583,7 @@ async fn a_marked_client_statement_batch_notifies_current_members_with_every_cha
                 version: 1,
             },
         ]),
+        supersedes: None,
     };
     // The statement is the page's first event, so its header event id is
     // `Uuid::from_u128(1)`.
@@ -1707,4 +1710,195 @@ async fn a_marked_client_statement_batch_notifies_current_members_with_every_cha
         vec![None; 4]
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
+async fn client_statement_revisions_notify_current_members_with_every_changed_section() {
+    use ideapot_application::{
+        client_relay_stream_id, revision_cause, ClientChannel, ClientRelayEvent as R,
+        ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let first = Uuid::from_u128(800);
+    let later = Uuid::from_u128(801);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    // The consultant corrects the answer they recorded.
+    let corrected = |topic_id: Uuid| {
+        DomainEvent::ClientRelay(R::ClientStatementCorrected(ClientStatementCorrected {
+            statement: 1,
+            statement_id: first,
+            topic_id,
+            topic_version: 4,
+            version: 2,
+            quote: content(901),
+            speaker: content(902),
+            channel: ClientChannel::Email,
+            source_time_micros: 1_762_128_000_000_000,
+            reason: content(903),
+            corrected_by: consultant,
+        }))
+    };
+    // The owner records what the client said later instead.
+    let superseding = |topic_id: Uuid| {
+        DomainEvent::ClientRelay(R::ClientStatementRecorded(ClientStatementRecorded {
+            statement: 2,
+            statement_id: later,
+            topic_id,
+            topic_version: 5,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: content(904),
+            speaker: content(905),
+            channel: ClientChannel::Call,
+            source_time_micros: 1_762_128_000_000_000,
+            recorder: owner,
+            changes: None,
+            supersedes: Some(1),
+        }))
+    };
+    let advanced = |cause, advanced_by| {
+        DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+            schema_version: 1,
+            topic_id: topic,
+            material_id: None,
+            material_version: None,
+            cause: Some(cause),
+            advanced_by,
+        })
+    };
+    let relay = client_relay_stream_id(topic);
+    // A cited answer's correction batch (the correction, the caused advance,
+    // the opening and the halt of one irreversible execution), then a later
+    // statement superseding it with its own caused advance. Header event ids
+    // are the page positions.
+    let correction_cause = revision_cause(Uuid::from_u128(1), first);
+    let page = vec![
+        sequenced(1, relay, corrected(topic)),
+        sequenced(2, topic, advanced(correction_cause.clone(), consultant)),
+        sequenced(
+            3,
+            official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(700),
+                    agreed_topic_version: 4,
+                    topic_version: 5,
+                    causes: vec![correction_cause],
+                },
+            )),
+        ),
+        sequenced(
+            4,
+            execution_stream_id(topic),
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(600),
+                    topic_id: topic,
+                    topic_version: 5,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect: JudgmentRequestEffect::Halted,
+                },
+            )),
+        ),
+        sequenced(5, relay, superseding(topic)),
+        sequenced(
+            6,
+            topic,
+            advanced(revision_cause(Uuid::from_u128(5), later), owner),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 6,
+                },
+                authorization_position: LedgerPosition(6),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    // No new kind: a correction or a later statement is a client relay
+    // change, its reaction the sections it changed.
+    let told = vec![
+        Some((N::ClientRelay, topic)),
+        Some((N::Topic, topic)),
+        Some((N::Agreement, topic)),
+        Some((N::Execution, topic)),
+        Some((N::ClientRelay, topic)),
+        Some((N::Topic, topic)),
+    ];
+    // Related, recorder or neither, every current member is told only which
+    // sections changed (no words, reason or speaker); one page of one topic
+    // reads its facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 6]
+    );
+    // Another topic's correction and later statement tell nobody here.
+    let elsewhere = vec![
+        sequenced(
+            7,
+            client_relay_stream_id(other_topic),
+            corrected(other_topic),
+        ),
+        sequenced(
+            8,
+            client_relay_stream_id(other_topic),
+            superseding(other_topic),
+        ),
+    ];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None; 2],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: the removed recorder gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 6]
+    );
+    assert_eq!(access.notifications(related, &page).await.unwrap(), told);
 }

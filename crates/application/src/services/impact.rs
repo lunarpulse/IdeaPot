@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    context_reason::{self, ContextCause},
+    context_reason::{self, ClientStatementSource, ContextCause},
     member_name, premise, recheck_topic_access,
     workbench::{objection_models, state_label, WorkbenchError},
 };
@@ -17,8 +17,11 @@ use crate::{
 };
 use ideapot_domain::{
     agreement,
-    claim::{ClaimRecorded, EpistemicState, MaterialCitation, ObjectionStatus, RelationKind},
-    client_relay::{ClientContextTarget, ClientStatementKind},
+    claim::{
+        ClaimRecorded, ClientStatementCitation, EpistemicState, MaterialCitation, ObjectionStatus,
+        RelationKind,
+    },
+    client_relay::{ClientContextTarget, ClientStatementKind, ClientWording},
     execution,
 };
 use ideapot_wire::*;
@@ -211,6 +214,8 @@ struct ClaimFact<'a> {
     recorded: &'a ClaimRecorded,
     state: EpistemicState,
     evidence: &'a [MaterialCitation],
+    /// The client statements the claim interprets at this point of the fold.
+    interprets: &'a [ClientStatementCitation],
     last_review: Option<usize>,
 }
 
@@ -223,6 +228,9 @@ struct ChangeFacts<'a> {
     official: Option<agreement::DecisionOfficialized>,
     understanding: Option<&'a crate::AlignmentRecorded>,
     invariant_version: u64,
+    /// The statement a correction or supersession revised; the claims that
+    /// interpret it at the end of the snapshot join the row.
+    interpreted: Option<Uuid>,
 }
 
 struct ImpactFacts<'a> {
@@ -290,6 +298,7 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                 official: None,
                 understanding: None,
                 invariant_version: 0,
+                interpreted: None,
             })
             .causes
             .push(cause);
@@ -425,12 +434,30 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                     }
                     ChangeCauseKind::ParticipationScopeAccepted => {}
                     ChangeCauseKind::ClientStatementRecorded => {
-                        // Only the claims the recorder marked; the statement
-                        // changes no claim, invariant or decision itself.
-                        if let Some((statement, _)) =
+                        // The claims the recorder marked now; the claims that
+                        // interpret a corrected or superseded statement join
+                        // after the fold, by their current citations. The
+                        // statement changes no claim, invariant or decision
+                        // itself.
+                        if let Some(source) =
                             context_reason::client_statement_source(viewer, snapshot, cause.cause())
                         {
-                            for target in statement.changes.iter().flatten() {
+                            let (marked, interpreted) = match &source {
+                                ClientStatementSource::Recorded { recorded, .. } => {
+                                    (&recorded.changes, None)
+                                }
+                                ClientStatementSource::Superseding {
+                                    recorded,
+                                    superseded,
+                                    ..
+                                } => (&recorded.changes, Some(superseded.recorded.statement_id)),
+                                ClientStatementSource::Corrected {
+                                    original,
+                                    corrected,
+                                    ..
+                                } => (&original.changes, Some(corrected.statement_id)),
+                            };
+                            for target in marked.iter().flatten() {
                                 if let ClientContextTarget::Claim { id, .. } = target {
                                     if claims.contains_key(id) {
                                         group.claims.entry(*id).or_insert((
@@ -439,6 +466,9 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                                         ));
                                     }
                                 }
+                            }
+                            if interpreted.is_some() {
+                                group.interpreted = interpreted;
                             }
                         }
                     }
@@ -487,6 +517,7 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                         recorded: claim,
                         state: claim.state,
                         evidence: &claim.evidence,
+                        interprets: claim.interprets.as_deref().unwrap_or_default(),
                         last_review: None,
                     },
                 );
@@ -497,6 +528,10 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                 if let Some(claim) = claims.get_mut(&review.claim_id) {
                     claim.state = review.state;
                     claim.evidence = &review.evidence;
+                    // `None` keeps the citations; `Some` replaces them.
+                    if let Some(cited) = &review.interprets {
+                        claim.interprets = cited.as_slice();
+                    }
                     claim.last_review = Some(index);
                 }
             }
@@ -536,6 +571,25 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                 impacts.push(impact)
             }
             _ => {}
+        }
+    }
+    // A correction or supersession row lists the claims that interpret the
+    // revised statement now, whose review state the row's source orders.
+    for group in grouped.values_mut() {
+        let Some(statement_id) = group.interpreted else {
+            continue;
+        };
+        for (&id, claim) in &claims {
+            if claim
+                .interprets
+                .iter()
+                .any(|cited| cited.statement_id == statement_id)
+            {
+                group
+                    .claims
+                    .entry(id)
+                    .or_insert((ImpactClaimRoleWire::InterpretsClientStatement, None));
+            }
         }
     }
     let current_agreement = decision.current.as_ref().map(|wording| {
@@ -666,6 +720,168 @@ fn objection_status(status: ObjectionStatus) -> ImpactObjectionStatusWire {
         ObjectionStatus::Accepted => ImpactObjectionStatusWire::Accepted,
         ObjectionStatus::Unresolved => ImpactObjectionStatusWire::Unresolved,
         ObjectionStatus::Rejected => ImpactObjectionStatusWire::Rejected,
+    }
+}
+
+/// A client statement's past or current wording at `version`, read once per
+/// ref through the request cache.
+async fn wording_wire(
+    content: &dyn ContentStorePort,
+    version: u64,
+    wording: &ClientWording,
+) -> Result<ClientWordingWire, WorkbenchError> {
+    Ok(ClientWordingWire {
+        version,
+        quote: body(content, &wording.quote).await?,
+        speaker: body(content, &wording.speaker).await?,
+        channel: super::client_relay::channel_wire(wording.channel),
+        source_time_micros: wording.source_time_micros,
+    })
+}
+
+/// The S-09 cause sentence and statement block of a verified client-statement
+/// source. The block's wording is the one the source event left: a marked or
+/// later statement's recorded wording, or a correction's new wording.
+/// `revision` keeps the wording a correction replaced, or the earlier
+/// statement's wording as it stood when the later one superseded it. `None`
+/// when the relay before a correction does not fold.
+async fn client_statement_row(
+    snapshot: &WorkbenchSnapshot,
+    content: &dyn ContentStorePort,
+    source: &ClientStatementSource<'_>,
+) -> Result<Option<(String, ImpactClientStatementWire)>, WorkbenchError> {
+    let source_record = source.record();
+    let (recorded, recorded_at, (quote, speaker, channel, source_time_micros), revision) =
+        match source {
+            ClientStatementSource::Recorded { recorded, .. } => (
+                *recorded,
+                source_record.header.recorded_at,
+                (
+                    &recorded.quote,
+                    &recorded.speaker,
+                    recorded.channel,
+                    recorded.source_time_micros,
+                ),
+                None,
+            ),
+            ClientStatementSource::Superseding {
+                recorded,
+                superseded,
+                ..
+            } => (
+                *recorded,
+                source_record.header.recorded_at,
+                (
+                    &recorded.quote,
+                    &recorded.speaker,
+                    recorded.channel,
+                    recorded.source_time_micros,
+                ),
+                Some(ImpactClientRevisionWire::Supersedes {
+                    statement: superseded.recorded.statement,
+                    previous: wording_wire(content, superseded.version, &superseded.current)
+                        .await?,
+                }),
+            ),
+            ClientStatementSource::Corrected {
+                original,
+                corrected,
+                ..
+            } => {
+                let Some(index) = snapshot
+                    .events
+                    .iter()
+                    .position(|record| std::ptr::eq(record, source_record))
+                else {
+                    return Ok(None);
+                };
+                let Some(state) = context_reason::relay_state_before(snapshot, index) else {
+                    return Ok(None);
+                };
+                let Some(before) = state.statement_by_id(corrected.statement_id) else {
+                    return Ok(None);
+                };
+                // The statement's own recording time, not the correction's.
+                let Some(recorded_at) = snapshot.events[..index]
+                    .iter()
+                    .find(|record| record.header.event_id == before.event_id)
+                    .map(|record| record.header.recorded_at)
+                else {
+                    return Ok(None);
+                };
+                (
+                    *original,
+                    recorded_at,
+                    (
+                        &corrected.quote,
+                        &corrected.speaker,
+                        corrected.channel,
+                        corrected.source_time_micros,
+                    ),
+                    Some(ImpactClientRevisionWire::Corrected {
+                        version: corrected.version,
+                        reason: body(content, &corrected.reason).await?,
+                        corrected_by: member_name(snapshot, corrected.corrected_by),
+                        corrected_at_micros: source_record.header.recorded_at,
+                        previous: wording_wire(content, before.version, &before.current).await?,
+                    }),
+                )
+            }
+        };
+    let (statement_kind, question) = match recorded.kind {
+        ClientStatementKind::Answer { question } => {
+            (ClientStatementKindWire::Answer, Some(question))
+        }
+        ClientStatementKind::Opinion => (ClientStatementKindWire::Opinion, None),
+    };
+    let about = StatementAbout(question);
+    let sentence = match source {
+        ClientStatementSource::Recorded { .. } => format!(
+            "Client statement {} ({about}) changes the existing context.",
+            recorded.statement
+        ),
+        ClientStatementSource::Superseding { superseded, .. } => format!(
+            "Client statement {} ({about}) supersedes client statement {}.",
+            recorded.statement, superseded.recorded.statement
+        ),
+        ClientStatementSource::Corrected { corrected, .. } => format!(
+            "Client statement {} ({about}) was corrected to wording v{}.",
+            corrected.statement, corrected.version
+        ),
+    };
+    Ok(Some((
+        sentence,
+        ImpactClientStatementWire {
+            statement: recorded.statement,
+            kind: statement_kind,
+            question,
+            quote: body(content, quote).await?,
+            speaker: body(content, speaker).await?,
+            channel: super::client_relay::channel_wire(channel),
+            source_time_micros,
+            recorder: member_name(snapshot, recorded.recorder),
+            topic_version: recorded.topic_version,
+            recorded_at_micros: recorded_at,
+            targets: super::client_relay::context_targets_wire(
+                content,
+                snapshot,
+                recorded.changes.as_deref().unwrap_or_default(),
+            )
+            .await?,
+            revision,
+        },
+    )))
+}
+
+/// What a statement is, inside an S-09 cause sentence's parentheses.
+struct StatementAbout(Option<u64>);
+
+impl std::fmt::Display for StatementAbout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(question) => write!(f, "an answer to question {question}"),
+            None => f.write_str("a client opinion"),
+        }
     }
 }
 
@@ -874,49 +1090,20 @@ async fn resolve(
                         }
                     }
                     ChangeCauseKind::ClientStatementRecorded => {
-                        if let Some((statement, source)) =
+                        if let Some(source) =
                             context_reason::client_statement_source(viewer, snapshot, cause.cause())
                         {
-                            let (statement_kind, question, sentence) = match statement.kind {
-                                ClientStatementKind::Answer { question } => (
-                                    ClientStatementKindWire::Answer,
-                                    Some(question),
-                                    format!(
-                                        "Client statement {} (an answer to question {question}) changes the existing context.",
-                                        statement.statement
-                                    ),
-                                ),
-                                ClientStatementKind::Opinion => (
-                                    ClientStatementKindWire::Opinion,
-                                    None,
-                                    format!(
-                                        "Client statement {} (a client opinion) changes the existing context.",
-                                        statement.statement
-                                    ),
-                                ),
-                            };
-                            description = Some(sentence);
-                            kind = ImpactCauseKindWire::ClientStatementRecorded;
-                            // The row names no changer and no reason: the words
-                            // are the client's, quoted in `client_statement`.
-                            change.client_statement = Some(ImpactClientStatementWire {
-                                statement: statement.statement,
-                                kind: statement_kind,
-                                question,
-                                quote: body(content, &statement.quote).await?,
-                                speaker: body(content, &statement.speaker).await?,
-                                channel: super::client_relay::channel_wire(statement.channel),
-                                source_time_micros: statement.source_time_micros,
-                                recorder: member_name(snapshot, statement.recorder),
-                                topic_version: statement.topic_version,
-                                recorded_at_micros: source.header.recorded_at,
-                                targets: super::client_relay::context_targets_wire(
-                                    content,
-                                    snapshot,
-                                    statement.changes.as_deref().unwrap_or_default(),
-                                )
-                                .await?,
-                            });
+                            if let Some((sentence, statement)) =
+                                client_statement_row(snapshot, content, &source).await?
+                            {
+                                description = Some(sentence);
+                                kind = ImpactCauseKindWire::ClientStatementRecorded;
+                                // The row names no changer and no reason: the
+                                // words are the client's, quoted in
+                                // `client_statement`; a correction's corrector
+                                // and reason are in its `revision`.
+                                change.client_statement = Some(statement);
+                            }
                         }
                     }
                     ChangeCauseKind::PremiseChanged => {
@@ -1178,12 +1365,13 @@ mod client_statement_tests {
     use super::*;
     use crate::{canonicalize, Actor, ActorKind, EventHeader, RecordedDomainEvent};
     use ideapot_domain::{
-        claim::ContributionForm,
+        claim::{ClaimReviewed, ContributionForm},
         client_relay::{
-            client_relay_stream_id, context_cause, ClientChannel, ClientRelayEvent,
+            client_relay_stream_id, context_cause, revision_cause, ClientChannel,
+            ClientQuestionPosed, ClientRelayEvent, ClientStatementCorrected,
             ClientStatementRecorded,
         },
-        topic::TopicContextAdvanced,
+        topic::{TopicContextAdvanced, TopicOpened},
     };
 
     const MARKED: u128 = 20;
@@ -1257,6 +1445,7 @@ mod client_statement_tests {
                 id: id(MARKED),
                 version: 1,
             }]),
+            supersedes: None,
         };
         let cause = context_cause(id(7), &statement);
         WorkbenchSnapshot {
@@ -1320,5 +1509,416 @@ mod client_statement_tests {
         assert_eq!(outsider.groups.len(), 1);
         assert!(outsider.groups[0].source.is_none());
         assert!(outsider.groups[0].claims.is_empty());
+    }
+
+    const TOPIC: u128 = 1;
+    const EARLIER_ID: u128 = 3;
+    const LATER_ID: u128 = 6;
+    const INTERPRETING: u128 = 22;
+    const LATER_MARKED: u128 = 23;
+
+    fn reference(content: u128) -> ContentRef {
+        ContentRef {
+            content_id: id(content),
+            version: 1,
+        }
+    }
+
+    fn at(time: i64, mut record: RecordedDomainEvent) -> RecordedDomainEvent {
+        record.header.recorded_at = time;
+        record
+    }
+
+    fn relay(event_id: u128, event: ClientRelayEvent) -> RecordedDomainEvent {
+        recorded(
+            id(event_id),
+            client_relay_stream_id(id(TOPIC)),
+            DomainEvent::ClientRelay(event),
+        )
+    }
+
+    fn carrier(event_id: u128, cause: ChangeCause) -> RecordedDomainEvent {
+        recorded(
+            id(event_id),
+            id(TOPIC),
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: id(TOPIC),
+                material_id: None,
+                material_version: None,
+                cause: Some(cause),
+                advanced_by: id(2),
+            }),
+        )
+    }
+
+    /// One citation of statement 1 at wording `version`.
+    fn citing(version: u64) -> Vec<ClientStatementCitation> {
+        vec![ClientStatementCitation {
+            statement_id: id(EARLIER_ID),
+            version,
+        }]
+    }
+
+    /// Topic v1 opened by id(2). Statement 1 (recorder id(2), unmarked) is
+    /// interpreted by claim INTERPRETING when `cited`; id(2) corrects it to
+    /// wording v2 (Topic v2); the claim's author then re-cites wording v2;
+    /// member id(4) records statement 2, which supersedes statement 1 and
+    /// marks claim LATER_MARKED (Topic v3).
+    fn revisions(cited: bool) -> WorkbenchSnapshot {
+        let mut interpreting = claim(id(INTERPRETING));
+        if let DomainEvent::ClaimRecorded(event) = &mut interpreting.event {
+            event.interprets = cited.then(|| citing(1));
+        }
+        WorkbenchSnapshot {
+            access: crate::TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: id(TOPIC),
+                    members: BTreeSet::from([id(2), id(4)]),
+                    related: BTreeSet::new(),
+                    version: 3,
+                },
+                authorization_position: LedgerPosition(20),
+            },
+            events: vec![
+                recorded(
+                    id(30),
+                    id(TOPIC),
+                    DomainEvent::TopicOpened(TopicOpened {
+                        schema_version: 1,
+                        topic_id: id(TOPIC),
+                        owner_id: id(2),
+                        title: reference(80),
+                        purpose: reference(81),
+                    }),
+                ),
+                relay(
+                    40,
+                    ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
+                        question: 1,
+                        topic_id: id(TOPIC),
+                        topic_version: 1,
+                        author: id(2),
+                        body: reference(82),
+                    }),
+                ),
+                at(
+                    1_000,
+                    relay(
+                        41,
+                        ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+                            statement: 1,
+                            statement_id: id(EARLIER_ID),
+                            topic_id: id(TOPIC),
+                            topic_version: 1,
+                            kind: ClientStatementKind::Answer { question: 1 },
+                            quote: reference(50),
+                            speaker: reference(51),
+                            channel: ClientChannel::Meeting,
+                            source_time_micros: 0,
+                            recorder: id(2),
+                            changes: None,
+                            supersedes: None,
+                        }),
+                    ),
+                ),
+                interpreting,
+                claim(id(LATER_MARKED)),
+                at(
+                    2_000,
+                    relay(
+                        42,
+                        ClientRelayEvent::ClientStatementCorrected(ClientStatementCorrected {
+                            statement: 1,
+                            statement_id: id(EARLIER_ID),
+                            topic_id: id(TOPIC),
+                            topic_version: 1,
+                            version: 2,
+                            quote: reference(52),
+                            speaker: reference(53),
+                            channel: ClientChannel::Call,
+                            source_time_micros: 86_400_000_000,
+                            reason: reference(54),
+                            corrected_by: id(2),
+                        }),
+                    ),
+                ),
+                carrier(43, revision_cause(id(42), id(EARLIER_ID))),
+                recorded(
+                    id(122),
+                    id(INTERPRETING),
+                    DomainEvent::ClaimReviewed(ClaimReviewed {
+                        schema_version: 1,
+                        claim_id: id(INTERPRETING),
+                        topic_id: id(TOPIC),
+                        state: EpistemicState::ConditionalAssumption,
+                        evidence: Vec::new(),
+                        condition: None,
+                        result: reference(57),
+                        reviewer: id(2),
+                        interprets: cited.then(|| citing(2)),
+                    }),
+                ),
+                at(
+                    3_000,
+                    relay(
+                        44,
+                        ClientRelayEvent::ClientStatementRecorded(ClientStatementRecorded {
+                            statement: 2,
+                            statement_id: id(LATER_ID),
+                            topic_id: id(TOPIC),
+                            topic_version: 2,
+                            kind: ClientStatementKind::Answer { question: 1 },
+                            quote: reference(55),
+                            speaker: reference(56),
+                            channel: ClientChannel::Meeting,
+                            source_time_micros: 0,
+                            recorder: id(4),
+                            changes: Some(vec![ClientContextTarget::Claim {
+                                id: id(LATER_MARKED),
+                                version: 1,
+                            }]),
+                            supersedes: Some(1),
+                        }),
+                    ),
+                ),
+                carrier(45, revision_cause(id(44), id(LATER_ID))),
+            ],
+            handles: BTreeMap::from([(id(2), "recorder".into()), (id(4), "later".into())]),
+            artifact_streams: BTreeMap::new(),
+        }
+    }
+
+    async fn impact_rows(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> ImpactReview {
+        let memory = crate::testkit::commit_memory::MemoryCommitPort::default();
+        let content = CachedContent::new(&memory);
+        {
+            let mut bodies = content.bodies.lock().expect("content cache poisoned");
+            for (content_id, body) in [
+                (50, "W1"),
+                (51, "Speaker one"),
+                (52, "W2"),
+                (53, "Speaker two"),
+                (54, "Typo in the quote"),
+                (55, "W3"),
+                (56, "Speaker three"),
+                (INTERPRETING, "Claim P"),
+                (LATER_MARKED, "Claim Q"),
+            ] {
+                bodies.insert((id(content_id), 1), Some(body.to_owned()));
+            }
+        }
+        let facts = collect(viewer, snapshot).unwrap();
+        let (_, reconsiderations) =
+            super::super::reconsideration::fold_reconsiderations(snapshot).unwrap();
+        resolve(viewer, snapshot, facts, &content, &reconsiderations)
+            .await
+            .unwrap()
+    }
+
+    fn roles(change: &ImpactChange) -> Vec<(Uuid, ImpactClaimRoleWire, ImpactClaimReviewWire)> {
+        change
+            .claims
+            .iter()
+            .map(|claim| (claim.claim_id, claim.role, claim.review))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn correction_and_supersession_rows_carry_the_revision_and_the_interpreting_claims() {
+        let snapshot = revisions(true);
+        for viewer in [id(2), id(4)] {
+            let review = impact_rows(viewer, &snapshot).await;
+            assert_eq!(review.changes.len(), 2);
+            // Newest first: the supersession at Topic v3, then the correction.
+            let (superseding, corrected) = (&review.changes[0], &review.changes[1]);
+
+            assert_eq!(corrected.topic_version, 2);
+            assert_eq!(
+                corrected.kinds,
+                vec![ImpactCauseKindWire::ClientStatementRecorded]
+            );
+            assert_eq!(
+                corrected.descriptions,
+                vec!["Client statement 1 (an answer to question 1) was corrected to wording v2."]
+            );
+            assert_eq!(corrected.reason, None);
+            assert_eq!(corrected.changed_by, None);
+            assert_eq!(
+                corrected.client_statement,
+                Some(ImpactClientStatementWire {
+                    statement: 1,
+                    kind: ClientStatementKindWire::Answer,
+                    question: Some(1),
+                    quote: "W2".into(),
+                    speaker: "Speaker two".into(),
+                    channel: ClientChannelWire::Call,
+                    source_time_micros: 86_400_000_000,
+                    recorder: "recorder".into(),
+                    topic_version: 1,
+                    recorded_at_micros: 1_000,
+                    targets: Vec::new(),
+                    revision: Some(ImpactClientRevisionWire::Corrected {
+                        version: 2,
+                        reason: "Typo in the quote".into(),
+                        corrected_by: "recorder".into(),
+                        corrected_at_micros: 2_000,
+                        previous: ClientWordingWire {
+                            version: 1,
+                            quote: "W1".into(),
+                            speaker: "Speaker one".into(),
+                            channel: ClientChannelWire::Meeting,
+                            source_time_micros: 0,
+                        },
+                    }),
+                })
+            );
+            // The author re-cited wording v2 after the correction.
+            assert_eq!(
+                roles(corrected),
+                vec![(
+                    id(INTERPRETING),
+                    ImpactClaimRoleWire::InterpretsClientStatement,
+                    ImpactClaimReviewWire::ReviewedSince
+                )]
+            );
+
+            assert_eq!(superseding.topic_version, 3);
+            assert_eq!(
+                superseding.descriptions,
+                vec!["Client statement 2 (an answer to question 1) supersedes client statement 1."]
+            );
+            assert_eq!(
+                superseding.client_statement,
+                Some(ImpactClientStatementWire {
+                    statement: 2,
+                    kind: ClientStatementKindWire::Answer,
+                    question: Some(1),
+                    quote: "W3".into(),
+                    speaker: "Speaker three".into(),
+                    channel: ClientChannelWire::Meeting,
+                    source_time_micros: 0,
+                    recorder: "later".into(),
+                    topic_version: 2,
+                    recorded_at_micros: 3_000,
+                    targets: vec![ClientContextTargetWire {
+                        kind: ClientContextTargetKindWire::Claim,
+                        version: 1,
+                        text: "Claim Q".into(),
+                    }],
+                    // Statement 1 as it stood when it was superseded.
+                    revision: Some(ImpactClientRevisionWire::Supersedes {
+                        statement: 1,
+                        previous: ClientWordingWire {
+                            version: 2,
+                            quote: "W2".into(),
+                            speaker: "Speaker two".into(),
+                            channel: ClientChannelWire::Call,
+                            source_time_micros: 86_400_000_000,
+                        },
+                    }),
+                })
+            );
+            assert_eq!(
+                roles(superseding),
+                vec![
+                    (
+                        id(INTERPRETING),
+                        ImpactClaimRoleWire::InterpretsClientStatement,
+                        ImpactClaimReviewWire::ReviewNeeded
+                    ),
+                    (
+                        id(LATER_MARKED),
+                        ImpactClaimRoleWire::ChangedByClientStatement,
+                        ImpactClaimReviewWire::ReviewNeeded
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_that_do_not_interpret_the_revised_statement_stay_off_the_rows() {
+        let review = impact_rows(id(2), &revisions(false)).await;
+        assert!(review.changes[1].claims.is_empty());
+        assert_eq!(
+            roles(&review.changes[0]),
+            vec![(
+                id(LATER_MARKED),
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                ImpactClaimReviewWire::ReviewNeeded
+            )]
+        );
+    }
+
+    /// The interpreting claim's author reviews it last, replacing its
+    /// citations with `interprets`.
+    fn reviewed_last(
+        mut snapshot: WorkbenchSnapshot,
+        interprets: Vec<ClientStatementCitation>,
+    ) -> WorkbenchSnapshot {
+        snapshot.events.push(recorded(
+            id(123),
+            id(INTERPRETING),
+            DomainEvent::ClaimReviewed(ClaimReviewed {
+                schema_version: 1,
+                claim_id: id(INTERPRETING),
+                topic_id: id(TOPIC),
+                state: EpistemicState::ConditionalAssumption,
+                evidence: Vec::new(),
+                condition: None,
+                result: reference(58),
+                reviewer: id(2),
+                interprets: Some(interprets),
+            }),
+        ));
+        snapshot
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_no_longer_interprets_the_statement_leaves_the_earlier_rows() {
+        let review = impact_rows(id(2), &reviewed_last(revisions(true), Vec::new())).await;
+        assert!(review.changes[1].claims.is_empty());
+        assert_eq!(
+            roles(&review.changes[0]),
+            vec![(
+                id(LATER_MARKED),
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                ImpactClaimReviewWire::ReviewNeeded
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_interprets_the_statement_now_joins_the_earlier_rows() {
+        let review = impact_rows(id(2), &reviewed_last(revisions(false), citing(2))).await;
+        let interprets = (
+            id(INTERPRETING),
+            ImpactClaimRoleWire::InterpretsClientStatement,
+            ImpactClaimReviewWire::ReviewedSince,
+        );
+        assert_eq!(roles(&review.changes[1]), vec![interprets]);
+        assert_eq!(
+            roles(&review.changes[0]),
+            vec![
+                interprets,
+                (
+                    id(LATER_MARKED),
+                    ImpactClaimRoleWire::ChangedByClientStatement,
+                    ImpactClaimReviewWire::ReviewNeeded
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_viewer_who_is_not_a_current_member_keeps_only_the_public_carrier_rows() {
+        let snapshot = revisions(true);
+        let outsider = collect(id(99), &snapshot).unwrap();
+        assert_eq!(outsider.groups.len(), 2);
+        for group in &outsider.groups {
+            assert!(group.source.is_none());
+            assert!(group.claims.is_empty());
+        }
     }
 }

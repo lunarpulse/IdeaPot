@@ -685,6 +685,198 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn correction_history_and_supersession_preserve_every_word_for_all_members() {
+    use ideapot_application::{
+        correct_client_statement, supersede_client_statement, CorrectClientStatementRequest,
+        SupersedeClientStatementRequest,
+    };
+
+    let f = Fixture::new().await;
+    f.pose_now(C, QUESTION).await.unwrap();
+    f.record_now(C, 1, QUOTE).await.unwrap();
+    let topic_version = f.version().await;
+    for (version, quote, speaker, channel, date, reason) in [
+        (
+            1,
+            "The finance team reviews the rollout.",
+            "Client PM",
+            ClientChannel::Email,
+            YESTERDAY,
+            "The original transcription was inaccurate.",
+        ),
+        (
+            2,
+            "The finance team approves the rollout.",
+            SPEAKER,
+            ClientChannel::Email,
+            YESTERDAY - DAY_MICROS,
+            "Corrected the verb and the date.",
+        ),
+    ] {
+        let receipt = correct_client_statement(
+            &f.ports(),
+            &human(C),
+            CorrectClientStatementRequest {
+                topic_id: f.topic,
+                command_id: f.command(),
+                statement: 1,
+                version,
+                quote: quote.into(),
+                speaker: speaker.into(),
+                channel,
+                source_time_micros: date,
+                reason: reason.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.version, version + 1);
+        assert_eq!(receipt.context_topic_version, None);
+    }
+    let receipt = supersede_client_statement(
+        &f.ports(),
+        &human(B),
+        SupersedeClientStatementRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            supersedes: 1,
+            quote: "Finance no longer needs to approve the rollout.".into(),
+            speaker: SPEAKER.into(),
+            channel: ClientChannel::Email,
+            source_time_micros: YESTERDAY,
+            changes: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!((receipt.statement, receipt.supersedes), (2, 1));
+    assert_eq!(receipt.context_topic_version, None);
+    assert_eq!(f.version().await, topic_version);
+    let baseline = f.read(OWNER).await;
+    for member in MEMBERS {
+        let mut read = f.read(member).await;
+        read.read_at_micros = baseline.read_at_micros;
+        assert_eq!(read, baseline);
+    }
+    let answers = &baseline.questions[0].answers;
+    assert_eq!(answers.len(), 2);
+    let corrected = &answers[0];
+    assert_eq!(corrected.quote, "The finance team approves the rollout.");
+    assert_eq!(corrected.source_time_micros, YESTERDAY - DAY_MICROS);
+    assert_eq!(corrected.superseded_by, Some(2));
+    assert!(corrected.supersedes.is_none());
+    let history = &corrected.corrections;
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| entry.version)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    assert_eq!(history[0].previous.version, 1);
+    assert_eq!(history[0].previous.quote, QUOTE);
+    assert_eq!(history[0].previous.speaker, SPEAKER);
+    assert_eq!(history[0].previous.source_time_micros, YESTERDAY);
+    assert_eq!(history[1].previous.version, 2);
+    assert_eq!(
+        history[1].previous.quote,
+        "The finance team reviews the rollout."
+    );
+    assert_eq!(history[1].previous.speaker, "Client PM");
+    assert_eq!(history[1].reason, "Corrected the verb and the date.");
+    for entry in history {
+        assert_eq!(entry.corrected_by, handle_of(C));
+        assert!(entry.context_topic_version.is_none());
+    }
+    assert_eq!(answers[1].supersedes.as_ref().unwrap().statement, 1);
+    assert_eq!(
+        answers[1]
+            .supersedes
+            .as_ref()
+            .unwrap()
+            .context_topic_version,
+        None
+    );
+    assert!(answers[1].corrections.is_empty());
+    assert_eq!(answers[1].superseded_by, None);
+}
+
+#[tokio::test]
+async fn opinion_revision_uses_current_words_and_keeps_history_after_recorder_removal() {
+    use ideapot_application::{
+        correct_client_statement, record_client_opinion, supersede_client_statement,
+        CorrectClientStatementRequest, RecordClientOpinionRequest, SupersedeClientStatementRequest,
+    };
+    let f = Fixture::new().await;
+    record_client_opinion(
+        &f.ports(),
+        &human(C),
+        RecordClientOpinionRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            quote: QUOTE.into(),
+            speaker: SPEAKER.into(),
+            channel: ClientChannel::Email,
+            source_time_micros: YESTERDAY,
+            changes: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    correct_client_statement(
+        &f.ports(),
+        &human(C),
+        CorrectClientStatementRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            statement: 1,
+            version: 1,
+            quote: "The client prefers a staged rollout.".into(),
+            speaker: "Client lead".into(),
+            channel: ClientChannel::Email,
+            source_time_micros: YESTERDAY,
+            reason: "This was an opinion, not a requirement.".into(),
+        },
+    )
+    .await
+    .unwrap();
+    supersede_client_statement(
+        &f.ports(),
+        &human(B),
+        SupersedeClientStatementRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            supersedes: 1,
+            quote: "The client now prefers a single rollout.".into(),
+            speaker: "Client lead".into(),
+            channel: ClientChannel::Email,
+            source_time_micros: YESTERDAY,
+            changes: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    f.remove(C).await;
+    let read = f.read(OWNER).await;
+    assert!(read.questions.is_empty());
+    assert_eq!(read.opinions.len(), 2);
+    assert_eq!(read.opinions[0].statement, 2);
+    assert_eq!(read.opinions[0].supersedes.as_ref().unwrap().statement, 1);
+    let original = &read.opinions[1];
+    assert_eq!(original.quote, "The client prefers a staged rollout.");
+    assert_eq!(original.speaker, "Client lead");
+    assert_eq!(original.recorder, FORMER);
+    assert_eq!(original.superseded_by, Some(2));
+    assert_eq!(original.corrections.len(), 1);
+    let correction = &original.corrections[0];
+    assert_eq!(correction.version, 2);
+    assert_eq!(correction.corrected_by, FORMER);
+    assert_eq!(correction.reason, "This was an opinion, not a requirement.");
+    assert_eq!(correction.previous.quote, QUOTE);
+    assert_eq!(correction.previous.speaker, SPEAKER);
+}
+
+#[tokio::test]
 async fn a_member_who_is_not_related_keeps_a_question_on_the_relay_stream() {
     let f = Fixture::new().await;
     let version = f.version().await;
@@ -878,6 +1070,7 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             source_time_micros: YESTERDAY,
             recorder: id(OWNER),
             changes: None,
+            supersedes: None,
         }
     );
     assert_eq!((recorded.quote.version, recorded.speaker.version), (1, 1));
@@ -925,6 +1118,9 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             recorded_at_micros: (NOW_MS + 5_000) * 1_000,
             context_change: None,
             interpretations: Vec::new(),
+            corrections: Vec::new(),
+            superseded_by: None,
+            supersedes: None,
         }]
     );
     assert_eq!(read.posed_at_micros, NOW_MS * 1_000);
@@ -1484,6 +1680,9 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
         recorded_at_micros: at_ms * 1_000,
         context_change: None,
         interpretations: Vec::new(),
+        corrections: Vec::new(),
+        superseded_by: None,
+        supersedes: None,
     };
     assert_eq!(
         read,
@@ -1596,6 +1795,23 @@ async fn the_read_takes_one_snapshot_one_access_recheck_and_reads_each_body_once
     f.pose_now(D, "Second").await.unwrap();
     f.record_now(OWNER, 1, QUOTE).await.unwrap();
     f.record_now(B, 1, "Another answer").await.unwrap();
+    ideapot_application::correct_client_statement(
+        &f.ports(),
+        &human(OWNER),
+        ideapot_application::CorrectClientStatementRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            statement: 1,
+            version: 1,
+            quote: "Finance approves before rollout.".into(),
+            speaker: SPEAKER.into(),
+            channel: ClientChannel::Email,
+            source_time_micros: YESTERDAY,
+            reason: "Corrected the wording.".into(),
+        },
+    )
+    .await
+    .unwrap();
     let snapshot = f.snapshot().await;
     let mut expected = BTreeSet::new();
     for recorded in &snapshot.events {
@@ -1607,11 +1823,17 @@ async fn the_read_takes_one_snapshot_one_access_recheck_and_reads_each_body_once
                 expected.insert((recorded.quote.content_id, recorded.quote.version));
                 expected.insert((recorded.speaker.content_id, recorded.speaker.version));
             }
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementCorrected(corrected)) => {
+                for reference in [&corrected.quote, &corrected.speaker, &corrected.reason] {
+                    expected.insert((reference.content_id, reference.version));
+                }
+            }
             _ => {}
         }
     }
-    // Two question bodies, two quotes and two speakers.
-    assert_eq!(expected.len(), 6);
+    // Two question bodies, the original quotes and speakers, and the
+    // correction's quote, speaker and reason; history reuses the cached originals.
+    assert_eq!(expected.len(), 9);
 
     let reads = Arc::new(Recording::new(&f));
     let access = Arc::new(AccessCounter {

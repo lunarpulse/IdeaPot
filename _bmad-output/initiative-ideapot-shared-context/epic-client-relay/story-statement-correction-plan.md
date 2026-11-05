@@ -3,13 +3,13 @@ title: '고객 진술 정정과 고객의 이후 진술'
 type: 'feature'
 ticket: '5'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '98a6c13e6e82bfac146eceec5263b94cec7c3625'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -417,9 +417,32 @@ deferred: []
 
 ## Implementation Notes
 
+- 도메인: `ClientStatementCorrected`를 중계 이벤트의 세 번째 변형으로 추가하고, 원기록은 보존한 채 `StatementRecord.current/version/corrections`를 누적한다. `supersedes`는 선택 필드라 기존 정규 바이트를 바꾸지 않으며, 번호·종류·질문을 지키는 선형 대체 사슬만 허용한다. 새 golden은 정정·대체 2개다.
+- 명령: 원문 제어 문자 사전 검사와 이유 필수 검증을 port 호출 전에 수행한다. 정정의 현재 구성원·원기록자 검사는 replay 앞, 문안 버전 검사는 replay 뒤다. 대체도 현재 구성원 검사 뒤 replay를 먼저 처리한다. 관련 진술의 정정·대체는 동일 snapshot의 인용 주장 버전을 선언하고, 원천 이벤트 하나에 carrier 하나와 `react`의 모든 expected·이벤트를 같은 batch에 넣는다.
+- 읽기: S-11은 현재 문안과 항상 보이는 이전 문안·정정 이유·정정자·대체 양방향 연결을 반환한다. 기존 `CachedContent`와 중계 event 시각 map을 공유하므로 동일 ref는 한 번 읽고 snapshot·접근 재확인 횟수는 늘리지 않는다. S-09는 원인 시점 문안을 보존하되 해석 주장 포함 여부는 최종 snapshot의 현재 인용으로 계산한다.
+- 재검토: 기존 사유 뒤에 `CitedClientStatementChanged`를 추가한다. 인용 버전 차이 또는 대체 사슬 끝 미인용으로 계산하고, 작성자의 현재 버전 재인용으로 해제한다. attention도 같은 정의를 사용하며 작성자에게만 새 문장을 보여 주고 해당 정정·대체 이벤트로 항목과 S-09 링크를 식별한다.
+- 웹: 진술 번호로 key를 고정한 `StatementItem`이 정정·대체 controller를 소유하고, unknown 요청 복구 버튼 둘은 변동하는 폼 밖에 둔다. 정정 draft의 문안·버전 baseline과 주장 검토의 인용 baseline은 live·Reload 중 보존한다. `Conflict` 뒤 Reload만 새 명령 정체성을 시작하며, 같은 문안 정정은 웹에서 요청 없이 막는다.
+- 경계: `ContextAssembler`의 선택적 이벤트 조립과 `ai_impact`의 `ClientStatement => false`를 유지한다. 진술·정정 이유·이전 문안은 AI 맥락·SSE·attention 원인 문장에 넣지 않는다. persistence/notification의 바깥 `ClientRelay(_)` 경로는 재사용하며 migration·새 알림 종류·새 port를 만들지 않는다.
+- 테스트: 도메인 결정표·새 golden·wire 키/사슬·application 권한/replay/동시성/rollback/반응/공개범위·공용 memory/PG/Turso conformance·서버 접근/SSE·웹 렌더와 등록된 e2e 3개 시나리오를 추가한다. 별도 S-11 회귀 테스트는 여러 번 정정된 이전 문안 순서, 구성원 간 동일 읽기, 의견 대체와 제거된 기록자의 표시 이름, 본문 ref 캐시를 검사한다.
+- 네이티브 검증: workspace 전체 target check, fmt/check, workspace clippy `-D warnings`, wasm web clippy가 통과했다. application 816개, domain/wire/web 893개, adapter event-wire 20개·legacy identity 15개, 서버 접근 5개·SSE 31개가 통과했다. 공용 conformance는 memory(application 포함)·PG(1개, 실행 173.70초)·Turso(공용 시나리오와 upgrade 회귀 포함 7개, 실행 62.63초)에서 통과했다. 로그는 `/tmp/ideapot-entry65-verification/`에 보존한다.
+- 통합 중 수정: 정정 도메인 테스트의 임시 state 참조 수명을 명시적 binding으로 고쳤다. canonical map의 중첩 ref에도 `version` 키가 있으므로 top-level 키 순서 테스트는 앞 필드 이후부터 검색하게 고쳤다(기존·새 golden 바이트는 무변경). clippy가 찾은 명시적 auto-deref·불필요한 borrow 두 곳도 수정했다.
+- 브라우저 검증: 전용 PG compose 프로젝트 `ideapot-e65-correction-impl65`에서 이미지를 한 번 빌드했다(558.44초). 새 `client-relay-correction` 3개와 요청된 기존 13 spec의 31개 테스트가 각기 별도 invocation에서 모두 통과했다. 새 spec 실행은 39.1초, 기존 spec 실행 합계는 240.7초다. `client-relay`, `client-relay-context`, `client-relay-interpretation`, `attention-list`, `impact-review`, `reconsideration`, `topic-workbench`, `consensus`, `ai-stale`, `private-revision`, `invariant-impact`, `s07-reasons`, `live-updates`를 포함하며 재실행·단정 약화는 없었다. 검증 뒤 같은 프로젝트에 `down -v`를 실행해 컨테이너·네트워크·볼륨을 제거했다.
+- 인계: 변경 파일은 42개(기존 35개·새 7개)이며 기존 golden 수정은 없다. README는 44 spec / baseline 43 / stack당 113 test로 갱신했다. frozen `<intent-contract>`·baseline·`in-progress` 상태는 보존하고 stage·commit은 하지 않았다. 전체 PG/Turso e2e와 나머지 repo-wide gate는 orchestrator 소관으로 남기며, 여기서는 요청된 표적 검증만 실행했다. 저장소 루트 `target/`는 생성하지 않았다.
+
+
 ## Plan Change Log
 
+- 2026-11-05: 계획의 [E1]–[E4] 표기는 승인 당시 상태를 보존한다. 구현은 baseline `98a6c13e6e82bfac146eceec5263b94cec7c3625`에 존재하는 `TopicCommandPorts`, `client_relay_stream_id`, `ClientContextFacts`, `ClientContextMark`, `ClientStatementCitation`을 사용하며 새 ports 계층을 만들지 않는다.
+- 2026-11-05: 엔트리 4가 예고한 중계 stream 동시성 계약을 적용한다. 인용 주장 기록·검토는 중계 버전을 선언하고, 기존의 “snapshot 뒤 다른 중계 쓰기와 둘 다 성공” 단정 두 곳(application/conformance)은 의도적으로 `Conflict`로 바꾼다.
+- 2026-11-05: 공용 e2e helper의 `noSuchStatement`는 이미 엔트리 4 인용 오류용으로 쓰이므로, 진술 자체 부재 문구는 `noSuchClientStatement`로 구분한다. 두 결과 형태를 보존하려고 `ClientStatementCommand`에 기본값 있는 결과 타입 매개변수를 추가한다.
+- 2026-11-05: 새 e2e 둘째 시나리오는 S-07 원인 표시를 위한 소유자의 핵심 질문·이해 확인 상태를 준비한다. 첫째 시나리오의 SSE 검사는 화면 이동으로 연결이 닫히기 전 정정 직후에 수행하며, 같은 번호의 현재 버전을 다시 인용하는 검토에서 응답을 유실시켜 live·Reload 뒤 동일 요청 복구도 검사한다(6.4 diff-baseline 교훈). 새 spec의 시나리오 수는 승인된 3개를 유지한다.
+- 2026-11-05: `ClientStatementSource::Superseding`의 이전 진술은 snapshot 이벤트에 직접 저장된 값이 아니라 대체 직전 relay fold의 값이다. 임시 fold에 대한 참조를 반환하지 않도록 해당 필드만 `Box<StatementRecord>`로 소유하고, carrier 시점 문안을 보존한다. 다른 DTO·이벤트 계약은 바꾸지 않는다.
+- 2026-11-05: 인용 주장 목록은 새 `Fold`를 한 번 더 만들지 않고, 같은 snapshot을 이미 읽는 `ContextRecords`의 claim 기록 순서·현재 인용·stream 버전에서 계산한다. 의미와 expected 순서는 계획대로 유지하고 두 번째 snapshot은 추가하지 않는다.
+
+
 ## Review Triage Log
+
+- [defer] 정정·대체 batch가 snapshot 뒤에 새로 생긴 인용을 막지 못한다(리뷰 F1, high 표시): 인용이 없던 무표시 진술의 정정이 snapshot을 잡은 뒤, 같은 진술을 처음 인용하는 `RecordClaim`/`ReviewClaim`이 먼저 commit되면 정정은 충돌 없이 commit되고 사안 맥락 전진·재논의·실행 정지가 일어나지 않는다. 막으려면 진술 범위의 인용 phantom guard(topic 전체 guard가 아닌 새 commit guard 종류)가 필요하고 승인된 기본값 12(`topic_guard: None`)를 바꾼다. 인용 주장은 읽기 계산 `CitedClientStatementChanged` 재검토 사유로 여전히 표시되므로(인용 버전이 낡음) 재검토 표시는 잃지 않는다. 좁은 경합이라 사용자 승인 범위 안에서 수정하지 않고 `deferred-work.md`에 기록했다.
 
 ## Design Notes
 
@@ -704,3 +727,11 @@ deferred: []
 20. 응답 유실 — 기본값: 진술 번호 key의 `StatementItem`이 두 controller를 소유하고, 폼 밖 `Recovery` 2개를 둔다. 대체 뒤 폼이 숨어도 복구는 남는다. 대안: `ClientRelayRecords`가 번호별 map으로 소유한다.
 21. 화면 문구 — 기본값: Design Notes의 영어 문구 전부. 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 22. e2e 범위 — 기본값: 3개 시나리오, 3개 계정 + 바깥 사안 1개. 엔트리 4 반영 뒤 44 spec·`existing` 43·stack당 113 test다. 대안: 응답 유실을 시나리오 1·2에 나눠 합친다(2개 시나리오, +2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-06.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1973 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 113 passed, e2e_turso 113 passed.
+- e2e_pg는 첫 실행에서 `invariant-impact` 한 건이 `page.goto` 15초 타임아웃(호스트 부하)으로 실패하고 의존 프로젝트가 건너뛰어졌다. 단독 실행에서는 통과했고 같은 단계 재실행에서 전부 통과했다.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, high 1건(F1: 인용이 없던 진술의 정정이 snapshot 뒤에 새로 생긴 인용과 경합) — 진술 범위 guard가 필요한 설계 변경이라 Review Triage Log와 `deferred-work.md`에 기록하고 수정하지 않았다. 나머지 결함 없음.
+- 새 golden 2개(기존 golden 변경 없음), 새 이벤트 2종(`ClientStatementCorrected`, `supersedes` 선택 필드), 마이그레이션·의존성 없음.

@@ -21,6 +21,16 @@
 //! nothing is inferred). A marked statement is the source of one
 //! `ClientStatementRecorded` change cause (`context_cause`) that the same
 //! batch advances the topic context with.
+//!
+//! Nothing is deleted or overwritten (D6-A). A transcription error is
+//! corrected by the member who recorded the statement, with a reason, as a
+//! new wording version of the same statement (`ClientStatementCorrected`);
+//! the earlier wording stays as a past version. What the client said later
+//! is a new statement that supersedes the earlier one
+//! (`ClientStatementRecorded::supersedes`); the earlier one stays as what the
+//! client said earlier. When the corrected or superseded statement had moved
+//! the topic context or is cited by a current interpretation, the same batch
+//! advances the context with `revision_cause`.
 use crate::access::TopicAccessFacts;
 use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 use crate::claim::ClientStatementCitation;
@@ -210,6 +220,11 @@ pub struct ClientStatementRecorded {
     /// then the decision, each at its version when recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Vec<ClientContextTarget>>,
+    /// The number of the earlier statement of the same kind (and question)
+    /// this one supersedes: what the client said later. `None` (every
+    /// statement recorded on its own) is absent from the canonical bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<u64>,
 }
 
 impl CanonicalEncode for ClientStatementRecorded {
@@ -225,8 +240,54 @@ impl CanonicalEncode for ClientStatementRecorded {
         enc.field("speaker", &self.speaker);
         enc.field("statement", &self.statement);
         enc.field("statement_id", &self.statement_id);
+        enc.field("supersedes", &self.supersedes);
         enc.field("topic_id", &self.topic_id);
         enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
+/// The recorder of a statement corrects a transcription error: the whole
+/// wording (the client's words, who said it, how and when) as the
+/// statement's next wording version, with the reason. The kind, the question
+/// and the marks of the statement never change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientStatementCorrected {
+    /// The corrected statement's number.
+    pub statement: u64,
+    /// The corrected statement's entity id.
+    pub statement_id: Uuid,
+    pub topic_id: Uuid,
+    /// The topic version of the snapshot the correction was decided at.
+    pub topic_version: u64,
+    /// The new wording version: the statement's previous one plus 1 (≥ 2).
+    pub version: u64,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the client said it.
+    pub source_time_micros: i64,
+    pub reason: ContentRef,
+    /// Who corrected it: always the statement's recorder today, kept as its
+    /// own attributed fact.
+    pub corrected_by: Uuid,
+}
+
+impl CanonicalEncode for ClientStatementCorrected {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("channel", &self.channel);
+        enc.field("corrected_by", &self.corrected_by);
+        enc.field("event_type", "ClientStatementCorrected");
+        enc.field("quote", &self.quote);
+        enc.field("reason", &self.reason);
+        enc.field("source_time_micros", &self.source_time_micros);
+        enc.field("speaker", &self.speaker);
+        enc.field("statement", &self.statement);
+        enc.field("statement_id", &self.statement_id);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.field("version", &self.version);
         enc.finish_map();
     }
 }
@@ -235,6 +296,7 @@ impl CanonicalEncode for ClientStatementRecorded {
 pub enum ClientRelayEvent {
     ClientQuestionPosed(ClientQuestionPosed),
     ClientStatementRecorded(ClientStatementRecorded),
+    ClientStatementCorrected(ClientStatementCorrected),
 }
 
 impl ClientRelayEvent {
@@ -242,6 +304,7 @@ impl ClientRelayEvent {
         match self {
             Self::ClientQuestionPosed(e) => e.topic_id,
             Self::ClientStatementRecorded(e) => e.topic_id,
+            Self::ClientStatementCorrected(e) => e.topic_id,
         }
     }
 }
@@ -251,6 +314,7 @@ impl CanonicalEncode for ClientRelayEvent {
         match self {
             Self::ClientQuestionPosed(e) => e.encode(enc),
             Self::ClientStatementRecorded(e) => e.encode(enc),
+            Self::ClientStatementCorrected(e) => e.encode(enc),
         }
     }
 }
@@ -262,19 +326,39 @@ pub struct QuestionRecord {
     pub posed: ClientQuestionPosed,
 }
 
-/// One recorded client statement with its header event id.
+/// One wording of a client statement: the client's words, who said it, how
+/// and on which UTC date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientWording {
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+}
+
+/// One correction of a statement with its header event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectionRecord {
+    pub event_id: Uuid,
+    pub corrected: ClientStatementCorrected,
+}
+
+/// One recorded client statement with its header event id, its current
+/// wording and what later happened to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementRecord {
     pub event_id: Uuid,
+    /// The recording event as recorded: wording version 1.
     pub recorded: ClientStatementRecorded,
-}
-
-impl StatementRecord {
-    /// The statement's wording version, the version a claim citation names.
-    /// Every statement is recorded at version 1 and nothing rewrites it yet.
-    pub fn version(&self) -> u64 {
-        1
-    }
+    /// The current wording version, the version a claim citation names: 1
+    /// when recorded, plus 1 per correction.
+    pub version: u64,
+    /// The wording at `version`.
+    pub current: ClientWording,
+    /// In wording-version order.
+    pub corrections: Vec<CorrectionRecord>,
+    /// The number of the statement that superseded this one.
+    pub superseded_by: Option<u64>,
 }
 
 /// Every client relay record of one topic, folded from its relay stream.
@@ -344,6 +428,11 @@ impl ClientRelayState {
             .ok()
             .and_then(|count| count.checked_add(1))
     }
+
+    fn statement_mut(&mut self, statement: u64) -> Option<&mut StatementRecord> {
+        let index = usize::try_from(statement.checked_sub(1)?).ok()?;
+        self.statements.get_mut(index)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,6 +477,46 @@ pub struct RecordClientOpinion {
     pub changes: Vec<ClientContextMark>,
 }
 
+/// The recorder corrects a transcription error in one statement: the whole
+/// new wording and the reason, against the wording version on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectClientStatement {
+    pub topic_id: Uuid,
+    /// The corrected statement's number.
+    pub statement: u64,
+    /// The wording version the corrector saw.
+    pub version: u64,
+    pub corrected_by: Uuid,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    pub reason: ContentRef,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+}
+
+/// Records what the client said later instead of one earlier statement: a
+/// new statement of the same kind (and question) that supersedes it, with
+/// the same source fields and optional marks as an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersedeClientStatement {
+    pub topic_id: Uuid,
+    pub statement_id: Uuid,
+    pub recorder: Uuid,
+    /// The number of the statement the new one supersedes.
+    pub supersedes: u64,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+    /// What the recorder marks as changed by the client's words, in request
+    /// order; empty when the new statement itself changes nothing.
+    pub changes: Vec<ClientContextMark>,
+}
+
 /// How many client statements one claim may cite as the statements it
 /// interprets.
 pub const MAX_CITED_STATEMENTS: usize = 8;
@@ -417,6 +546,12 @@ pub enum ClientRelayError {
     DuplicateCitedStatement,
     /// Not a statement on this topic's relay, or a version 0.
     NoSuchClientStatement,
+    /// The statement to correct or supersede is not one of this topic's.
+    NoSuchStatement,
+    /// Only the statement's recorder may correct it.
+    NotRecorder,
+    /// A statement is superseded at most once.
+    AlreadySuperseded,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -444,6 +579,13 @@ impl core::fmt::Display for ClientRelayError {
             Self::NoSuchClientStatement => {
                 "Choose client statements recorded in this topic's client relay (S-11)."
             }
+            Self::NoSuchStatement => "There is no such client statement in this topic.",
+            Self::NotRecorder => {
+                "Only the member who recorded this client statement can correct it."
+            }
+            Self::AlreadySuperseded => {
+                "This client statement was already superseded. Record what the client said later against the latest statement."
+            }
         })
     }
 }
@@ -452,7 +594,10 @@ impl std::error::Error for ClientRelayError {}
 
 /// Fold one relay-stream event with its header event id; callers pass only
 /// events from that stream, in order. A failed event leaves the state
-/// untouched.
+/// untouched. A correction must name an existing statement by number and id
+/// at its next wording version; a superseding statement must name an earlier
+/// statement of the same kind (and question) that is not yet superseded, so
+/// supersession chains never branch.
 pub fn evolve(
     state: &mut ClientRelayState,
     event_id: Uuid,
@@ -486,9 +631,55 @@ pub fn evolve(
             {
                 return Err(ClientRelayError::OutOfOrder);
             }
+            let earlier = match recorded.supersedes {
+                None => None,
+                Some(number) => Some(
+                    state
+                        .statement_mut(number)
+                        .filter(|earlier| {
+                            number < recorded.statement
+                                && earlier.superseded_by.is_none()
+                                && earlier.recorded.kind == recorded.kind
+                        })
+                        .ok_or(ClientRelayError::OutOfOrder)?,
+                ),
+            };
+            if let Some(earlier) = earlier {
+                earlier.superseded_by = Some(recorded.statement);
+            }
             state.statements.push(StatementRecord {
                 event_id,
                 recorded: recorded.clone(),
+                version: 1,
+                current: ClientWording {
+                    quote: recorded.quote.clone(),
+                    speaker: recorded.speaker.clone(),
+                    channel: recorded.channel,
+                    source_time_micros: recorded.source_time_micros,
+                },
+                corrections: Vec::new(),
+                superseded_by: None,
+            });
+        }
+        ClientRelayEvent::ClientStatementCorrected(corrected) => {
+            let record = state
+                .statement_mut(corrected.statement)
+                .filter(|record| {
+                    record.recorded.topic_id == corrected.topic_id
+                        && record.recorded.statement_id == corrected.statement_id
+                        && record.version.checked_add(1) == Some(corrected.version)
+                })
+                .ok_or(ClientRelayError::OutOfOrder)?;
+            record.version = corrected.version;
+            record.current = ClientWording {
+                quote: corrected.quote.clone(),
+                speaker: corrected.speaker.clone(),
+                channel: corrected.channel,
+                source_time_micros: corrected.source_time_micros,
+            };
+            record.corrections.push(CorrectionRecord {
+                event_id,
+                corrected: corrected.clone(),
             });
         }
     }
@@ -527,13 +718,37 @@ pub fn decide_pose(
 /// cause readers and later entries all build the cause here.
 pub fn context_cause(event_id: Uuid, recorded: &ClientStatementRecorded) -> Option<ChangeCause> {
     recorded.changes.as_ref()?;
-    Some(ChangeCause {
+    Some(revision_cause(event_id, recorded.statement_id))
+}
+
+/// What decides, from one snapshot, whether a correction or supersession of a
+/// statement moves the topic context: `advanced` when a topic-stream
+/// `TopicContextAdvanced` already names the statement as its
+/// `ClientStatementRecorded` cause target; `citing_claims` = this topic's
+/// claims whose current interpretation cites the statement, in claim record
+/// order, each with its claim stream version.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientRevisionFacts {
+    pub advanced: bool,
+    pub citing_claims: Vec<(Uuid, u64)>,
+}
+
+/// A correction or supersession moves the topic context when the statement
+/// already moved it or a current interpretation cites it (D5: no inference).
+pub fn revision_advances(facts: &ClientRevisionFacts) -> bool {
+    facts.advanced || !facts.citing_claims.is_empty()
+}
+
+/// The one `ClientStatementRecorded` change cause of a client statement event:
+/// for a correction the corrected statement's id and the correction event,
+/// for a supersession (and a marked statement) the new statement's id and its
+/// recording event, so one source event carries one cause.
+pub fn revision_cause(event_id: Uuid, statement_id: Uuid) -> ChangeCause {
+    ChangeCause {
         kind: ChangeCauseKind::ClientStatementRecorded,
-        target: ChangeTarget::ClientStatement {
-            id: recorded.statement_id,
-        },
+        target: ChangeTarget::ClientStatement { id: statement_id },
         event_id,
-    })
+    }
 }
 
 /// The input-only checks of a statement's marks, needing no topic state: at
@@ -636,9 +851,9 @@ fn context_targets(
     Ok(Some(targets))
 }
 
-/// What an answer and an opinion share, checked in one order by
-/// `decide_statement` after each command's own membership (and, for an
-/// answer, question) check.
+/// What an answer, an opinion and a superseding statement share, checked in
+/// one order by `decide_statement` after each command's own membership (and
+/// question or superseded statement) check.
 struct StatementDraft {
     topic_id: Uuid,
     statement_id: Uuid,
@@ -650,9 +865,16 @@ struct StatementDraft {
     source_time_micros: i64,
     recorded_at_micros: i64,
     changes: Vec<ClientContextMark>,
+    supersedes: Option<u64>,
 }
 
-/// The shared stages of both statement decisions, in order: the date the
+/// Whether the date the client said it lies past the recording time plus
+/// `SOURCE_TIME_LEEWAY_MICROS`.
+fn said_after_recording(source_time_micros: i64, recorded_at_micros: i64) -> bool {
+    source_time_micros > recorded_at_micros.saturating_add(SOURCE_TIME_LEEWAY_MICROS)
+}
+
+/// The shared stages of every statement decision, in order: the date the
 /// client said it, the marks (count, repeats, unknown targets, stale
 /// versions), the content references, then the next statement number.
 fn decide_statement(
@@ -661,11 +883,7 @@ fn decide_statement(
     context: &ClientContextFacts,
     draft: StatementDraft,
 ) -> Result<ClientStatementRecorded, ClientRelayError> {
-    if draft.source_time_micros
-        > draft
-            .recorded_at_micros
-            .saturating_add(SOURCE_TIME_LEEWAY_MICROS)
-    {
+    if said_after_recording(draft.source_time_micros, draft.recorded_at_micros) {
         return Err(ClientRelayError::SaidAfterRecording);
     }
     let changes = context_targets(context, &draft.changes)?;
@@ -685,6 +903,7 @@ fn decide_statement(
         source_time_micros: draft.source_time_micros,
         recorder: draft.recorder,
         changes,
+        supersedes: draft.supersedes,
     })
 }
 
@@ -722,6 +941,7 @@ pub fn decide_record_answer(
             source_time_micros: command.source_time_micros,
             recorded_at_micros: command.recorded_at_micros,
             changes: command.changes,
+            supersedes: None,
         },
     )
 }
@@ -753,6 +973,117 @@ pub fn decide_record_opinion(
             source_time_micros: command.source_time_micros,
             recorded_at_micros: command.recorded_at_micros,
             changes: command.changes,
+            supersedes: None,
+        },
+    )
+}
+
+/// Allows a correction: the principal is a current topic member, the
+/// statement is one of this topic's, and the principal recorded it. A
+/// superseded statement may still be corrected. Who recorded a statement
+/// never changes, so a command checks this before an idempotent replay.
+pub fn authorize_correction<'a>(
+    facts: &TopicAccessFacts,
+    state: &'a ClientRelayState,
+    topic_id: Uuid,
+    statement: u64,
+    principal: Uuid,
+) -> Result<&'a StatementRecord, ClientRelayError> {
+    if !is_member(facts, topic_id, principal) {
+        return Err(ClientRelayError::NotMember);
+    }
+    let record = state
+        .statement(statement)
+        .filter(|record| record.recorded.topic_id == topic_id)
+        .ok_or(ClientRelayError::NoSuchStatement)?;
+    if record.recorded.recorder != principal {
+        return Err(ClientRelayError::NotRecorder);
+    }
+    Ok(record)
+}
+
+/// Corrects a transcription error in one statement as its next wording
+/// version. In order: `authorize_correction`, the date the client said it,
+/// the wording version on screen against the current one, the content
+/// references, then the next version. The kind, the question and the marks
+/// stay as recorded.
+pub fn decide_correct(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    command: CorrectClientStatement,
+) -> Result<ClientStatementCorrected, ClientRelayError> {
+    let record = authorize_correction(
+        facts,
+        state,
+        command.topic_id,
+        command.statement,
+        command.corrected_by,
+    )?;
+    if said_after_recording(command.source_time_micros, command.recorded_at_micros) {
+        return Err(ClientRelayError::SaidAfterRecording);
+    }
+    if command.version != record.version {
+        return Err(ClientRelayError::Conflict);
+    }
+    if command.quote.version == 0 || command.speaker.version == 0 || command.reason.version == 0 {
+        return Err(ClientRelayError::InvalidContentReference);
+    }
+    let version = record
+        .version
+        .checked_add(1)
+        .ok_or(ClientRelayError::Conflict)?;
+    Ok(ClientStatementCorrected {
+        statement: command.statement,
+        statement_id: record.recorded.statement_id,
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        version,
+        quote: command.quote,
+        speaker: command.speaker,
+        channel: command.channel,
+        source_time_micros: command.source_time_micros,
+        reason: command.reason,
+        corrected_by: command.corrected_by,
+    })
+}
+
+/// Records what the client said later instead of one earlier statement: any
+/// current topic member may (D4). In order: membership, the superseded
+/// statement is one of this topic's, it is not yet superseded, then
+/// `decide_record_answer`'s stages. The new statement has the superseded
+/// statement's kind (an answer to the same question, or an opinion).
+pub fn decide_supersede(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    context: &ClientContextFacts,
+    command: SupersedeClientStatement,
+) -> Result<ClientStatementRecorded, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.recorder) {
+        return Err(ClientRelayError::NotMember);
+    }
+    let earlier = state
+        .statement(command.supersedes)
+        .filter(|record| record.recorded.topic_id == command.topic_id)
+        .ok_or(ClientRelayError::NoSuchStatement)?;
+    if earlier.superseded_by.is_some() {
+        return Err(ClientRelayError::AlreadySuperseded);
+    }
+    decide_statement(
+        facts,
+        state,
+        context,
+        StatementDraft {
+            topic_id: command.topic_id,
+            statement_id: command.statement_id,
+            recorder: command.recorder,
+            kind: earlier.recorded.kind,
+            quote: command.quote,
+            speaker: command.speaker,
+            channel: command.channel,
+            source_time_micros: command.source_time_micros,
+            recorded_at_micros: command.recorded_at_micros,
+            changes: command.changes,
+            supersedes: Some(command.supersedes),
         },
     )
 }
@@ -790,7 +1121,7 @@ pub fn cite_statements(
     }
     if cited
         .iter()
-        .any(|(_, version, record)| *version != record.version())
+        .any(|(_, version, record)| *version != record.version)
     {
         return Err(ClientRelayError::Conflict);
     }

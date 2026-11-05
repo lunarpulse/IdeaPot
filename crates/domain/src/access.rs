@@ -1911,7 +1911,7 @@ mod tests {
     fn client_relay_notifications_reach_current_members_of_that_topic_only() {
         use crate::client_relay::{
             client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent as R,
-            ClientStatementKind, ClientStatementRecorded,
+            ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded,
         };
         use crate::topic::ContentRef;
         use crate::DomainEvent;
@@ -1945,11 +1945,25 @@ mod tests {
                 topic_version: 7,
                 kind: ClientStatementKind::Answer { question: 1 },
                 quote: text.clone(),
-                speaker: text,
+                speaker: text.clone(),
                 channel: ClientChannel::Email,
                 source_time_micros: 0,
                 recorder: owner,
                 changes: None,
+                supersedes: None,
+            }),
+            R::ClientStatementCorrected(ClientStatementCorrected {
+                statement: 1,
+                statement_id: Uuid::from_u128(6),
+                topic_id,
+                topic_version: 7,
+                version: 2,
+                quote: text.clone(),
+                speaker: text.clone(),
+                channel: ClientChannel::Call,
+                source_time_micros: 0,
+                reason: text,
+                corrected_by: owner,
             }),
         ];
         assert_ne!(client_relay_stream_id(topic_id), topic_id);

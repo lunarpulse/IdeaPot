@@ -11,10 +11,17 @@
 //! statement; it is listed under the statement it cites, apart from the
 //! client's words, and is only read here.
 //!
+//! A statement shows its current wording; a corrected statement keeps every
+//! earlier wording visible with the reason and the corrector, and a statement
+//! the client later superseded stays listed, linked both ways with the
+//! statement that supersedes it.
+//!
 //! The question and opinion commands' retained requests belong to the
 //! records component, which stays mounted inside the reflected read while
 //! the forms come and go; each answer command's belongs to its question's
-//! item, keyed by the question number (questions are never removed). A live
+//! item, keyed by the question number (questions are never removed), and
+//! each correction and later-statement command's to its statement's item,
+//! keyed by the statement number (statements are never removed). A live
 //! update, a reload or a lost form never drops a request whose outcome is
 //! unknown, and only sending that exact request again confirms it, including
 //! the records it marked as changed by the client's words.
@@ -92,6 +99,30 @@ fn opinion_result_wire(
 ) -> ClientOpinionResultWire {
     ClientOpinionResultWire {
         statement: receipt.statement,
+        cursor: receipt.cursor,
+        context_topic_version: receipt.context_topic_version,
+    }
+}
+
+#[cfg(feature = "server")]
+fn correction_result_wire(
+    receipt: ideapot_application::ClientCorrectionReceipt,
+) -> ClientCorrectionResultWire {
+    ClientCorrectionResultWire {
+        statement: receipt.statement,
+        version: receipt.version,
+        cursor: receipt.cursor,
+        context_topic_version: receipt.context_topic_version,
+    }
+}
+
+#[cfg(feature = "server")]
+fn supersession_result_wire(
+    receipt: ideapot_application::ClientSupersessionReceipt,
+) -> ClientSupersessionResultWire {
+    ClientSupersessionResultWire {
+        statement: receipt.statement,
+        supersedes: receipt.supersedes,
         cursor: receipt.cursor,
         context_topic_version: receipt.context_topic_version,
     }
@@ -203,6 +234,59 @@ pub async fn record_client_opinion(
     .await
     .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(opinion_result_wire(receipt))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn correct_client_statement(
+    request: CorrectClientStatementWire,
+) -> Result<ClientCorrectionResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::correct_client_statement(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::CorrectClientStatementRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            statement: request.statement,
+            version: request.version,
+            quote: request.quote,
+            speaker: request.speaker,
+            channel: client_channel(request.channel),
+            source_time_micros: request.source_time_micros,
+            reason: request.reason,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(correction_result_wire(receipt))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn supersede_client_statement(
+    request: SupersedeClientStatementWire,
+) -> Result<ClientSupersessionResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::supersede_client_statement(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::SupersedeClientStatementRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            supersedes: request.supersedes,
+            quote: request.quote,
+            speaker: request.speaker,
+            channel: client_channel(request.channel),
+            source_time_micros: request.source_time_micros,
+            changes: request.changes.into_iter().map(context_mark).collect(),
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(supersession_result_wire(receipt))
 }
 
 /// Unreflected read for server tests.
@@ -325,6 +409,39 @@ const OPINION_RECOVERY: RecoveryWording = RecoveryWording {
     label: "Record opinion again to confirm",
     busy: "Confirming opinion…",
 };
+const CORRECT_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Correct record again to confirm sends your earlier request unchanged; it cannot record a second correction.",
+    label: "Correct record again to confirm",
+    busy: "Confirming correction…",
+};
+const LATER_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record later statement again to confirm sends your earlier request unchanged; it cannot record a second later statement.",
+    label: "Record later statement again to confirm",
+    busy: "Confirming later statement…",
+};
+
+const CORRECT_FORM: &str = "Correct this record";
+const LATER_FORM: &str = "Record what the client said later";
+const REASON: &str = "Reason for the correction";
+const REASON_WORDING: Wording = [
+    "Give the reason for the correction.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+/// The server's limit, in characters.
+const REASON_MAX: usize = 1000;
+const NOTHING_TO_CORRECT: &str =
+    "Nothing to correct: change the client's words, who said it, the channel or the date.";
+const CORRECTIONS_HEADING: &str = "Corrections";
+
+/// Who can correct a statement and what a correction is, naming the recorder.
+fn correct_help(recorder: &str) -> String {
+    format!("Correct a transcription error: what was written down differs from what the client said. Only the member who recorded it ({recorder}) can correct it. The earlier wording stays visible as a past version. If the client later said something different, use \"Record what the client said later\" instead.")
+}
+
+fn later_help(statement: u64) -> String {
+    format!("Record what the client said later that differs from statement {statement}. It becomes a new client statement that supersedes statement {statement}; statement {statement} stays visible as what the client said earlier. Any topic member can record it.")
+}
 
 const CHANNELS: [ClientChannelWire; 5] = [
     ClientChannelWire::Meeting,
@@ -476,6 +593,35 @@ fn opinion_text(result: &ClientOpinionResultWire) -> String {
     }
 }
 
+/// A result line, and the topic version the command advanced the context to
+/// when it did.
+fn advanced(text: String, context_topic_version: Option<u64>) -> String {
+    match context_topic_version {
+        Some(t) => format!("{text} It advanced the existing context at Topic v{t}."),
+        None => text,
+    }
+}
+
+fn corrected_text(result: &ClientCorrectionResultWire) -> String {
+    advanced(
+        format!(
+            "Statement {} corrected to wording v{}.",
+            result.statement, result.version
+        ),
+        result.context_topic_version,
+    )
+}
+
+fn later_text(result: &ClientSupersessionResultWire) -> String {
+    advanced(
+        format!(
+            "The client's later statement is recorded as statement {}; it supersedes statement {}.",
+            result.statement, result.supersedes
+        ),
+        result.context_topic_version,
+    )
+}
+
 /// The failure line: a conflict in this screen's wording, anything else in
 /// the server's (an unavailable topic says so). An unknown outcome has no
 /// line of its own: its recovery says so.
@@ -622,6 +768,80 @@ fn validate_answer(
     }
 }
 
+/// The form fields of one wording, as the correction form starts: the
+/// current wording, its date as `YYYY-MM-DD`.
+fn wording_fields(wording: &ClientWordingWire) -> Fields {
+    Fields::from([
+        (QUOTE.into(), wording.quote.clone()),
+        (SPEAKER.into(), wording.speaker.clone()),
+        (CHANNEL.into(), channel_value(&wording.channel).into()),
+        (
+            SAID_ON.into(),
+            utc_date(wording.source_time_micros)
+                .trim_end_matches(" UTC")
+                .into(),
+        ),
+    ])
+}
+
+/// A correction's input: the statement's whole new wording and why.
+#[derive(Debug, Clone, PartialEq)]
+struct CorrectionInput {
+    quote: String,
+    speaker: String,
+    channel: ClientChannelWire,
+    source_time_micros: i64,
+    reason: String,
+}
+
+/// Why the correction form sends nothing.
+#[derive(Debug, Clone, PartialEq)]
+enum CorrectionRefusal {
+    /// A field breaks the server's limits, in its wording.
+    Fields(Fields),
+    /// The wording is the one the form was drafted against.
+    Unchanged,
+}
+
+/// Checks a correction against the server's limits and wording, then
+/// against the wording the draft started from: the same wording is nothing
+/// to correct, whatever the reason.
+fn validate_correction(
+    fields: &Fields,
+    baseline: &ClientWordingWire,
+) -> Result<CorrectionInput, CorrectionRefusal> {
+    let wording = validate_answer(fields, &ClientContextCandidatesWire::default());
+    let mut errors = wording.as_ref().err().cloned().unwrap_or_default();
+    let reason = check_original(
+        &mut errors,
+        REASON,
+        &text(fields, REASON),
+        REASON_MAX,
+        true,
+        REASON_WORDING,
+    );
+    match (wording, reason) {
+        (Ok(wording), Some(reason)) => {
+            if wording.quote == baseline.quote
+                && wording.speaker == baseline.speaker
+                && wording.channel == baseline.channel
+                && wording.source_time_micros == baseline.source_time_micros
+            {
+                Err(CorrectionRefusal::Unchanged)
+            } else {
+                Ok(CorrectionInput {
+                    quote: wording.quote,
+                    speaker: wording.speaker,
+                    channel: wording.channel,
+                    source_time_micros: wording.source_time_micros,
+                    reason,
+                })
+            }
+        }
+        _ => Err(CorrectionRefusal::Fields(errors)),
+    }
+}
+
 impl Command for PoseClientQuestionWire {
     fn command_id(&self) -> Uuid {
         self.command_id
@@ -649,6 +869,24 @@ impl Command for RecordClientOpinionWire {
     }
 }
 
+impl Command for CorrectClientStatementWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
+impl Command for SupersedeClientStatementWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
 /// A client relay request and the result its server function returns.
 trait RelayCommand: Command {
     type Result;
@@ -664,6 +902,14 @@ impl RelayCommand for RecordClientAnswerWire {
 
 impl RelayCommand for RecordClientOpinionWire {
     type Result = ClientOpinionResultWire;
+}
+
+impl RelayCommand for CorrectClientStatementWire {
+    type Result = ClientCorrectionResultWire;
+}
+
+impl RelayCommand for SupersedeClientStatementWire {
+    type Result = ClientSupersessionResultWire;
 }
 
 // ── Controllers ────────────────────────────────────────────────────────────
@@ -951,7 +1197,7 @@ fn RecordsBody(
             } else {
                 ol { id: "client-opinions-list", class: "mt-4 flex flex-col gap-4",
                     for said in data.opinions.iter() {
-                        OpinionRecord { key: "{said.statement}", topic_id, opinion: said.clone() }
+                        StatementItem { key: "{said.statement}", topic_id, said: Statement::opinion(said), targets: data.context_targets.clone(), reload_generation, oncommitted }
                     }
                 }
             }
@@ -1037,7 +1283,7 @@ fn QuestionItem(
         });
     };
     rsx! {
-        QuestionRecord { topic_id, question, targets, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } } }
+        QuestionRecord { topic_id, question, targets, reload_generation, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } }, oncommitted }
     }
 }
 
@@ -1046,9 +1292,11 @@ fn QuestionRecord(
     topic_id: Uuid,
     question: ClientQuestionWire,
     targets: ClientContextCandidatesWire,
+    reload_generation: u64,
     answer: Controller<RecordClientAnswerWire>,
     onanswer: EventHandler<RecordClientAnswerWire>,
     onrecover: EventHandler<()>,
+    oncommitted: EventHandler<String>,
 ) -> Element {
     let n = question.question;
     let id = format!("client-question-{n}");
@@ -1069,7 +1317,7 @@ fn QuestionRecord(
             if !question.answers.is_empty() {
                 ul { id: "{id}-answers", class: "mt-3 flex flex-col gap-3",
                     for statement in question.answers.iter() {
-                        AnswerRecord { key: "{statement.statement}", topic_id, answer: statement.clone() }
+                        StatementItem { key: "{statement.statement}", topic_id, said: Statement::answer(statement), targets: targets.clone(), reload_generation, oncommitted }
                     }
                 }
             }
@@ -1084,19 +1332,87 @@ fn QuestionRecord(
     }
 }
 
-/// The lines every client statement shows after its kind label, the same
-/// for an answer and an opinion.
-struct Said<'a> {
+/// One client statement as S-11 shows it, the same for an answer and an
+/// opinion: its current wording, how it came to be current and what the
+/// team made of it.
+#[derive(Debug, Clone, PartialEq)]
+struct Statement {
+    kind: ClientStatementKindWire,
     statement: u64,
-    quote: &'a str,
-    speaker: &'a str,
-    channel: &'a ClientChannelWire,
+    /// The current wording version.
+    version: u64,
+    quote: String,
+    speaker: String,
+    channel: ClientChannelWire,
     source_time_micros: i64,
-    recorder: &'a str,
+    recorder: String,
     topic_version: u64,
     recorded_at_micros: i64,
-    context_change: Option<&'a ClientContextChangeWire>,
-    interpretations: &'a [ClientInterpretationWire],
+    context_change: Option<ClientContextChangeWire>,
+    interpretations: Vec<ClientInterpretationWire>,
+    corrections: Vec<ClientCorrectionWire>,
+    superseded_by: Option<u64>,
+    supersedes: Option<ClientSupersedesWire>,
+}
+
+impl Statement {
+    fn answer(said: &ClientAnswerWire) -> Self {
+        Self {
+            kind: ClientStatementKindWire::Answer,
+            statement: said.statement,
+            version: said.version(),
+            quote: said.quote.clone(),
+            speaker: said.speaker.clone(),
+            channel: said.channel,
+            source_time_micros: said.source_time_micros,
+            recorder: said.recorder.clone(),
+            topic_version: said.topic_version,
+            recorded_at_micros: said.recorded_at_micros,
+            context_change: said.context_change.clone(),
+            interpretations: said.interpretations.clone(),
+            corrections: said.corrections.clone(),
+            superseded_by: said.superseded_by,
+            supersedes: said.supersedes,
+        }
+    }
+
+    fn opinion(said: &ClientOpinionWire) -> Self {
+        Self {
+            kind: ClientStatementKindWire::Opinion,
+            statement: said.statement,
+            version: said.version(),
+            quote: said.quote.clone(),
+            speaker: said.speaker.clone(),
+            channel: said.channel,
+            source_time_micros: said.source_time_micros,
+            recorder: said.recorder.clone(),
+            topic_version: said.topic_version,
+            recorded_at_micros: said.recorded_at_micros,
+            context_change: said.context_change.clone(),
+            interpretations: said.interpretations.clone(),
+            corrections: said.corrections.clone(),
+            superseded_by: said.superseded_by,
+            supersedes: said.supersedes,
+        }
+    }
+
+    /// The current wording, what a correction starts from.
+    fn wording(&self) -> ClientWordingWire {
+        ClientWordingWire {
+            version: self.version,
+            quote: self.quote.clone(),
+            speaker: self.speaker.clone(),
+            channel: self.channel,
+            source_time_micros: self.source_time_micros,
+        }
+    }
+}
+
+fn kind_attr(kind: ClientStatementKindWire) -> &'static str {
+    match kind {
+        ClientStatementKindWire::Answer => "client_answer",
+        ClientStatementKindWire::Opinion => "client_opinion",
+    }
 }
 
 /// Whether the recorder marked the statement as changing the existing
@@ -1109,85 +1425,207 @@ fn context_attr(change: Option<&ClientContextChangeWire>) -> &'static str {
     }
 }
 
-/// The client's words, where they came from and who recorded them; whether
-/// its recorder marked it as changing the existing context, and if so what,
-/// at the versions marked, and where S-09 lists the change; then the team's
-/// interpretations of it, apart from the client's words.
-fn said_lines(topic_id: Uuid, id: &str, said: Said<'_>) -> Element {
+/// Whether the client later said something different instead.
+fn state_attr(superseded_by: Option<u64>) -> &'static str {
+    if superseded_by.is_some() {
+        "superseded"
+    } else {
+        "current"
+    }
+}
+
+fn source_text(speaker: &str, channel: &ClientChannelWire, source_time_micros: i64) -> String {
+    format!(
+        "Said by {speaker} · {} · said on {}",
+        channel_text(channel),
+        utc_date(source_time_micros)
+    )
+}
+
+fn correct_scope(statement: u64) -> String {
+    format!("client-statement-{statement}-correct")
+}
+
+fn later_scope(statement: u64) -> String {
+    format!("client-statement-{statement}-later")
+}
+
+/// The wording a correction draft started from. A clean draft (nothing
+/// retained, the fields as they started) follows the current wording, so
+/// the form starts from what is on screen; a draft being edited, sent or
+/// awaiting confirmation keeps its own, so neither a live update nor a
+/// reload changes what "nothing to correct" compares with. A confirmed
+/// correction or a reload after a conflict starts over from the current
+/// wording.
+fn use_correction_baseline(
+    correct: Controller<CorrectClientStatementWire>,
+    current: ClientWordingWire,
+) -> Signal<Option<ClientWordingWire>> {
+    let baseline = use_signal(|| None::<ClientWordingWire>);
+    use_effect(use_reactive!(|current| {
+        let retained = correct.retry.read().request.is_some();
+        let clean = baseline
+            .read()
+            .as_ref()
+            .is_none_or(|drafted| *correct.fields.read() == wording_fields(drafted));
+        if !retained && clean && baseline.peek().as_ref() != Some(&current) {
+            let (mut fields, mut drafted) = (correct.fields, baseline);
+            fields.set(wording_fields(&current));
+            drafted.set(Some(current));
+        }
+    }));
+    baseline
+}
+
+/// Settles a sent correction. A confirmed correction lets the next draft
+/// start from the corrected wording; a conflict lets the reload that
+/// forgets the command adopt the current wording.
+fn settle_correction(
+    correct: Controller<CorrectClientStatementWire>,
+    baseline: Signal<Option<ClientWordingWire>>,
+    sent: Result<ClientCorrectionResultWire, ServerFnError>,
+) -> Option<ClientCorrectionResultWire> {
+    let settled = correct.settle(sent);
+    if settled.is_some() || correct.retry.peek().conflicted {
+        let mut baseline = baseline;
+        baseline.set(None);
+    }
+    settled
+}
+
+/// One statement. It owns the statement's correction and later-statement
+/// commands, keyed by the statement number (statements are never removed,
+/// a superseded one stays listed), so a request in flight still reports its
+/// result and an unknown outcome keeps its recovery through live updates,
+/// reloads and the statement becoming superseded.
+#[component]
+fn StatementItem(
+    topic_id: Uuid,
+    said: Statement,
+    targets: ClientContextCandidatesWire,
+    reload_generation: u64,
+    oncommitted: EventHandler<String>,
+) -> Element {
+    let correct = use_controller::<CorrectClientStatementWire>(reload_generation);
+    let later = use_controller::<SupersedeClientStatementWire>(reload_generation);
+    let baseline = use_correction_baseline(correct, said.wording());
+    let send_correct = move |request: CorrectClientStatementWire| {
+        correct.sending();
+        spawn(async move {
+            let sent = correct_client_statement(request).await;
+            if let Some(result) = settle_correction(correct, baseline, sent) {
+                correct.report(true, corrected_text(&result));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
+    let send_later = move |request: SupersedeClientStatementWire| {
+        later.sending();
+        spawn(async move {
+            if let Some(result) = later.settle(supersede_client_statement(request).await) {
+                later.report(true, later_text(&result));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
     rsx! {
-        blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{said.quote}" }
-        p { id: "{id}-source", "Said by {said.speaker} · {channel_text(said.channel)} · said on {utc_date(said.source_time_micros)}" }
-        p { id: "{id}-recorder", "Recorded by {said.recorder} at Topic v{said.topic_version} · {utc(said.recorded_at_micros)}" }
-        match said.context_change {
-            None => rsx! { p { id: "{id}-context", "{NOT_MARKED}" } },
-            Some(change) => rsx! {
-                p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
-                ul { id: "{id}-targets",
-                    for (index, target) in change.targets.iter().enumerate() { li { key: "{index}", "{target_text(target)}" } }
+        StatementRecord { topic_id, said, targets, correct, baseline,
+            oncorrect: send_correct, onrecovercorrect: move |_| { if let Some(request) = correct.recover() { send_correct(request); } },
+            later, onlater: send_later, onrecoverlater: move |_| { if let Some(request) = later.recover() { send_later(request); } }
+        }
+    }
+}
+
+/// The statement's lines: its kind label, how it stands to the statements
+/// before and after it, the client's current words and where they came
+/// from, every correction with the wording it replaced, the marks, the
+/// team's interpretations, then its two commands.
+#[component]
+fn StatementRecord(
+    topic_id: Uuid,
+    said: Statement,
+    targets: ClientContextCandidatesWire,
+    correct: Controller<CorrectClientStatementWire>,
+    baseline: Signal<Option<ClientWordingWire>>,
+    oncorrect: EventHandler<CorrectClientStatementWire>,
+    onrecovercorrect: EventHandler<()>,
+    later: Controller<SupersedeClientStatementWire>,
+    onlater: EventHandler<SupersedeClientStatementWire>,
+    onrecoverlater: EventHandler<()>,
+) -> Element {
+    let s = said.statement;
+    let id = format!("client-statement-{s}");
+    let change = said.context_change.as_ref();
+    let impact = crate::impact::impact_href(topic_id);
+    rsx! {
+        li { id: "{id}", "data-record-kind": kind_attr(said.kind), "data-context-change": context_attr(change), "data-statement-version": "{said.version}", "data-statement-state": state_attr(said.superseded_by), class: "rounded border border-rule p-3",
+            p { id: "{id}-kind", "{statement_label(said.kind)}" }
+            if let Some(n) = said.superseded_by {
+                p { id: "{id}-superseded", "data-record-kind": "superseded_client_statement", "Superseded: the client later said something different (statement {n}). This record is kept as what the client said earlier." }
+                a { id: "{id}-superseded-link", class: "block underline", href: "#client-statement-{n}", "Go to statement {n}" }
+            }
+            if let Some(earlier) = said.supersedes {
+                p { id: "{id}-supersedes", "Supersedes statement {earlier.statement}: the client later said this instead." }
+                a { id: "{id}-supersedes-link", class: "block underline", href: "#client-statement-{earlier.statement}", "Go to statement {earlier.statement}" }
+                if let Some(t) = earlier.context_topic_version {
+                    p { id: "{id}-supersedes-context", "Recording it advanced the existing context at Topic v{t}." }
+                    a { id: "{id}-supersedes-impact", class: "block underline", href: "{impact}#impact-change-v{t}", "{crate::impact::REVIEW_IMPACT}" }
                 }
-                a { id: "{id}-impact", class: "block underline", href: "{crate::impact::impact_href(topic_id)}#impact-change-v{change.topic_version}", "{crate::impact::REVIEW_IMPACT}" }
-            },
-        }
-        Interpretations { topic_id, statement: said.statement, interpretations: said.interpretations.to_vec() }
-    }
-}
-
-/// One recorded answer.
-#[component]
-fn AnswerRecord(topic_id: Uuid, answer: ClientAnswerWire) -> Element {
-    let id = format!("client-statement-{}", answer.statement);
-    let change = answer.context_change.as_ref();
-    rsx! {
-        li { id: "{id}", "data-record-kind": "client_answer", "data-context-change": context_attr(change), class: "rounded border border-rule p-3",
-            p { id: "{id}-kind", "{CLIENT_ANSWER}" }
-            {said_lines(topic_id, &id, Said {
-                statement: answer.statement,
-                quote: &answer.quote,
-                speaker: &answer.speaker,
-                channel: &answer.channel,
-                source_time_micros: answer.source_time_micros,
-                recorder: &answer.recorder,
-                topic_version: answer.topic_version,
-                recorded_at_micros: answer.recorded_at_micros,
-                context_change: change,
-                interpretations: &answer.interpretations,
-            })}
-        }
-    }
-}
-
-/// One recorded opinion: what the client said on their own, not tied to a
-/// kept question.
-#[component]
-fn OpinionRecord(topic_id: Uuid, opinion: ClientOpinionWire) -> Element {
-    let id = format!("client-statement-{}", opinion.statement);
-    let change = opinion.context_change.as_ref();
-    rsx! {
-        li { id: "{id}", "data-record-kind": "client_opinion", "data-context-change": context_attr(change), class: "rounded border border-rule p-3",
-            p { id: "{id}-kind", "{CLIENT_OPINION}" }
-            {said_lines(topic_id, &id, Said {
-                statement: opinion.statement,
-                quote: &opinion.quote,
-                speaker: &opinion.speaker,
-                channel: &opinion.channel,
-                source_time_micros: opinion.source_time_micros,
-                recorder: &opinion.recorder,
-                topic_version: opinion.topic_version,
-                recorded_at_micros: opinion.recorded_at_micros,
-                context_change: change,
-                interpretations: &opinion.interpretations,
-            })}
+            }
+            blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{said.quote}" }
+            p { id: "{id}-source", "{source_text(&said.speaker, &said.channel, said.source_time_micros)}" }
+            p { id: "{id}-recorder", "Recorded by {said.recorder} at Topic v{said.topic_version} · {utc(said.recorded_at_micros)}" }
+            if !said.corrections.is_empty() {
+                p { id: "{id}-corrected", "data-record-kind": "corrected_client_statement", "Corrected record: wording v{said.version} is current. Earlier wording is kept below." }
+                h4 { id: "{id}-corrections-heading", class: "mt-3 font-semibold", "{CORRECTIONS_HEADING}" }
+                ol { id: "{id}-corrections", class: "mt-2 flex flex-col gap-2",
+                    for correction in said.corrections.iter() {
+                        {
+                            let item = format!("{id}-correction-{}", correction.version);
+                            let previous = &correction.previous;
+                            rsx! {
+                                li { key: "{correction.version}", id: "{item}", class: "rounded border border-rule p-3",
+                                    p { id: "{item}-by", "Wording v{correction.version} replaced v{previous.version} · corrected by {correction.corrected_by} · {utc(correction.corrected_at_micros)}" }
+                                    p { id: "{item}-reason", class: "whitespace-pre-wrap", "Reason: {correction.reason}" }
+                                    p { "Earlier wording (v{previous.version}):" }
+                                    blockquote { id: "{item}-previous-quote", class: "whitespace-pre-wrap", "{previous.quote}" }
+                                    p { id: "{item}-previous-source", "{source_text(&previous.speaker, &previous.channel, previous.source_time_micros)}" }
+                                    if let Some(t) = correction.context_topic_version {
+                                        p { id: "{item}-context", "This correction advanced the existing context at Topic v{t}." }
+                                        a { id: "{item}-impact", class: "block underline", href: "{impact}#impact-change-v{t}", "{crate::impact::REVIEW_IMPACT}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            match change {
+                None => rsx! { p { id: "{id}-context", "{NOT_MARKED}" } },
+                Some(change) => rsx! {
+                    p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
+                    ul { id: "{id}-targets",
+                        for (index, target) in change.targets.iter().enumerate() { li { key: "{index}", "{target_text(target)}" } }
+                    }
+                    a { id: "{id}-impact", class: "block underline", href: "{impact}#impact-change-v{change.topic_version}", "{crate::impact::REVIEW_IMPACT}" }
+                },
+            }
+            Interpretations { topic_id, statement: s, version: said.version, interpretations: said.interpretations.clone() }
+            CorrectCommand { topic_id, said: said.clone(), controller: correct, baseline, oncorrect, onrecover: onrecovercorrect }
+            LaterCommand { topic_id, statement: s, superseded: said.superseded_by.is_some(), targets, controller: later, onlater, onrecover: onrecoverlater }
         }
     }
 }
 
 /// The claims that currently cite one statement, in the order they were
 /// recorded, each with its fixed label, its text, its state, author and
-/// version, and its record on S-02.
+/// version, whether it cites an earlier wording, and its record on S-02.
 #[component]
 fn Interpretations(
     topic_id: Uuid,
     statement: u64,
+    // The statement's current wording version.
+    version: u64,
     interpretations: Vec<ClientInterpretationWire>,
 ) -> Element {
     let id = format!("client-statement-{statement}");
@@ -1205,9 +1643,193 @@ fn Interpretations(
                                 p { id: "{item}-label", "{TEAM_INTERPRETATION}" }
                                 p { id: "{item}-text", class: "whitespace-pre-wrap", "{interpretation.text}" }
                                 p { id: "{item}-by", "{interpretation.state} · Written by {interpretation.author} · claim v{interpretation.version}" }
+                                if let Some(cited) = interpretation.cited_version {
+                                    p { id: "{item}-stale", "This interpretation cites wording v{cited}; the statement is now at wording v{version}." }
+                                }
                                 a { id: "{item}-claim", class: "block underline", href: "{claim_href(topic_id, interpretation.claim_id)}", "{OPEN_CLAIM}" }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The correction form of every statement, and after an unknown outcome, in
+/// its place, the action that sends the exact retained request again.
+#[component]
+fn CorrectCommand(
+    topic_id: Uuid,
+    said: Statement,
+    controller: Controller<CorrectClientStatementWire>,
+    baseline: Signal<Option<ClientWordingWire>>,
+    oncorrect: EventHandler<CorrectClientStatementWire>,
+    onrecover: EventHandler<()>,
+) -> Element {
+    let scope = correct_scope(said.statement);
+    let (pending, unknown) = {
+        let retry = controller.retry.read();
+        (retry.pending, retry.unknown)
+    };
+    rsx! {
+        if !unknown {
+            CorrectForm { topic_id, said, controller, baseline, oncorrect }
+        }
+        if unknown {
+            Recovery { id: scope.clone(), wording: CORRECT_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+        }
+        OutcomeLine { id: scope, slot: controller.outcome }
+    }
+}
+
+#[component]
+fn CorrectForm(
+    topic_id: Uuid,
+    said: Statement,
+    controller: Controller<CorrectClientStatementWire>,
+    baseline: Signal<Option<ClientWordingWire>>,
+    oncorrect: EventHandler<CorrectClientStatementWire>,
+) -> Element {
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let statement = said.statement;
+    let scope = correct_scope(statement);
+    let help = format!("{scope}-help");
+    // A draft without its own baseline compares with the wording on screen.
+    let current = said.wording();
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{CORRECT_FORM}" }
+            p { id: "{help}", "{correct_help(&said.recorder)}" }
+            form { "aria-label": "{CORRECT_FORM}", "aria-describedby": "{help}",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let drafted = baseline.peek().clone().unwrap_or_else(|| current.clone());
+                    let input = match validate_correction(&fields.read(), &drafted) {
+                        Ok(input) => input,
+                        Err(CorrectionRefusal::Fields(found)) => { errors.set(found); return; }
+                        Err(CorrectionRefusal::Unchanged) => {
+                            errors.write().clear();
+                            controller.report(false, NOTHING_TO_CORRECT.into());
+                            return;
+                        }
+                    };
+                    errors.write().clear();
+                    // The wording version the draft started from; a retained
+                    // request keeps its own.
+                    let request = retry.write().submit(drafted.version, |version| CorrectClientStatementWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        statement,
+                        version,
+                        quote: input.quote,
+                        speaker: input.speaker,
+                        channel: input.channel,
+                        source_time_micros: input.source_time_micros,
+                        reason: input.reason,
+                    });
+                    if let Some(request) = request { oncorrect.call(request); }
+                },
+                fieldset { disabled: pending,
+                    TextField { name: QUOTE, fields, errors, scope: scope.clone(), multiline: true }
+                    TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
+                    Choice { name: CHANNEL, options: channel_options(), fields, errors, scope: scope.clone() }
+                    TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
+                    TextField { name: REASON, fields, errors, scope: scope.clone(), multiline: true }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Correcting…" } else { "Correct record" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The later-statement form of a statement that is still current, and after
+/// an unknown outcome the action that sends the exact retained request
+/// again; that action stays when the statement became superseded meanwhile.
+#[component]
+fn LaterCommand(
+    topic_id: Uuid,
+    statement: u64,
+    superseded: bool,
+    targets: ClientContextCandidatesWire,
+    controller: Controller<SupersedeClientStatementWire>,
+    onlater: EventHandler<SupersedeClientStatementWire>,
+    onrecover: EventHandler<()>,
+) -> Element {
+    let scope = later_scope(statement);
+    let (pending, unknown) = {
+        let retry = controller.retry.read();
+        (retry.pending, retry.unknown)
+    };
+    rsx! {
+        if !unknown && !superseded {
+            LaterForm { topic_id, statement, targets, controller, onlater }
+        }
+        if unknown {
+            Recovery { id: scope.clone(), wording: LATER_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+        }
+        OutcomeLine { id: scope, slot: controller.outcome }
+    }
+}
+
+#[component]
+fn LaterForm(
+    topic_id: Uuid,
+    statement: u64,
+    targets: ClientContextCandidatesWire,
+    controller: Controller<SupersedeClientStatementWire>,
+    onlater: EventHandler<SupersedeClientStatementWire>,
+) -> Element {
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let scope = later_scope(statement);
+    let help = format!("{scope}-help");
+    // The submit handler marks from the candidates of this render, the ones
+    // on screen.
+    let submitted_targets = targets.clone();
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{LATER_FORM}" }
+            p { id: "{help}", "{later_help(statement)}" }
+            form { "aria-label": "{LATER_FORM}", "aria-describedby": "{help}",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let input = match validate_answer(&fields.read(), &submitted_targets) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    // A later statement has no version of its own: the request
+                    // is fixed by its input, its marks at the versions on screen.
+                    let request = retry.write().submit(0, |_| SupersedeClientStatementWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        supersedes: statement,
+                        quote: input.quote,
+                        speaker: input.speaker,
+                        channel: input.channel,
+                        source_time_micros: input.source_time_micros,
+                        changes: input.changes,
+                    });
+                    if let Some(request) = request { onlater.call(request); }
+                },
+                fieldset { disabled: pending,
+                    StatementFields { scope, targets, fields, errors }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record later statement" }
                     }
                 }
             }
@@ -1265,16 +1887,9 @@ fn ChangesField(
     }
 }
 
-/// The inputs an answer and an opinion share: the client's words, who said
-/// it, the channel, the date and the optional marks.
-#[component]
-fn StatementFields(
-    scope: String,
-    targets: ClientContextCandidatesWire,
-    fields: Signal<Fields>,
-    errors: Signal<Fields>,
-) -> Element {
-    let channels: Vec<(String, String)> = CHANNELS
+/// The channel choices, by their wire value and their label.
+fn channel_options() -> Vec<(String, String)> {
+    CHANNELS
         .iter()
         .map(|channel| {
             (
@@ -1282,11 +1897,23 @@ fn StatementFields(
                 channel_text(channel).to_owned(),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// The inputs an answer, an opinion and a later statement share: the
+/// client's words, who said it, the channel, the date and the optional
+/// marks.
+#[component]
+fn StatementFields(
+    scope: String,
+    targets: ClientContextCandidatesWire,
+    fields: Signal<Fields>,
+    errors: Signal<Fields>,
+) -> Element {
     rsx! {
         TextField { name: QUOTE, fields, errors, scope: scope.clone(), multiline: true }
         TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
-        Choice { name: CHANNEL, options: channels, fields, errors, scope: scope.clone() }
+        Choice { name: CHANNEL, options: channel_options(), fields, errors, scope: scope.clone() }
         TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
         ChangesField { scope, targets, fields, errors }
     }
@@ -1496,6 +2123,9 @@ mod tests {
             recorded_at_micros: 3_000_000,
             context_change: None,
             interpretations: vec![],
+            corrections: vec![],
+            superseded_by: None,
+            supersedes: None,
         }
     }
 
@@ -1511,6 +2141,9 @@ mod tests {
             recorded_at_micros: 4_000_000,
             context_change: None,
             interpretations: vec![],
+            corrections: vec![],
+            superseded_by: None,
+            supersedes: None,
         }
     }
 
@@ -1521,12 +2154,14 @@ mod tests {
             text: format!("Claim {claim} reads it as\na monthly need."),
             state: state.into(),
             author: author.into(),
+            cited_version: None,
         }
     }
 
-    /// The heading and the no-interpretation line that end statement `s`.
+    /// The heading and the no-interpretation line that end statement `s`'s
+    /// records, before its commands.
     fn no_interpretation(s: u64) -> String {
-        format!("<h4 id=\"client-statement-{s}-interpretations-heading\" class=\"mt-3 font-semibold\">Team interpretations</h4><p id=\"client-statement-{s}-interpretations-none\" data-record-kind=\"no_team_interpretation\">No team interpretation recorded</p></li>")
+        format!("<h4 id=\"client-statement-{s}-interpretations-heading\" class=\"mt-3 font-semibold\">Team interpretations</h4><p id=\"client-statement-{s}-interpretations-none\" data-record-kind=\"no_team_interpretation\">No team interpretation recorded</p>")
     }
 
     fn question(n: u64, answers: Vec<ClientAnswerWire>) -> ClientQuestionWire {
@@ -1693,6 +2328,11 @@ mod tests {
         opinion: Signal<Option<Controller<RecordClientOpinionWire>>>,
         /// A live re-read of the whole relay.
         live_relay: Signal<Option<ClientRelayWire>>,
+        /// A live re-read of the harness statement.
+        live_statement: Signal<Option<Statement>>,
+        correct: Signal<Option<Controller<CorrectClientStatementWire>>>,
+        later: Signal<Option<Controller<SupersedeClientStatementWire>>>,
+        baseline: Signal<Option<Signal<Option<ClientWordingWire>>>>,
     }
 
     /// The records with question and opinion controllers the test can
@@ -1728,7 +2368,28 @@ mod tests {
         let question = (probe.live)().unwrap_or(question);
         let targets = (probe.live_targets)().unwrap_or(targets);
         rsx! {
-            ol { QuestionRecord { topic_id: topic(), question, targets, answer, onanswer: move |_| {}, onrecover: move |_| {} } }
+            ol { QuestionRecord { topic_id: topic(), question, targets, reload_generation, answer, onanswer: move |_| {}, onrecover: move |_| {}, oncommitted: move |_| {} } }
+        }
+    }
+
+    /// One statement whose correction and later-statement controllers
+    /// outlive its forms and its live re-reads, as in `StatementItem`.
+    #[component]
+    fn StatementHarness(said: Statement, targets: ClientContextCandidatesWire) -> Element {
+        let mut probe = use_context::<Probe>();
+        let reload_generation = (probe.reload)();
+        let correct = use_controller::<CorrectClientStatementWire>(reload_generation);
+        let later = use_controller::<SupersedeClientStatementWire>(reload_generation);
+        let said = (probe.live_statement)().unwrap_or(said);
+        let baseline = use_correction_baseline(correct, said.wording());
+        use_effect(move || probe.correct.set(Some(correct)));
+        use_effect(move || probe.later.set(Some(later)));
+        use_effect(move || probe.baseline.set(Some(baseline)));
+        rsx! {
+            ul { StatementRecord { topic_id: topic(), said, targets, correct, baseline,
+                oncorrect: move |_| {}, onrecovercorrect: move |_| {},
+                later, onlater: move |_| {}, onrecoverlater: move |_| {}
+            } }
         }
     }
 
@@ -1747,6 +2408,10 @@ mod tests {
             answer: Signal::new(None),
             opinion: Signal::new(None),
             live_relay: Signal::new(None),
+            live_statement: Signal::new(None),
+            correct: Signal::new(None),
+            later: Signal::new(None),
+            baseline: Signal::new(None),
         });
         dom.provide_root_context(probe);
         dom.rebuild_in_place();
@@ -1756,6 +2421,16 @@ mod tests {
 
     fn records_dom(data: ClientRelayWire) -> VirtualDom {
         VirtualDom::new_with_props(RecordsHarness, RecordsHarnessProps { data })
+    }
+
+    fn statement_dom(said: Statement, targets: ClientContextCandidatesWire) -> VirtualDom {
+        VirtualDom::new_with_props(StatementHarness, StatementHarnessProps { said, targets })
+    }
+
+    fn render_statement(said: Statement) -> String {
+        let mut dom = statement_dom(said, ClientContextCandidatesWire::default());
+        probe(&mut dom);
+        dioxus_ssr::render(&dom)
     }
 
     fn question_dom(question: ClientQuestionWire) -> VirtualDom {
@@ -2262,7 +2937,8 @@ mod tests {
                 "</li></ol>",
             ],
         );
-        for absent in ["<form", "<details"] {
+        // The answer form; the statement keeps its own commands.
+        for absent in ["client-question-1-answer-help", "client-answer-1-changes"] {
             assert!(
                 !html.contains(absent),
                 "the form is hidden meanwhile: {html}"
@@ -2283,7 +2959,7 @@ mod tests {
         settle_dom(&mut dom);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Confirming answer…</button>"), "{html}");
-        assert!(!html.contains("<form"), "{html}");
+        assert!(!html.contains("client-question-1-answer-help"), "{html}");
         dom.in_runtime(|| {
             let confirmed = answer_controller
                 .settle(Ok(result(1, Some(1))))
@@ -2807,13 +3483,8 @@ mod tests {
                 "Record answer again to confirm</button>",
             ],
         );
-        // Only the recovery: no form, no marks to change meanwhile.
-        for absent in [
-            "<form",
-            "<details",
-            "client-answer-1-changes",
-            "type=\"checkbox\"",
-        ] {
+        // Only the recovery: no answer form, no marks to change meanwhile.
+        for absent in ["client-question-1-answer-help", "client-answer-1-changes"] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }
         dom.in_runtime(|| {
@@ -2924,7 +3595,7 @@ mod tests {
                 &format!("<p id=\"{id}-2-label\">Team interpretation (written by the team, not a client statement)</p>"),
                 &format!("<p id=\"{id}-2-text\" class=\"whitespace-pre-wrap\">Claim 11 reads it as\na monthly need.</p>"),
                 &format!("<p id=\"{id}-2-by\">Uncertainty · Written by a former member · claim v2</p>"),
-                &format!("<a id=\"{id}-2-claim\" class=\"block underline\" href=\"/topic/00000000-0000-0000-0000-000000000007#claim-00000000-0000-0000-0000-00000000000b\">Open the claim (S-02)</a></li></ul></li>"),
+                &format!("<a id=\"{id}-2-claim\" class=\"block underline\" href=\"/topic/00000000-0000-0000-0000-000000000007#claim-00000000-0000-0000-0000-00000000000b\">Open the claim (S-02)</a></li></ul>"),
                 // A statement no claim cites says so.
                 "<li id=\"client-statement-3\" data-record-kind=\"client_answer\"",
                 &no_interpretation(3),
@@ -2973,7 +3644,11 @@ mod tests {
                 "<h4 id=\"client-statement-2-interpretations-heading\"",
                 "<ul id=\"client-statement-2-interpretations\"",
                 "<p id=\"client-statement-2-interpretation-1-by\">Uncertainty · Written by observer · claim v2</p>",
-                "</li></ul></li></ol></section>",
+                "</li></ul>",
+                // The statement ends with its own commands.
+                "<summary>Correct this record</summary>",
+                "<summary>Record what the client said later</summary>",
+                "</details></li></ol></section>",
             ],
         );
         assert!(
@@ -3180,5 +3855,828 @@ mod tests {
                 .expect("sent");
             assert_ne!(fresh.command_id, first.command_id);
         });
+    }
+
+    /// The later form's disclosure; the correction help names the form too.
+    const LATER_SUMMARY: &str = "<summary>Record what the client said later</summary>";
+
+    fn wording(version: u64, quote: &str) -> ClientWordingWire {
+        ClientWordingWire {
+            version,
+            quote: quote.into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 0,
+        }
+    }
+
+    fn correction(
+        version: u64,
+        previous: &str,
+        context_topic_version: Option<u64>,
+    ) -> ClientCorrectionWire {
+        ClientCorrectionWire {
+            version,
+            reason: format!("Misheard v{}.", version - 1),
+            corrected_by: "owner".into(),
+            corrected_at_micros: 6_000_000,
+            context_topic_version,
+            previous: wording(version - 1, previous),
+        }
+    }
+
+    /// Answer 1 corrected twice: the correction to v2 advanced the context,
+    /// the one to v3 did not.
+    fn corrected_answer() -> ClientAnswerWire {
+        let mut said = answer(1);
+        said.corrections = vec![
+            correction(2, "Yes, folder one.", Some(5)),
+            correction(3, "Yes, folder 1.", None),
+        ];
+        said
+    }
+
+    fn correction_request(version: u64, quote: &str) -> CorrectClientStatementWire {
+        CorrectClientStatementWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            statement: 1,
+            version,
+            quote: quote.into(),
+            speaker: "Ms. Han, client PM".into(),
+            channel: ClientChannelWire::Email,
+            source_time_micros: 86_400_000_000,
+            reason: "Misheard.".into(),
+        }
+    }
+
+    fn later_request(quote: &str) -> SupersedeClientStatementWire {
+        SupersedeClientStatementWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            supersedes: 1,
+            quote: quote.into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Call,
+            source_time_micros: 0,
+            changes: vec![],
+        }
+    }
+
+    fn corrected_result(context_topic_version: Option<u64>) -> ClientCorrectionResultWire {
+        ClientCorrectionResultWire {
+            statement: 1,
+            version: 2,
+            cursor: "c".into(),
+            context_topic_version,
+        }
+    }
+
+    fn later_result(context_topic_version: Option<u64>) -> ClientSupersessionResultWire {
+        ClientSupersessionResultWire {
+            statement: 2,
+            supersedes: 1,
+            cursor: "c".into(),
+            context_topic_version,
+        }
+    }
+
+    #[test]
+    fn an_uncorrected_statement_keeps_its_records_and_ends_with_its_two_commands() {
+        let html = render_statement(Statement::answer(&answer(1)));
+        let id = "client-statement-1";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{id}\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\" data-statement-version=\"1\" data-statement-state=\"current\" class=\"rounded border border-rule p-3\">"),
+                &format!("<p id=\"{id}-kind\">Client answer (client statement, verbatim)</p><blockquote id=\"{id}-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1 too.\nAll of them.</blockquote>"),
+                &format!("<p id=\"{id}-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p><p id=\"{id}-context\">{NOT_MARKED}</p>"),
+                &no_interpretation(1),
+                "<details",
+                "<summary>Correct this record</summary>",
+                &format!("<p id=\"{id}-correct-help\">"),
+                "Only the member who recorded it (owner) can correct it.",
+                &format!("<form aria-label=\"Correct this record\" aria-describedby=\"{id}-correct-help\""),
+                "Client",
+                "Who said it (client side)",
+                "Channel",
+                "Said on (UTC date)",
+                "Reason for the correction",
+                "Correct record</button>",
+                "</details>",
+                "<details",
+                "<summary>Record what the client said later</summary>",
+                &format!("<p id=\"{id}-later-help\">Record what the client said later that differs from statement 1. It becomes a new client statement that supersedes statement 1; statement 1 stays visible as what the client said earlier. Any topic member can record it.</p>"),
+                &format!("<form aria-label=\"Record what the client said later\" aria-describedby=\"{id}-later-help\""),
+                &format!("<fieldset id=\"{id}-later-changes\""),
+                &format!("<p id=\"{id}-later-changes-none\">{NO_CANDIDATES}</p>"),
+                "Record later statement</button>",
+                "</details></li></ul>",
+            ],
+        );
+        // Nothing about corrections or supersession, and no reason field in
+        // the later form.
+        for absent in [
+            "-corrected",
+            "-corrections",
+            "-superseded",
+            "-supersedes",
+            "-stale",
+            "data-statement-state=\"superseded\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_eq!(html.matches(REASON).count(), 1, "{html}");
+        assert_quiet(&html);
+        assert_eq!(
+            correct_help("tracer_consultant"),
+            "Correct a transcription error: what was written down differs from what the client said. Only the member who recorded it (tracer_consultant) can correct it. The earlier wording stays visible as a past version. If the client later said something different, use \"Record what the client said later\" instead."
+        );
+    }
+
+    #[test]
+    fn the_correction_form_starts_from_the_current_wording() {
+        let said = Statement::answer(&corrected_answer());
+        let mut dom = statement_dom(said.clone(), ClientContextCandidatesWire::default());
+        let probe = probe(&mut dom);
+        let correct = dom.in_runtime(|| *probe.correct.peek()).expect("mounted");
+        let baseline = dom.in_runtime(|| *probe.baseline.peek()).expect("mounted");
+        dom.in_runtime(|| {
+            assert_eq!(*baseline.read(), Some(said.wording()));
+            assert_eq!(
+                *correct.fields.read(),
+                Fields::from([
+                    (QUOTE.into(), "Yes, folder 1 too.\nAll of them.".into()),
+                    (SPEAKER.into(), "Ms. Han, client PM".into()),
+                    (CHANNEL.into(), "email".into()),
+                    (SAID_ON.into(), "1970-01-02".into()),
+                ])
+            );
+        });
+        assert_eq!(said.version, 3);
+        // The later form starts empty.
+        let later = dom.in_runtime(|| *probe.later.peek()).expect("mounted");
+        dom.in_runtime(|| assert!(later.fields.read().is_empty()));
+    }
+
+    #[test]
+    fn corrections_show_every_earlier_wording_in_version_order_with_its_reason_and_corrector() {
+        let html = render_statement(Statement::answer(&corrected_answer()));
+        let id = "client-statement-1";
+        let impact = "/topics/00000000-0000-0000-0000-000000000007/impact";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{id}\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\" data-statement-version=\"3\" data-statement-state=\"current\""),
+                &format!("<p id=\"{id}-kind\">Client answer (client statement, verbatim)</p><blockquote id=\"{id}-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1 too.\nAll of them.</blockquote>"),
+                &format!("<p id=\"{id}-source\">Said by Ms. Han, client PM · Email · said on 1970-01-02 UTC</p>"),
+                &format!("<p id=\"{id}-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p>"),
+                &format!("<p id=\"{id}-corrected\" data-record-kind=\"corrected_client_statement\">Corrected record: wording v3 is current. Earlier wording is kept below.</p>"),
+                &format!("<h4 id=\"{id}-corrections-heading\" class=\"mt-3 font-semibold\">Corrections</h4>"),
+                &format!("<ol id=\"{id}-corrections\" class=\"mt-2 flex flex-col gap-2\">"),
+                &format!("<li id=\"{id}-correction-2\" class=\"rounded border border-rule p-3\">"),
+                &format!("<p id=\"{id}-correction-2-by\">Wording v2 replaced v1 · corrected by owner · 1970-01-01 00:00:06 UTC</p>"),
+                &format!("<p id=\"{id}-correction-2-reason\" class=\"whitespace-pre-wrap\">Reason: Misheard v1.</p>"),
+                "<p>Earlier wording (v1):</p>",
+                &format!("<blockquote id=\"{id}-correction-2-previous-quote\" class=\"whitespace-pre-wrap\">Yes, folder one.</blockquote>"),
+                &format!("<p id=\"{id}-correction-2-previous-source\">Said by Ms. Han · Meeting · said on 1970-01-01 UTC</p>"),
+                &format!("<p id=\"{id}-correction-2-context\">This correction advanced the existing context at Topic v5.</p>"),
+                &format!("<a id=\"{id}-correction-2-impact\" class=\"block underline\" href=\"{impact}#impact-change-v5\">Review the impact (S-09)</a></li>"),
+                &format!("<li id=\"{id}-correction-3\""),
+                &format!("<p id=\"{id}-correction-3-by\">Wording v3 replaced v2 · corrected by owner · 1970-01-01 00:00:06 UTC</p>"),
+                &format!("<p id=\"{id}-correction-3-reason\" class=\"whitespace-pre-wrap\">Reason: Misheard v2.</p>"),
+                "<p>Earlier wording (v2):</p>",
+                &format!("<blockquote id=\"{id}-correction-3-previous-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1.</blockquote>"),
+                &format!("<p id=\"{id}-correction-3-previous-source\">Said by Ms. Han · Meeting · said on 1970-01-01 UTC</p></li></ol>"),
+                // The marks and the interpretations follow, unchanged.
+                &format!("<p id=\"{id}-context\">{NOT_MARKED}</p>"),
+                &no_interpretation(1),
+                "<summary>Correct this record</summary>",
+            ],
+        );
+        // Only an advancing correction links to S-09.
+        for absent in [
+            "client-statement-1-correction-3-context",
+            "client-statement-1-correction-3-impact",
+            "<article",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_superseded_statement_and_its_successor_link_to_each_other_and_only_the_current_one_takes_a_later_statement(
+    ) {
+        let mut earlier = answer(1);
+        earlier.superseded_by = Some(3);
+        let mut later = answer(3);
+        later.quote = "No, only folder 1.".into();
+        later.supersedes = Some(ClientSupersedesWire {
+            statement: 1,
+            context_topic_version: Some(6),
+        });
+        let html = render_question(question(1, vec![earlier, later]));
+        assert_in_order(
+            &html,
+            &[
+                "<ul id=\"client-question-1-answers\"",
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\" data-statement-version=\"1\" data-statement-state=\"superseded\"",
+                "<p id=\"client-statement-1-kind\">Client answer (client statement, verbatim)</p>",
+                "<p id=\"client-statement-1-superseded\" data-record-kind=\"superseded_client_statement\">Superseded: the client later said something different (statement 3). This record is kept as what the client said earlier.</p>",
+                "<a id=\"client-statement-1-superseded-link\" class=\"block underline\" href=\"#client-statement-3\">Go to statement 3</a>",
+                "<blockquote id=\"client-statement-1-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1 too.\nAll of them.</blockquote>",
+                // A superseded statement can still be corrected.
+                "<p id=\"client-statement-1-correct-help\">",
+                "<li id=\"client-statement-3\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\" data-statement-version=\"1\" data-statement-state=\"current\"",
+                "<p id=\"client-statement-3-kind\">Client answer (client statement, verbatim)</p>",
+                "<p id=\"client-statement-3-supersedes\">Supersedes statement 1: the client later said this instead.</p>",
+                "<a id=\"client-statement-3-supersedes-link\" class=\"block underline\" href=\"#client-statement-1\">Go to statement 1</a>",
+                "<p id=\"client-statement-3-supersedes-context\">Recording it advanced the existing context at Topic v6.</p>",
+                "<a id=\"client-statement-3-supersedes-impact\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v6\">Review the impact (S-09)</a>",
+                "<blockquote id=\"client-statement-3-quote\" class=\"whitespace-pre-wrap\">No, only folder 1.</blockquote>",
+                "<p id=\"client-statement-3-correct-help\">",
+                "<p id=\"client-statement-3-later-help\">",
+                "</li></ul>",
+            ],
+        );
+        // The superseded statement offers no later statement of its own.
+        for absent in [
+            "client-statement-1-later-help",
+            "client-statement-1-supersedes",
+            "client-statement-3-superseded",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_eq!(
+            html.matches("<summary>Record what the client said later</summary>")
+                .count(),
+            1
+        );
+        assert_eq!(
+            html.matches("<summary>Correct this record</summary>")
+                .count(),
+            2
+        );
+        // A supersession that did not advance the context says nothing of S-09.
+        let mut quiet = answer(3);
+        quiet.supersedes = Some(ClientSupersedesWire {
+            statement: 1,
+            context_topic_version: None,
+        });
+        let html = render_statement(Statement::answer(&quiet));
+        assert!(
+            html.contains("<p id=\"client-statement-3-supersedes\">"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("client-statement-3-supersedes-context"),
+            "{html}"
+        );
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn an_interpretation_of_an_earlier_wording_says_so() {
+        let mut said = corrected_answer();
+        let mut stale = interpretation(10, "Uncertainty", "owner");
+        stale.cited_version = Some(1);
+        said.interpretations = vec![stale, interpretation(11, "Uncertainty", "observer")];
+        let html = render_statement(Statement::answer(&said));
+        let id = "client-statement-1-interpretation";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<p id=\"{id}-1-by\">Uncertainty · Written by owner · claim v2</p>"),
+                &format!("<p id=\"{id}-1-stale\">This interpretation cites wording v1; the statement is now at wording v3.</p>"),
+                &format!("<a id=\"{id}-1-claim\""),
+                &format!("<p id=\"{id}-2-by\">Uncertainty · Written by observer · claim v2</p>"),
+                &format!("<a id=\"{id}-2-claim\""),
+            ],
+        );
+        assert!(!html.contains(&format!("{id}-2-stale")), "{html}");
+    }
+
+    #[test]
+    fn correction_and_later_statement_results_say_what_was_recorded() {
+        assert_eq!(
+            corrected_text(&corrected_result(None)),
+            "Statement 1 corrected to wording v2."
+        );
+        assert_eq!(
+            corrected_text(&corrected_result(Some(5))),
+            "Statement 1 corrected to wording v2. It advanced the existing context at Topic v5."
+        );
+        assert_eq!(
+            later_text(&later_result(None)),
+            "The client's later statement is recorded as statement 2; it supersedes statement 1."
+        );
+        assert_eq!(
+            later_text(&later_result(Some(6))),
+            "The client's later statement is recorded as statement 2; it supersedes statement 1. It advanced the existing context at Topic v6."
+        );
+        assert_eq!(
+            CORRECT_RECOVERY,
+            RecoveryWording {
+                reason: "Correct record again to confirm sends your earlier request unchanged; it cannot record a second correction.",
+                label: "Correct record again to confirm",
+                busy: "Confirming correction…",
+            }
+        );
+        assert_eq!(
+            LATER_RECOVERY,
+            RecoveryWording {
+                reason: "Record later statement again to confirm sends your earlier request unchanged; it cannot record a second later statement.",
+                label: "Record later statement again to confirm",
+                busy: "Confirming later statement…",
+            }
+        );
+    }
+
+    #[test]
+    fn a_correction_uses_the_server_wording_and_refuses_the_wording_it_started_from() {
+        let current = ClientWordingWire {
+            version: 2,
+            quote: "Yes, folder 1.".into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Email,
+            source_time_micros: 86_400_000_000,
+        };
+        let start = wording_fields(&current);
+        assert_eq!(
+            start,
+            Fields::from([
+                (QUOTE.into(), "Yes, folder 1.".into()),
+                (SPEAKER.into(), "Ms. Han".into()),
+                (CHANNEL.into(), "email".into()),
+                (SAID_ON.into(), "1970-01-02".into()),
+            ])
+        );
+        let with = |edits: &[(&str, &str)]| {
+            let mut fields = start.clone();
+            for (name, value) in edits {
+                fields.insert((*name).into(), (*value).into());
+            }
+            validate_correction(&fields, &current)
+        };
+        let refused = |name: &str, text: &str| -> Result<CorrectionInput, CorrectionRefusal> {
+            Err(CorrectionRefusal::Fields(Fields::from([(
+                name.to_owned(),
+                text.to_owned(),
+            )])))
+        };
+        // The same wording is nothing to correct, whatever the reason.
+        assert_eq!(with(&[(REASON, "Typo")]), Err(CorrectionRefusal::Unchanged));
+        assert_eq!(
+            with(&[(QUOTE, "  Yes, folder 1. "), (REASON, "Typo")]),
+            Err(CorrectionRefusal::Unchanged)
+        );
+        assert_eq!(
+            NOTHING_TO_CORRECT,
+            "Nothing to correct: change the client's words, who said it, the channel or the date."
+        );
+        // The reason: required, controls rejected in the original, at most
+        // 1000 characters, in the server's wording.
+        let changed = (QUOTE, "Yes, folder 2.");
+        assert_eq!(
+            with(&[]),
+            refused(REASON, "Give the reason for the correction.")
+        );
+        assert_eq!(
+            with(&[changed, (REASON, "  ")]),
+            refused(REASON, "Give the reason for the correction.")
+        );
+        assert_eq!(
+            with(&[changed, (REASON, "Typo\u{85}")]),
+            refused(REASON, "Remove control characters from the reason.")
+        );
+        let long = "r".repeat(1001);
+        assert_eq!(
+            with(&[changed, (REASON, long.as_str())]),
+            refused(REASON, "Keep the reason to 1000 characters or fewer.")
+        );
+        assert!(with(&[changed, (REASON, &long[1..])]).is_ok());
+        // The wording: the answer form's checks.
+        assert_eq!(
+            with(&[(QUOTE, "\u{85}Yes, folder 2."), (REASON, "Typo")]),
+            refused(QUOTE, "Remove control characters from the client's words.")
+        );
+        assert_eq!(
+            with(&[(SPEAKER, "\u{7}Ms. Han"), (REASON, "Typo")]),
+            refused(
+                SPEAKER,
+                "Remove control characters and line breaks from who said it."
+            )
+        );
+        assert_eq!(
+            with(&[(SAID_ON, "1970-1-2"), (REASON, "Typo")]),
+            refused(SAID_ON, DATE_FORMAT)
+        );
+        // Any change of the wording is a correction, trimmed as the server
+        // trims it.
+        assert_eq!(
+            with(&[(QUOTE, " Yes, folder 2.\n"), (REASON, " Misheard.\n")]),
+            Ok(CorrectionInput {
+                quote: "Yes, folder 2.".into(),
+                speaker: "Ms. Han".into(),
+                channel: ClientChannelWire::Email,
+                source_time_micros: 86_400_000_000,
+                reason: "Misheard.".into(),
+            })
+        );
+        for edit in [
+            (SPEAKER, "Mr. Lee"),
+            (CHANNEL, "call"),
+            (SAID_ON, "1970-01-03"),
+        ] {
+            assert!(with(&[edit, (REASON, "Misheard.")]).is_ok(), "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn a_correction_draft_keeps_the_wording_it_started_from_and_a_clean_one_follows_live_updates() {
+        let v1 = Statement::answer(&answer(1));
+        let mut dom = statement_dom(v1.clone(), ClientContextCandidatesWire::default());
+        let probe = probe(&mut dom);
+        let correct = dom.in_runtime(|| *probe.correct.peek()).expect("mounted");
+        let baseline = dom.in_runtime(|| *probe.baseline.peek()).expect("mounted");
+        let corrected = |version: u64, quote: &str| {
+            let mut said = answer(1);
+            said.quote = quote.into();
+            said.corrections = (2..=version)
+                .map(|v| correction(v, &format!("Wording {}", v - 1), None))
+                .collect();
+            Statement::answer(&said)
+        };
+        // A clean form follows a live correction.
+        let v2 = corrected(2, "Yes, folder 2.");
+        dom.in_runtime(|| {
+            let mut live = probe.live_statement;
+            live.set(Some(v2.clone()));
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!(*baseline.read(), Some(v2.wording()));
+            assert_eq!(*correct.fields.read(), wording_fields(&v2.wording()));
+        });
+        // An edited draft keeps the wording it started from through a live
+        // correction and a reload.
+        dom.in_runtime(|| {
+            let mut fields = correct.fields;
+            fields.write().insert(QUOTE.into(), "Yes, folder 3.".into());
+            fields.write().insert(REASON.into(), "Misheard.".into());
+            let mut live = probe.live_statement;
+            live.set(Some(corrected(3, "Yes, folder 2b.")));
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!(*baseline.read(), Some(v2.wording()));
+            assert_eq!(text(&correct.fields.read(), QUOTE), "Yes, folder 3.");
+            // Its request carries the version it started from, which the
+            // server refuses as a conflict.
+            let drafted = baseline.read().clone().expect("drafted");
+            let input = validate_correction(&correct.fields.read(), &drafted).expect("changed");
+            let mut retry = correct.retry;
+            let request = retry
+                .write()
+                .submit(drafted.version, |version| CorrectClientStatementWire {
+                    version,
+                    quote: input.quote,
+                    reason: input.reason,
+                    ..correction_request(0, "")
+                })
+                .expect("sent");
+            assert_eq!(request.version, 2);
+            assert_eq!(request.quote, "Yes, folder 3.");
+            assert_eq!(
+                settle_correction(
+                    correct,
+                    baseline,
+                    Err(ServerFnError::new(crate::command::CONFLICT))
+                ),
+                None
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&format!(
+                "<p id=\"client-statement-1-correct-error\" role=\"alert\">{CONFLICT_TEXT}</p>"
+            )),
+            "{html}"
+        );
+        // Until the reload the conflicted draft stays as typed.
+        dom.in_runtime(|| assert_eq!(text(&correct.fields.read(), QUOTE), "Yes, folder 3."));
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        // The reload forgets the conflicted command and starts over from the
+        // wording on screen.
+        let v3 = corrected(3, "Yes, folder 2b.");
+        dom.in_runtime(|| {
+            assert_eq!(correct.retry.read().request, None);
+            assert_eq!(*baseline.read(), Some(v3.wording()));
+            assert_eq!(*correct.fields.read(), wording_fields(&v3.wording()));
+        });
+        assert_eq!(v1.version, 1);
+    }
+
+    #[test]
+    fn an_unknown_correction_keeps_only_its_recovery_through_supersession_and_a_reload() {
+        let mut dom = statement_dom(
+            Statement::answer(&answer(1)),
+            ClientContextCandidatesWire::default(),
+        );
+        let probe = probe(&mut dom);
+        let correct = dom.in_runtime(|| *probe.correct.peek()).expect("mounted");
+        let baseline = dom.in_runtime(|| *probe.baseline.peek()).expect("mounted");
+        let sent = dom.in_runtime(|| {
+            let mut retry = correct.retry;
+            let sent = retry.write().submit(1, |version| {
+                correction_request(version, "Yes, folder 2 too.")
+            });
+            correct.sending();
+            assert_eq!(settle_correction(correct, baseline, Err(offline())), None);
+            // While the outcome is unknown the form cannot send another request.
+            assert_eq!(
+                retry
+                    .write()
+                    .submit(1, |version| correction_request(version, "Other")),
+                None
+            );
+            // It was committed and the client later said something else: a
+            // live re-read shows the statement corrected and superseded, then
+            // the viewer reloads.
+            let mut said = answer(1);
+            said.quote = "Yes, folder 2 too.".into();
+            said.corrections = vec![correction(2, "Yes, folder 1 too.\nAll of them.", Some(5))];
+            said.superseded_by = Some(2);
+            let mut live = probe.live_statement;
+            live.set(Some(Statement::answer(&said)));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        assert_eq!(sent.version, 1);
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let id = "client-statement-1";
+        assert_in_order(
+            &html,
+            &[
+                "data-statement-version=\"2\" data-statement-state=\"superseded\"",
+                &format!(
+                    "<p id=\"{id}-correct-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"
+                ),
+                &format!(
+                    "<p id=\"{id}-correct-recovery-reason\">{}</p>",
+                    CORRECT_RECOVERY.reason
+                ),
+                &format!("<button id=\"{id}-correct-recovery\" type=\"button\""),
+                &format!("aria-describedby=\"{id}-correct-recovery-reason\""),
+                "Correct record again to confirm</button>",
+                "</li></ul>",
+            ],
+        );
+        // Only the recovery: the correction form is hidden meanwhile, and the
+        // superseded statement takes no later statement.
+        for absent in [
+            "client-statement-1-correct-help",
+            CORRECT_FORM,
+            "client-statement-1-later-help",
+            LATER_SUMMARY,
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        dom.in_runtime(|| {
+            assert_eq!(
+                correct.retry.read().request,
+                Some(sent.clone()),
+                "a live update and a reload keep the exact request"
+            );
+            assert_eq!(
+                *baseline.read(),
+                Some(Statement::answer(&answer(1)).wording()),
+                "and the wording it started from"
+            );
+            assert_eq!(
+                correct.recover(),
+                Some(sent.clone()),
+                "the recovery resends it unchanged"
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Confirming correction…</button>"), "{html}");
+        dom.in_runtime(|| {
+            let confirmed = settle_correction(correct, baseline, Ok(corrected_result(Some(5))))
+                .expect("confirmed");
+            correct.report(true, corrected_text(&confirmed));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(!html.contains("client-statement-1-correct-error"), "{html}");
+        assert!(html.contains("<p id=\"client-statement-1-correct-result\" role=\"status\" tabindex=\"-1\">Statement 1 corrected to wording v2. It advanced the existing context at Topic v5.</p>"), "{html}");
+        assert!(
+            html.contains("<summary>Correct this record</summary>"),
+            "{html}"
+        );
+        assert!(!html.contains(LATER_SUMMARY), "{html}");
+        dom.in_runtime(|| {
+            assert_eq!(correct.retry.read().request, None);
+            // The next draft starts from the corrected wording.
+            assert_eq!(text(&correct.fields.read(), QUOTE), "Yes, folder 2 too.");
+            assert_eq!(
+                baseline.read().as_ref().map(|drafted| drafted.version),
+                Some(2)
+            );
+        });
+    }
+
+    #[test]
+    fn an_unknown_later_statement_keeps_its_recovery_after_the_statement_is_superseded() {
+        let mut dom = statement_dom(
+            Statement::answer(&answer(1)),
+            ClientContextCandidatesWire::default(),
+        );
+        let probe = probe(&mut dom);
+        let later = dom.in_runtime(|| *probe.later.peek()).expect("mounted");
+        let sent = dom.in_runtime(|| {
+            let mut retry = later.retry;
+            let sent = retry
+                .write()
+                .submit(0, |_| later_request("No, only folder 1."));
+            later.sending();
+            assert_eq!(later.settle(Err(offline())), None);
+            assert_eq!(retry.write().submit(0, |_| later_request("Other")), None);
+            // It was committed: the statement is now superseded.
+            let mut said = answer(1);
+            said.superseded_by = Some(2);
+            let mut live = probe.live_statement;
+            live.set(Some(Statement::answer(&said)));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let id = "client-statement-1";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<p id=\"{id}-superseded\""),
+                // The correction form is independent and stays.
+                "<summary>Correct this record</summary>",
+                &format!(
+                    "<p id=\"{id}-later-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"
+                ),
+                &format!(
+                    "<p id=\"{id}-later-recovery-reason\">{}</p>",
+                    LATER_RECOVERY.reason
+                ),
+                &format!("<button id=\"{id}-later-recovery\" type=\"button\""),
+                "Record later statement again to confirm</button>",
+                "</li></ul>",
+            ],
+        );
+        assert!(!html.contains(LATER_SUMMARY), "{html}");
+        dom.in_runtime(|| {
+            assert_eq!(later.retry.read().request, Some(sent.clone()));
+            assert_eq!(later.recover(), Some(sent.clone()));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("Confirming later statement…</button>"),
+            "{html}"
+        );
+        dom.in_runtime(|| {
+            let confirmed = later.settle(Ok(later_result(None))).expect("confirmed");
+            later.report(true, later_text(&confirmed));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(
+            html.contains(&format!(
+                "<p id=\"client-statement-1-later-result\" role=\"status\" tabindex=\"-1\">{}</p>",
+                esc("The client's later statement is recorded as statement 2; it supersedes statement 1.")
+            )),
+            "{html}"
+        );
+        // The result stays although the statement takes no later statement now.
+        assert!(!html.contains(LATER_SUMMARY), "{html}");
+    }
+
+    #[test]
+    fn only_a_reload_after_a_conflict_starts_new_correction_and_later_statement_commands() {
+        let mut dom = statement_dom(
+            Statement::answer(&answer(1)),
+            ClientContextCandidatesWire::default(),
+        );
+        let probe = probe(&mut dom);
+        let correct = dom.in_runtime(|| *probe.correct.peek()).expect("mounted");
+        let later = dom.in_runtime(|| *probe.later.peek()).expect("mounted");
+        let (first_correction, first_later) = dom.in_runtime(|| {
+            let mut retry = correct.retry;
+            let first_correction = retry
+                .write()
+                .submit(1, |version| correction_request(version, "Yes"))
+                .expect("sent");
+            assert_eq!(correct.settle(Err(offline())), None);
+            let mut retry = later.retry;
+            let first_later = retry
+                .write()
+                .submit(0, |_| later_request("No"))
+                .expect("sent");
+            assert_eq!(later.settle(Err(offline())), None);
+            let mut reload = probe.reload;
+            reload += 1;
+            (first_correction, first_later)
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!(
+                correct.retry.read().request,
+                Some(first_correction.clone()),
+                "a reload keeps an unknown correction"
+            );
+            assert_eq!(
+                later.retry.read().request,
+                Some(first_later.clone()),
+                "a reload keeps an unknown later statement"
+            );
+            assert_eq!(correct.recover(), Some(first_correction.clone()));
+            assert_eq!(later.recover(), Some(first_later.clone()));
+            assert_eq!(
+                correct.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            assert_eq!(
+                later.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(
+            html.contains("<summary>Correct this record</summary>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<summary>Record what the client said later</summary>"),
+            "{html}"
+        );
+        dom.in_runtime(|| {
+            let mut retry = correct.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted correction"
+            );
+            let fresh = retry
+                .write()
+                .submit(1, |version| correction_request(version, "Yes"))
+                .expect("sent");
+            assert_ne!(fresh.command_id, first_correction.command_id);
+            let mut retry = later.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted later statement"
+            );
+            let fresh = retry
+                .write()
+                .submit(0, |_| later_request("No"))
+                .expect("sent");
+            assert_ne!(fresh.command_id, first_later.command_id);
+        });
+    }
+
+    #[test]
+    fn an_opinion_takes_the_same_commands_and_a_later_opinion() {
+        let mut said = opinion(2);
+        said.corrections = vec![correction(2, "Opinion 2: weekly is fine.", None)];
+        let html = render_statement(Statement::opinion(&said));
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-2\" data-record-kind=\"client_opinion\" data-context-change=\"unmarked\" data-statement-version=\"2\" data-statement-state=\"current\"",
+                "<p id=\"client-statement-2-kind\">Client opinion (client statement, verbatim)</p>",
+                "<p id=\"client-statement-2-corrected\"",
+                "<p id=\"client-statement-2-correct-help\">",
+                "Only the member who recorded it (consultant) can correct it.",
+                "<p id=\"client-statement-2-later-help\">Record what the client said later that differs from statement 2.",
+            ],
+        );
     }
 }

@@ -166,6 +166,7 @@ fn golden_recorded() -> ClientStatementRecorded {
         source_time_micros: SAID,
         recorder: id(4),
         changes: None,
+        supersedes: None,
     }
 }
 
@@ -473,6 +474,7 @@ fn recording_an_answer_records_the_statement_at_the_snapshot_topic_version() {
             source_time_micros: SAID,
             recorder: O,
             changes: None,
+            supersedes: None,
         })
     );
 }
@@ -660,6 +662,7 @@ fn recorded(statement: u64, question: u64, topic_id: Uuid) -> ClientRelayEvent {
         source_time_micros: SAID,
         recorder: O,
         changes: None,
+        supersedes: None,
     })
 }
 

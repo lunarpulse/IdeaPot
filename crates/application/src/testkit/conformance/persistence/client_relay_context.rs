@@ -753,6 +753,7 @@ pub(super) async fn client_relay_context(
                 version: 1,
             },
         ]),
+        supersedes: None,
     };
     let cause = crate::ChangeCause {
         kind: crate::ChangeCauseKind::ClientStatementRecorded,
@@ -953,6 +954,7 @@ pub(super) async fn client_relay_context(
                     text: WORDING.into(),
                 },
             ],
+            revision: None,
         })
     );
     assert_eq!(row.scope_objection, None);

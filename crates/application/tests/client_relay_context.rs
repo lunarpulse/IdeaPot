@@ -1488,6 +1488,7 @@ async fn a_marked_answer_advances_the_topic_and_takes_the_whole_reaction_in_one_
                     version: 1
                 },
             ]),
+            supersedes: None,
         }
     );
     let cause = ChangeCause {
@@ -2406,6 +2407,7 @@ async fn forged_client_statement_carriers_read_as_the_generic_sentence_and_unver
                                     id: f.claim_a,
                                     version: 1,
                                 }]),
+                                supersedes: None,
                             },
                         )),
                     )],
@@ -2711,6 +2713,7 @@ async fn the_s09_row_quotes_the_statement_and_lists_only_the_marked_claims() {
                     target(ClientContextTargetKindWire::Invariant, 1, I_TEXT),
                     target(ClientContextTargetKindWire::Decision, 1, WORDING),
                 ],
+                revision: None,
             }),
             "viewer {viewer}"
         );

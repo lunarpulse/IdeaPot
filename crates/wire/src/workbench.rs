@@ -147,9 +147,10 @@ pub struct ClientStatementCitationWire {
     pub version: u64,
 }
 /// One client statement a claim may cite, the same for every current member:
-/// its number, wording version, kind, the question an answer answers
-/// (`null` for an opinion), the recorder's handle and the day it was said.
-/// The client's words stay on S-11.
+/// its number, current wording version, kind, the question an answer answers
+/// (`null` for an opinion), the recorder's handle and the day it was said
+/// in the current wording, and the statement that superseded it. The
+/// client's words stay on S-11.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientStatementCandidateWire {
     pub statement: u64,
@@ -159,6 +160,10 @@ pub struct ClientStatementCandidateWire {
     pub recorder: String,
     /// UTC midnight of the day the client said it.
     pub source_time_micros: i64,
+    /// The statement recording what the client said later instead; omitted
+    /// while this one is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u64>,
 }
 /// A binary original uploaded before registration; only its reference crosses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +225,9 @@ pub enum ClaimReviewNeedWire {
     CitedEvidenceChanged,
     EvidenceUnavailable,
     PrivateMaterialRevised,
+    /// A client statement the claim interprets was corrected after it was
+    /// cited, or superseded without the claim citing the latest statement.
+    CitedClientStatementChanged,
 }
 impl TopicWorkbenchWire {
     /// A cited material moved past the cited version, except where the move is
@@ -242,8 +250,45 @@ impl TopicWorkbenchWire {
     pub fn claim_private_material_revised(&self, claim: &ClaimWire) -> bool {
         !claim.private_material_revisions.is_empty()
     }
+    /// The last statement of the supersession chain starting at `statement`:
+    /// `statement` itself while it is current or unknown. Follows at most as
+    /// many links as there are candidates, so a malformed cycle ends.
+    pub fn client_statement_head(&self, statement: u64) -> u64 {
+        let mut head = statement;
+        for _ in 0..self.client_statements.len() {
+            match self
+                .client_statements
+                .iter()
+                .find(|candidate| candidate.statement == head)
+                .and_then(|candidate| candidate.superseded_by)
+            {
+                Some(next) => head = next,
+                None => break,
+            }
+        }
+        head
+    }
+    /// A client statement the claim interprets was corrected after it was
+    /// cited (the cited wording version is no longer current), or was
+    /// superseded and the claim does not also cite the last statement of
+    /// its chain.
+    pub fn claim_cited_client_statement_changed(&self, claim: &ClaimWire) -> bool {
+        claim.interprets.iter().any(|citation| {
+            self.client_statements
+                .iter()
+                .find(|candidate| candidate.statement == citation.statement)
+                .is_some_and(|candidate| {
+                    candidate.version != citation.version
+                        || (candidate.superseded_by.is_some() && {
+                            let head = self.client_statement_head(citation.statement);
+                            !claim.interprets.iter().any(|cited| cited.statement == head)
+                        })
+                })
+        })
+    }
     /// The first applicable reason, in the order private revision, cited
-    /// evidence change, unavailable evidence; `None` when the claim is current.
+    /// evidence change, unavailable evidence, cited client statement change;
+    /// `None` when the claim is current.
     pub fn claim_review_need(&self, claim: &ClaimWire) -> Option<ClaimReviewNeedWire> {
         if self.claim_private_material_revised(claim) {
             Some(ClaimReviewNeedWire::PrivateMaterialRevised)
@@ -251,6 +296,8 @@ impl TopicWorkbenchWire {
             Some(ClaimReviewNeedWire::CitedEvidenceChanged)
         } else if self.claim_evidence_unavailable(claim) {
             Some(ClaimReviewNeedWire::EvidenceUnavailable)
+        } else if self.claim_cited_client_statement_changed(claim) {
+            Some(ClaimReviewNeedWire::CitedClientStatementChanged)
         } else {
             None
         }
@@ -667,5 +714,123 @@ mod tests {
             data.claim_review_need(&claim),
             Some(ClaimReviewNeedWire::PrivateMaterialRevised)
         );
+    }
+
+    fn statement(
+        statement: u64,
+        version: u64,
+        superseded_by: Option<u64>,
+    ) -> ClientStatementCandidateWire {
+        ClientStatementCandidateWire {
+            statement,
+            version,
+            kind: ClientStatementKindWire::Answer,
+            question: Some(1),
+            recorder: "consultant".into(),
+            source_time_micros: 0,
+            superseded_by,
+        }
+    }
+
+    fn citing(cited: &[(u64, u64)]) -> ClaimWire {
+        let mut claim = claim(&[]);
+        claim.interprets = cited
+            .iter()
+            .map(|&(statement, version)| ClientStatementCitationWire { statement, version })
+            .collect();
+        claim
+    }
+
+    fn relay_workbench(statements: Vec<ClientStatementCandidateWire>) -> TopicWorkbenchWire {
+        let mut data = workbench(Vec::new());
+        data.client_statements = statements;
+        data
+    }
+
+    #[test]
+    fn a_current_citation_needs_no_review_and_a_corrected_one_does() {
+        let data = relay_workbench(vec![statement(1, 2, None), statement(2, 1, None)]);
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[(1, 2), (2, 1)])));
+        assert_eq!(data.claim_review_need(&citing(&[(1, 2), (2, 1)])), None);
+        // Cited at wording v1, corrected since to v2.
+        let stale = citing(&[(1, 1), (2, 1)]);
+        assert!(data.claim_cited_client_statement_changed(&stale));
+        assert_eq!(
+            data.claim_review_need(&stale),
+            Some(ClaimReviewNeedWire::CitedClientStatementChanged)
+        );
+        // A claim citing nothing, or a statement unknown to the read, is current.
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[])));
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[(9, 1)])));
+    }
+
+    #[test]
+    fn a_superseded_citation_needs_review_unless_the_claim_also_cites_the_chain_end() {
+        // 1 → 3 → 5.
+        let data = relay_workbench(vec![
+            statement(1, 1, Some(3)),
+            statement(3, 1, Some(5)),
+            statement(5, 1, None),
+        ]);
+        assert_eq!(data.client_statement_head(1), 5);
+        assert_eq!(data.client_statement_head(3), 5);
+        assert_eq!(data.client_statement_head(5), 5);
+        assert_eq!(data.client_statement_head(9), 9);
+        assert!(data.claim_cited_client_statement_changed(&citing(&[(1, 1)])));
+        // Citing the middle of the chain with the start is not enough.
+        assert!(data.claim_cited_client_statement_changed(&citing(&[(1, 1), (3, 1)])));
+        // The earlier and the latest statement together: the claim
+        // interprets the change itself.
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[(1, 1), (5, 1)])));
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[(5, 1)])));
+    }
+
+    #[test]
+    fn a_cyclic_chain_ends_after_as_many_links_as_candidates() {
+        let data = relay_workbench(vec![statement(1, 1, Some(2)), statement(2, 1, Some(1))]);
+        assert_eq!(data.client_statement_head(1), 1);
+        assert_eq!(data.client_statement_head(2), 2);
+        // The head is cited itself, yet a cycle never hangs.
+        assert!(!data.claim_cited_client_statement_changed(&citing(&[(1, 1)])));
+    }
+
+    #[test]
+    fn a_cited_client_statement_change_comes_after_every_earlier_reason() {
+        let mut data = relay_workbench(vec![statement(1, 2, None)]);
+        data.materials = vec![material(10, 2)];
+        let mut claim = citing(&[(1, 1)]);
+        claim.evidence_unavailable_count = 1;
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::EvidenceUnavailable)
+        );
+        claim.evidence = vec![MaterialCitationWire {
+            material_id: Uuid::from_u128(10),
+            version: 1,
+        }];
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged)
+        );
+        claim.private_material_revisions = vec![private_revision(10)];
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::PrivateMaterialRevised)
+        );
+        claim.private_material_revisions.clear();
+        claim.evidence.clear();
+        claim.evidence_unavailable_count = 0;
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::CitedClientStatementChanged)
+        );
+    }
+
+    #[test]
+    fn a_current_candidate_keeps_its_earlier_keys() {
+        let json = serde_json::to_string(&statement(1, 1, None)).expect("json");
+        assert!(!json.contains("superseded_by"), "{json}");
+        let json = serde_json::to_string(&statement(1, 1, Some(3))).expect("json");
+        assert!(json.contains("\"superseded_by\":3"), "{json}");
     }
 }

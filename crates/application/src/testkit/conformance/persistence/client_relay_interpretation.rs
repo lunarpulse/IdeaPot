@@ -8,9 +8,9 @@ use super::*;
 /// relay stream (kind `Opinion`, no question) in entry 1's two-stream batch,
 /// sharing the statement numbers with answers. A team interpretation is a
 /// claim whose `ClaimRecorded`/`ClaimReviewed` cite client statements by id
-/// and wording version; the citing commands keep the existing claim
-/// declarations (never the relay stream), so a relay write committed after
-/// the judged snapshot does not conflict. A review without `interprets`
+/// and wording version; a citing command also declares the relay stream at
+/// the judged version (entry 5), so a relay write committed after the judged
+/// snapshot conflicts it. A review without `interprets`
 /// keeps the citations (no key in the payload), an empty list clears them.
 /// Unknown numbers, version 0, stale versions, too many or duplicate
 /// citations and a verified fact backed only by citations are refused with
@@ -666,6 +666,7 @@ pub(super) async fn client_relay_interpretation(
         source_time_micros: SAID_ON,
         recorder: member,
         changes: None,
+        supersedes: None,
     };
     assert_eq!(recorded_statement(&opinion_batch.events[0]), &first);
     let opinion_payload = opinion_batch.events[0].header.payload.as_bytes();
@@ -757,7 +758,8 @@ pub(super) async fn client_relay_interpretation(
     // The owner records claim P interpreting statements 2 and 1: the
     // citations are resolved on the judged snapshot into statement ids in
     // number order; the batch is the existing claim batch (topic and claim
-    // streams, never the relay stream) and touches no statement.
+    // streams) plus the relay stream at the judged version (entry 5), and
+    // touches no statement.
     let recorded = commands
         .workbench(
             None,
@@ -771,7 +773,7 @@ pub(super) async fn client_relay_interpretation(
     let p_batch = observed.last();
     assert_eq!(
         declared(&p_batch),
-        BTreeMap::from([(TOPIC, 3), (claim_p, 0)])
+        BTreeMap::from([(TOPIC, 3), (claim_p, 0), (relay, 3)])
     );
     assert_claim_header(&p_batch, owner, 0x6A440, claim_p);
     let p_recorded = claim_recorded(&p_batch.events[0]);
@@ -889,7 +891,9 @@ pub(super) async fn client_relay_interpretation(
     );
 
     // A citing claim judged on a snapshot taken before another member's
-    // relay write commits: the relay stream is not declared.
+    // relay write commits: the citing claim declares the relay stream at the
+    // judged version (entry 5), so it conflicts with nothing written; the
+    // same command, judged again, commits.
     let pinned = p
         .workbench
         .workbench_snapshot(TOPIC)
@@ -925,20 +929,38 @@ pub(super) async fn client_relay_interpretation(
         ),
         (3, &ClientStatementKind::Opinion, owner)
     );
+    assert_eq!(
+        commands
+            .workbench(
+                Some(pinned),
+                member,
+                0x6A445,
+                record_claim(CLAIM_Q, cite(&[(1, 1)])),
+            )
+            .await
+            .map(|result| result.target_id),
+        Err(WorkbenchError::Conflict)
+    );
+    let stale_batch = observed.last();
+    let stale_claim = stale_batch.events[0].header.stream_id;
+    assert_eq!(
+        declared(&stale_batch),
+        BTreeMap::from([(TOPIC, 3), (stale_claim, 0), (relay, 3)])
+    );
     let cited_q = commands
         .workbench(
-            Some(pinned),
+            None,
             member,
             0x6A445,
             record_claim(CLAIM_Q, cite(&[(1, 1)])),
         )
         .await
-        .expect("client_relay_interpretation: unrelated relay write");
+        .expect("client_relay_interpretation: the citing claim judged again");
     let claim_q = cited_q.target_id;
     let q_batch = observed.last();
     assert_eq!(
         declared(&q_batch),
-        BTreeMap::from([(TOPIC, 3), (claim_q, 0)])
+        BTreeMap::from([(TOPIC, 3), (claim_q, 0), (relay, 4)])
     );
     assert_claim_header(&q_batch, member, 0x6A445, claim_q);
     assert_eq!(
@@ -960,6 +982,7 @@ pub(super) async fn client_relay_interpretation(
             text: text.into(),
             state: state.into(),
             author: author.into(),
+            cited_version: None,
         }
     };
     let p_reviewed = interpretation(claim_p, 2, CLAIM_P, "Conditional assumption", OWNER_HANDLE);
@@ -981,6 +1004,9 @@ pub(super) async fn client_relay_interpretation(
             recorded_at_micros: NOW_MICROS,
             context_change: None,
             interpretations,
+            corrections: vec![],
+            superseded_by: None,
+            supersedes: None,
         }
     };
     let read = commands.relay_alike().await;
@@ -1026,6 +1052,7 @@ pub(super) async fn client_relay_interpretation(
         question,
         recorder: recorder.into(),
         source_time_micros: SAID_ON,
+        superseded_by: None,
     };
     let candidates = vec![
         candidate(1, ClientStatementKindWire::Opinion, None, MEMBER_HANDLE),
@@ -1210,7 +1237,7 @@ pub(super) async fn client_relay_interpretation(
         let claim_id = claim.events[0].header.stream_id;
         assert_eq!(
             declared(&claim),
-            BTreeMap::from([(TOPIC, 3), (claim_id, 0)])
+            BTreeMap::from([(TOPIC, 3), (claim_id, 0), (relay, 1)])
         );
         rolled_back(h, &p, &claim, stage).await;
         assert_eq!(

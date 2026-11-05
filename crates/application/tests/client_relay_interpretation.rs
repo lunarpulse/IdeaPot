@@ -12,7 +12,8 @@
 //! statements by the numbers members see: they resolve on the claim's own
 //! snapshot to this topic's statements in statement order, unknown, foreign
 //! and version-0 numbers read alike and only after authorization, the relay
-//! stream is never declared or written, and a citation is never evidence.
+//! stream is declared at the judged version (entry 5) but never written, and
+//! a citation is never evidence.
 //! Reviews keep (`None`), replace or clear the citations. S-11 lists opinions
 //! newest first and, under every statement, the claims currently citing it in
 //! record order by handle; S-02 lists the statements to cite by number and
@@ -198,6 +199,7 @@ fn interpretation(
         text: text.into(),
         state: state.into(),
         author: author.into(),
+        cited_version: None,
     }
 }
 
@@ -1550,6 +1552,7 @@ async fn an_unrelated_member_records_an_opinion_on_the_relay_stream_with_two_bod
             source_time_micros: YESTERDAY,
             recorder: id(C),
             changes: None,
+            supersedes: None,
         }
     );
     assert_eq!((recorded.quote.version, recorded.speaker.version), (1, 1));
@@ -1609,6 +1612,9 @@ async fn an_unrelated_member_records_an_opinion_on_the_relay_stream_with_two_bod
             recorded_at_micros: (NOW_MS + 5_000) * 1_000,
             context_change: None,
             interpretations: Vec::new(),
+            corrections: Vec::new(),
+            superseded_by: None,
+            supersedes: None,
         }]
     );
     // An opinion answers no question.
@@ -1804,6 +1810,7 @@ async fn a_marked_opinion_advances_the_topic_and_takes_the_whole_reaction_in_one
                     version: 1
                 },
             ]),
+            supersedes: None,
         }
     );
     let cause = ChangeCause {
@@ -1969,6 +1976,7 @@ async fn a_marked_opinion_reads_as_the_cause_sentence_and_as_a_client_opinion_on
                     target(ClientContextTargetKindWire::Claim, 1, A_TEXT),
                     target(ClientContextTargetKindWire::Decision, 1, WORDING),
                 ],
+                revision: None,
             }),
             "viewer {viewer}"
         );
@@ -2552,11 +2560,12 @@ async fn every_failed_commit_stage_rolls_back_the_opinion_and_the_retry_commits_
 }
 
 #[tokio::test]
-async fn a_claim_cites_statements_by_number_in_statement_order_without_the_relay_stream() {
+async fn a_claim_cites_statements_by_number_in_statement_order_declaring_the_relay_stream() {
     let f = Fixture::new().await;
     assert_eq!(f.answer(C, ANSWER).await, 1);
     assert_eq!(f.record_opinion(D, Vec::new()).await.statement, 2);
     let version = f.version().await;
+    let relay_version = f.stream_version(f.relay_stream());
     let relay_before = f.relay_payloads();
     let recording = Recording::new(&f);
     let request = f.request(record_claim(
@@ -2585,13 +2594,20 @@ async fn a_claim_cites_statements_by_number_in_statement_order_without_the_relay
 
     let batch = recording.batch();
     assert!(batch.topic_guard.is_none());
-    let declared: Vec<_> = BTreeMap::from([(f.topic, version), (claim, 0)])
-        .into_iter()
-        .map(|(stream, version)| expected(stream, version))
-        .collect();
+    // A citing claim declares the relay stream at the judged version (entry
+    // 5), so a correction or a later statement committed after the citation
+    // judgment conflicts it; it never writes the relay stream.
+    let declared: Vec<_> = BTreeMap::from([
+        (f.topic, version),
+        (claim, 0),
+        (f.relay_stream(), relay_version),
+    ])
+    .into_iter()
+    .map(|(stream, version)| expected(stream, version))
+    .collect();
     assert_eq!(
         batch.expected_versions, declared,
-        "the claim command's own streams; never the relay stream"
+        "the claim command's own streams and the relay stream it judged"
     );
     assert_eq!(batch.events.len(), 1, "one claim event");
     assert_eq!(batch.events[0].header.stream_id, claim);
@@ -2712,7 +2728,7 @@ async fn a_review_keeps_replaces_or_clears_the_citations_and_never_touches_the_s
             .expected_versions
             .iter()
             .all(|declared| declared.stream_id != f.relay_stream()),
-        "a review never declares the relay stream"
+        "a review without citations never declares the relay stream"
     );
     assert_eq!(batch.events.len(), 1);
     assert_eq!(reviewed_claim(&batch.events[0]).interprets, None);
@@ -3107,23 +3123,32 @@ async fn claim_retries_replay_the_first_result_and_other_citations_conflict() {
 }
 
 #[tokio::test]
-async fn citing_claims_and_relay_writes_of_other_members_commit_side_by_side() {
+async fn citing_claims_conflict_with_later_relay_writes_and_uncited_records_commit_side_by_side() {
     let f = Arc::new(Fixture::new().await);
     assert_eq!(f.answer(C, ANSWER).await, 1);
-    // Relay records kept after the citing claim's snapshot.
+    // Relay records kept after the citing claim's snapshot: the citing claim
+    // declares the relay stream (entry 5), so a correction or a later
+    // statement can never slip between its citation judgment and its commit.
+    // The claim conflicts and the same command, judged again, commits.
     let request = f.request(record_claim(P_TEXT, UNCERTAINTY, vec![cite(1, 1)]));
     let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
     let writer = f.clone();
-    let pending = tokio::spawn(async move { writer.send(OWNER, request).await });
+    let pending_request = request.clone();
+    let pending = tokio::spawn(async move { writer.send(OWNER, pending_request).await });
     hold.wait_held().await;
     assert_eq!(f.answer(D, "A later answer").await, 2);
     assert_eq!(f.record_opinion(C, Vec::new()).await.statement, 3);
     f.pose(B, "Who signs off for legal?").await;
     hold.release();
-    let p = pending
+    assert!(matches!(
+        pending.await.unwrap(),
+        Err(WorkbenchError::Conflict)
+    ));
+    assert!(cited_by(&f.relay(D).await, 1).is_empty(), "nothing cites 1");
+    let p = f
+        .send(OWNER, request)
         .await
-        .unwrap()
-        .expect("the citing claim commits")
+        .expect("the citing claim commits on a new snapshot")
         .target_id;
     assert_eq!(cited_by(&f.relay(D).await, 1), vec![p]);
 
@@ -3285,6 +3310,9 @@ async fn the_s11_read_shows_current_interpretations_in_claim_order_by_handle() {
                 recorded_at_micros: (NOW_MS + 3_000) * 1_000,
                 context_change: None,
                 interpretations: Vec::new(),
+                corrections: Vec::new(),
+                superseded_by: None,
+                supersedes: None,
             },
             ClientOpinionWire {
                 statement: 2,
@@ -3300,6 +3328,9 @@ async fn the_s11_read_shows_current_interpretations_in_claim_order_by_handle() {
                     interpretation(q, 1, Q_TEXT, CONDITIONAL, "mina"),
                     interpretation(r, 1, R_TEXT, UNCERTAINTY, FORMER),
                 ],
+                corrections: Vec::new(),
+                superseded_by: None,
+                supersedes: None,
             },
         ],
         "newest first"
@@ -3320,6 +3351,9 @@ async fn the_s11_read_shows_current_interpretations_in_claim_order_by_handle() {
                 interpretation(p, 2, P_TEXT, UNCERTAINTY, "owner"),
                 interpretation(q, 1, Q_TEXT, CONDITIONAL, "mina"),
             ],
+            corrections: Vec::new(),
+            superseded_by: None,
+            supersedes: None,
         }],
         "only the claims citing it now, in claim record order"
     );
@@ -3479,6 +3513,7 @@ async fn the_s02_read_lists_statements_and_claim_citations_by_number() {
                 question: Some(1),
                 recorder: "yuna".into(),
                 source_time_micros: YESTERDAY,
+                superseded_by: None,
             },
             ClientStatementCandidateWire {
                 statement: 2,
@@ -3487,6 +3522,7 @@ async fn the_s02_read_lists_statements_and_claim_citations_by_number() {
                 question: None,
                 recorder: opinion_recorder.into(),
                 source_time_micros: YESTERDAY - DAY_MICROS,
+                superseded_by: None,
             },
         ]
     };

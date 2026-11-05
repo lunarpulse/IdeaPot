@@ -61,10 +61,16 @@ fn statement_kind(
     }
 }
 
+/// Resolves the client statements a claim cites on the command's snapshot. A
+/// claim that cites any also declares the topic's relay stream at that
+/// snapshot's version, so a correction or a later statement committed after
+/// the citations were judged conflicts the claim (and a correction judged
+/// before the claim is never taken as uncited). No citations declare nothing.
 fn resolve_client_citations(
     snapshot: &WorkbenchSnapshot,
     topic_id: Uuid,
     citations: &[ClientStatementCitationWire],
+    expected: &mut BTreeMap<Uuid, u64>,
 ) -> Result<Vec<ideapot_domain::claim::ClientStatementCitation>, WorkbenchError> {
     if citations.is_empty() {
         return Ok(Vec::new());
@@ -77,8 +83,13 @@ fn resolve_client_citations(
             version: citation.version,
         })
         .collect();
-    ideapot_domain::client_relay::cite_statements(&relay, topic_id, &requested)
-        .map_err(super::client_relay::relay_error)
+    let cited = ideapot_domain::client_relay::cite_statements(&relay, topic_id, &requested)
+        .map_err(super::client_relay::relay_error)?;
+    expected.insert(
+        ideapot_domain::client_relay::client_relay_stream_id(topic_id),
+        relay.version,
+    );
+    Ok(cited)
 }
 
 #[derive(Clone)]
@@ -927,11 +938,12 @@ impl TopicWorkbenchService {
                     let (kind, question) = statement_kind(recorded.kind);
                     ClientStatementCandidateWire {
                         statement: recorded.statement,
-                        version: statement.version(),
+                        version: statement.version,
                         kind,
                         question,
                         recorder: super::member_name(&snapshot, recorded.recorder),
-                        source_time_micros: recorded.source_time_micros,
+                        source_time_micros: statement.current.source_time_micros,
+                        superseded_by: statement.superseded_by,
                     }
                 })
                 .collect(),
@@ -2483,7 +2495,8 @@ async fn handle_workbench_inner(
                 ));
             }
             let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
-            let interprets = resolve_client_citations(&snapshot, request.topic_id, &interprets)?;
+            let interprets =
+                resolve_client_citations(&snapshot, request.topic_id, &interprets, &mut expected)?;
             let claim_id = ids.next_uuid();
             expected.insert(claim_id, 0);
             let event = claim::decide_record(
@@ -2521,7 +2534,9 @@ async fn handle_workbench_inner(
             required(&result, "A review result is required")?;
             let interprets = interprets
                 .as_ref()
-                .map(|citations| resolve_client_citations(&snapshot, request.topic_id, citations))
+                .map(|citations| {
+                    resolve_client_citations(&snapshot, request.topic_id, citations, &mut expected)
+                })
                 .transpose()?;
             let state = parse_state(&state)?;
             expected.insert(

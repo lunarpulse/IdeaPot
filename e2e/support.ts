@@ -1357,3 +1357,89 @@ export async function commitWorkbench<A>(page: Page, target: Locator, name: stri
   const request = await sent;
   return { payload: request.postDataJSON() as WorkbenchPayload<A>, request, result };
 }
+
+// Client statement corrections and later statements (6.5; crates/web/src/{client_relay,workbench,impact}.rs, crates/domain/src/client_relay.rs,
+// crates/application/src/services/{client_relay,context_reason,impact,attention/items}.rs).
+/** `context_topic_version` is present only when the correction advanced the existing context. */
+export type ClientCorrectionResult = { statement: number; version: number; cursor: string; context_topic_version?: number };
+/** `statement` is the new statement's number; `context_topic_version` is present only when recording it advanced the existing context. */
+export type ClientSupersessionResult = { statement: number; supersedes: number; cursor: string; context_topic_version?: number };
+export type ClientStatementCommand<P, R = ClientCorrectionResult> = { payload: { request: P }; request: Request; result: R };
+/** A correction replaces the whole transcribed wording and gives its reason. */
+export type ClientCorrectionInput = Omit<ClientAnswerInput, "marks"> & { reason: string };
+
+export const notRecorder = "Only the member who recorded this client statement can correct it.";
+/** The one answer to a correction or later statement of a number that is not this topic's statement (unknown, 0, another topic's). */
+export const noSuchClientStatement = "There is no such client statement in this topic.";
+export const alreadySuperseded = "This client statement was already superseded. Record what the client said later against the latest statement.";
+export const reasonControl = "Remove control characters from the reason.";
+/** The browser's own refusal of a correction that changes nothing; no request is sent. */
+export const nothingToCorrect = "Nothing to correct: change the client's words, who said it, the channel or the date.";
+/** The S-02 line of a claim whose cited client statement was corrected or superseded. */
+export const statementChanged = "Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.";
+/** The attention reason of that claim, shown to its author only. */
+export const statementChangedReason = "A client statement your claim interprets was corrected or superseded.";
+/** The S-07, S-08, attention and reconsideration cause sentence of a correction that advanced the context at Topic v`t`. */
+export const correctionCause = (s: number, by: string, v: number, t: number) =>
+  `Client statement ${s} corrected by ${by} to wording v${v} changed the existing context at Topic v${t}.`;
+/** The same cause sentence of later statement `n` that superseded statement `s`. */
+export const supersedeCause = (n: number, recorder: string, s: number, t: number) =>
+  `Client statement ${n} recorded by ${recorder}, which supersedes client statement ${s}, changed the existing context at Topic v${t}.`;
+const statementWhat = (q: number | null) => q === null ? "a client opinion" : `an answer to question ${q}`;
+/** The S-09 cause line of a correction row (`q` null for an opinion). */
+export const correctionRow = (s: number, q: number | null, v: number) => `Client statement ${s} (${statementWhat(q)}) was corrected to wording v${v}.`;
+/** The S-09 cause line of a later statement's row (`q` null for an opinion). */
+export const supersedeRow = (n: number, q: number | null, s: number) => `Client statement ${n} (${statementWhat(q)}) supersedes client statement ${s}.`;
+const advanced = (t: number | undefined) => t === undefined ? "" : ` It advanced the existing context at Topic v${t}.`;
+/** The S-11 result line of a correction. */
+export const correctionResult = (s: number, v: number, t?: number) => `Statement ${s} corrected to wording v${v}.${advanced(t)}`;
+/** The S-11 result line of a later statement `n` that supersedes statement `s`. */
+export const laterResult = (n: number, s: number, t?: number) => `The client's later statement is recorded as statement ${n}; it supersedes statement ${s}.${advanced(t)}`;
+
+/** The corrections of statement `s` in the open S-11, oldest first. */
+export const corrections = (page: Page, s: number) => clientRelay(page).locator(`ol#client-statement-${s}-corrections > li`);
+
+/** Opens the correction form of statement `s` and replaces its wording with `input`, without submitting. */
+export async function fillClientCorrection(page: Page, s: number, input: ClientCorrectionInput): Promise<Locator> {
+  const correct = await form(clientStatement(page, s), "Correct this record");
+  await correct.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
+  await correct.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
+  await correct.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await correct.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  await correct.getByRole("textbox", { name: "Reason for the correction", exact: true }).fill(input.reason);
+  return correct;
+}
+
+/** Corrects statement `s` through S-11 and waits for its focused result line. */
+export async function correctClientStatement<P>(page: Page, s: number, input: ClientCorrectionInput): Promise<ClientStatementCommand<P>> {
+  const correct = await fillClientCorrection(page, s, input);
+  const command = await clientRelayCommand<P, ClientCorrectionResult>(page, correct, "Correct record", "correct_client_statement");
+  const result = clientStatement(page, s).locator(`#client-statement-${s}-correct-result`);
+  await expect(result).toHaveText(correctionResult(s, command.result.version, command.result.context_topic_version));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Opens the later-statement form of statement `s` and fills it with `input`, without submitting. */
+export async function fillLaterStatement(page: Page, s: number, input: ClientAnswerInput): Promise<Locator> {
+  const later = await form(clientStatement(page, s), "Record what the client said later");
+  await later.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
+  await later.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
+  await later.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await later.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  const changes = later.locator(`fieldset#client-statement-${s}-later-changes`);
+  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  return later;
+}
+
+/** Records what the client said later than statement `s` through S-11 and waits for the focused result line. */
+export async function recordLaterStatement<P>(page: Page, s: number, input: ClientAnswerInput): Promise<ClientStatementCommand<P, ClientSupersessionResult>> {
+  const later = await fillLaterStatement(page, s, input);
+  const command = await clientRelayCommand<P, ClientSupersessionResult>(page, later, "Record later statement", "supersede_client_statement");
+  const result = clientStatement(page, s).locator(`#client-statement-${s}-later-result`);
+  await expect(result).toHaveText(laterResult(command.result.statement, s, command.result.context_topic_version));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}

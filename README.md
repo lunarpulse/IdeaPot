@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 43 spec files and 110 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 44 spec files and 113 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -886,6 +886,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay.spec.ts` (S-11 opened from the S-02 link: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response is confirmed by resending the exact request through a live refresh and Reload, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
 `client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and Reload, advancing the topic once with one S-09 row and no reconsideration),
 `client-relay-interpretation.spec.ts` (a member who is not related recording a client answer and, without a question, a client opinion with the exact request and result keys, shown live on two S-11 apart from the answer as **Client opinion (client statement, verbatim)** with who said it, the channel, the date and the recorder and **No team interpretation recorded** under both statements; the owner's open S-02 offering both statements to cite by number, kind, date and recorder handle only, without reloading, with the exact candidate keys and no client words; two related members each recording a claim that interprets them, sent as ascending `{statement, version}` citations, shown live under each cited statement as **Team interpretation (written by the team, not a client statement)** with the claim text, its state, author and version and an S-02 link, the same for every member with only the two claim ids, and S-02 marking each claim as the team's interpretation with links to the cited statements; a review that keeps the citation (no `interprets` key) and one that removes a citation changing only the interpretation lines while every statement stays as recorded; a verified fact citing only a client statement refused with the existing evidence wording; content-free `claim` and `client_relay` notifications only and the topic version unchanged; another topic's statement number, an unknown number and version 0 refused with one identical answer, a later version and the same command with another citation conflicting, nine and repeated citations refused, all with nothing written; a nonmember's claim answered like an unknown topic and a removed member's original claim request answered `not found` while the interpretation stays, written by **a former member**; and a client opinion and a citing claim whose lost responses are confirmed by resending their exact requests after Reload, recording each once, then a marked client opinion advancing the topic once with the S-09 cause **Client statement 2 (a client opinion) changes the existing context.**),
+`client-relay-correction.spec.ts` (the recorder correcting, with a reason, a client answer that two related members' claims interpret on a topic with official version 1 and an irreversible execution, with the exact request and result keys, after the owner's correction was refused with **Only the member who recorded this client statement can correct it.** and nothing written; the same commit advancing the topic once, opening reconsideration 1 and halting the execution, every S-11 showing live wording v2 as current with **Corrected record**, the correction (earlier wording, reason, corrector, its topic version and S-09 link) and each interpretation's cited wording, the same handle-only read for all three with only the two claim ids, content-free notifications without any wording or reason, the S-09 row with the current and earlier wording, the reason and both claims **Interprets the changed client statement. Review needed.**, the S-07 and S-08 cause **Client statement 1 corrected by … to wording v2 changed the existing context at Topic v…**, the S-02 **Not current** line with its S-11 link and an attention item for each claim's author only; the owner's claim review citing the current wording whose lost response is confirmed after a live update and Reload with the identical request, clearing only that claim's line, item and stale note; an unrelated correction with the receipt keys `cursor, statement, version`, no topic change, no new S-09 row and `client_relay` notifications only; a member who did not record it recording what the client said later than a marked answer, shown on every S-11 under the same question with **Superseded** and **Supersedes** markers linking both ways, the later-statement form gone from the superseded statement, the topic advanced once with the S-09 row **Client statement 3 (an answer to question 1) supersedes client statement 1.** and the S-07 cause naming the later statement, and S-02 offering the superseded statement with `superseded_by`; a second later statement refused as already superseded, an earlier wording version conflicting, an unknown number, 0 and another topic's number refused with one identical answer, control characters refused, a nonmember answered like an unknown topic and a removed recorder's original correction answered `not found` while the correction stays; and a correction refused in the browser when nothing changed, then a correction and a later statement whose lost responses are confirmed by **Correct record again to confirm** and **Record later statement again to confirm** after Reload, resending their exact requests — the later-statement recovery staying after its form is gone — recording each once with the topic unchanged),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -894,7 +895,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 42 baseline specifications first;
+The `existing` Playwright project runs the 43 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1148,6 +1149,28 @@ client statement. An open S-02 also refreshes on `client_relay` notifications
 (batched for 300 ms) so new statements become citable without reloading; a lost
 response is confirmed by submitting the retained form again, which reuses the
 same request.
+
+**Interpreted client statements that changed (S-02).** When a cited client
+statement is corrected after the citation (its wording version moved on) or the
+client later superseded it and the claim does not also cite the latest statement
+of that chain, the claim shows, after any earlier review lines, **Not current: a
+client statement this claim interprets was corrected, or the client later
+superseded it. Review needed.** with one S-11 link per changed citation
+(**Client statement 1 (now wording v2; cited v1)** or **Client statement 1
+(superseded by statement 3)**). This is a read of the current citations, not a
+claim event, and its author gets the `claim_review_needed` attention item **A
+client statement your claim interprets was corrected or superseded.** with
+**Open your claim** and, when the change advanced the topic, **Review the impact
+(S-09)**. The citation checkboxes name a corrected statement's wording
+(**… · wording v2**) and a superseded one's successor (**… · superseded by
+statement 3**). A review sends `interprets` whenever the selected statements or
+their current wording versions differ from the claim's citations, so reviewing
+with the corrected statement still selected re-cites it at the current wording
+and clears the line; a lost review keeps that comparison with its draft, so
+submitting again after live updates and Reload resends the same request. Recording
+or reviewing a claim with citations declares the topic's client relay record, so it
+conflicts (and can be retried) when a statement is recorded, corrected or
+superseded at the same moment.
 
 **PDF and DOCX originals (S-05).** **Register material** also accepts a `.pdf`
 file that starts with the `%PDF-` signature and a `.docx` file that starts with
@@ -1784,8 +1807,9 @@ as **Impact review (S-09)** from the topic after **Sharing settings**. It lists,
 newest first, every topic change with a recorded cause: a **Topic members**
 material revised, withdrawn or reported without its original location, a claim
 corrected after an accepted objection, an invariant revision, a decision
-premise change and a client answer marked on S-11 as changing the existing
-context. One row is one source event, keyed by its first topic version
+premise change, a client answer marked on S-11 as changing the existing
+context, and a correction or later statement of a client statement that had
+changed the context or that a claim interprets. One row is one source event, keyed by its first topic version
 (`#impact-change-v…`); a source that records both its own cause and a premise
 change advances the topic twice and is one row spanning both versions. Topic
 changes without a recorded cause (purpose, key questions, members and
@@ -1821,6 +1845,20 @@ as changed and **Open the client statement (S-11)**. No one is named as the
 changer and no reason is shown; only the marked claims are listed (**Marked as
 changed by the client statement.**, with their review state), and the decision
 impact stays **Undetermined**.
+
+A correction or a later statement of a client statement that had changed the
+context or that a claim currently interprets has a row of the same kind. A
+correction says **Client statement … (an answer to question …) was corrected to
+wording v….** and shows the wording after that correction, **Corrected by … ·
+… UTC. Reason: …** and the earlier wording with who said it, the channel and
+the date; a later statement says **Client statement … (…) supersedes client
+statement ….**, shows the new words and **Supersedes client statement ….
+What the client said earlier:** with the earlier wording and **Open statement …
+(S-11)** (an opinion's parenthesis is **(a client opinion)**). Its marked
+records are those of the corrected statement or of the later statement (none:
+no **Marked as changed** list), and the claims listed are the ones currently
+interpreting the corrected or superseded statement (**Interprets the changed
+client statement.**, with **Review needed** or **Reviewed since this change**).
 
 Every member reads the same rows by handle (removed people are **a former
 member**); the only difference is their own understanding-check line, and other
@@ -2046,22 +2084,72 @@ marked opinion **Client statement … (a client opinion) changes the existing
 context.** An unmarked answer keeps the earlier request, receipt and event bytes,
 and marks cannot be added after recording.
 
+Nothing is deleted or overwritten. A transcription error is fixed with
+**Correct this record** inside the statement: the form starts with the current
+words, who said it, the channel and the date, and takes **Reason for the
+correction** (required, up to 1000 characters). Only the member who recorded the
+statement can correct it while they are a topic member (the form says who:
+**Only the member who recorded it (…) can correct it.**); anyone else gets **Only
+the member who recorded this client statement can correct it.**, and a removed
+recorder gets `not found`. A correction is a new wording version of the same
+statement (**Statement … corrected to wording v….**): the statement shows the
+current wording with **Corrected record: wording v… is current. Earlier wording
+is kept below.** and an always-visible **Corrections** list, oldest first, with
+**Wording v… replaced v… · corrected by … · …**, the reason and the earlier
+wording. Its kind, question and marks never change, and a correction that
+changes nothing is refused in the browser (**Nothing to correct: change the
+client's words, who said it, the channel or the date.**). The request carries
+the wording version shown on screen, so a correction made meanwhile conflicts.
+What the client said later that differs is not a correction but a new statement:
+**Record what the client said later** (any current member, on a statement not
+yet superseded) records it under the same question or among the opinions, with
+optional marks as above (**The client's later statement is recorded as
+statement …; it supersedes statement ….**). The earlier statement stays, marked
+**Superseded: the client later said something different (statement …). This
+record is kept as what the client said earlier.**, and both link to each other; a
+superseded statement can still be corrected but not superseded again (**This
+client statement was already superseded. Record what the client said later
+against the latest statement.**). An unknown number, 0 and another topic's number
+all get **There is no such client statement in this topic.** after the
+membership check.
+
+When the corrected or superseded statement had changed the existing context or
+a claim currently interprets it, the same commit advances the topic context
+once with the correction or later statement as its cause (S-07, S-08, attention
+and reconsideration causes: **Client statement … corrected by … to wording v…
+changed the existing context at Topic v….** or **Client statement … recorded by
+…, which supersedes client statement …, changed the existing context at Topic
+v….**), with the same S-09 row, reconsideration and execution halt as a marked
+statement, and the statement links that row (**This correction advanced the
+existing context at Topic v….** or **Recording it advanced the existing context
+at Topic v….** with **Review the impact (S-09)**). An interpretation citing an
+earlier wording says **This interpretation cites wording v…; the statement is
+now at wording v….**, and the claim's author is asked to review it on S-02.
+Corrections and later statements review no claim and change no invariant or
+wording; otherwise they write only the client relay record. Neither the words
+nor the reason reach AI context, causes, attention sentences or notifications.
+
 Every current member reads the same records (`read_client_relay_reflected`: one
 workbench snapshot and one access check, each interpreting claim's text read
 once; the only identifiers are the candidate claims' and invariants' ids and the
 interpreting claims' ids that S-02 and S-08 already show); a nonmember, an
 unknown topic and an unparsable id get the same `not found`. The commands
-(`pose_client_question`, `record_client_answer`, `record_client_opinion`)
-authorize before replaying, carry no identifiers but the topic's, the command's
-and the marked claims' and invariants', and a lost response keeps its exact
-request, marks included: **Save question again to confirm**, **Record answer
-again to confirm** or **Record opinion again to confirm** resends it after live
-updates and Reload. Content-free `client_relay` notifications go to current
+(`pose_client_question`, `record_client_answer`, `record_client_opinion`,
+`correct_client_statement`, `supersede_client_statement`) authorize before
+replaying (a correction also checks the recorder first; wording-version and
+already-superseded checks come after the replay, so a retry of a success gets its
+receipt), carry no identifiers but the topic's, the command's and the marked
+claims' and invariants', and a lost response keeps its exact request, marks
+included: **Save question again to confirm**, **Record answer again to
+confirm**, **Record opinion again to confirm**, **Correct record again to
+confirm** or **Record later statement again to confirm** resends it after live
+updates and Reload, even once a later statement hid its form. Content-free `client_relay` notifications go to current
 members only and, with topic, claim and agreement notifications, refresh an open
 S-11 (batched for 300 ms); a first visit with a statement anchor scrolls to it
 once. S-02 reads client statements only as numbered citation candidates (number,
-kind, question number, date and recorder) and attention only for the cause
-sentence of a marked statement, never their words.
+current wording version, kind, question number, date, recorder and the statement
+that superseded it) and attention only for the cause sentence of a marked,
+corrected or superseding statement, never their words.
 
 `client-relay.spec.ts` is a configured Playwright specification. Each of its two
 scenarios seeds its own topic with `tracer_owner` (the topic owner, related) and
@@ -2101,6 +2189,20 @@ three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/client-relay-interpretation.spec.ts --repeat-each=3
+```
+
+`client-relay-correction.spec.ts` is a configured Playwright specification.
+Each of its three scenarios seeds its own topic with `tracer_owner` (the topic
+owner) and `tracer_observer` as related members and `tracer_consultant` as a
+member who is not related (the recorder); the first takes the topic to official
+version 1 with an irreversible execution, the second records a claim through the
+CLI, seeds another topic of the consultant and a topic of the owner alone and
+removes the consultant through the CLI, and the third loses a correction's and a
+later statement's responses. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/client-relay-correction.spec.ts --repeat-each=3
 ```
 
 ## Live updates

@@ -15,6 +15,15 @@
 //! decision the client's words change also advances the topic context with
 //! the statement as its cause and adds the reconsideration reaction, all in
 //! the same batch and judged on the same snapshot.
+//!
+//! Nothing is deleted or overwritten. The member who recorded a statement
+//! corrects a transcription error as the statement's next wording version,
+//! with a reason; any member records what the client said later as a new
+//! statement superseding an earlier one. A corrected or superseded statement
+//! related to the context (the topic advanced for it, or a current
+//! interpretation cites it) advances the topic with the correction or the
+//! later statement as the cause in the same batch, declaring the citing
+//! claims' streams.
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
 use super::reconsideration::{react, ReconsiderationReactionInput};
@@ -59,6 +68,8 @@ const SERVICE: &str = "client_relay";
 const POSE: &str = "PoseClientQuestion";
 const RECORD: &str = "RecordClientAnswer";
 const RECORD_OPINION: &str = "RecordClientOpinion";
+const CORRECT: &str = "CorrectClientStatement";
+const SUPERSEDE: &str = "SupersedeClientStatement";
 
 const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
 
@@ -66,6 +77,7 @@ const QUESTION_MAX: usize = 1000;
 const QUOTE_MAX: usize = 4000;
 const SPEAKER_MAX: usize = 120;
 const UTC_DAY_MICROS: i64 = 86_400_000_000;
+const REASON_MAX: usize = 1000;
 const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
 
 const QUESTION_MESSAGES: [&str; 3] = [
@@ -82,6 +94,11 @@ const SPEAKER_MESSAGES: [&str; 3] = [
     "Enter who said it.",
     "Remove control characters and line breaks from who said it.",
     "Keep who said it to 120 characters or fewer.",
+];
+const REASON_MESSAGES: [&str; 3] = [
+    "Give the reason for the correction.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
 ];
 
 /// Keeps a question the team wants to confirm with the client.
@@ -160,6 +177,80 @@ struct StoredReceipt {
     context_topic_version: Option<u64>,
 }
 
+/// Corrects a transcription error in statement `statement`: the client's
+/// words, who said it, the channel and the day it was said, all as they
+/// should have been written down, with the reason. `version` is the wording
+/// version the recorder saw; only the member who recorded the statement may
+/// correct it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectClientStatementRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub statement: u64,
+    pub version: u64,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    pub reason: String,
+}
+
+/// Records what the client said later, differing from statement
+/// `supersedes`: a new statement of the same kind (the same question's
+/// answer, or an opinion) that supersedes it, optionally marking what of the
+/// existing context the client's later words change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersedeClientStatementRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub supersedes: u64,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    /// In request order; empty when the later statement marks nothing.
+    pub changes: Vec<ClientContextMark>,
+}
+
+/// Receipt of a correction: the statement, its new wording version and, when
+/// the statement is related to the context, the topic version the same batch
+/// advanced the topic to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCorrectionReceipt {
+    pub statement: u64,
+    pub version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredCorrectionReceipt {
+    statement: u64,
+    version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_topic_version: Option<u64>,
+}
+
+/// Receipt of a later statement: its new number, the number it supersedes
+/// and, when the batch advanced the context, the topic version it moved to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientSupersessionReceipt {
+    pub statement: u64,
+    pub supersedes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredSupersessionReceipt {
+    statement: u64,
+    supersedes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_topic_version: Option<u64>,
+}
+
 fn block<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
     if text
         .chars()
@@ -178,10 +269,12 @@ fn line<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, W
 }
 
 /// Refusals a member may see keep their own sentence; a non-member is `not
-/// found`, a stale view (including a marked version that is no longer
-/// current) is `Conflict`, and a bad reference or stream order is the service
-/// being unavailable. Every target that is not one of this topic's claims,
-/// invariants or decision gets the same sentence.
+/// found`, a stale view (including a marked version or a statement wording
+/// version that is no longer current) is `Conflict`, and a bad reference or
+/// stream order is the service being unavailable. Every target that is not
+/// one of this topic's claims, invariants or decision gets the same sentence,
+/// and every statement number that is not one of this topic's (0, unknown,
+/// another topic's) gets the same sentence.
 pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
     match error {
         ClientRelayError::NotMember => WorkbenchError::NotFound,
@@ -192,7 +285,10 @@ pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
         | ClientRelayError::NoSuchContextTarget
         | ClientRelayError::TooManyCitedStatements
         | ClientRelayError::DuplicateCitedStatement
-        | ClientRelayError::NoSuchClientStatement => WorkbenchError::Invalid(error.to_string()),
+        | ClientRelayError::NoSuchClientStatement
+        | ClientRelayError::NoSuchStatement
+        | ClientRelayError::NotRecorder
+        | ClientRelayError::AlreadySuperseded => WorkbenchError::Invalid(error.to_string()),
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -267,26 +363,74 @@ fn opinion_digest(request: &RecordClientOpinionRequest, quote: &str, speaker: &s
 
 fn digest_marks(hasher: &mut Sha256, marks: &[ClientContextMark]) {
     if !marks.is_empty() {
-        hasher.update((marks.len() as u64).to_be_bytes());
-        for mark in marks {
-            match *mark {
-                ClientContextMark::Claim { id, version } => {
-                    hasher.update([0u8]);
-                    hasher.update(id.as_bytes());
-                    hasher.update(version.to_be_bytes());
-                }
-                ClientContextMark::Invariant { id, version } => {
-                    hasher.update([1u8]);
-                    hasher.update(id.as_bytes());
-                    hasher.update(version.to_be_bytes());
-                }
-                ClientContextMark::Decision { version } => {
-                    hasher.update([2u8]);
-                    hasher.update(version.to_be_bytes());
-                }
+        digest_mark_list(hasher, marks);
+    }
+}
+
+/// The marks' count, then each mark's kind, id for a claim or an invariant,
+/// and version, in request order.
+fn digest_mark_list(hasher: &mut Sha256, marks: &[ClientContextMark]) {
+    hasher.update((marks.len() as u64).to_be_bytes());
+    for mark in marks {
+        match *mark {
+            ClientContextMark::Claim { id, version } => {
+                hasher.update([0u8]);
+                hasher.update(id.as_bytes());
+                hasher.update(version.to_be_bytes());
+            }
+            ClientContextMark::Invariant { id, version } => {
+                hasher.update([1u8]);
+                hasher.update(id.as_bytes());
+                hasher.update(version.to_be_bytes());
+            }
+            ClientContextMark::Decision { version } => {
+                hasher.update([2u8]);
+                hasher.update(version.to_be_bytes());
             }
         }
     }
+}
+
+/// `client-correction-v1`: the topic, the statement number, the wording
+/// version seen, the trimmed words and speaker, the channel, the said date and
+/// the trimmed reason.
+fn correct_digest(
+    request: &CorrectClientStatementRequest,
+    quote: &str,
+    speaker: &str,
+    reason: &str,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-correction-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.statement.to_be_bytes());
+    hasher.update(request.version.to_be_bytes());
+    length_prefixed(&mut hasher, quote);
+    length_prefixed(&mut hasher, speaker);
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.source_time_micros.to_be_bytes());
+    length_prefixed(&mut hasher, reason);
+    hasher.finalize().into()
+}
+
+/// `client-supersede-v1`: the topic, the superseded number, the trimmed words
+/// and speaker, the channel, the said date, then the marks with their count
+/// always present (0 when nothing is marked).
+fn supersede_digest(
+    request: &SupersedeClientStatementRequest,
+    quote: &str,
+    speaker: &str,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-supersede-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.supersedes.to_be_bytes());
+    length_prefixed(&mut hasher, quote);
+    length_prefixed(&mut hasher, speaker);
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.source_time_micros.to_be_bytes());
+    digest_mark_list(&mut hasher, &request.changes);
+    hasher.finalize().into()
 }
 
 fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ClientRelayReceipt, WorkbenchError> {
@@ -650,6 +794,33 @@ impl<'s> ContextRecords<'s> {
             .iter()
             .find(|(advanced, _)| *advanced == cause)
             .map(|(_, topic_version)| *topic_version)
+    }
+
+    /// Whether the statement `statement_id` is related to the context, from
+    /// this one snapshot: some client statement advance on the topic stream
+    /// names it as its target (a marked recording, an earlier advancing
+    /// correction, an advancing later statement), and the claims of this
+    /// topic whose current citations name it, in claim record order, each
+    /// with its claim stream version.
+    fn revision_facts(&self, statement_id: Uuid) -> client_relay::ClientRevisionFacts {
+        let target = ideapot_domain::cause::ChangeTarget::ClientStatement { id: statement_id };
+        client_relay::ClientRevisionFacts {
+            advanced: self
+                .advances
+                .iter()
+                .any(|(cause, _)| cause.target == target),
+            citing_claims: self
+                .claims
+                .iter()
+                .filter(|claim| {
+                    claim
+                        .interprets
+                        .iter()
+                        .any(|citation| citation.statement_id == statement_id)
+                })
+                .map(|claim| (claim.id, claim.stream_version))
+                .collect(),
+        }
     }
 
     /// The marked targets with the text of the version each was marked at
@@ -1072,10 +1243,11 @@ async fn opinion_inner(
     ))
 }
 
-/// The same-batch reaction of a marked statement.
+/// The same-batch reaction of a statement that changes the context.
 struct ContextReaction {
-    /// The marked claim streams, the decision stream when marked, then every
-    /// stream the reconsideration reaction declares.
+    /// The streams the command read to judge the reaction (marked claim
+    /// streams, the decision stream when marked, claims citing a revised
+    /// statement), then every stream the reconsideration reaction declares.
     expected: Vec<ExpectedStreamVersion>,
     /// The caused topic context advance, then every reconsideration event.
     events: Vec<Pending>,
@@ -1103,7 +1275,31 @@ fn context_reaction(
     let Some(cause) = context_cause(statement_event_id, recorded) else {
         return Ok(None);
     };
-    let targets = recorded.changes.as_deref().unwrap_or_default();
+    let declared = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
+    caused_reaction(
+        ports,
+        snapshot,
+        cause,
+        statement_event_id,
+        declared,
+        principal_id,
+    )
+    .map(Some)
+}
+
+/// The topic context advance with `cause`, caused by the relay event
+/// `source_event_id` (topic +1, no material), and the reconsideration
+/// reaction's every declared stream and event unchanged, judged on the
+/// command's one snapshot. `declared` are the streams the command judged
+/// beyond the topic and relay streams, declared before the reaction's.
+fn caused_reaction(
+    ports: &TopicCommandPorts<'_>,
+    snapshot: &WorkbenchSnapshot,
+    cause: ChangeCause,
+    source_event_id: Uuid,
+    declared: Vec<ExpectedStreamVersion>,
+    principal_id: Uuid,
+) -> Result<ContextReaction, WorkbenchError> {
     let facts = &snapshot.access.facts;
     let topic_id = facts.topic_id;
     let mut topic_state = TopicWorkbenchState::default();
@@ -1135,28 +1331,372 @@ fn context_reaction(
         topic_version,
         causes: vec![cause],
     })?;
-    let mut expected = records.declared(targets)?;
+    let mut expected = declared;
     expected.extend(reaction.expected);
     let mut events = Vec::with_capacity(1 + reaction.events.len());
     events.push(Pending {
         event_id: ports.ids.next_event_id(),
         stream_id: topic_id,
-        causation_id: statement_event_id,
+        causation_id: source_event_id,
         event: DomainEvent::TopicContextAdvanced(advanced),
     });
     for (stream_id, event) in reaction.events {
         events.push(Pending {
             event_id: ports.ids.next_event_id(),
             stream_id,
-            causation_id: statement_event_id,
+            causation_id: source_event_id,
             event,
         });
     }
-    Ok(Some(ContextReaction {
+    Ok(ContextReaction {
         expected,
         events,
         topic_version,
-    }))
+    })
+}
+
+/// `declared` followed by each claim stream citing the revised statement at
+/// its s1 version, in claim record order, a stream already declared once.
+fn with_citing_claims(
+    mut declared: Vec<ExpectedStreamVersion>,
+    revision: &client_relay::ClientRevisionFacts,
+) -> Vec<ExpectedStreamVersion> {
+    for &(claim_id, version) in &revision.citing_claims {
+        if declared
+            .iter()
+            .all(|expected| expected.stream_id != claim_id)
+        {
+            declared.push(ExpectedStreamVersion {
+                stream_id: claim_id,
+                version,
+            });
+        }
+    }
+    declared
+}
+
+/// Corrects a transcription error in a client statement: a new wording
+/// version of the same statement, with the reason, by the member who
+/// recorded it.
+///
+/// Order: person check, input validation (the words, the speaker, the
+/// reason, the date, statement and version 0; no port call), command guard,
+/// one snapshot, membership (`not found` otherwise), the relay state, the
+/// statement exists in this topic and the principal recorded it (the
+/// permission, a fact that never changes), and only then an idempotent
+/// replay, so a retry of a correction that succeeded is never refused by the
+/// version it wrote itself; one clock read, the quote, speaker and reason
+/// references, the event id; then the date, the wording version seen and the
+/// references. A statement related to the context (one the topic advanced
+/// for, or one a current interpretation cites) also advances the topic
+/// context with the correction as the cause and adds the reconsideration
+/// reaction, all in the same batch judged on the same snapshot; the citing
+/// claims' streams are declared. An unrelated correction declares the topic
+/// and relay streams only and writes the relay stream only.
+pub async fn correct_client_statement(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: CorrectClientStatementRequest,
+) -> Result<ClientCorrectionReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        CORRECT,
+        request.topic_id,
+        correct_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn correction_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientCorrectionReceipt, WorkbenchError> {
+    let stored: StoredCorrectionReceipt =
+        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    Ok(ClientCorrectionReceipt {
+        statement: stored.statement,
+        version: stored.version,
+        context_topic_version: stored.context_topic_version,
+        cursor: cursor_tokens
+            .into_iter()
+            .last()
+            .ok_or(WorkbenchError::Unavailable)?,
+    })
+}
+
+async fn correct_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: CorrectClientStatementRequest,
+) -> Result<(ClientCorrectionReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let reason = block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
+    if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+    }
+    if request.statement == 0 || request.version == 0 {
+        return Err(relay_error(ClientRelayError::NoSuchStatement));
+    }
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, CORRECT, topic_id, request.command_id);
+    let digest = correct_digest(&request, quote, speaker, reason);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    // Only the recorder corrects, and who recorded a statement never
+    // changes, so the permission is judged before the replay; a removed
+    // recorder already got `not found` above.
+    let statement_id = client_relay::authorize_correction(
+        facts,
+        &state,
+        topic_id,
+        request.statement,
+        principal_id,
+    )
+    .map_err(relay_error)?
+    .recorded
+    .statement_id;
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            correction_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let mut content_writes = Vec::with_capacity(3);
+    let quote = new_content(ports.ids, quote, &mut content_writes);
+    let speaker = new_content(ports.ids, speaker, &mut content_writes);
+    let reason = new_content(ports.ids, reason, &mut content_writes);
+    let event_id = ports.ids.next_event_id();
+    let corrected = client_relay::decide_correct(
+        facts,
+        &state,
+        client_relay::CorrectClientStatement {
+            topic_id,
+            statement: request.statement,
+            version: request.version,
+            corrected_by: principal_id,
+            quote,
+            speaker,
+            channel: request.channel,
+            source_time_micros: request.source_time_micros,
+            reason,
+            recorded_at_micros: recorded_at,
+        },
+    )
+    .map_err(relay_error)?;
+    let revision = ContextRecords::of(&snapshot).revision_facts(statement_id);
+    let reaction = if client_relay::revision_advances(&revision) {
+        Some(caused_reaction(
+            ports,
+            &snapshot,
+            client_relay::revision_cause(event_id, statement_id),
+            event_id,
+            with_citing_claims(Vec::new(), &revision),
+            principal_id,
+        )?)
+    } else {
+        None
+    };
+    let mut expected_versions = vec![topic_expected(facts), relay_expected(topic_id, &state)];
+    let mut stored = StoredCorrectionReceipt {
+        statement: corrected.statement,
+        version: corrected.version,
+        context_topic_version: None,
+    };
+    let mut events = vec![Pending {
+        event_id,
+        stream_id: client_relay_stream_id(topic_id),
+        causation_id: key.key,
+        event: DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementCorrected(corrected)),
+    }];
+    if let Some(reaction) = reaction {
+        expected_versions.extend(reaction.expected);
+        events.extend(reaction.events);
+        stored.context_topic_version = Some(reaction.topic_version);
+    }
+    let committed = commit_judged(
+        ports,
+        principal,
+        key,
+        digest,
+        Judged {
+            recorded_at,
+            stored,
+            events,
+            expected_versions,
+            content_writes,
+        },
+    )
+    .await?;
+    Ok((
+        correction_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
+/// Records what the client said later, differing from an earlier statement:
+/// a new statement of the earlier one's kind that supersedes it. Any current
+/// member may (D4).
+///
+/// Order: person check, input validation (the words, the speaker, the date,
+/// number 0, the marks' count, duplicates and version 0; no port call),
+/// command guard, one snapshot, membership (`not found` otherwise; the
+/// permission), the relay state and the markable records folded from that
+/// snapshot, and only then an idempotent replay, so a retry of a later
+/// statement that succeeded is never refused as already superseded; one
+/// clock read, the statement id, the quote and speaker references, the event
+/// id; then the superseded statement exists and is not superseded yet, the
+/// date, the marks and the references. The batch advances the topic context
+/// with the new statement as the cause when the new statement is marked or
+/// the superseded one is related to the context, declaring the marked
+/// streams and the claims citing the superseded statement.
+pub async fn supersede_client_statement(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: SupersedeClientStatementRequest,
+) -> Result<ClientSupersessionReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        SUPERSEDE,
+        request.topic_id,
+        supersede_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn supersession_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientSupersessionReceipt, WorkbenchError> {
+    let stored: StoredSupersessionReceipt =
+        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    Ok(ClientSupersessionReceipt {
+        statement: stored.statement,
+        supersedes: stored.supersedes,
+        context_topic_version: stored.context_topic_version,
+        cursor: cursor_tokens
+            .into_iter()
+            .last()
+            .ok_or(WorkbenchError::Unavailable)?,
+    })
+}
+
+async fn supersede_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: SupersedeClientStatementRequest,
+) -> Result<(ClientSupersessionReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+    }
+    if request.supersedes == 0 {
+        return Err(relay_error(ClientRelayError::NoSuchStatement));
+    }
+    check_context_marks(&request.changes).map_err(relay_error)?;
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, SUPERSEDE, topic_id, request.command_id);
+    let digest = supersede_digest(&request, quote, speaker);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    let records = ContextRecords::of(&snapshot);
+    let context = records.facts();
+    // Membership is the permission (D4); whether the statement is already
+    // superseded is judged after the replay.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            supersession_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let mut content_writes = Vec::with_capacity(2);
+    let statement_id = ports.ids.next_uuid();
+    let quote = new_content(ports.ids, quote, &mut content_writes);
+    let speaker = new_content(ports.ids, speaker, &mut content_writes);
+    let event_id = ports.ids.next_event_id();
+    let recorded = client_relay::decide_supersede(
+        facts,
+        &state,
+        &context,
+        client_relay::SupersedeClientStatement {
+            topic_id,
+            statement_id,
+            recorder: principal_id,
+            supersedes: request.supersedes,
+            quote,
+            speaker,
+            channel: request.channel,
+            source_time_micros: request.source_time_micros,
+            recorded_at_micros: recorded_at,
+            changes: request.changes,
+        },
+    )
+    .map_err(relay_error)?;
+    let superseded_id = state
+        .statement(request.supersedes)
+        .ok_or(WorkbenchError::Unavailable)?
+        .recorded
+        .statement_id;
+    let revision = records.revision_facts(superseded_id);
+    // The new statement is the cause's target either way, so its own marks
+    // and the superseded statement's relation give one carrier.
+    let reaction = if recorded.changes.is_some() || client_relay::revision_advances(&revision) {
+        let marked = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
+        Some(caused_reaction(
+            ports,
+            &snapshot,
+            client_relay::revision_cause(event_id, recorded.statement_id),
+            event_id,
+            with_citing_claims(marked, &revision),
+            principal_id,
+        )?)
+    } else {
+        None
+    };
+    let mut expected_versions = vec![topic_expected(facts), relay_expected(topic_id, &state)];
+    let mut stored = StoredSupersessionReceipt {
+        statement: recorded.statement,
+        supersedes: request.supersedes,
+        context_topic_version: None,
+    };
+    let mut events = vec![Pending {
+        event_id,
+        stream_id: client_relay_stream_id(topic_id),
+        causation_id: key.key,
+        event: DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(recorded)),
+    }];
+    if let Some(reaction) = reaction {
+        expected_versions.extend(reaction.expected);
+        events.extend(reaction.events);
+        stored.context_topic_version = Some(reaction.topic_version);
+    }
+    let committed = commit_judged(
+        ports,
+        principal,
+        key,
+        digest,
+        Judged {
+            recorded_at,
+            stored,
+            events,
+            expected_versions,
+            content_writes,
+        },
+    )
+    .await?;
+    Ok((
+        supersession_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
 }
 
 /// The S-11 read: every question of the topic newest first, each with its
@@ -1234,6 +1774,7 @@ impl ClientRelayService {
                         &records,
                         statement,
                         at(statement.event_id)?,
+                        &recorded_at,
                     )
                     .await?,
                 );
@@ -1263,6 +1804,7 @@ impl ClientRelayService {
                 &records,
                 statement,
                 at(statement.event_id)?,
+                &recorded_at,
             )
             .await?;
             opinions.push(ClientOpinionWire {
@@ -1276,6 +1818,9 @@ impl ClientRelayService {
                 recorded_at_micros: wire.recorded_at_micros,
                 context_change: wire.context_change,
                 interpretations: wire.interpretations,
+                corrections: wire.corrections,
+                superseded_by: wire.superseded_by,
+                supersedes: wire.supersedes,
             });
         }
         let context_targets = records.candidates_wire(content).await?;
@@ -1301,6 +1846,7 @@ async fn statement_wire(
     records: &ContextRecords<'_>,
     statement: &client_relay::StatementRecord,
     recorded_at_micros: i64,
+    recorded_at: &BTreeMap<Uuid, i64>,
 ) -> Result<ClientAnswerWire, WorkbenchError> {
     let recorded = &statement.recorded;
     let context_change = match (
@@ -1317,10 +1863,10 @@ async fn statement_wire(
     };
     let mut interpretations = Vec::new();
     for claim in &records.claims {
-        if claim
+        if let Some(citation) = claim
             .interprets
             .iter()
-            .any(|citation| citation.statement_id == recorded.statement_id)
+            .find(|citation| citation.statement_id == recorded.statement_id)
         {
             interpretations.push(ClientInterpretationWire {
                 claim_id: claim.id,
@@ -1328,21 +1874,100 @@ async fn statement_wire(
                 text: body(content, claim.body).await?,
                 state: state_label(claim.state).into(),
                 author: member_name(snapshot, claim.contributor),
+                cited_version: (citation.version != statement.version).then_some(citation.version),
             });
         }
     }
     Ok(ClientAnswerWire {
         statement: recorded.statement,
-        quote: body(content, &recorded.quote).await?,
-        speaker: body(content, &recorded.speaker).await?,
-        channel: channel_wire(recorded.channel),
-        source_time_micros: recorded.source_time_micros,
+        quote: body(content, &statement.current.quote).await?,
+        speaker: body(content, &statement.current.speaker).await?,
+        channel: channel_wire(statement.current.channel),
+        source_time_micros: statement.current.source_time_micros,
         recorder: member_name(snapshot, recorded.recorder),
         topic_version: recorded.topic_version,
         recorded_at_micros,
         context_change,
         interpretations,
+        corrections: corrections_wire(content, snapshot, records, statement, recorded_at).await?,
+        superseded_by: statement.superseded_by,
+        supersedes: recorded.supersedes.map(|supersedes| {
+            ideapot_wire::client_relay::ClientSupersedesWire {
+                statement: supersedes,
+                context_topic_version: records.advanced_to(&client_relay::revision_cause(
+                    statement.event_id,
+                    recorded.statement_id,
+                )),
+            }
+        }),
     })
+}
+
+async fn wording_wire(
+    content: &dyn ContentStorePort,
+    version: u64,
+    quote: &ContentRef,
+    speaker: &ContentRef,
+    channel: ClientChannel,
+    source_time_micros: i64,
+) -> Result<ideapot_wire::client_relay::ClientWordingWire, WorkbenchError> {
+    Ok(ideapot_wire::client_relay::ClientWordingWire {
+        version,
+        quote: body(content, quote).await?,
+        speaker: body(content, speaker).await?,
+        channel: channel_wire(channel),
+        source_time_micros,
+    })
+}
+
+async fn corrections_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    records: &ContextRecords<'_>,
+    statement: &client_relay::StatementRecord,
+    recorded_at: &BTreeMap<Uuid, i64>,
+) -> Result<Vec<ideapot_wire::client_relay::ClientCorrectionWire>, WorkbenchError> {
+    let original = &statement.recorded;
+    let mut previous = (
+        &original.quote,
+        &original.speaker,
+        original.channel,
+        original.source_time_micros,
+    );
+    let mut corrections = Vec::with_capacity(statement.corrections.len());
+    for correction in &statement.corrections {
+        let corrected = &correction.corrected;
+        let corrected_at_micros = recorded_at
+            .get(&correction.event_id)
+            .copied()
+            .ok_or(WorkbenchError::Unavailable)?;
+        corrections.push(ideapot_wire::client_relay::ClientCorrectionWire {
+            version: corrected.version,
+            reason: body(content, &corrected.reason).await?,
+            corrected_by: member_name(snapshot, corrected.corrected_by),
+            corrected_at_micros,
+            context_topic_version: records.advanced_to(&client_relay::revision_cause(
+                correction.event_id,
+                corrected.statement_id,
+            )),
+            previous: wording_wire(
+                content,
+                corrected.version - 1,
+                previous.0,
+                previous.1,
+                previous.2,
+                previous.3,
+            )
+            .await?,
+        });
+        previous = (
+            &corrected.quote,
+            &corrected.speaker,
+            corrected.channel,
+            corrected.source_time_micros,
+        );
+    }
+    Ok(corrections)
 }
 
 async fn body(

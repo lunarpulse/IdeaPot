@@ -226,3 +226,7 @@
 ## Deferred from: epic-client-relay 6.1 review (2026-11-04)
 
 - 공유 텍스트 헬퍼가 제어문자 검사 전에 trim한다: `services/mod.rs`의 `one_line`/`text_block`과 web `command::check`를 쓰는 기존 명령(5.3 execution, 5.10 scope_objection 등)은 `"\tQuestion"`처럼 앞뒤 제어문자가 조용히 사라진 채 통과한다. client_relay(6.1)만 원문을 먼저 검사한다. 헬퍼를 원문 우선 검사로 바꾸면 기존 명령의 입력 거부 범위가 넓어지므로 별도 스토리나 6.10 sweep에서 기존 테스트와 함께 다룬다.
+
+## Deferred from: epic-client-relay 6.5 review (2026-11-06)
+
+- 진술 정정·대체와 새 인용 사이의 phantom 경합: 인용이 없던 무표시 진술의 정정이 snapshot을 잡은 뒤 같은 진술을 처음 인용하는 claim 기록·검토가 먼저 commit되면, 정정은 충돌 없이 commit되어 맥락 전진·재논의·실행 정지가 일어나지 않는다. 인용 주장은 읽기 계산 재검토 사유(`CitedClientStatementChanged`)로 여전히 표시된다. 해결에는 진술 범위 commit guard(새 guard 종류)와 승인된 `topic_guard: None` 계약 변경이 필요하다. 에픽 6 sweep(6.10)이나 별도 스토리에서 다룬다. source_plan: `epic-client-relay/story-statement-correction-plan.md`

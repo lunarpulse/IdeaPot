@@ -212,10 +212,11 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// (official record, cause and confirmation event ids), participation scope
 /// objection facts (objection, party and judgment event ids), client relay
 /// facts (question, statement, author and recorder ids, marked context
-/// targets and their client statement cause) and claim interpretation
-/// citations (client statement ids and wording versions) were introduced
-/// after durable UUID identities; they have no historical numeric
-/// representation.
+/// targets and their client statement cause, statement corrections with
+/// their wording versions and corrector, superseded statement numbers) and
+/// claim interpretation citations (client statement ids and wording
+/// versions) were introduced after durable UUID identities; they have no
+/// historical numeric representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -686,7 +687,36 @@ mod tests {
             "source_time_micros": 1_762_128_000_000_000_i64,
             "recorder": Uuid::from_u128(94)
         }});
-        for original in [posed, recorded] {
+        // A correction: a wording version, three content references and the
+        // corrector, none of them a legacy event reference.
+        let corrected = json!({ "ClientStatementCorrected": {
+            "statement": 1,
+            "statement_id": Uuid::from_u128(96),
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 7,
+            "version": 2,
+            "quote": { "content_id": Uuid::from_u128(91), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(92), "version": 1 },
+            "channel": "Meeting",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "reason": { "content_id": Uuid::from_u128(93), "version": 1 },
+            "corrected_by": Uuid::from_u128(94)
+        }});
+        // What the client said later: a statement number, not an event id.
+        let superseding = json!({ "ClientStatementRecorded": {
+            "statement": 2,
+            "statement_id": Uuid::from_u128(89),
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 7,
+            "kind": { "Answer": { "question": 1 } },
+            "quote": { "content_id": Uuid::from_u128(88), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(87), "version": 1 },
+            "channel": "Call",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "recorder": Uuid::from_u128(95),
+            "supersedes": 1
+        }});
+        for original in [posed, recorded, corrected, superseding] {
             let mut payload = json!({ "ClientRelay": original.clone() });
             rewrite_references(&mut payload, &mut |legacy| {
                 Err(format!("unexpected legacy reference {legacy}"))
