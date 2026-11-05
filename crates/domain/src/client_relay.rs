@@ -3,13 +3,20 @@
 //! client actually said, recorded by topic members (FR-25).
 //!
 //! Every client relay fact of one topic lives on that topic's own relay stream
-//! (`client_relay_stream_id`), never on the topic stream, so keeping a question
-//! or recording an answer never moves the topic version, the agreement or the
-//! official content. Question numbers and statement numbers each count from 1
-//! in relay-stream order and never change. The client has no account: the
-//! speaker is display text, and the author and recorder are the members who
-//! wrote the record.
+//! (`client_relay_stream_id`), never on the topic stream. Keeping a question
+//! or recording an unmarked answer never moves the topic version, the
+//! agreement or the official content. Question numbers and statement numbers
+//! each count from 1 in relay-stream order and never change. The client has
+//! no account: the speaker is display text, and the author and recorder are
+//! the members who wrote the record.
+//!
+//! A recorder may mark, at recording time only, which of this topic's claims,
+//! invariants or decision the client's words change (D5: the recorder picks;
+//! nothing is inferred). A marked statement is the source of one
+//! `ClientStatementRecorded` change cause (`context_cause`) that the same
+//! batch advances the topic context with.
 use crate::access::TopicAccessFacts;
+use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 use crate::topic::ContentRef;
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
@@ -26,6 +33,9 @@ pub const CLIENT_RELAY_NAMESPACE: Uuid = Uuid::from_bytes([
 /// day, so a UTC date that reads as "tomorrow" in the recorder's time zone is
 /// still accepted.
 pub const SOURCE_TIME_LEEWAY_MICROS: i64 = 86_400_000_000;
+
+/// How many existing records one client statement may mark as changed.
+pub const MAX_CONTEXT_TARGETS: usize = 8;
 
 pub fn client_relay_stream_id(topic_id: Uuid) -> Uuid {
     Uuid::new_v5(&CLIENT_RELAY_NAMESPACE, topic_id.as_bytes())
@@ -73,6 +83,73 @@ impl CanonicalEncode for ClientStatementKind {
     }
 }
 
+/// One existing record the recorder marks as changed by the client's words,
+/// at the version the recorder saw. The decision is the topic's one decision
+/// and is addressed by its wording version only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientContextMark {
+    Claim {
+        id: Uuid,
+        version: u64,
+    },
+    Invariant {
+        id: Uuid,
+        version: u64,
+    },
+    /// `version` is the current decision wording version.
+    Decision {
+        version: u64,
+    },
+}
+
+/// One recorded target of a marked statement, at its version when the
+/// statement was recorded. The canonical shape is the `ChangeTarget` map
+/// (`id`, `kind`) plus `version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientContextTarget {
+    Claim {
+        id: Uuid,
+        version: u64,
+    },
+    Invariant {
+        id: Uuid,
+        version: u64,
+    },
+    /// `id` is the topic's `decision_stream_id`; `version` its wording
+    /// version.
+    Decision {
+        id: Uuid,
+        version: u64,
+    },
+}
+
+impl CanonicalEncode for ClientContextTarget {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        let (kind, id, version) = match self {
+            Self::Claim { id, version } => ("Claim", id, version),
+            Self::Invariant { id, version } => ("Invariant", id, version),
+            Self::Decision { id, version } => ("Decision", id, version),
+        };
+        enc.begin_map();
+        enc.field("id", id);
+        enc.field("kind", kind);
+        enc.field("version", version);
+        enc.finish_map();
+    }
+}
+
+/// What a statement may mark, from one snapshot of the topic: its claims in
+/// claim record order, its invariants in proposal order, each with its
+/// current version, and its decision (`decision_stream_id`, current wording
+/// version) when there is one. Nothing else (materials, the key question,
+/// the topic purpose, AI output, other topics) can be a target.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientContextFacts {
+    pub claims: Vec<(Uuid, u64)>,
+    pub invariants: Vec<(Uuid, u64)>,
+    pub decision: Option<(Uuid, u64)>,
+}
+
 /// A topic member keeps a question the team wants to confirm with the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientQuestionPosed {
@@ -117,11 +194,18 @@ pub struct ClientStatementRecorded {
     /// UTC midnight of the day the client said it.
     pub source_time_micros: i64,
     pub recorder: Uuid,
+    /// `None` = not marked as changing the existing context (every unmarked
+    /// statement, absent from the canonical bytes); `Some` = 1..=8 marked
+    /// targets, claims in record order, then invariants in proposal order,
+    /// then the decision, each at its version when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Vec<ClientContextTarget>>,
 }
 
 impl CanonicalEncode for ClientStatementRecorded {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
+        enc.field("changes", &self.changes);
         enc.field("channel", &self.channel);
         enc.field("event_type", "ClientStatementRecorded");
         enc.field("kind", &self.kind);
@@ -235,6 +319,9 @@ pub struct RecordClientAnswer {
     pub source_time_micros: i64,
     /// The command's recording time; the header `recorded_at` of the event.
     pub recorded_at_micros: i64,
+    /// What the recorder marks as changed by the client's words, in request
+    /// order; empty when the answer changes nothing.
+    pub changes: Vec<ClientContextMark>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +333,10 @@ pub enum ClientRelayError {
     Conflict,
     /// The stored relay stream violates its own ordering rules.
     OutOfOrder,
+    TooManyContextTargets,
+    DuplicateContextTarget,
+    /// Not one of this topic's claims, invariants or decision, or a version 0.
+    NoSuchContextTarget,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -261,6 +352,13 @@ impl core::fmt::Display for ClientRelayError {
             }
             Self::Conflict => "Conflict: the topic or the client relay has changed.",
             Self::OutOfOrder => "The client relay record is out of order.",
+            Self::TooManyContextTargets => "Mark at most 8 records the client's words change.",
+            Self::DuplicateContextTarget => {
+                "Mark each claim, invariant or the decision only once."
+            }
+            Self::NoSuchContextTarget => {
+                "Choose what the client's words change from this topic's claims, invariants and decision."
+            }
         })
     }
 }
@@ -296,6 +394,7 @@ pub fn evolve(
             let ClientStatementKind::Answer { question } = recorded.kind;
             if state.next_statement() != Some(recorded.statement)
                 || state.question(question).is_none()
+                || recorded.changes.as_ref().is_some_and(Vec::is_empty)
             {
                 return Err(ClientRelayError::OutOfOrder);
             }
@@ -335,11 +434,125 @@ pub fn decide_pose(
     })
 }
 
+/// The change cause a marked statement carries: `None` for an unmarked one.
+/// The record-answer command, the cause readers and later entries all build
+/// the cause here.
+pub fn context_cause(event_id: Uuid, recorded: &ClientStatementRecorded) -> Option<ChangeCause> {
+    recorded.changes.as_ref()?;
+    Some(ChangeCause {
+        kind: ChangeCauseKind::ClientStatementRecorded,
+        target: ChangeTarget::ClientStatement {
+            id: recorded.statement_id,
+        },
+        event_id,
+    })
+}
+
+/// The input-only checks of a statement's marks, needing no topic state: at
+/// most `MAX_CONTEXT_TARGETS`, each claim, invariant or the decision at most
+/// once, and no version 0. The command runs it before any port call;
+/// `decide_record_answer` runs it again in its own order.
+pub fn check_context_marks(marks: &[ClientContextMark]) -> Result<(), ClientRelayError> {
+    if marks.len() > MAX_CONTEXT_TARGETS {
+        return Err(ClientRelayError::TooManyContextTargets);
+    }
+    for (index, mark) in marks.iter().enumerate() {
+        if marks[..index].iter().any(|seen| same_target(seen, mark)) {
+            return Err(ClientRelayError::DuplicateContextTarget);
+        }
+    }
+    if marks.iter().any(|mark| mark_version(mark) == 0) {
+        return Err(ClientRelayError::NoSuchContextTarget);
+    }
+    Ok(())
+}
+
+fn same_target(a: &ClientContextMark, b: &ClientContextMark) -> bool {
+    match (a, b) {
+        (ClientContextMark::Claim { id: a, .. }, ClientContextMark::Claim { id: b, .. })
+        | (
+            ClientContextMark::Invariant { id: a, .. },
+            ClientContextMark::Invariant { id: b, .. },
+        ) => a == b,
+        (ClientContextMark::Decision { .. }, ClientContextMark::Decision { .. }) => true,
+        _ => false,
+    }
+}
+
+fn mark_version(mark: &ClientContextMark) -> u64 {
+    match *mark {
+        ClientContextMark::Claim { version, .. }
+        | ClientContextMark::Invariant { version, .. }
+        | ClientContextMark::Decision { version } => version,
+    }
+}
+
+/// The current version of the marked record in the facts, `None` when it is
+/// not one of this topic's claims, invariants or decision.
+fn current_version(context: &ClientContextFacts, mark: &ClientContextMark) -> Option<u64> {
+    let find = |records: &[(Uuid, u64)], id: Uuid| {
+        records
+            .iter()
+            .find(|(record, _)| *record == id)
+            .map(|(_, version)| *version)
+    };
+    match *mark {
+        ClientContextMark::Claim { id, .. } => find(&context.claims, id),
+        ClientContextMark::Invariant { id, .. } => find(&context.invariants, id),
+        ClientContextMark::Decision { .. } => context.decision.map(|(_, version)| version),
+    }
+}
+
+/// Checks the marks against the facts and returns the normalized targets:
+/// claims in record order, then invariants in proposal order, then the
+/// decision. Every mark must name an existing record before any version is
+/// compared, so an unknown id always wins over a stale one.
+fn context_targets(
+    context: &ClientContextFacts,
+    marks: &[ClientContextMark],
+) -> Result<Option<Vec<ClientContextTarget>>, ClientRelayError> {
+    check_context_marks(marks)?;
+    if marks.is_empty() {
+        return Ok(None);
+    }
+    let mut current = Vec::with_capacity(marks.len());
+    for mark in marks {
+        current.push(current_version(context, mark).ok_or(ClientRelayError::NoSuchContextTarget)?);
+    }
+    if marks
+        .iter()
+        .zip(&current)
+        .any(|(mark, version)| mark_version(mark) != *version)
+    {
+        return Err(ClientRelayError::Conflict);
+    }
+    let marked = |target: &ClientContextMark| marks.iter().any(|mark| same_target(mark, target));
+    let mut targets = Vec::with_capacity(marks.len());
+    for &(id, version) in &context.claims {
+        if marked(&ClientContextMark::Claim { id, version }) {
+            targets.push(ClientContextTarget::Claim { id, version });
+        }
+    }
+    for &(id, version) in &context.invariants {
+        if marked(&ClientContextMark::Invariant { id, version }) {
+            targets.push(ClientContextTarget::Invariant { id, version });
+        }
+    }
+    if let Some((id, version)) = context
+        .decision
+        .filter(|&(_, version)| marked(&ClientContextMark::Decision { version }))
+    {
+        targets.push(ClientContextTarget::Decision { id, version });
+    }
+    Ok(Some(targets))
+}
+
 /// Records the client's answer to a kept question: any current topic member
-/// may, for any question.
+/// may, for any question, and may mark what of `context` the answer changes.
 pub fn decide_record_answer(
     facts: &TopicAccessFacts,
     state: &ClientRelayState,
+    context: &ClientContextFacts,
     command: RecordClientAnswer,
 ) -> Result<ClientStatementRecorded, ClientRelayError> {
     if !is_member(facts, command.topic_id, command.recorder) {
@@ -358,6 +571,7 @@ pub fn decide_record_answer(
     {
         return Err(ClientRelayError::SaidAfterRecording);
     }
+    let changes = context_targets(context, &command.changes)?;
     if command.quote.version == 0 || command.speaker.version == 0 {
         return Err(ClientRelayError::InvalidContentReference);
     }
@@ -375,5 +589,6 @@ pub fn decide_record_answer(
         channel: command.channel,
         source_time_micros: command.source_time_micros,
         recorder: command.recorder,
+        changes,
     })
 }

@@ -3,11 +3,15 @@
 //! client's answers, recorded verbatim by topic members.
 //!
 //! Every current topic member reads the same records; there is no per-viewer
-//! field. The only identifiers are the request's `command_id` and `topic_id`;
-//! questions and statements are addressed by their per-topic numbers and
-//! members appear as handles (former members as `a former member`). The
-//! client's speaker is display text, never an account. Optional fields always
-//! serialize (as `null`) so the key set of every type is fixed.
+//! field. The only identifiers are the request's `command_id` and `topic_id`
+//! and the `claim_id`/`invariant_id` of the records an answer may mark, which
+//! every member already reads on S-02 and S-08; questions and statements are
+//! addressed by their per-topic numbers and members appear as handles (former
+//! members as `a former member`). The client's speaker is display text, never
+//! an account. Optional fields always serialize (as `null`) so the key set of
+//! every type is fixed; only the context-change additions (`changes`,
+//! `context_topic_version`, `context_change`, `context_targets`) are omitted
+//! when absent or empty, so an unmarked relay keeps its earlier bytes.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +56,19 @@ pub struct RecordClientAnswerWire {
     pub speaker: String,
     pub channel: ClientChannelWire,
     pub source_time_micros: i64,
+    /// What the client's words change, in the order marked; omitted when
+    /// nothing is marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ClientContextMarkWire>,
+}
+
+/// One existing record an answer is marked as changing, at the version shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientContextMarkWire {
+    Claim { claim_id: Uuid, version: u64 },
+    Invariant { invariant_id: Uuid, version: u64 },
+    Decision { wording_version: u64 },
 }
 
 /// Result of a client relay command.
@@ -61,6 +78,10 @@ pub struct ClientRelayResultWire {
     /// The recorded statement's number; `null` for a kept question.
     pub statement: Option<u64>,
     pub cursor: String,
+    /// The topic version a marked answer advanced the context to; omitted
+    /// for a kept question and an unmarked answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
 }
 
 /// The S-11 client relay screen.
@@ -71,6 +92,77 @@ pub struct ClientRelayWire {
     pub read_at_micros: i64,
     /// Newest first (descending question number).
     pub questions: Vec<ClientQuestionWire>,
+    /// What an answer may mark; omitted when the topic has none.
+    #[serde(default, skip_serializing_if = "ClientContextCandidatesWire::is_empty")]
+    pub context_targets: ClientContextCandidatesWire,
+}
+
+/// The records of this topic an answer may mark as changed, the same for
+/// every current member: claims in record order, invariants in proposal
+/// order, the current decision wording.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientContextCandidatesWire {
+    pub claims: Vec<ClientClaimCandidateWire>,
+    pub invariants: Vec<ClientInvariantCandidateWire>,
+    pub decision: Option<ClientDecisionCandidateWire>,
+}
+
+impl ClientContextCandidatesWire {
+    pub fn is_empty(&self) -> bool {
+        self.claims.is_empty() && self.invariants.is_empty() && self.decision.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientClaimCandidateWire {
+    pub claim_id: Uuid,
+    /// The claim's current version (S-02 `ClaimWire.version`).
+    pub version: u64,
+    /// An excerpt of the claim body.
+    pub text: String,
+    /// The claim's current epistemic state label.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInvariantCandidateWire {
+    pub invariant_id: Uuid,
+    pub version: u64,
+    /// An excerpt of the current invariant statement.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientDecisionCandidateWire {
+    pub wording_version: u64,
+    /// An excerpt of the current decision wording.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientContextTargetKindWire {
+    Claim,
+    Invariant,
+    Decision,
+}
+
+/// One record a statement was marked as changing, at the marked version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientContextTargetWire {
+    pub kind: ClientContextTargetKindWire,
+    pub version: u64,
+    /// An excerpt of that version's text.
+    pub text: String,
+}
+
+/// What a marked statement changed: the topic version its cause advanced the
+/// context to and the marked records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientContextChangeWire {
+    pub topic_version: u64,
+    /// Claims in record order, then invariants, then the decision.
+    pub targets: Vec<ClientContextTargetWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,4 +195,7 @@ pub struct ClientAnswerWire {
     /// The topic version the answer was recorded at.
     pub topic_version: u64,
     pub recorded_at_micros: i64,
+    /// Omitted when the statement is not marked as changing the context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_change: Option<ClientContextChangeWire>,
 }

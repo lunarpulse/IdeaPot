@@ -1949,6 +1949,7 @@ mod tests {
                 channel: ClientChannel::Email,
                 source_time_micros: 0,
                 recorder: owner,
+                changes: None,
             }),
         ];
         assert_ne!(client_relay_stream_id(topic_id), topic_id);

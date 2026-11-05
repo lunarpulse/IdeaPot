@@ -279,6 +279,7 @@ pub(super) async fn client_relay(
                     speaker: answer.speaker.into(),
                     channel: answer.channel,
                     source_time_micros: SAID_ON,
+                    changes: vec![],
                 },
             )
             .await
@@ -566,6 +567,7 @@ pub(super) async fn client_relay(
         channel: ClientChannel::Email,
         source_time_micros: SAID_ON,
         recorder: owner,
+        changes: None,
     };
     assert_eq!(
         relay_event(&answered_batch.events[0]),
@@ -780,6 +782,7 @@ pub(super) async fn client_relay(
             channel: ClientChannel::Meeting,
             source_time_micros: SAID_ON,
             recorder: member,
+            changes: None,
         }
     );
 
@@ -869,6 +872,14 @@ pub(super) async fn client_relay(
         schema_version: 1,
         topic_version: 3,
         read_at_micros: 0,
+        context_targets: ideapot_wire::ClientContextCandidatesWire {
+            claims: vec![],
+            invariants: vec![],
+            decision: Some(ideapot_wire::ClientDecisionCandidateWire {
+                wording_version: 1,
+                text: "Adopt a written-decision pilot".into(),
+            }),
+        },
         questions: vec![
             ClientQuestionWire {
                 question: 2,
@@ -896,6 +907,7 @@ pub(super) async fn client_relay(
                         recorder: OWNER_HANDLE.into(),
                         topic_version: 3,
                         recorded_at_micros: relay_events[1].header.recorded_at,
+                        context_change: None,
                     },
                     ClientAnswerWire {
                         statement: 2,
@@ -906,6 +918,7 @@ pub(super) async fn client_relay(
                         recorder: MEMBER_HANDLE.into(),
                         topic_version: 3,
                         recorded_at_micros: relay_events[3].header.recorded_at,
+                        context_change: None,
                     },
                 ],
             },

@@ -17,6 +17,9 @@ pub enum ChangeCauseKind {
     /// A participation objection was accepted by every required party and its
     /// objector became a related member in the same batch.
     ParticipationScopeAccepted,
+    /// A topic member recorded a client statement and marked the existing
+    /// claims, invariants or decision it changes.
+    ClientStatementRecorded,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
@@ -36,6 +39,11 @@ pub enum ChangeTarget {
     ScopeObjection {
         id: Uuid,
     },
+    /// The client statement that changed the existing context (its
+    /// `statement_id`).
+    ClientStatement {
+        id: Uuid,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCause {
@@ -53,6 +61,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::InvariantRevised => "InvariantRevised",
             Self::PremiseChanged => "PremiseChanged",
             Self::ParticipationScopeAccepted => "ParticipationScopeAccepted",
+            Self::ClientStatementRecorded => "ClientStatementRecorded",
         });
     }
 }
@@ -65,6 +74,7 @@ impl CanonicalEncode for ChangeTarget {
             Self::Invariant { id } => ("Invariant", id),
             Self::Decision { id } => ("Decision", id),
             Self::ScopeObjection { id } => ("ScopeObjection", id),
+            Self::ClientStatement { id } => ("ClientStatement", id),
         };
         enc.field("id", id);
         enc.field("kind", kind);
@@ -117,6 +127,11 @@ pub fn valid_context_change(
             }
             ChangeTarget::ScopeObjection { .. }
                 if cause.kind == ChangeCauseKind::ParticipationScopeAccepted =>
+            {
+                id.is_none() && version.is_none()
+            }
+            ChangeTarget::ClientStatement { .. }
+                if cause.kind == ChangeCauseKind::ClientStatementRecorded =>
             {
                 id.is_none() && version.is_none()
             }

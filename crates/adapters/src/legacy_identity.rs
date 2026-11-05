@@ -211,8 +211,9 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// artifact link/impact facts, sharing policy facts, reconsideration facts
 /// (official record, cause and confirmation event ids), participation scope
 /// objection facts (objection, party and judgment event ids) and client relay
-/// facts (question, statement, author and recorder ids) were introduced after
-/// durable UUID identities; they have no historical numeric representation.
+/// facts (question, statement, author and recorder ids, marked context
+/// targets and their client statement cause) were introduced after durable
+/// UUID identities; they have no historical numeric representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -690,6 +691,88 @@ mod tests {
             })
             .unwrap();
             assert_eq!(payload, json!({ "ClientRelay": original }));
+        }
+    }
+
+    #[test]
+    fn client_statement_context_references_do_not_acquire_legacy_rewrites() {
+        let topic = Uuid::from_u128(90);
+        let statement_id = Uuid::from_u128(96);
+        let statement_event = Uuid::from_u128(93);
+        // A marked statement: its targets carry entity ids and small numeric
+        // versions, neither of which is a legacy event reference.
+        let recorded = json!({ "ClientStatementRecorded": {
+            "statement": 1,
+            "statement_id": statement_id,
+            "topic_id": topic,
+            "topic_version": 6,
+            "kind": { "Answer": { "question": 1 } },
+            "quote": { "content_id": Uuid::from_u128(98), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(99), "version": 1 },
+            "channel": "Meeting",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "recorder": Uuid::from_u128(94),
+            "changes": [
+                { "Claim": { "id": Uuid::from_u128(91), "version": 1 } },
+                { "Invariant": { "id": Uuid::from_u128(92), "version": 2 } },
+                { "Decision": { "id": Uuid::from_u128(97), "version": 1 } }
+            ]
+        }});
+        let cause = json!({
+            "kind": "ClientStatementRecorded",
+            "target": { "ClientStatement": { "id": statement_id } },
+            "event_id": statement_event
+        });
+        let advanced = json!({
+            "schema_version": 1,
+            "topic_id": topic,
+            "cause": cause,
+            "advanced_by": Uuid::from_u128(94)
+        });
+        let opened = json!({ "ReconsiderationOpened": {
+            "reconsideration": 1,
+            "topic_id": topic,
+            "decision_id": Uuid::from_u128(97),
+            "official_version": 1,
+            "official_event_id": Uuid::from_u128(95),
+            "agreed_topic_version": 6,
+            "topic_version": 7,
+            "causes": [cause]
+        }});
+        let payloads = [
+            json!({ "ClientRelay": recorded }),
+            advanced,
+            json!({ "Reconsideration": opened }),
+        ];
+        for original in &payloads {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(&payload, original);
+        }
+        // Planned as pending rows of one batch on their own streams, every
+        // payload keeps its current UUID references verbatim.
+        let command = Uuid::from_u128(110);
+        let rows = payloads
+            .iter()
+            .zip([Uuid::from_u128(111), topic, Uuid::from_u128(112)])
+            .zip(1i64..)
+            .map(|((payload, stream), sequence)| {
+                row(
+                    sequence,
+                    stream,
+                    1,
+                    command,
+                    json!({ "event": payload, "event_id": sequence }),
+                )
+            })
+            .collect();
+        let planned = plan_legacy_identity(rows).unwrap();
+        assert_eq!(planned.len(), payloads.len());
+        for (planned, original) in planned.iter().zip(&payloads) {
+            assert_eq!(&planned.metadata["event"], original);
         }
     }
 }

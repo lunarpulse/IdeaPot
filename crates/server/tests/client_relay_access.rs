@@ -76,6 +76,7 @@ fn answer_request(topic_id: Uuid) -> RecordClientAnswerWire {
         speaker: "Ms. Han, client PM".into(),
         channel: ClientChannelWire::Email,
         source_time_micros: NOW - 86_400_000_000,
+        changes: Vec::new(),
     }
 }
 

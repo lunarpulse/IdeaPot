@@ -6,7 +6,7 @@
 //! exists in the viewer's authorized read.
 use crate::execution::{kind as judgment_kind, reversibility_text, state_attr, state_text};
 use crate::reconsideration::ReconsiderationRecords;
-use crate::workbench::utc;
+use crate::workbench::{utc, utc_date};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::impact::*;
@@ -117,6 +117,7 @@ fn kind_attr(kind: ImpactCauseKindWire) -> &'static str {
         ImpactCauseKindWire::InvariantRevised => "invariant_revised",
         ImpactCauseKindWire::PremiseChanged => "premise_changed",
         ImpactCauseKindWire::ParticipationScopeAccepted => "participation_scope_accepted",
+        ImpactCauseKindWire::ClientStatementRecorded => "client_statement_recorded",
         ImpactCauseKindWire::Unverified => "unverified",
     }
 }
@@ -212,6 +213,10 @@ fn claim_text(claim: &ImpactClaimWire) -> String {
             "“{}” — {}. In the premise chain of the decision.",
             claim.claim, claim.state
         ),
+        ImpactClaimRoleWire::ChangedByClientStatement => format!(
+            "“{}” — {}. Marked as changed by the client statement.",
+            claim.claim, claim.state
+        ),
     };
     match claim.review {
         ImpactClaimReviewWire::ReviewNeeded => format!("{role} Review needed."),
@@ -227,6 +232,7 @@ fn role_attr(role: ImpactClaimRoleWire) -> &'static str {
         ImpactClaimRoleWire::DependsOnCorrected => "depends_on_corrected",
         ImpactClaimRoleWire::Premise => "premise",
         ImpactClaimRoleWire::PremiseChain => "premise_chain",
+        ImpactClaimRoleWire::ChangedByClientStatement => "changed_by_client_statement",
     }
 }
 
@@ -559,6 +565,19 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
             if let Some(material_id) = change.material_id {
                 a { class: "block underline", href: "/topic/{topic_id}#material-{material_id}", "Open the source in the topic workbench" }
             }
+            if let Some(statement) = &change.client_statement {
+                div { id: "{id}-client-statement",
+                    p { "{crate::client_relay::CLIENT_ANSWER}" }
+                    blockquote { id: "{id}-client-quote", class: "whitespace-pre-wrap", "{statement.quote}" }
+                    p { id: "{id}-client-source", "Said by {statement.speaker} · {crate::client_relay::channel_text(&statement.channel)} · said on {utc_date(statement.source_time_micros)}" }
+                    p { id: "{id}-client-recorder", "Recorded by {statement.recorder} at Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" }
+                    h3 { class: "mt-3 font-semibold", "Marked as changed" }
+                    ul { id: "{id}-client-targets",
+                        for (index, target) in statement.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                    }
+                    a { class: "block underline", href: "{crate::client_relay::client_statement_href(topic_id, statement.statement)}", "Open the client statement (S-11)" }
+                }
+            }
             if !change.claims.is_empty() {
                 h3 { class: "mt-3 font-semibold", "Affected claims" }
                 ul { id: "{id}-claims",
@@ -699,6 +718,7 @@ mod tests {
             artifacts: vec![],
             people: vec![],
             scope_objection: None,
+            client_statement: None,
         }
     }
 
@@ -1249,6 +1269,10 @@ mod tests {
                 ImpactCauseKindWire::ParticipationScopeAccepted,
                 "participation_scope_accepted",
             ),
+            (
+                ImpactCauseKindWire::ClientStatementRecorded,
+                "client_statement_recorded",
+            ),
             (ImpactCauseKindWire::Unverified, "unverified"),
         ];
         let causes = [
@@ -1259,7 +1283,8 @@ mod tests {
             "Invariant “Keep an audit trail” was revised to v2.",
             "Premise changed — review needed: “Q”, on which decision premise “P” depends, changed from Conditional assumption to Uncertainty at Topic v3.",
             "consultant became a related member after participation objection 1 was accepted by every required party.",
-            "The topic context changed at Topic v2.",
+            "Client statement 1 (an answer to question 1) changes the existing context.",
+            "The topic context changed at Topic v1.",
         ];
         let changes = kinds
             .iter()
@@ -1461,6 +1486,138 @@ mod tests {
         }
         // An objection's claim is addressed by text, never its id.
         assert!(!html.contains(&Uuid::from_u128(20).to_string()), "{html}");
+    }
+
+    /// A client statement marked as changing claim 10 and the decision; it
+    /// opened reconsideration 1. Claim 12 stands in for a second marked
+    /// claim reviewed since.
+    fn client_statement_row(topic_version: u64) -> ImpactChangeWire {
+        use ideapot_wire::client_relay::{
+            ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
+        };
+        let mut change = bare(
+            topic_version,
+            ImpactCauseKindWire::ClientStatementRecorded,
+            "Client statement 1 (an answer to question 2) changes the existing context.",
+        );
+        change.client_statement = Some(ImpactClientStatementWire {
+            statement: 1,
+            question: 2,
+            quote: "We dropped the second team.\nOnly one team now.".into(),
+            speaker: "Ms. Han, client PM".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 86_400_000_000,
+            recorder: "consultant".into(),
+            topic_version: topic_version - 1,
+            recorded_at_micros: 3_000_000,
+            targets: vec![
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Claim,
+                    version: 1,
+                    text: "Claim 10".into(),
+                },
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Decision,
+                    version: 1,
+                    text: "Archive every folder".into(),
+                },
+            ],
+        });
+        change.claims = vec![
+            claim(
+                10,
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+            claim(
+                12,
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                ImpactClaimReviewWire::ReviewedSince,
+            ),
+        ];
+        change.decision = Some(ImpactDecisionWire {
+            wording_version: 1,
+            determined: false,
+            premise_changes: vec![],
+            chain: vec![],
+            before: agreement(ImpactAgreementOutcomeWire::Agreement, topic_version - 1),
+        });
+        change.official = Some(ImpactOfficialWire {
+            official_version: 1,
+            wording_version: 1,
+            topic_version: topic_version - 1,
+            current: true,
+            replaced_by: None,
+            determined: false,
+            reconsideration: Some(ImpactReconsiderationWire {
+                reconsideration: 1,
+                opened_by_this_change: true,
+            }),
+        });
+        change
+    }
+
+    #[test]
+    fn a_client_statement_row_shows_the_statement_and_its_marks_and_links_to_s11() {
+        let html = render(review(Some(current(true)), vec![client_statement_row(6)]));
+        let row = "impact-change-v6";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"client_statement_recorded\""),
+                "<h2 class=\"text-doc-h3\">Change at Topic v6</h2>",
+                &format!("<ul id=\"{row}-causes\"><li>Client statement 1 (an answer to question 2) changes the existing context.</li></ul>"),
+                &format!("<div id=\"{row}-client-statement\"><p>Client answer (client statement, verbatim)</p>"),
+                &format!("<blockquote id=\"{row}-client-quote\" class=\"whitespace-pre-wrap\">We dropped the second team.\nOnly one team now.</blockquote>"),
+                &format!("<p id=\"{row}-client-source\">Said by Ms. Han, client PM · Meeting · said on 1970-01-02 UTC</p>"),
+                &format!("<p id=\"{row}-client-recorder\">Recorded by consultant at Topic v5 · 1970-01-01 00:00:03 UTC</p>"),
+                "<h3 class=\"mt-3 font-semibold\">Marked as changed</h3>",
+                &format!("<ul id=\"{row}-client-targets\"><li>Claim: “Claim 10” (v1)</li><li>Decision wording v1: “Archive every folder”</li></ul>"),
+                "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/client-relay#client-statement-1\">Open the client statement (S-11)</a></div>",
+                "Affected claims",
+                "data-claim-role=\"changed_by_client_statement\"",
+                "“Claim 10” — Verified fact. Marked as changed by the client statement. Review needed. ",
+                "data-claim-role=\"changed_by_client_statement\"",
+                "“Claim 12” — Verified fact. Marked as changed by the client statement. Reviewed since this change. ",
+                &format!("<p id=\"{row}-decision-impact\">Undetermined: no premise of decision wording v1 is linked to this change."),
+                "Official content",
+                &format!("<p id=\"{row}-official-1-reconsideration\">This change opened reconsideration 1.</p>"),
+            ],
+        );
+        // The recorder did not change anything: no reason, no changed-by line.
+        for absent in [
+            format!("{row}-reason"),
+            format!("{row}-by\""),
+            "Changed by".into(),
+            "#material-".into(),
+        ] {
+            assert!(!html.contains(&absent), "{absent}: {html}");
+        }
+        assert_eq!(html.matches("Open the client statement (S-11)").count(), 1);
+        // The only identifiers are the topic's and the marked claims'.
+        let allowed: Vec<String> = [TOPIC, 10, 12]
+            .into_iter()
+            .map(|id| Uuid::from_u128(id).to_string())
+            .collect();
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("00000000-0000-0000-0000-") {
+            let id = &rest[at..at + 36];
+            assert!(allowed.iter().any(|allowed| allowed == id), "{id}: {html}");
+            rest = &rest[at + 36..];
+        }
+        assert_eq!(
+            claim_text(&claim(
+                10,
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                ImpactClaimReviewWire::NotApplicable
+            )),
+            "“Claim 10” — Verified fact. Marked as changed by the client statement."
+        );
+
+        // Other rows have no client statement block.
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert!(!html.contains("-client-statement"), "{html}");
+        assert!(!html.contains("Open the client statement"), "{html}");
     }
 
     #[test]

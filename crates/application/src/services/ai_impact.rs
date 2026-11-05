@@ -347,8 +347,11 @@ impl AiImpact {
                     }
                     ChangeTarget::Claim { id } => deps.corrected_claims.contains(id),
                     ChangeTarget::Invariant { id } => deps.revised_invariants.contains(id),
-                    // AI derivatives never depend on a decision or scope objection (AD-5).
-                    ChangeTarget::Decision { .. } | ChangeTarget::ScopeObjection { .. } => false,
+                    // AI derivatives never depend on a decision or scope objection (AD-5),
+                    // nor on a client statement, which stays out of AI context (D2).
+                    ChangeTarget::Decision { .. }
+                    | ChangeTarget::ScopeObjection { .. }
+                    | ChangeTarget::ClientStatement { .. } => false,
                 };
                 direct.then_some(*id)
             })
@@ -426,4 +429,40 @@ pub fn impacted_derivatives(
     session: &AiSessionView,
 ) -> BTreeSet<Uuid> {
     AiImpact::evaluate(viewer, snapshot, session).impacted_derivatives(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_statement_never_makes_an_ai_derivative_stale() {
+        let id = Uuid::from_u128;
+        let impact = AiImpact {
+            dependencies: BTreeMap::from([
+                (
+                    id(10),
+                    Dependencies {
+                        corrected_claims: BTreeSet::from([id(3)]),
+                        ..Dependencies::default()
+                    },
+                ),
+                (
+                    id(11),
+                    Dependencies {
+                        outputs: BTreeSet::from([id(10)]),
+                        ..Dependencies::default()
+                    },
+                ),
+            ]),
+            ..AiImpact::default()
+        };
+        assert_eq!(
+            impact.impacted_derivatives(&ChangeTarget::Claim { id: id(3) }),
+            BTreeSet::from([id(10), id(11)])
+        );
+        assert!(impact
+            .impacted_derivatives(&ChangeTarget::ClientStatement { id: id(3) })
+            .is_empty());
+    }
 }

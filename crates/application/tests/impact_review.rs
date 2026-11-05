@@ -267,6 +267,7 @@ fn row(t: u64, recorded_at_micros: i64) -> ImpactChangeWire {
         changed_by: None,
         material_id: None,
         scope_objection: None,
+        client_statement: None,
         claims: Vec::new(),
         objections: Vec::new(),
         my_understanding: None,

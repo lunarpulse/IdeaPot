@@ -7,15 +7,17 @@
 //! of a cause the viewer may see. Members appear as handles, former members as
 //! `a former member`. Optional fields always serialize (as `null`) so the key
 //! set of every type is fixed; only the reconsideration additions, an
-//! execution's judgment request and a row's participation objection number
-//! are omitted when absent, so a topic without them keeps its earlier bytes.
-//! The participation scope (`scope`) is always present.
+//! execution's judgment request, a row's participation objection number and
+//! a row's client statement are omitted when absent, so a topic without them
+//! keeps its earlier bytes. The participation scope (`scope`) is always
+//! present.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
-    ParticipationScopeWire, ReconsiderationWire, ReversibilityWire, RoundStatusWire,
+    ClientChannelWire, ClientContextTargetWire, ExecutionJudgmentRequestWire,
+    ExecutionJudgmentWire, ExecutionStateWire, ParticipationScopeWire, ReconsiderationWire,
+    ReversibilityWire, RoundStatusWire,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +97,33 @@ pub struct ImpactChangeWire {
     /// omitted otherwise so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_objection: Option<u64>,
+    /// The client statement that is this row's cause; omitted otherwise so
+    /// other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_statement: Option<ImpactClientStatementWire>,
+}
+
+/// The client statement a recorder marked as changing the existing context:
+/// the client's words verbatim, where they came from and what was marked,
+/// each target at its marked version. Addressed by statement and question
+/// number only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactClientStatementWire {
+    pub statement: u64,
+    pub question: u64,
+    pub quote: String,
+    /// Who said it on the client side (display text).
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the client said it.
+    pub source_time_micros: i64,
+    /// The recorder's handle.
+    pub recorder: String,
+    /// The topic version the statement was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+    /// Claims in record order, then invariants, then the decision.
+    pub targets: Vec<ClientContextTargetWire>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +136,7 @@ pub enum ImpactCauseKindWire {
     InvariantRevised,
     PremiseChanged,
     ParticipationScopeAccepted,
+    ClientStatementRecorded,
     /// A cause the viewer cannot verify; it carries no detail.
     Unverified,
 }
@@ -129,6 +159,8 @@ pub enum ImpactClaimRoleWire {
     DependsOnCorrected,
     Premise,
     PremiseChain,
+    /// A claim the client statement of the row was marked as changing.
+    ChangedByClientStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

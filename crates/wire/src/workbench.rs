@@ -465,6 +465,7 @@ pub enum ChangeTargetWire {
     Invariant { id: Uuid },
     Decision { id: Uuid },
     ScopeObjection { id: Uuid },
+    ClientStatement { id: Uuid },
 }
 
 #[cfg(test)]

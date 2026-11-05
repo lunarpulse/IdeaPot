@@ -2274,6 +2274,7 @@ fn client_relay_page() -> Vec<SequencedEvent> {
             channel: ClientChannel::Email,
             source_time_micros: 1_762_128_000_000_000,
             recorder: Uuid::from_u128(1),
+            changes: None,
         }),
     ]
     .into_iter()
@@ -2365,4 +2366,198 @@ fn client_relay_change_kind_is_snake_case_on_the_wire() {
         serde_json::to_string(&ChangeKind::ClientRelay).unwrap(),
         r#""client_relay""#
     );
+}
+
+/// One marked client answer's batch in topic 100: non-related member 3
+/// records statement 1 marking claim 990 and the decision on the relay
+/// stream, the topic advances with the client statement cause, official
+/// version 1 goes under reconsideration 1 and irreversible execution 993 is
+/// halted. Every reaction is caused by the statement event.
+fn marked_client_answer_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        agreement::decision_stream_id, client_relay_stream_id, execution_stream_id,
+        official_stream_id, ChangeCause, ChangeCauseKind, ChangeTarget, ClientChannel,
+        ClientContextTarget, ClientRelayEvent, ClientStatementKind, ClientStatementRecorded,
+        ExecutionEvent, ExecutionJudgmentRequested, JudgmentRequestEffect, ReconsiderationEvent,
+        ReconsiderationOpened, TopicContextAdvanced,
+    };
+    let topic = Uuid::from_u128(100);
+    let command = Uuid::from_u128(979);
+    let statement_event = Uuid::from_u128(980);
+    let statement_id = Uuid::from_u128(981);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ClientStatementRecorded,
+        target: ChangeTarget::ClientStatement { id: statement_id },
+        event_id: statement_event,
+    };
+    let events = [
+        (
+            client_relay_stream_id(topic),
+            statement_event,
+            command,
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(
+                ClientStatementRecorded {
+                    statement: 1,
+                    statement_id,
+                    topic_id: topic,
+                    topic_version: 2,
+                    kind: ClientStatementKind::Answer { question: 1 },
+                    quote: reference(982),
+                    speaker: reference(983),
+                    channel: ClientChannel::Meeting,
+                    source_time_micros: 1_762_128_000_000_000,
+                    recorder: Uuid::from_u128(3),
+                    changes: Some(vec![
+                        ClientContextTarget::Claim {
+                            id: Uuid::from_u128(990),
+                            version: 1,
+                        },
+                        ClientContextTarget::Decision {
+                            id: decision_stream_id(topic),
+                            version: 1,
+                        },
+                    ]),
+                },
+            )),
+        ),
+        (
+            topic,
+            Uuid::from_u128(984),
+            statement_event,
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: Uuid::from_u128(3),
+            }),
+        ),
+        (
+            official_stream_id(topic),
+            Uuid::from_u128(985),
+            statement_event,
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(986),
+                    agreed_topic_version: 2,
+                    topic_version: 3,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        (
+            execution_stream_id(topic),
+            Uuid::from_u128(987),
+            statement_event,
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(993),
+                    topic_id: topic,
+                    topic_version: 3,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect: JudgmentRequestEffect::Halted,
+                },
+            )),
+        ),
+    ];
+    events
+        .into_iter()
+        .zip(1u64..)
+        .map(|((stream_id, event_id, causation_id, event), position)| {
+            let mut sequenced = material(position, false);
+            sequenced.stream_version = 1;
+            sequenced.recorded.header.stream_id = stream_id;
+            sequenced.recorded.header.event_id = event_id;
+            sequenced.recorded.header.causation_id = causation_id;
+            sequenced.recorded.header.correlation_id = command;
+            sequenced.recorded.header.actor.id = Uuid::from_u128(3).to_string();
+            sequenced.recorded.event = event;
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn marked_client_answer_batch_replays_each_existing_kind_to_current_members_only() {
+    // Topic 100: related members 1 and 2 and non-related member 3 (the
+    // recorder); principal 4 belongs only to topic 101, whose public material
+    // is the fence. The recorder is removed in the second pass: the same
+    // replay is judged on the current facts, so they hear none of it.
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = marked_client_answer_page();
+            page.push(other_topic_sentinel(5));
+            let (state, _, reads) = fixture_as(page, 5, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                    facts.members.remove(&Uuid::from_u128(3));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None),
+                "viewer {viewer}, removed {removed}"
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                // Every current member, related or not, hears the marked batch
+                // as the existing content-free kinds, one per event, naming
+                // only the topic (exactly the four notification keys).
+                for (position, kind) in [
+                    (1, ChangeKind::ClientRelay),
+                    (2, ChangeKind::Topic),
+                    (3, ChangeKind::Agreement),
+                    (4, ChangeKind::Execution),
+                ] {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (LedgerPosition(position), kind, Some(Uuid::from_u128(100))),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // Outsiders' and removed members' very next frame is the fence.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(5),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
 }

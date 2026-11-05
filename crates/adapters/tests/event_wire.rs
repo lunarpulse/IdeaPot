@@ -1502,6 +1502,7 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                 channel: ClientChannel::Email,
                 source_time_micros: 1_762_128_000_000_000,
                 recorder: id(4),
+                changes: None,
             }),
             vec![
                 "channel",
@@ -1554,4 +1555,175 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         verify_reconstructed_event_payload("ClientRelay", &rebuilt, &recorded.header.payload)
             .expect("canonical payload preserved");
     }
+}
+
+#[test]
+fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        agreement::decision_stream_id, client_relay_stream_id, context_cause, ChangeCause,
+        ChangeCauseKind, ChangeTarget, ClientChannel, ClientContextTarget, ClientRelayEvent,
+        ClientStatementKind, ClientStatementRecorded, ContentRef, TopicContextAdvanced,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    // The same values as the domain goldens: the entry 1 statement, then the
+    // same statement marking a claim, an invariant and the decision.
+    let unmarked = ClientStatementRecorded {
+        statement: 1,
+        statement_id: id(2),
+        topic_id: id(1),
+        topic_version: 7,
+        kind: ClientStatementKind::Answer { question: 1 },
+        quote: reference(6),
+        speaker: reference(7),
+        channel: ClientChannel::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: id(4),
+        changes: None,
+    };
+    let marked = ClientStatementRecorded {
+        changes: Some(vec![
+            ClientContextTarget::Claim {
+                id: id(8),
+                version: 1,
+            },
+            ClientContextTarget::Invariant {
+                id: id(9),
+                version: 2,
+            },
+            ClientContextTarget::Decision {
+                id: decision_stream_id(id(1)),
+                version: 1,
+            },
+        ]),
+        ..unmarked.clone()
+    };
+    let statement_keys = [
+        "channel",
+        "kind",
+        "quote",
+        "recorder",
+        "source_time_micros",
+        "speaker",
+        "statement",
+        "statement_id",
+        "topic_id",
+        "topic_version",
+    ];
+    let mut marked_keys = statement_keys.to_vec();
+    marked_keys.push("changes");
+    marked_keys.sort_unstable();
+    let cases = [
+        (
+            unmarked.clone(),
+            statement_keys.to_vec(),
+            include_str!("../../domain/tests/golden/client_relay_statement_recorded.canonical.hex"),
+        ),
+        (
+            marked.clone(),
+            marked_keys,
+            include_str!(
+                "../../domain/tests/golden/client_relay_statement_recorded_context.canonical.hex"
+            ),
+        ),
+    ];
+    for (statement, expected_keys, golden) in cases {
+        let is_marked = statement.changes.is_some();
+        let domain = DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(statement));
+        let recorded = record_of(&domain, client_relay_stream_id(id(1)));
+        // An unmarked statement keeps the entry 1 bytes; a marked one adds
+        // only the `changes` key to the canonical map.
+        assert_eq!(recorded.header.payload, golden_bytes(golden));
+        let stored = recorded.header.payload.as_bytes();
+        assert_eq!(contains(stored, b"changes"), is_marked);
+        let wire = recorded_event_to_wire(&recorded).expect("client statement wire");
+        assert_eq!(wire.kind, "ClientRelay");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer["ClientStatementRecorded"]
+            .as_object()
+            .expect("client statement fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
+        // Every payload key is a canonical key; the canonical map adds only
+        // `event_type`.
+        for key in &keys {
+            assert!(contains(stored, key.as_bytes()), "canonical key {key}");
+        }
+        if is_marked {
+            // The serde shape is externally tagged; the canonical shape is
+            // the `ChangeTarget` map (`id`, `kind`) plus `version`.
+            assert_eq!(
+                fields["changes"],
+                serde_json::json!([
+                    { "Claim": { "id": id(8), "version": 1 } },
+                    { "Invariant": { "id": id(9), "version": 2 } },
+                    { "Decision": { "id": decision_stream_id(id(1)), "version": 1 } },
+                ])
+            );
+            for tag in ["Claim", "Invariant", "Decision"] {
+                assert!(contains(stored, tag.as_bytes()), "canonical target {tag}");
+            }
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("ClientRelay", &metadata).expect("client relay codec");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload("ClientRelay", &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+
+    // The carrier the marked statement writes on the topic stream.
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ClientStatementRecorded,
+        target: ChangeTarget::ClientStatement { id: id(2) },
+        event_id: id(10),
+    };
+    assert_eq!(context_cause(id(10), &marked), Some(cause.clone()));
+    assert_eq!(context_cause(id(10), &unmarked), None);
+    let domain = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: None,
+        material_version: None,
+        cause: Some(cause),
+        advanced_by: id(4),
+    });
+    let recorded = record_of(&domain, id(1));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/topic_context_advanced_client_statement.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("client statement carrier wire");
+    assert_eq!(wire.kind, "TopicContextAdvanced");
+    let fields = wire.payload.as_object().expect("payload fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["advanced_by", "cause", "schema_version", "topic_id"]);
+    assert_eq!(
+        fields["cause"],
+        serde_json::json!({
+            "kind": "ClientStatementRecorded",
+            "target": { "ClientStatement": { "id": id(2) } },
+            "event_id": id(10),
+        })
+    );
+    let stored = recorded.header.payload.as_bytes();
+    for key in keys.iter().chain(&["event_id", "kind", "target"]) {
+        assert!(contains(stored, key.as_bytes()), "canonical key {key}");
+    }
+    assert!(contains(stored, b"ClientStatementRecorded"));
+    assert!(!contains(stored, b"material_id"));
+    assert!(!contains(stored, b"material_version"));
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
 }

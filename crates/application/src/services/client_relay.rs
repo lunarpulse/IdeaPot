@@ -6,16 +6,23 @@
 //!
 //! Every question and statement of a topic lives on the topic's one client
 //! relay stream, attributed to the topic workbench, so each command and read
-//! is judged on one `workbench_snapshot`. Commands declare exactly the topic
-//! stream (the membership facts) and the relay stream (numbering and question
-//! existence), write one event on the relay stream and never write the topic
-//! stream: recording a question or an answer changes no topic version,
-//! alignment, agreement or official content. There is no topic-wide guard.
+//! is judged on one `workbench_snapshot`. Commands declare the topic stream
+//! (the membership facts) and the relay stream (numbering and question
+//! existence) and write one event on the relay stream; there is no
+//! topic-wide guard. Recording a question or an unmarked answer never writes
+//! the topic stream: no topic version, alignment, agreement or official
+//! content changes. An answer whose recorder marks the claims, invariants or
+//! decision the client's words change also advances the topic context with
+//! the statement as its cause and adds the reconsideration reaction, all in
+//! the same batch and judged on the same snapshot.
+use super::context_reason::excerpt;
+use super::impact::CachedContent;
+use super::reconsideration::{react, ReconsiderationReactionInput};
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
     TopicCommandPorts,
 };
-use super::workbench::WorkbenchError;
+use super::workbench::{state_label, WorkbenchError};
 use super::{member_name, one_line, recheck_topic_access, text_block, LineProblem};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
@@ -23,17 +30,27 @@ use crate::{
     IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
     WorkbenchReadPort, WorkbenchSnapshot,
 };
-use ideapot_domain::client_relay::{
-    self, client_relay_stream_id, ClientChannel, ClientRelayError, ClientRelayEvent,
-    ClientRelayState, PoseClientQuestion, RecordClientAnswer,
+use ideapot_domain::{
+    agreement::decision_stream_id,
+    cause::{ChangeCause, ChangeCauseKind},
+    claim::EpistemicState,
+    client_relay::{
+        self, check_context_marks, client_relay_stream_id, context_cause, ClientChannel,
+        ClientContextFacts, ClientContextMark, ClientContextTarget, ClientRelayError,
+        ClientRelayEvent, ClientRelayState, ClientStatementRecorded, PoseClientQuestion,
+        RecordClientAnswer,
+    },
+    topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
 use ideapot_wire::{
-    ClientAnswerWire, ClientChannelWire, ClientQuestionStatusWire, ClientQuestionWire,
-    ClientRelayWire,
+    ClientAnswerWire, ClientChannelWire, ClientClaimCandidateWire, ClientContextCandidatesWire,
+    ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
+    ClientDecisionCandidateWire, ClientInvariantCandidateWire, ClientQuestionStatusWire,
+    ClientQuestionWire, ClientRelayWire,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -76,7 +93,8 @@ pub struct PoseClientQuestionRequest {
 
 /// Records the client's answer to question `question`: the client's words,
 /// who said it (display text), the channel and the UTC midnight of the day
-/// it was said.
+/// it was said, and, optionally, the existing records the client's words
+/// change at the versions the recorder saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordClientAnswerRequest {
     pub topic_id: Uuid,
@@ -86,6 +104,8 @@ pub struct RecordClientAnswerRequest {
     pub speaker: String,
     pub channel: ClientChannel,
     pub source_time_micros: i64,
+    /// In request order; empty when the answer changes nothing.
+    pub changes: Vec<ClientContextMark>,
 }
 
 /// Receipt of a client relay command; the cursor is filled from the commit
@@ -96,13 +116,20 @@ pub struct ClientRelayReceipt {
     /// The statement number an answer recorded; `None` for a question.
     pub statement: Option<u64>,
     pub cursor: String,
+    /// The topic version a marked answer advanced the topic context to;
+    /// `None` for a question or an unmarked answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
 }
 
 /// What the idempotency receipt stores; the cursor comes from the commit.
+/// An unmarked answer stores the bytes it always stored.
 #[derive(Serialize, Deserialize)]
 struct StoredReceipt {
     question: u64,
     statement: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_topic_version: Option<u64>,
 }
 
 fn block<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
@@ -123,14 +150,18 @@ fn line<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, W
 }
 
 /// Refusals a member may see keep their own sentence; a non-member is `not
-/// found`, a stale view is `Conflict`, and a bad reference or stream order is
-/// the service being unavailable.
+/// found`, a stale view (including a marked version that is no longer
+/// current) is `Conflict`, and a bad reference or stream order is the service
+/// being unavailable. Every target that is not one of this topic's claims,
+/// invariants or decision gets the same sentence.
 fn relay_error(error: ClientRelayError) -> WorkbenchError {
     match error {
         ClientRelayError::NotMember => WorkbenchError::NotFound,
-        ClientRelayError::NoSuchQuestion | ClientRelayError::SaidAfterRecording => {
-            WorkbenchError::Invalid(error.to_string())
-        }
+        ClientRelayError::NoSuchQuestion
+        | ClientRelayError::SaidAfterRecording
+        | ClientRelayError::TooManyContextTargets
+        | ClientRelayError::DuplicateContextTarget
+        | ClientRelayError::NoSuchContextTarget => WorkbenchError::Invalid(error.to_string()),
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -148,7 +179,7 @@ fn channel_code(channel: ClientChannel) -> u8 {
     }
 }
 
-fn channel_wire(channel: ClientChannel) -> ClientChannelWire {
+pub(crate) fn channel_wire(channel: ClientChannel) -> ClientChannelWire {
     match channel {
         ClientChannel::Meeting => ClientChannelWire::Meeting,
         ClientChannel::Call => ClientChannelWire::Call,
@@ -166,15 +197,44 @@ fn pose_digest(topic_id: Uuid, question: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// An unmarked answer keeps the `client-answer-v1` bytes; a marked one is
+/// `client-answer-v2` with the same fields followed by the marks in request
+/// order (count, then each mark's kind, id for a claim or an invariant, and
+/// version).
 fn record_digest(request: &RecordClientAnswerRequest, quote: &str, speaker: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"client-answer-v1");
+    hasher.update(if request.changes.is_empty() {
+        b"client-answer-v1"
+    } else {
+        b"client-answer-v2"
+    });
     hasher.update(request.topic_id.as_bytes());
     hasher.update(request.question.to_be_bytes());
     length_prefixed(&mut hasher, quote);
     length_prefixed(&mut hasher, speaker);
     hasher.update([channel_code(request.channel)]);
     hasher.update(request.source_time_micros.to_be_bytes());
+    if !request.changes.is_empty() {
+        hasher.update((request.changes.len() as u64).to_be_bytes());
+        for mark in &request.changes {
+            match *mark {
+                ClientContextMark::Claim { id, version } => {
+                    hasher.update([0u8]);
+                    hasher.update(id.as_bytes());
+                    hasher.update(version.to_be_bytes());
+                }
+                ClientContextMark::Invariant { id, version } => {
+                    hasher.update([1u8]);
+                    hasher.update(id.as_bytes());
+                    hasher.update(version.to_be_bytes());
+                }
+                ClientContextMark::Decision { version } => {
+                    hasher.update([2u8]);
+                    hasher.update(version.to_be_bytes());
+                }
+            }
+        }
+    }
     hasher.finalize().into()
 }
 
@@ -188,6 +248,7 @@ fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ClientRelayReceip
             .into_iter()
             .last()
             .ok_or(WorkbenchError::Unavailable)?,
+        context_topic_version: stored.context_topic_version,
     })
 }
 
@@ -216,7 +277,8 @@ fn new_content(ids: &dyn IdPort, body: &str, writes: &mut Vec<ContentWrite>) -> 
     reference
 }
 
-/// The topic stream at the judged version: the membership facts, so a
+/// The topic stream at the judged version: the membership facts (and, for a
+/// marked answer, the invariant versions and the stream written), so a
 /// removal after the snapshot conflicts the commit.
 fn topic_expected(facts: &TopicAccessFacts) -> ExpectedStreamVersion {
     ExpectedStreamVersion {
@@ -234,11 +296,18 @@ fn relay_expected(topic_id: Uuid, state: &ClientRelayState) -> ExpectedStreamVer
     }
 }
 
-/// One judged relay event, ready to commit.
-struct Judged {
+/// One event of a judged batch with its header identity.
+struct Pending {
     event_id: Uuid,
+    stream_id: Uuid,
+    causation_id: Uuid,
+    event: DomainEvent,
+}
+
+/// One judged batch, ready to commit; every header carries `recorded_at`.
+struct Judged {
     recorded_at: i64,
-    event: ClientRelayEvent,
+    events: Vec<Pending>,
     expected_versions: Vec<ExpectedStreamVersion>,
     content_writes: Vec<ContentWrite>,
     stored: StoredReceipt,
@@ -251,21 +320,25 @@ async fn commit_judged(
     digest: [u8; 32],
     judged: Judged,
 ) -> Result<ClientRelayReceipt, WorkbenchError> {
-    let stream_id = client_relay_stream_id(judged.event.topic_id());
-    let event = DomainEvent::ClientRelay(judged.event);
-    let recorded = RecordedDomainEvent {
-        header: EventHeader {
-            schema_version: 1,
-            event_id: judged.event_id,
-            causation_id: key.key,
-            correlation_id: key.key,
-            actor: principal.actor.clone(),
-            recorded_at: judged.recorded_at,
-            stream_id,
-            payload: crate::canonicalize(&event),
-        },
-        event,
-    };
+    let correlation_id = key.key;
+    let recorded_at = judged.recorded_at;
+    let events = judged
+        .events
+        .into_iter()
+        .map(|pending| RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: pending.event_id,
+                causation_id: pending.causation_id,
+                correlation_id,
+                actor: principal.actor.clone(),
+                recorded_at,
+                stream_id: pending.stream_id,
+                payload: crate::canonicalize(&pending.event),
+            },
+            event: pending.event,
+        })
+        .collect();
     let result_bytes =
         serde_json::to_vec(&judged.stored).map_err(|_| WorkbenchError::Unavailable)?;
     let committed = ports
@@ -273,7 +346,7 @@ async fn commit_judged(
         .commit(CommitBatch {
             expected_versions: judged.expected_versions,
             topic_guard: None,
-            events: vec![recorded],
+            events,
             content_writes: judged.content_writes,
             attachment_writes: Vec::new(),
             reservation_judged_at_micros: None,
@@ -303,6 +376,320 @@ pub fn fold_client_relay(snapshot: &WorkbenchSnapshot) -> Result<ClientRelayStat
         }
     }
     Ok(state)
+}
+
+/// One claim of the topic as a client statement may mark it.
+struct ContextClaim<'s> {
+    id: Uuid,
+    /// The claim's version as S-02 shows it: its recording and every review.
+    version: u64,
+    /// The claim stream's version, which a statement marking the claim
+    /// declares.
+    stream_version: u64,
+    /// Claims keep their body for good, so every version shows it.
+    body: &'s ContentRef,
+    state: EpistemicState,
+}
+
+/// One invariant of the topic with every version's statement.
+struct ContextInvariant<'s> {
+    id: Uuid,
+    version: u64,
+    /// Version `n` at index `n - 1`.
+    statements: Vec<&'s ContentRef>,
+}
+
+impl<'s> ContextInvariant<'s> {
+    fn statement(&self, version: u64) -> Option<&'s ContentRef> {
+        let index = usize::try_from(version.checked_sub(1)?).ok()?;
+        self.statements.get(index).copied()
+    }
+}
+
+/// What a client statement may mark and what a marked statement shows, from
+/// one snapshot in one ledger pass: the topic's claims in record order, its
+/// invariants in proposal order, every wording of its decision, the s1
+/// versions of the streams a marking statement declares, and the caused
+/// context advances of client statements. Materials, the key question, the
+/// topic purpose, AI output and other topics' records are never candidates.
+struct ContextRecords<'s> {
+    topic_id: Uuid,
+    claims: Vec<ContextClaim<'s>>,
+    invariants: Vec<ContextInvariant<'s>>,
+    /// Every wording version with its wording, in order; the last is current.
+    wordings: Vec<(u64, &'s ContentRef)>,
+    /// The decision stream's version.
+    decision_stream_version: u64,
+    /// Every client statement advance on the topic stream with the topic
+    /// version it moved the topic to.
+    advances: Vec<(&'s ChangeCause, u64)>,
+}
+
+impl<'s> ContextRecords<'s> {
+    fn of(snapshot: &'s WorkbenchSnapshot) -> Self {
+        let topic_id = snapshot.access.facts.topic_id;
+        let decision_id = decision_stream_id(topic_id);
+        let mut records = Self {
+            topic_id,
+            claims: Vec::new(),
+            invariants: Vec::new(),
+            wordings: Vec::new(),
+            decision_stream_version: 0,
+            advances: Vec::new(),
+        };
+        let mut claim_index: BTreeMap<Uuid, usize> = BTreeMap::new();
+        let mut topic_version = 0u64;
+        for recorded in &snapshot.events {
+            let stream_id = recorded.header.stream_id;
+            if stream_id == topic_id {
+                topic_version += 1;
+            }
+            if stream_id == decision_id {
+                records.decision_stream_version += 1;
+            }
+            match &recorded.event {
+                DomainEvent::ClaimRecorded(event)
+                    if event.topic_id == topic_id && !claim_index.contains_key(&event.claim_id) =>
+                {
+                    claim_index.insert(event.claim_id, records.claims.len());
+                    records.claims.push(ContextClaim {
+                        id: event.claim_id,
+                        version: 1,
+                        stream_version: 0,
+                        body: &event.body,
+                        state: event.state,
+                    });
+                }
+                DomainEvent::ClaimReviewed(event) => {
+                    if let Some(claim) = claim_index
+                        .get(&event.claim_id)
+                        .and_then(|index| records.claims.get_mut(*index))
+                    {
+                        claim.version += 1;
+                        claim.state = event.state;
+                    }
+                }
+                DomainEvent::TopicInvariantProposed(event)
+                    if event.topic_id == topic_id
+                        && records
+                            .invariants
+                            .iter()
+                            .all(|invariant| invariant.id != event.invariant_id) =>
+                {
+                    records.invariants.push(ContextInvariant {
+                        id: event.invariant_id,
+                        version: 1,
+                        statements: vec![&event.statement],
+                    });
+                }
+                DomainEvent::TopicInvariantRevised(event) if event.topic_id == topic_id => {
+                    if let Some(invariant) = records
+                        .invariants
+                        .iter_mut()
+                        .find(|invariant| invariant.id == event.invariant_id)
+                    {
+                        invariant.version += 1;
+                        invariant.statements.push(&event.statement);
+                    }
+                }
+                DomainEvent::DecisionProposed(event) if event.topic_id == topic_id => {
+                    records.wordings.push((1, &event.wording));
+                }
+                DomainEvent::DecisionRevised(event) if event.topic_id == topic_id => {
+                    records
+                        .wordings
+                        .push((event.wording_version, &event.wording));
+                }
+                DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                    topic_id: advanced_topic,
+                    cause: Some(cause),
+                    ..
+                }) if stream_id == topic_id
+                    && *advanced_topic == topic_id
+                    && cause.kind == ChangeCauseKind::ClientStatementRecorded =>
+                {
+                    records.advances.push((cause, topic_version));
+                }
+                _ => {}
+            }
+            if let Some(claim) = claim_index
+                .get(&stream_id)
+                .and_then(|index| records.claims.get_mut(*index))
+            {
+                claim.stream_version += 1;
+            }
+        }
+        records
+    }
+
+    /// The facts `decide_record_answer` judges marks against.
+    fn facts(&self) -> ClientContextFacts {
+        ClientContextFacts {
+            claims: self
+                .claims
+                .iter()
+                .map(|claim| (claim.id, claim.version))
+                .collect(),
+            invariants: self
+                .invariants
+                .iter()
+                .map(|invariant| (invariant.id, invariant.version))
+                .collect(),
+            decision: self
+                .wordings
+                .last()
+                .map(|(version, _)| (decision_stream_id(self.topic_id), *version)),
+        }
+    }
+
+    fn claim(&self, id: Uuid) -> Option<&ContextClaim<'s>> {
+        self.claims.iter().find(|claim| claim.id == id)
+    }
+
+    fn invariant(&self, id: Uuid) -> Option<&ContextInvariant<'s>> {
+        self.invariants.iter().find(|invariant| invariant.id == id)
+    }
+
+    fn wording(&self, version: u64) -> Option<&'s ContentRef> {
+        self.wordings
+            .iter()
+            .rev()
+            .find(|(wording_version, _)| *wording_version == version)
+            .map(|(_, wording)| *wording)
+    }
+
+    /// The streams a marking statement read beyond the topic stream, at
+    /// their s1 versions, in the normalized order: each marked claim's
+    /// stream and, when marked, the decision stream. Invariants live on the
+    /// topic stream, which is already declared.
+    fn declared(
+        &self,
+        targets: &[ClientContextTarget],
+    ) -> Result<Vec<ExpectedStreamVersion>, WorkbenchError> {
+        let mut expected = Vec::with_capacity(targets.len());
+        for target in targets {
+            match *target {
+                ClientContextTarget::Claim { id, .. } => expected.push(ExpectedStreamVersion {
+                    stream_id: id,
+                    version: self
+                        .claim(id)
+                        .ok_or(WorkbenchError::Unavailable)?
+                        .stream_version,
+                }),
+                ClientContextTarget::Invariant { .. } => {}
+                ClientContextTarget::Decision { id, .. } => expected.push(ExpectedStreamVersion {
+                    stream_id: id,
+                    version: self.decision_stream_version,
+                }),
+            }
+        }
+        Ok(expected)
+    }
+
+    /// The topic version the caused advance of `cause` moved the topic to.
+    fn advanced_to(&self, cause: &ChangeCause) -> Option<u64> {
+        self.advances
+            .iter()
+            .find(|(advanced, _)| *advanced == cause)
+            .map(|(_, topic_version)| *topic_version)
+    }
+
+    /// The marked targets with the text of the version each was marked at
+    /// (a claim's body, that invariant version's statement, that decision
+    /// wording), as excerpts. A target the snapshot does not hold is a
+    /// storage fault.
+    async fn targets_wire(
+        &self,
+        content: &dyn ContentStorePort,
+        targets: &[ClientContextTarget],
+    ) -> Result<Vec<ClientContextTargetWire>, WorkbenchError> {
+        let mut wires = Vec::with_capacity(targets.len());
+        for target in targets {
+            let (kind, version, reference) = match *target {
+                ClientContextTarget::Claim { id, version } => (
+                    ClientContextTargetKindWire::Claim,
+                    version,
+                    self.claim(id).map(|claim| claim.body),
+                ),
+                ClientContextTarget::Invariant { id, version } => (
+                    ClientContextTargetKindWire::Invariant,
+                    version,
+                    self.invariant(id)
+                        .and_then(|invariant| invariant.statement(version)),
+                ),
+                ClientContextTarget::Decision { id, version } => (
+                    ClientContextTargetKindWire::Decision,
+                    version,
+                    if id == decision_stream_id(self.topic_id) {
+                        self.wording(version)
+                    } else {
+                        None
+                    },
+                ),
+            };
+            let reference = reference.ok_or(WorkbenchError::Unavailable)?;
+            wires.push(ClientContextTargetWire {
+                kind,
+                version,
+                text: excerpt(&body(content, reference).await?),
+            });
+        }
+        Ok(wires)
+    }
+
+    /// What a statement may mark now, the same for every current member:
+    /// each claim's body and state, each invariant's current statement and
+    /// version, the decision's current wording and wording version.
+    async fn candidates_wire(
+        &self,
+        content: &dyn ContentStorePort,
+    ) -> Result<ClientContextCandidatesWire, WorkbenchError> {
+        let mut claims = Vec::with_capacity(self.claims.len());
+        for claim in &self.claims {
+            claims.push(ClientClaimCandidateWire {
+                claim_id: claim.id,
+                version: claim.version,
+                text: excerpt(&body(content, claim.body).await?),
+                state: state_label(claim.state).into(),
+            });
+        }
+        let mut invariants = Vec::with_capacity(self.invariants.len());
+        for invariant in &self.invariants {
+            let statement = invariant
+                .statement(invariant.version)
+                .ok_or(WorkbenchError::Unavailable)?;
+            invariants.push(ClientInvariantCandidateWire {
+                invariant_id: invariant.id,
+                version: invariant.version,
+                text: excerpt(&body(content, statement).await?),
+            });
+        }
+        let decision = match self.wordings.last() {
+            Some(&(wording_version, wording)) => Some(ClientDecisionCandidateWire {
+                wording_version,
+                text: excerpt(&body(content, wording).await?),
+            }),
+            None => None,
+        };
+        Ok(ClientContextCandidatesWire {
+            claims,
+            invariants,
+            decision,
+        })
+    }
+}
+
+/// The marked targets of a statement as S-11 and S-09 show them, judged on
+/// `snapshot` (the statement's own), each with the text of the version it was
+/// marked at, in the statement's normalized order.
+pub(crate) async fn context_targets_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    targets: &[ClientContextTarget],
+) -> Result<Vec<ClientContextTargetWire>, WorkbenchError> {
+    ContextRecords::of(snapshot)
+        .targets_wire(content, targets)
+        .await
 }
 
 /// Keeps a question for the client on the topic's relay stream.
@@ -361,13 +748,18 @@ async fn pose_inner(
     )
     .map_err(relay_error)?;
     let judged = Judged {
-        event_id,
         recorded_at,
         stored: StoredReceipt {
             question: posed.question,
             statement: None,
+            context_topic_version: None,
         },
-        event: ClientRelayEvent::ClientQuestionPosed(posed),
+        events: vec![Pending {
+            event_id,
+            stream_id: client_relay_stream_id(topic_id),
+            causation_id: key.key,
+            event: DomainEvent::ClientRelay(ClientRelayEvent::ClientQuestionPosed(posed)),
+        }],
         expected_versions: vec![topic_expected(facts), relay_expected(topic_id, &state)],
         content_writes,
     };
@@ -377,13 +769,17 @@ async fn pose_inner(
 
 /// Records the client's answer to a question on the topic's relay stream.
 ///
-/// Order: person check, input validation (no port call), command guard, one
-/// snapshot, membership (`not found` otherwise), and only then an idempotent
-/// replay; one clock read (the header time and the recording time the said
-/// date is judged against), the statement id, the quote and speaker
-/// references, the event id; then the question exists and the date is not
-/// after the recording. The batch declares the topic and relay streams and
-/// no topic-wide guard; the topic version is unchanged.
+/// Order: person check, input validation including the marks' count,
+/// duplicates and version 0 (no port call), command guard, one snapshot,
+/// membership (`not found` otherwise), the relay state and the markable
+/// records folded from that snapshot, and only then an idempotent replay;
+/// one clock read (the header time and the recording time the said date is
+/// judged against), the statement id, the quote and speaker references, the
+/// event id; then the question exists, the date is not after the recording,
+/// and every mark is one of this topic's claims, invariants or decision at
+/// its current version. The batch declares the topic and relay streams and no
+/// topic-wide guard; an unmarked answer changes no topic version. A marked
+/// answer also writes its context reaction in the same batch.
 pub async fn record_client_answer(
     ports: &TopicCommandPorts<'_>,
     principal: &Principal,
@@ -410,6 +806,7 @@ async fn record_inner(
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
     }
+    check_context_marks(&request.changes).map_err(relay_error)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, RECORD, topic_id, request.command_id);
     let digest = record_digest(&request, quote, speaker);
@@ -417,8 +814,11 @@ async fn record_inner(
         member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
     let facts = &snapshot.access.facts;
     let state = fold_client_relay(&snapshot)?;
-    // Membership is the permission (D4) and questions are never removed, so
-    // judging the question after the replay gives the same result.
+    let records = ContextRecords::of(&snapshot);
+    let context = records.facts();
+    // Membership is the permission (D4); questions, claims, invariants and
+    // the decision are never removed, so judging them after the replay gives
+    // the same result.
     if let Some(replay) = replayed(ports.commit, &key, digest).await? {
         return Ok((replay, true));
     }
@@ -431,6 +831,7 @@ async fn record_inner(
     let recorded = client_relay::decide_record_answer(
         facts,
         &state,
+        &context,
         RecordClientAnswer {
             topic_id,
             statement_id,
@@ -441,26 +842,136 @@ async fn record_inner(
             channel: request.channel,
             source_time_micros: request.source_time_micros,
             recorded_at_micros: recorded_at,
+            changes: request.changes,
         },
     )
     .map_err(relay_error)?;
-    let judged = Judged {
+    let reaction = context_reaction(
+        ports,
+        &snapshot,
+        &records,
+        &recorded,
         event_id,
+        principal_id,
+    )?;
+    let mut expected_versions = vec![topic_expected(facts), relay_expected(topic_id, &state)];
+    let mut stored = StoredReceipt {
+        question: request.question,
+        statement: Some(recorded.statement),
+        context_topic_version: None,
+    };
+    let mut events = vec![Pending {
+        event_id,
+        stream_id: client_relay_stream_id(topic_id),
+        causation_id: key.key,
+        event: DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(recorded)),
+    }];
+    if let Some(reaction) = reaction {
+        expected_versions.extend(reaction.expected);
+        events.extend(reaction.events);
+        stored.context_topic_version = Some(reaction.topic_version);
+    }
+    let judged = Judged {
         recorded_at,
-        stored: StoredReceipt {
-            question: request.question,
-            statement: Some(recorded.statement),
-        },
-        event: ClientRelayEvent::ClientStatementRecorded(recorded),
-        expected_versions: vec![topic_expected(facts), relay_expected(topic_id, &state)],
+        stored,
+        events,
+        expected_versions,
         content_writes,
     };
     let receipt = commit_judged(ports, principal, key, digest, judged).await?;
     Ok((receipt, false))
 }
 
+/// The same-batch reaction of a marked statement.
+struct ContextReaction {
+    /// The marked claim streams, the decision stream when marked, then every
+    /// stream the reconsideration reaction declares.
+    expected: Vec<ExpectedStreamVersion>,
+    /// The caused topic context advance, then every reconsideration event.
+    events: Vec<Pending>,
+    /// The topic version the advance moves the topic to.
+    topic_version: u64,
+}
+
+/// The reacting facts of a marked statement, all caused by the statement
+/// event `statement_event_id`: the topic context advances with the
+/// `ClientStatementRecorded` cause (topic +1), and the reconsideration
+/// reaction adds every stream it declares and every event it returns
+/// (opening and execution freeze) unchanged. `None` for an unmarked
+/// statement, which writes nothing beyond the relay stream. Judged on the
+/// command's one snapshot; the marked claim streams and the decision stream
+/// are declared at that snapshot's versions so the marked versions are still
+/// current at commit.
+fn context_reaction(
+    ports: &TopicCommandPorts<'_>,
+    snapshot: &WorkbenchSnapshot,
+    records: &ContextRecords<'_>,
+    recorded: &ClientStatementRecorded,
+    statement_event_id: Uuid,
+    principal_id: Uuid,
+) -> Result<Option<ContextReaction>, WorkbenchError> {
+    let Some(cause) = context_cause(statement_event_id, recorded) else {
+        return Ok(None);
+    };
+    let targets = recorded.changes.as_deref().unwrap_or_default();
+    let facts = &snapshot.access.facts;
+    let topic_id = facts.topic_id;
+    let mut topic_state = TopicWorkbenchState::default();
+    for event in snapshot
+        .events
+        .iter()
+        .filter(|event| event.header.stream_id == topic_id)
+    {
+        topic::evolve_workbench(&mut topic_state, &event.event);
+    }
+    let advanced = topic::decide_advance_context(
+        &topic_state,
+        AdvanceTopicContext {
+            topic_id,
+            material_id: None,
+            material_version: None,
+            cause: Some(cause.clone()),
+            advanced_by: principal_id,
+        },
+    )
+    .map_err(|_| WorkbenchError::Unavailable)?;
+    let topic_version = facts
+        .version
+        .checked_add(1)
+        .ok_or(WorkbenchError::Conflict)?;
+    let reaction = react(ReconsiderationReactionInput {
+        snapshot,
+        topic_id,
+        topic_version,
+        causes: vec![cause],
+    })?;
+    let mut expected = records.declared(targets)?;
+    expected.extend(reaction.expected);
+    let mut events = Vec::with_capacity(1 + reaction.events.len());
+    events.push(Pending {
+        event_id: ports.ids.next_event_id(),
+        stream_id: topic_id,
+        causation_id: statement_event_id,
+        event: DomainEvent::TopicContextAdvanced(advanced),
+    });
+    for (stream_id, event) in reaction.events {
+        events.push(Pending {
+            event_id: ports.ids.next_event_id(),
+            stream_id,
+            causation_id: statement_event_id,
+            event,
+        });
+    }
+    Ok(Some(ContextReaction {
+        expected,
+        events,
+        topic_version,
+    }))
+}
+
 /// The S-11 read: every question of the topic newest first, each with its
-/// answers in statement order, the same for every current member.
+/// answers in statement order, and what an answer may mark, the same for
+/// every current member.
 pub struct ClientRelayService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
@@ -484,10 +995,13 @@ impl ClientRelayService {
     }
 
     /// One snapshot, authorized (`not found` for a non-member or a missing
-    /// topic alike), folded; each body read once (every reference is its
-    /// record's own); names are current handles or `a former member`; and a
-    /// final light access recheck at the snapshot's topic version. Carries no
-    /// member, account, event, statement or content id.
+    /// topic alike), folded; each body reference read once per request;
+    /// names are current handles or `a former member`; a marked statement
+    /// shows the topic version its caused advance moved the topic to and its
+    /// targets at the marked versions; and a final light access recheck at
+    /// the snapshot's topic version. Carries no member, account, event,
+    /// statement or content id; the only ids are the candidates' claim and
+    /// invariant ids every member already reads on S-02.
     pub async fn read_reflected(
         &self,
         viewer: Uuid,
@@ -502,6 +1016,7 @@ impl ClientRelayService {
             return Err(WorkbenchError::NotFound);
         }
         let state = fold_client_relay(&snapshot)?;
+        let records = ContextRecords::of(&snapshot);
         let stream_id = client_relay_stream_id(snapshot.access.facts.topic_id);
         let recorded_at: BTreeMap<Uuid, i64> = snapshot
             .events
@@ -515,13 +1030,26 @@ impl ClientRelayService {
                 .copied()
                 .ok_or(WorkbenchError::Unavailable)
         };
-        let content = self.content.as_ref();
+        let cache = CachedContent::new(self.content.as_ref());
+        let content: &dyn ContentStorePort = &cache;
         let mut questions = Vec::with_capacity(state.questions.len());
         for record in state.questions.iter().rev() {
             let posed = &record.posed;
             let mut answers = Vec::new();
             for statement in state.answers_to(posed.question) {
                 let answer = &statement.recorded;
+                let context_change = match (
+                    context_cause(statement.event_id, answer),
+                    answer.changes.as_deref(),
+                ) {
+                    (Some(cause), Some(targets)) => Some(ClientContextChangeWire {
+                        topic_version: records
+                            .advanced_to(&cause)
+                            .ok_or(WorkbenchError::Unavailable)?,
+                        targets: records.targets_wire(content, targets).await?,
+                    }),
+                    _ => None,
+                };
                 answers.push(ClientAnswerWire {
                     statement: answer.statement,
                     quote: body(content, &answer.quote).await?,
@@ -531,6 +1059,7 @@ impl ClientRelayService {
                     recorder: member_name(&snapshot, answer.recorder),
                     topic_version: answer.topic_version,
                     recorded_at_micros: at(statement.event_id)?,
+                    context_change,
                 });
             }
             let status = if answers.is_empty() {
@@ -548,6 +1077,7 @@ impl ClientRelayService {
                 answers,
             });
         }
+        let context_targets = records.candidates_wire(content).await?;
         let topic_version = snapshot.access.facts.version;
         recheck_topic_access(&self.access, viewer, topic_id, topic_version).await?;
         Ok((
@@ -556,6 +1086,7 @@ impl ClientRelayService {
                 topic_version,
                 read_at_micros: self.clock.now_micros(),
                 questions,
+                context_targets,
             },
             snapshot.access.authorization_position,
         ))

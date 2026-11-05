@@ -3,13 +3,13 @@ title: '기존 맥락을 바꾸는 고객 진술의 영향 재검토와 재논�
 type: 'feature'
 ticket: '3'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '74f4370033f84bffa68875eba451597b042e3888'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -250,7 +250,7 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- 원인 변형·canonical·`valid_context_change`, `client_relay` 확장. 결정 표 테스트(`client_relay_context.rs`):
+- [x] domain -- 원인 변형·canonical·`valid_context_change`, `client_relay` 확장. 결정 표 테스트(`client_relay_context.rs`):
   - `valid_context_change`: 8 kind × 6 target 전체 행렬. 새 조합만 참이고 material id·version이 있으면 거짓이다.
   - 새 tag·target의 `encode_hex`: 기존 kind hex가 그대로임을 함께 단정한다(scope_objection.rs 방식).
   - `decide_record_answer` 9단계 순서. 경계: 8개 허용·9개 거부, 결정 없는 사안의 결정 표시, 종류 불일치 id.
@@ -263,7 +263,7 @@ deferred: []
     - 진술: 엔트리 1 golden 필드 + `changes [Claim id(8) v1, Invariant id(9) v2, Decision decision_stream_id(id(1)) v1]`
     - 전진: `cause {ClientStatementRecorded, ClientStatement{id(2)}, event_id id(10)}`, advanced_by id(4)
     - `changes: None` 진술의 바이트가 엔트리 1 golden과 같음을 단정한다.
-- [ ] application·persistence -- 명령 반응, 원인 읽기 arm, S-09 arm, S-11 읽기 확장, re-export. conformance `client_relay_context`:
+- [x] application·persistence -- 명령 반응, 원인 읽기 arm, S-09 arm, S-11 읽기 확장, re-export. conformance `client_relay_context`:
   - 고정 TOPIC `Uuid::from_u128(0x6A300)`, `owner`·`second_principal`
   - seed raw batch(5.8·5.9 시나리오 방식): `TopicOpened`, second 구성원, owner 관련, `ClaimRecorded` A·B, `TopicInvariantProposed` I, `DecisionProposed`, owner Agree, `DecisionOfficialized`, 비가역 실행 등록
   - second 질문 → second가 A·결정을 표시한 답(고정 ids·clock)
@@ -277,7 +277,7 @@ deferred: []
   - 무작위·종류 불일치 id는 `Invalid`이고 쓰기 0
   - commit fault 모든 단계에서 rollback(선언 stream 버전·본문·receipt 없음)하고, 같은 batch 재시도가 같은 receipt를 낸다.
   - `ImpactReviewService`의 행 kind·`client_statement`·재논의 줄이 owner·second에게 `my_understanding` 외 같다.
-- [ ] tests(application `client_relay_context.rs`, memory):
+- [x] tests(application `client_relay_context.rs`, memory):
   - I/O 표 전 행
   - batch 고정: expected 목록·순서 정확, guard 없음, 이벤트 순서·stream·causation, `content_writes` 2
   - `assert_causes_open_reconsideration`를 표시 테스트 끝에 적용
@@ -295,7 +295,7 @@ deferred: []
   - S-09 행: kind·문장·`client_statement` 필드 전부, 고른 주장만 `changed_by_client_statement`(고르지 않은 주장 없음), 검토 상태 2종, `changed_by`·`reason` null, UUID ⊆ 5.7 허용 집합
   - S-11 읽기: 후보 순서·발췌·상태, 표시 버전 문장(불변 조건 v1 표시 뒤 v2 개정 → v1 문장), `context_change.topic_version`, 구성원 간 동일, snapshot 1 + 재확인 1, 같은 ref 본문 get 1회
   - `notifications.rs`: 표시한 batch가 구성원에게 `ClientRelay`·`Topic`·`Agreement`·`Execution`을 주고 비구성원에게는 `None`을 준다.
-- [ ] adapters·server:
+- [x] adapters·server:
   - `event_wire.rs`·`legacy_identity` 테스트
   - `client_relay_context_access.rs`. 계정: 소유자·관련 A, 관련 B, 비관련 C, 비구성원 E.
     - C의 표시한 답이 성공하고 결과 키는 `context_topic_version, cursor, question, statement`다.
@@ -304,7 +304,7 @@ deferred: []
     - A·B·C S-11 JSON은 `read_at_micros` 외 같다. UUID ⊆ `context_targets`의 `claim_id`·`invariant_id`다.
     - A·B·C S-09 JSON은 5.7 viewer 필드 외 같다.
     - 엔트리 1 `client_relay_access.rs`가 후보 있는 사안에서 UUID 0을 단정하면 허용 집합 단정으로 바꾸고 Plan Change Log에 적는다.
-- [ ] wire·web:
+- [x] wire·web:
   - DTO·enum·키 집합 테스트, envelope round-trip
   - 서버 함수 사상, 폼 fieldset·결과·진술 줄·링크, S-09 블록, live 종류, hash 스크롤
   - 렌더 테스트
@@ -316,7 +316,7 @@ deferred: []
     - 역할 문장
     - unknown 뒤 Recovery만 보이고 Reload가 `changes` 포함 요청을 보존함
   - 클라이언트 검증: 9개 선택 → 서버와 같은 문구
-- [ ] e2e·README -- Verification의 spec 3 시나리오, `support.ts` helper, config 등록, README S-11·S-09 절·목록·수
+- [x] e2e·README -- Verification의 spec 3 시나리오, `support.ts` helper, config 등록, README S-11·S-09 절·목록·수
 
 **Acceptance Criteria:**
 
@@ -336,9 +336,56 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현 기준은 커밋된 엔트리 1·2의 실제 API다. `TopicCommandPorts`를 재사용했고 별도 서비스 ports·port 메서드·migration·의존성을 만들지 않았다. frontmatter의 `status: in-progress`·`baseline_revision`과 `<intent-contract>`는 그대로 보존했다.
+- domain: 표시 0개는 `changes: None`, 1–8개는 주장 기록순 → 불변 조건 제안순 → 결정으로 정규화한다. 개수·중복·대상 존재·version 0·현재 버전의 오류 우선순위와 원인 유효성 전체 8×6 행렬을 고정했다. 순수 `check_context_marks`를 domain·application이 함께 사용한다.
+- 명령: 사람·raw 입력 제어문자 검증 뒤 순수 표시 검증, 구성원 snapshot 뒤 replay 순서를 지킨다. 표시가 있을 때만 v2 digest와 원인 있는 사안 +1을 만들며, `react`의 expected·이벤트를 모두 같은 batch에 넣는다. header의 causation·correlation·시간, 정확한 선언 stream 순서, 본문 2개, `topic_guard: None`을 테스트했다. 미표시 v1 digest·receipt·batch는 그대로다.
+- S-11 읽기는 참조 기반 `ContextRecords` 한 pass로 후보·stream 버전·과거 불변 조건/결정 문안·carrier 버전을 모은다. `Fold`·`premise_graph`·`DecisionState`와 같은 버전 규칙임을 코드 리뷰와 검토/개정 후 테스트로 확인했다. snapshot 1회 + 접근 재확인 1회이며, S-09와 공유하는 `CachedContent`로 ref당 get 1회를 지킨다.
+- 읽기: 현재 구성원에게만 유효한 원인 문장을 제공하고 위조 event id·stream·statement id·다른 사안·미표시 원천은 일반 문장/`Unverified`로 돌린다. S-09는 고른 주장만 새 역할로 싣고 기존 검토 상태·결정 영향 `Undetermined`·재논의/정지 경로를 재사용한다. AI stale·전제 변경·정렬 무효화 이벤트를 추가하지 않았다.
+- UI: 선택 fieldset, 버전 있는 checkbox, marked/unmarked 줄, 대상 목록, S-09↔S-11 링크와 최초 hash scroll을 구현했다. 질문 key의 안정된 controller가 `changes` 포함 정확한 unknown 요청을 보존하며 Reload 후 복구가 byte-for-byte 동일한 요청을 보낸다. live 종류는 `Topic/ClientRelay/Claim/Agreement`, debounce는 기존 300 ms다.
+- exhaustive-match 확인: domain canonical/유효성, context reason, cause wire, AI impact, S-09 collect/resolve, web kind/role, wire enum을 모두 확장했다. ledger codec/event wire/PG·Turso topic store/memory fallback/notification/SSE는 새 `DomainEvent`가 없어 기존 분기를 그대로 쓰며 round-trip·legacy rewrite·알림·SSE·세 backend conformance로 고정했다. attention의 `PremiseChanged` 필터, `premise::recorded_changes`, `authorized_claim_correction`, ContextAssembler의 `_ => continue`는 고객 진술을 전제/AI 근거로 끌어들이지 않으므로 의도적으로 그대로다.
+- 새 golden은 `client_relay_statement_recorded_context.canonical.hex`, `topic_context_advanced_client_statement.canonical.hex` **2개뿐**이다. baseline 대비 기존 golden diff는 0이며 domain 18개 새 표시 테스트·adapter 테스트가 실제 encoder로 새 golden과 미표시 구 golden의 바이트를 확인했다.
+- 공유 `client_relay_context` conformance가 memory·PG·Turso에서 모두 통과했다. 공식/비가역 실행 seed, 정규화·헤더·digest·재논의·정지, replay/상이한 표시, 미표시 무변화, A/B 경합, 잘못된 대상, 모든 commit fault rollback/retry, 구성원 간 같은 S-09를 검사한다.
+- 검증 로그 디렉터리는 `/tmp/ideapot-entry63-context-20261105/`다. 각 `*.log` 첫 줄에 실제 argv, `results.txt`에 exit·전체 경과 초·로그 경로가 있다. 모든 아래 검증의 exit는 0이다. 최초 runner 실행은 `python` 부재(exit 127)로 cargo 전에 끝났고, `python3`로 고쳐 실행했다.
+
+| 검증 | 결과 | 로그 |
+|---|---:|---|
+| `cargo fmt --all`, `cargo fmt --check` | 통과 | `fmt.log`, `fmt-check.log` |
+| `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` | 통과 | `workspace-check.log` |
+| `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` | 통과 | `workspace-clippy.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | 통과 | `wasm-clippy.log` |
+| `cargo test -p ideapot-domain` | 435 passed (새 표시 18) | `domain-tests.log` |
+| `cargo test -p ideapot-wire` | 107 passed | `wire-tests.log` |
+| `cargo test -p ideapot-application` | 755 passed (새 표시 25, memory conformance 포함) | `application-tests.log` |
+| `cargo test -p ideapot-adapters --test event_wire` | 19 passed | `adapter-event-wire.log` |
+| `cargo test -p ideapot-adapters --features pg --lib legacy_identity` | 14 passed | `adapter-legacy.log` |
+| `cargo test -p ideapot-web --features server` | 262 passed | `web-tests.log` |
+| `cargo test -p ideapot-server --features test-kit --test client_relay_context_access --test client_relay_access --test impact_review_access` | 3 passed | `server-access.log` |
+| `cargo test -p ideapot-server --features test-kit --lib sse` | 31 passed | `server-sse.log` |
+| 계획의 PG ignored conformance 명령 (`DATABASE_URL` 55434) | 1 passed | `pg-conformance.log` |
+| `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` | 7 passed | `turso-conformance.log` |
+
+- Rust 검증 합계는 1,634 passed·0 failed·0 ignored다. 저장소 root `target/`가 없는 상태와 상속된 세 build 환경변수의 정확한 값을 확인했고 모든 cargo는 직렬로, 긴 작업은 deadline 없는 background job·로그로 실행했다.
+- PG compose는 전용 project `ideapot-entry63-pg`에서 이미지 build invocation **1회**(`build playwright app-e2e seed`, 432.19초)만 실행했다. 새 spec(3개, 브라우저 27.7초)을 먼저 실행한 뒤 아래 15개 회귀 spec을 각각 별도 invocation으로 실행했고 모두 통과했다. 총 **16 spec·42 browser tests**, 브라우저 실행 시간 합계 320.3초이며 build/startup/npm 시간과 구별했다.
+  - `client-relay` 2, `impact-review` 3, `reconsideration` 3, `execution-freeze` 3, `scope-objection` 3, `officialization` 5, `premise-links` 3, `consensus` 3, `attention-list` 3, `invariant-impact` 1, `ai-stale` 4, `topic-workbench` 1, `private-revision` 1, `s07-reasons` 3, `live-updates` 1.
+  - 각 로그는 `e2e-<spec>.log`다. 마지막 `docker compose --project-name ideapot-entry63-pg --profile e2e down -v`도 exit 0으로 완료했다(`compose-down-after.log`).
+- README는 42 spec·existing 41·stack당 107 test와 S-11/S-09를 갱신했다. 전체 PG·Turso compose suite·저장소 전체 gate는 요청대로 orchestrator 몫으로 남겼으며 이 실행에서 통과했다고 주장하지 않는다. staging·commit은 하지 않았다.
+
+
 ## Plan Change Log
 
+- 2026-11-05 — 실제 API에 맞춰 `[E1]/[E2]`를 `TopicCommandPorts`와 커밋된 relay 이름으로 연결했다. 중복 순수 검증을 막으려고 `check_context_marks`를 추가했고, 후보·과거 문안 읽기는 본문을 clone하는 별도 `Fold` 대신 참조 기반 단일 pass로 구현했다. 외부 계약·snapshot 수·버전 기준은 바뀌지 않는다.
+- 2026-11-05 — **orchestrator 승인:** 계획의 “결정 표명 경합 → Conflict”는 실제 `services/agreement.rs:890–901`에서 결정 stream을 expected로만 읽고 새 `statement_id` stream에 `DecisionStatementRecorded`를 쓰므로, 표명이 먼저 commit되면 감지할 수 없다. 정확한 계획의 expected 목록과 `topic_guard: None`을 유지하고, 실제 decision stream을 쓰는 **결정 문안 개정 경합**으로 검증했다. 동시 표명은 사안 버전 전진이 기존 정렬·합의의 현재성을 무효화하므로 안전하다. 이를 감지하려고 guard나 agreement 쓰기 의미를 넓히지 않았다.
+- 2026-11-05 — 제거된 viewer의 공개 읽기는 원인 문장을 내기 전에 `not found`로 거부된다. 공개 경로는 이 거부를 검증하고, 일반 문장 fallback은 `context_reason` 단위 테스트로 별도 검증했다.
+- 2026-11-05 — 위조 원천은 domain의 `OutOfOrder`와 맞추어 `changes: Some([])`도 거부한다. 표시된 대상/일치 carrier가 사라진 불가능한 ledger 읽기는 추정 문구 대신 보수적으로 `Unavailable`이다. decision 대상의 id도 이 사안의 decision stream인지 확인한다.
+- 2026-11-05 — live에서 고른 checkbox는 엔티티 기준으로 선택을 보존하되 제출 시 화면에 표시된 최신 버전을 보낸다. unknown 복구는 이 재구성과 무관하게 보존 요청을 그대로 보낸다.
+- 2026-11-05 — 엔트리 1의 기존 boundary 문자열·DOM id를 바꾸지 않으면서, 미표시 답에만 no-change 규칙이 적용된다는 추가 설명 문단을 넣어 새 표시 도움말과의 혼동을 없앴다. 기존 e2e 단정은 바꾸지 않았다. 기존 server-access 사안에는 후보가 없어 UUID 단정 수정도 필요 없었다.
+- 2026-11-05 — 브라우저 시나리오 3의 동시 S-02 관찰 페이지는 소유자 대신 관찰자를 썼다(소유자는 S-11을 보고 있음). 허용된 모든 현재 구성원에게 같은 검증이며 수락 조건은 같다. 결정 없는 후보는 `null`을 엄격히 단정한다. 공용 UUID allowlist helper는 `support.ts`에 둔다.
+
+
 ## Review Triage Log
+
+- 2026-11-05 — domain, 원인/S-09, 명령, S-11 읽기, web, 브라우저의 독립 읽기 리뷰에서 동작 결함은 발견되지 않았다. 브라우저 리뷰의 `onlyIds` 중복 helper 지적은 낮은 유지보수 위험으로 수용해 새 helper를 `support.ts`로 옮겼고 실제 새/회귀 e2e로 검증했다.
+
 
 ## Design Notes
 
@@ -601,3 +648,11 @@ deferred: []
 17. S-02 주장 재검토 — 기본값: `claim_review_need`는 바꾸지 않는다(새 사유는 엔트리 5). S-09 행의 검토 상태만 보인다. 대안: 고른 주장에 S-02 재검토 표시.
 18. 화면 문구 — 기본값: Design Notes의 영어 문구 전부(fieldset·도움말·체크박스 이름·진술 줄·S-09 블록·결과 줄). 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 19. e2e 범위 — 기본값: 3개 시나리오, 3개 계정 + 바깥 사안 1개. 엔트리 1 반영 뒤 42 spec·`existing` 41·stack당 107 test. 대안: 2개 시나리오로 줄이고 응답 유실을 시나리오 1에 합침(+2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-05.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1819 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 107 passed, e2e_turso 107 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, 확인된 결함 없음(재논의 `react`의 모든 이벤트·expected 버전이 같은 batch에 포함됨을 확인).
+- 새 golden 2개(기존 golden 변경 없음), 새 이벤트 없음(`ClientStatementRecorded`에 선택 필드 `changes` 추가, 비어 있으면 생략), 마이그레이션·의존성 없음.
+- 승인된 편차: 결정 문구 표명(statement)은 자체 stream에 쓰므로 동시성 충돌 대상이 아니다. 충돌 테스트는 결정 문구 개정으로 대체했다.

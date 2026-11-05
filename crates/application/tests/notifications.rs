@@ -1319,6 +1319,7 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
             channel: ClientChannel::Email,
             source_time_micros: 1_762_128_000_000_000,
             recorder: owner,
+            changes: None,
         }))
     };
     let relay = client_relay_stream_id(topic);
@@ -1396,4 +1397,169 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
+async fn a_marked_client_statement_batch_notifies_current_members_with_every_changed_section() {
+    use ideapot_application::{
+        client_relay_stream_id, context_cause, ClientChannel, ClientContextTarget,
+        ClientRelayEvent as R, ClientStatementKind, ClientStatementRecorded,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let statement = |topic_id: Uuid| ClientStatementRecorded {
+        statement: 1,
+        statement_id: Uuid::from_u128(800),
+        topic_id,
+        topic_version: 4,
+        kind: ClientStatementKind::Answer { question: 1 },
+        quote: content(901),
+        speaker: content(902),
+        channel: ClientChannel::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: consultant,
+        changes: Some(vec![
+            ClientContextTarget::Claim {
+                id: Uuid::from_u128(500),
+                version: 1,
+            },
+            ClientContextTarget::Decision {
+                id: decision_stream_id(topic_id),
+                version: 1,
+            },
+        ]),
+    };
+    // The statement is the page's first event, so its header event id is
+    // `Uuid::from_u128(1)`.
+    let cause = context_cause(Uuid::from_u128(1), &statement(topic)).expect("a marked statement");
+    // The marked answer's batch: the statement, the caused advance, the
+    // opening and the halt of one irreversible execution.
+    let page = vec![
+        sequenced(
+            1,
+            client_relay_stream_id(topic),
+            DomainEvent::ClientRelay(R::ClientStatementRecorded(statement(topic))),
+        ),
+        sequenced(
+            2,
+            topic,
+            DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: consultant,
+            }),
+        ),
+        sequenced(
+            3,
+            official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(700),
+                    agreed_topic_version: 4,
+                    topic_version: 5,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        sequenced(
+            4,
+            execution_stream_id(topic),
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(600),
+                    topic_id: topic,
+                    topic_version: 5,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect: JudgmentRequestEffect::Halted,
+                },
+            )),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 5,
+                },
+                authorization_position: LedgerPosition(4),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![
+        Some((N::ClientRelay, topic)),
+        Some((N::Topic, topic)),
+        Some((N::Agreement, topic)),
+        Some((N::Execution, topic)),
+    ];
+    // Related, recorder or neither, every current member is told only which
+    // sections changed (no words, speaker or marked records); one page of one
+    // topic reads its facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    // Another topic's marked statement tells nobody here.
+    let elsewhere = vec![sequenced(
+        5,
+        client_relay_stream_id(other_topic),
+        DomainEvent::ClientRelay(R::ClientStatementRecorded(statement(other_topic))),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&related);
+    assert_eq!(
+        access.notifications(related, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
 }

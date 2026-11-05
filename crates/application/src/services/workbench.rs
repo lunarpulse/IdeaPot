@@ -3091,6 +3091,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::InvariantRevised => "InvariantRevised",
             K::PremiseChanged => "PremiseChanged",
             K::ParticipationScopeAccepted => "ParticipationScopeAccepted",
+            K::ClientStatementRecorded => "ClientStatementRecorded",
         }
         .into(),
         target: match cause.target {
@@ -3100,6 +3101,9 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             // A premise carrier has no material, so it never reaches a material DTO.
             T::Decision { id } => ChangeTargetWire::Decision { id },
             T::ScopeObjection { id } => ChangeTargetWire::ScopeObjection { id },
+            // A client-statement carrier has no material either: it never
+            // reaches a context-change, invalidation or private-revision DTO.
+            T::ClientStatement { id } => ChangeTargetWire::ClientStatement { id },
         },
         event_id: cause.event_id,
     }
@@ -3133,4 +3137,30 @@ pub(crate) fn source_change_reason<'a>(
             _ => None,
         }
     })
+}
+
+#[cfg(test)]
+mod cause_wire_tests {
+    use super::*;
+
+    #[test]
+    fn client_statement_cause_keeps_its_tag_and_statement_target() {
+        let cause = ideapot_domain::cause::ChangeCause {
+            kind: ideapot_domain::cause::ChangeCauseKind::ClientStatementRecorded,
+            target: ideapot_domain::cause::ChangeTarget::ClientStatement {
+                id: Uuid::from_u128(3),
+            },
+            event_id: Uuid::from_u128(7),
+        };
+        assert_eq!(
+            cause_wire(&cause),
+            ChangeCauseWire {
+                kind: "ClientStatementRecorded".into(),
+                target: ChangeTargetWire::ClientStatement {
+                    id: Uuid::from_u128(3)
+                },
+                event_id: Uuid::from_u128(7),
+            }
+        );
+    }
 }

@@ -250,10 +250,11 @@ pub use ideapot_domain::claim::{
     ObjectionPositionMaintained, ObjectionRaised, ObjectionResolved, ObjectionStatus, RelationKind,
 };
 pub use ideapot_domain::client_relay::{
-    client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayError, ClientRelayEvent,
-    ClientRelayState, ClientStatementKind, ClientStatementRecorded, PoseClientQuestion,
-    QuestionRecord, RecordClientAnswer, StatementRecord, CLIENT_RELAY_NAMESPACE,
-    SOURCE_TIME_LEEWAY_MICROS,
+    check_context_marks, client_relay_stream_id, context_cause, ClientChannel, ClientContextFacts,
+    ClientContextMark, ClientContextTarget, ClientQuestionPosed, ClientRelayError,
+    ClientRelayEvent, ClientRelayState, ClientStatementKind, ClientStatementRecorded,
+    PoseClientQuestion, QuestionRecord, RecordClientAnswer, StatementRecord,
+    CLIENT_RELAY_NAMESPACE, MAX_CONTEXT_TARGETS, SOURCE_TIME_LEEWAY_MICROS,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

@@ -123,12 +123,18 @@ impl Fx {
             channel: ClientChannel::Meeting,
             source_time_micros: SAID,
             recorded_at_micros: SAID + DAY,
+            changes: Vec::new(),
         }
     }
 
     fn answer(&mut self, recorder: Uuid, question: u64) -> Result<u64, ClientRelayError> {
         let command = self.answer_command(recorder, question);
-        let recorded = decide_record_answer(&self.facts, &self.state, command)?;
+        let recorded = decide_record_answer(
+            &self.facts,
+            &self.state,
+            &ClientContextFacts::default(),
+            command,
+        )?;
         let number = recorded.statement;
         self.apply(&ClientRelayEvent::ClientStatementRecorded(recorded));
         Ok(number)
@@ -159,6 +165,7 @@ fn golden_recorded() -> ClientStatementRecorded {
         channel: ClientChannel::Email,
         source_time_micros: SAID,
         recorder: id(4),
+        changes: None,
     }
 }
 
@@ -438,6 +445,7 @@ fn recording_an_answer_records_the_statement_at_the_snapshot_topic_version() {
     let recorded = decide_record_answer(
         &fx.facts,
         &fx.state,
+        &ClientContextFacts::default(),
         RecordClientAnswer {
             topic_id: TOPIC,
             statement_id: id(2),
@@ -448,6 +456,7 @@ fn recording_an_answer_records_the_statement_at_the_snapshot_topic_version() {
             channel: ClientChannel::Email,
             source_time_micros: SAID,
             recorded_at_micros: SAID + DAY,
+            changes: Vec::new(),
         },
     );
     assert_eq!(
@@ -463,6 +472,7 @@ fn recording_an_answer_records_the_statement_at_the_snapshot_topic_version() {
             channel: ClientChannel::Email,
             source_time_micros: SAID,
             recorder: O,
+            changes: None,
         })
     );
 }
@@ -480,26 +490,46 @@ fn record_answer_checks_membership_question_date_references_then_numbers() {
     // 1. Not a current member, or another topic's facts.
     let command = worst(fx.answer_command(E, 1));
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::NotMember)
     );
     let mut command = worst(fx.answer_command(C, 1));
     command.topic_id = id(2);
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::NotMember)
     );
     // 2. No such question: none kept yet, number 0 or past the last.
     let command = worst(fx.answer_command(C, 1));
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::NoSuchQuestion)
     );
     assert_eq!(fx.pose(C), Ok(1));
     for question in [0, 2, 9, u64::MAX] {
         let command = worst(fx.answer_command(C, question));
         assert_eq!(
-            decide_record_answer(&fx.facts, &fx.state, command),
+            decide_record_answer(
+                &fx.facts,
+                &fx.state,
+                &ClientContextFacts::default(),
+                command
+            ),
             Err(ClientRelayError::NoSuchQuestion),
             "question {question}"
         );
@@ -507,20 +537,35 @@ fn record_answer_checks_membership_question_date_references_then_numbers() {
     // 3. Said after recording, past the one-day leeway.
     let command = worst(fx.answer_command(C, 1));
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::SaidAfterRecording)
     );
     // 4. References need a positive version, quote and speaker alike.
     let mut command = fx.answer_command(C, 1);
     command.quote.version = 0;
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::InvalidContentReference)
     );
     let mut command = fx.answer_command(C, 1);
     command.speaker.version = 0;
     assert_eq!(
-        decide_record_answer(&fx.facts, &fx.state, command),
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command
+        ),
         Err(ClientRelayError::InvalidContentReference)
     );
     // 5. Numbers follow the stream; any current member answers any question.
@@ -537,7 +582,13 @@ fn the_date_boundary_allows_one_day_after_recording_and_no_more() {
         let mut command = fx.answer_command(O, 1);
         command.recorded_at_micros = now;
         command.source_time_micros = source_time_micros;
-        decide_record_answer(&fx.facts, &fx.state, command).map(|recorded| recorded.statement)
+        decide_record_answer(
+            &fx.facts,
+            &fx.state,
+            &ClientContextFacts::default(),
+            command,
+        )
+        .map(|recorded| recorded.statement)
     };
     assert_eq!(
         at(&mut fx, now + DAY + 1),
@@ -551,7 +602,13 @@ fn the_date_boundary_allows_one_day_after_recording_and_no_more() {
     let mut command = fx.answer_command(O, 1);
     command.recorded_at_micros = i64::MAX;
     command.source_time_micros = i64::MAX;
-    assert!(decide_record_answer(&fx.facts, &fx.state, command).is_ok());
+    assert!(decide_record_answer(
+        &fx.facts,
+        &fx.state,
+        &ClientContextFacts::default(),
+        command
+    )
+    .is_ok());
 }
 
 #[test]
@@ -602,6 +659,7 @@ fn recorded(statement: u64, question: u64, topic_id: Uuid) -> ClientRelayEvent {
         channel: ClientChannel::Call,
         source_time_micros: SAID,
         recorder: O,
+        changes: None,
     })
 }
 

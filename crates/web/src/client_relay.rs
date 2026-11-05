@@ -10,20 +10,29 @@
 //! goes; each answer command's belongs to its question's item, keyed by the
 //! question number (questions are never removed). A live update, a reload
 //! or a lost form never drops a request whose outcome is unknown, and only
-//! sending that exact request again confirms it.
+//! sending that exact request again confirms it, including the records it
+//! marked as changed by the client's words.
 use crate::command::{
     check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
 };
 use crate::impact::read_minimum;
-use crate::workbench::{date_micros, utc, utc_date, Choice, Fields, TextField};
+use crate::workbench::{
+    date_micros, field_error_id, utc, utc_date, Choice, FieldError, Fields, TextField,
+};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::client_relay::*;
 use ideapot_wire::ChangeKind;
 
-/// `Topic` renames a removed member and changes the topic version line;
-/// `ClientRelay` changes the records.
-const CLIENT_RELAY_KINDS: &[ChangeKind] = &[ChangeKind::Topic, ChangeKind::ClientRelay];
+/// `Topic` renames a removed member and changes the topic version line and
+/// the invariant candidates; `ClientRelay` changes the records; `Claim` and
+/// `Agreement` change the claim and decision candidates a recorder can mark.
+const CLIENT_RELAY_KINDS: &[ChangeKind] = &[
+    ChangeKind::Topic,
+    ChangeKind::ClientRelay,
+    ChangeKind::Claim,
+    ChangeKind::Agreement,
+];
 
 #[cfg(feature = "server")]
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
@@ -67,6 +76,7 @@ fn result_wire(receipt: ideapot_application::ClientRelayReceipt) -> ClientRelayR
         question: receipt.question,
         statement: receipt.statement,
         cursor: receipt.cursor,
+        context_topic_version: receipt.context_topic_version,
     }
 }
 
@@ -78,6 +88,31 @@ fn client_channel(channel: ClientChannelWire) -> ideapot_application::ClientChan
         ClientChannelWire::Email => ideapot_application::ClientChannel::Email,
         ClientChannelWire::Message => ideapot_application::ClientChannel::Message,
         ClientChannelWire::Other => ideapot_application::ClientChannel::Other,
+    }
+}
+
+/// A marked record at the version the recorder saw.
+#[cfg(feature = "server")]
+fn context_mark(mark: ClientContextMarkWire) -> ideapot_application::ClientContextMark {
+    match mark {
+        ClientContextMarkWire::Claim { claim_id, version } => {
+            ideapot_application::ClientContextMark::Claim {
+                id: claim_id,
+                version,
+            }
+        }
+        ClientContextMarkWire::Invariant {
+            invariant_id,
+            version,
+        } => ideapot_application::ClientContextMark::Invariant {
+            id: invariant_id,
+            version,
+        },
+        ClientContextMarkWire::Decision { wording_version } => {
+            ideapot_application::ClientContextMark::Decision {
+                version: wording_version,
+            }
+        }
     }
 }
 
@@ -120,6 +155,7 @@ pub async fn record_client_answer(
             speaker: request.speaker,
             channel: client_channel(request.channel),
             source_time_micros: request.source_time_micros,
+            changes: request.changes.into_iter().map(context_mark).collect(),
         },
     )
     .await
@@ -160,7 +196,7 @@ const SCOPE: &str = "Questions the team keeps for the client and what the client
 const BOUNDARY: &str = "A client statement is what the client said, in their own words. It is not the team's interpretation and not the client's acceptance. Recording questions and answers does not change the topic, its agreement or its official content.";
 const NO_QUESTIONS: &str = "No client questions in this topic yet.";
 const TEAM_QUESTION: &str = "Team question (written by the team)";
-const CLIENT_ANSWER: &str = "Client answer (client statement, verbatim)";
+pub(crate) const CLIENT_ANSWER: &str = "Client answer (client statement, verbatim)";
 const NO_ANSWER: &str = "No client answer recorded";
 
 const POSE_FORM: &str = "Add a question for the client";
@@ -175,6 +211,17 @@ const CHANNEL: &str = "Channel";
 const SAID_ON: &str = "Said on (UTC date)";
 const CHOOSE_CHANNEL: &str = "Choose the channel.";
 const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
+
+const CHANGES_LEGEND: &str = "What the client's words change (optional)";
+const CHANGES_HELP: &str = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
+const NO_CANDIDATES: &str = "This topic has no claims, invariants or decision to mark yet.";
+/// The field-error key of the marked records; its error line is
+/// `client-answer-{n}-changes-error`.
+const CHANGES: &str = "Changes";
+/// The server's limit and wording.
+const MAX_MARKS: usize = 8;
+const TOO_MANY_MARKS: &str = "Mark at most 8 records the client's words change.";
+const NOT_MARKED: &str = "Not marked as changing the existing context.";
 
 const QUESTION_WORDING: Wording = [
     "Enter the question for the client.",
@@ -230,7 +277,7 @@ fn channel_value(channel: &ClientChannelWire) -> &'static str {
     }
 }
 
-fn channel_text(channel: &ClientChannelWire) -> &'static str {
+pub(crate) fn channel_text(channel: &ClientChannelWire) -> &'static str {
     match channel {
         ClientChannelWire::Meeting => "Meeting",
         ClientChannelWire::Call => "Phone or video call",
@@ -255,6 +302,73 @@ fn answer_scope(question: u64) -> String {
     format!("client-answer-{question}")
 }
 
+/// The S-11 screen of a topic.
+pub(crate) fn client_relay_href(topic_id: impl std::fmt::Display) -> String {
+    format!("/topics/{topic_id}/client-relay")
+}
+
+/// One statement on S-11; the S-09 client statement block links here.
+pub(crate) fn client_statement_href(topic_id: impl std::fmt::Display, statement: u64) -> String {
+    format!(
+        "{}#client-statement-{statement}",
+        client_relay_href(topic_id)
+    )
+}
+
+/// A marked record at the version it was marked at; the same line on S-11
+/// and in the S-09 client statement block.
+pub(crate) fn target_text(target: &ClientContextTargetWire) -> String {
+    let (version, text) = (target.version, &target.text);
+    match target.kind {
+        ClientContextTargetKindWire::Claim => format!("Claim: “{text}” (v{version})"),
+        ClientContextTargetKindWire::Invariant => format!("Invariant: “{text}” (v{version})"),
+        ClientContextTargetKindWire::Decision => {
+            format!("Decision wording v{version}: “{text}”")
+        }
+    }
+}
+
+/// One record a recorder can mark: its form-state key (the same record
+/// whatever its current version, so a live re-read keeps the box checked),
+/// its accessible name and the mark it sends at the version on screen.
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    key: String,
+    label: String,
+    mark: ClientContextMarkWire,
+}
+
+/// Claims in recording order, then invariants, then the decision, as read.
+fn candidates(targets: &ClientContextCandidatesWire) -> Vec<Candidate> {
+    let claims = targets.claims.iter().map(|claim| Candidate {
+        key: format!("mark claim {}", claim.claim_id),
+        label: format!("Claim: “{}” ({})", claim.text, claim.state),
+        mark: ClientContextMarkWire::Claim {
+            claim_id: claim.claim_id,
+            version: claim.version,
+        },
+    });
+    let invariants = targets.invariants.iter().map(|invariant| Candidate {
+        key: format!("mark invariant {}", invariant.invariant_id),
+        label: format!("Invariant: “{}” (v{})", invariant.text, invariant.version),
+        mark: ClientContextMarkWire::Invariant {
+            invariant_id: invariant.invariant_id,
+            version: invariant.version,
+        },
+    });
+    let decision = targets.decision.iter().map(|decision| Candidate {
+        key: "mark decision".into(),
+        label: format!(
+            "Decision wording v{}: “{}”",
+            decision.wording_version, decision.text
+        ),
+        mark: ClientContextMarkWire::Decision {
+            wording_version: decision.wording_version,
+        },
+    });
+    claims.chain(invariants).chain(decision).collect()
+}
+
 fn posed_text(result: &ClientRelayResultWire) -> String {
     format!(
         "Question {} saved. No client answer is recorded yet.",
@@ -262,15 +376,20 @@ fn posed_text(result: &ClientRelayResultWire) -> String {
     )
 }
 
-/// A recorded answer's receipt always carries its statement number.
+/// A recorded answer's receipt always carries its statement number, and the
+/// topic version its marks advanced the context to when it marked any.
 fn answered_text(result: &ClientRelayResultWire) -> String {
     let statement = result
         .statement
         .expect("a recorded client answer's receipt carries its statement");
-    format!(
+    let recorded = format!(
         "Client answer recorded for question {} as statement {statement}.",
         result.question
-    )
+    );
+    match result.context_topic_version {
+        Some(t) => format!("{recorded} It changed the existing context at Topic v{t}."),
+        None => recorded,
+    }
 }
 
 /// The failure line: a conflict in this screen's wording, anything else in
@@ -329,6 +448,8 @@ struct AnswerInput {
     speaker: String,
     channel: ClientChannelWire,
     source_time_micros: i64,
+    /// In candidate order, at the versions on screen.
+    changes: Vec<ClientContextMarkWire>,
 }
 
 fn channel_of(value: &str) -> Option<ClientChannelWire> {
@@ -355,7 +476,20 @@ fn said_on(value: &str) -> Option<i64> {
     date_micros(value).filter(|micros| utc_date(*micros) == format!("{value} UTC"))
 }
 
-fn validate_answer(fields: &Fields) -> Result<AnswerInput, Fields> {
+/// The checked candidates, in candidate order; a checked record that is no
+/// longer a candidate is not sent.
+fn marked(fields: &Fields, targets: &ClientContextCandidatesWire) -> Vec<ClientContextMarkWire> {
+    candidates(targets)
+        .into_iter()
+        .filter(|candidate| fields.contains_key(&candidate.key))
+        .map(|candidate| candidate.mark)
+        .collect()
+}
+
+fn validate_answer(
+    fields: &Fields,
+    targets: &ClientContextCandidatesWire,
+) -> Result<AnswerInput, Fields> {
     let mut errors = Fields::new();
     let quote = check_original(
         &mut errors,
@@ -381,13 +515,23 @@ fn validate_answer(fields: &Fields) -> Result<AnswerInput, Fields> {
     if source_time_micros.is_none() {
         errors.insert(SAID_ON.into(), DATE_FORMAT.into());
     }
-    match (quote, speaker, channel, source_time_micros) {
-        (Some(quote), Some(speaker), Some(channel), Some(source_time_micros)) => Ok(AnswerInput {
-            quote,
-            speaker,
-            channel,
-            source_time_micros,
-        }),
+    let changes = marked(fields, targets);
+    let changes = if changes.len() > MAX_MARKS {
+        errors.insert(CHANGES.into(), TOO_MANY_MARKS.into());
+        None
+    } else {
+        Some(changes)
+    };
+    match (quote, speaker, channel, source_time_micros, changes) {
+        (Some(quote), Some(speaker), Some(channel), Some(source_time_micros), Some(changes)) => {
+            Ok(AnswerInput {
+                quote,
+                speaker,
+                channel,
+                source_time_micros,
+                changes,
+            })
+        }
         _ => Err(errors),
     }
 }
@@ -559,6 +703,34 @@ pub fn ClientRelay(topic_id: String) -> Element {
     }
     let failed = matches!(&*response, Some(Err(_)));
     drop(response);
+    // The first successful render consumes a statement fragment once (the
+    // S-09 client statement link); live re-reads never scroll.
+    #[cfg(feature = "web")]
+    {
+        let mut scroll_pending = use_signal(|| true);
+        use_effect(move || {
+            if snapshot.read().is_none() || !*scroll_pending.peek() {
+                return;
+            }
+            scroll_pending.set(false);
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            let Some(target) = document
+                .url()
+                .ok()
+                .and_then(|url| url.split_once('#').map(|(_, fragment)| fragment.to_owned()))
+            else {
+                return;
+            };
+            if !target.starts_with("client-statement-") {
+                return;
+            }
+            if let Some(element) = document.get_element_by_id(&target) {
+                element.scroll_into_view();
+            }
+        });
+    }
     rsx! {
         main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
@@ -632,6 +804,7 @@ fn RecordsBody(
     rsx! {
         p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
         p { id: "client-relay-boundary", "{BOUNDARY}" }
+        p { id: "client-relay-context-boundary", "The no-change rule above applies to answers with no records marked as changed. Marking a record changes the existing context and can open reconsideration of official content." }
         section { id: "client-questions", "aria-labelledby": "client-questions-heading", class: "mt-5 rounded border border-rule p-5",
             h2 { id: "client-questions-heading", class: "text-doc-h3", "Client questions and answers" }
             PoseCommand { topic_id, controller: pose, onpose, onrecover }
@@ -640,7 +813,7 @@ fn RecordsBody(
             } else {
                 ol { id: "client-questions-list", class: "mt-4 flex flex-col gap-4",
                     for question in data.questions.iter() {
-                        QuestionItem { key: "{question.question}", topic_id, question: question.clone(), reload_generation, oncommitted }
+                        QuestionItem { key: "{question.question}", topic_id, question: question.clone(), targets: data.context_targets.clone(), reload_generation, oncommitted }
                     }
                 }
             }
@@ -711,6 +884,7 @@ fn PoseCommand(
 fn QuestionItem(
     topic_id: Uuid,
     question: ClientQuestionWire,
+    targets: ClientContextCandidatesWire,
     reload_generation: u64,
     oncommitted: EventHandler<String>,
 ) -> Element {
@@ -725,7 +899,7 @@ fn QuestionItem(
         });
     };
     rsx! {
-        QuestionRecord { topic_id, question, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } } }
+        QuestionRecord { topic_id, question, targets, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } } }
     }
 }
 
@@ -733,6 +907,7 @@ fn QuestionItem(
 fn QuestionRecord(
     topic_id: Uuid,
     question: ClientQuestionWire,
+    targets: ClientContextCandidatesWire,
     answer: Controller<RecordClientAnswerWire>,
     onanswer: EventHandler<RecordClientAnswerWire>,
     onrecover: EventHandler<()>,
@@ -756,12 +931,12 @@ fn QuestionRecord(
             if !question.answers.is_empty() {
                 ul { id: "{id}-answers", class: "mt-3 flex flex-col gap-3",
                     for statement in question.answers.iter() {
-                        AnswerRecord { key: "{statement.statement}", answer: statement.clone() }
+                        AnswerRecord { key: "{statement.statement}", topic_id, answer: statement.clone() }
                     }
                 }
             }
             if !unknown {
-                AnswerForm { topic_id, question: n, controller: answer, onanswer }
+                AnswerForm { topic_id, question: n, targets, controller: answer, onanswer }
             }
             if unknown {
                 Recovery { id: scope.clone(), wording: ANSWER_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
@@ -771,15 +946,83 @@ fn QuestionRecord(
     }
 }
 
+/// One recorded answer; whether its recorder marked it as changing the
+/// existing context, and if so what, at the versions marked, and where S-09
+/// lists the change.
 #[component]
-fn AnswerRecord(answer: ClientAnswerWire) -> Element {
+fn AnswerRecord(topic_id: Uuid, answer: ClientAnswerWire) -> Element {
     let id = format!("client-statement-{}", answer.statement);
+    let context = if answer.context_change.is_some() {
+        "marked"
+    } else {
+        "unmarked"
+    };
     rsx! {
-        li { id: "{id}", "data-record-kind": "client_answer", class: "rounded border border-rule p-3",
+        li { id: "{id}", "data-record-kind": "client_answer", "data-context-change": context, class: "rounded border border-rule p-3",
             p { id: "{id}-kind", "{CLIENT_ANSWER}" }
             blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{answer.quote}" }
             p { id: "{id}-source", "Said by {answer.speaker} · {channel_text(&answer.channel)} · said on {utc_date(answer.source_time_micros)}" }
             p { id: "{id}-recorder", "Recorded by {answer.recorder} at Topic v{answer.topic_version} · {utc(answer.recorded_at_micros)}" }
+            match &answer.context_change {
+                None => rsx! { p { id: "{id}-context", "{NOT_MARKED}" } },
+                Some(change) => rsx! {
+                    p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
+                    ul { id: "{id}-targets",
+                        for (index, target) in change.targets.iter().enumerate() { li { key: "{index}", "{target_text(target)}" } }
+                    }
+                    a { id: "{id}-impact", class: "block underline", href: "{crate::impact::impact_href(topic_id)}#impact-change-v{change.topic_version}", "{crate::impact::REVIEW_IMPACT}" }
+                },
+            }
+        }
+    }
+}
+
+/// The optional marks: what the client's words change, from this topic's
+/// claims, invariants and decision, sent at the versions on screen.
+#[component]
+fn ChangesField(
+    scope: String,
+    targets: ClientContextCandidatesWire,
+    fields: Signal<Fields>,
+    errors: Signal<Fields>,
+) -> Element {
+    let id = format!("{scope}-changes");
+    let help = format!("{id}-help");
+    let described = if errors.read().contains_key(CHANGES) {
+        format!("{help} {}", field_error_id(&scope, CHANGES))
+    } else {
+        help.clone()
+    };
+    let listed = candidates(&targets);
+    rsx! {
+        fieldset { id: "{id}", class: "mt-3 rounded border border-rule p-3", "aria-describedby": "{described}",
+            legend { "{CHANGES_LEGEND}" }
+            p { id: "{help}", "{CHANGES_HELP}" }
+            if listed.is_empty() {
+                p { id: "{id}-none", "{NO_CANDIDATES}" }
+            } else {
+                ul {
+                    for candidate in listed {
+                        li { key: "{candidate.key}",
+                            label { class: "block",
+                                input { r#type: "checkbox", checked: fields.read().contains_key(&candidate.key), onchange: {
+                                    let key = candidate.key.clone();
+                                    move |event: Event<FormData>| {
+                                        if event.checked() {
+                                            fields.write().insert(key.clone(), "marked".into());
+                                        } else {
+                                            fields.write().remove(&key);
+                                        }
+                                        errors.write().remove(CHANGES);
+                                    }
+                                } }
+                                "{candidate.label}"
+                            }
+                        }
+                    }
+                }
+            }
+            FieldError { name: CHANGES, errors, scope }
         }
     }
 }
@@ -788,6 +1031,7 @@ fn AnswerRecord(answer: ClientAnswerWire) -> Element {
 fn AnswerForm(
     topic_id: Uuid,
     question: u64,
+    targets: ClientContextCandidatesWire,
     controller: Controller<RecordClientAnswerWire>,
     onanswer: EventHandler<RecordClientAnswerWire>,
 ) -> Element {
@@ -810,6 +1054,9 @@ fn AnswerForm(
             )
         })
         .collect();
+    // The submit handler marks from the candidates of this render, the ones
+    // on screen.
+    let submitted_targets = targets.clone();
     rsx! {
         details { class: "mt-4 rounded border border-rule p-4",
             summary { "{form_name}" }
@@ -817,12 +1064,13 @@ fn AnswerForm(
             form { "aria-label": "{form_name}", "aria-describedby": "{help}",
                 onsubmit: move |event| {
                     event.prevent_default();
-                    let input = match validate_answer(&fields.read()) {
+                    let input = match validate_answer(&fields.read(), &submitted_targets) {
                         Ok(input) => input,
                         Err(found) => { errors.set(found); return; }
                     };
                     errors.write().clear();
-                    // An answer has no version: the request is fixed by its input.
+                    // An answer has no version of its own: the request is fixed
+                    // by its input, its marks at the versions on screen.
                     let request = retry.write().submit(0, |_| RecordClientAnswerWire {
                         command_id: Uuid::nil(),
                         topic_id,
@@ -831,6 +1079,7 @@ fn AnswerForm(
                         speaker: input.speaker,
                         channel: input.channel,
                         source_time_micros: input.source_time_micros,
+                        changes: input.changes,
                     });
                     if let Some(request) = request { onanswer.call(request); }
                 },
@@ -839,6 +1088,7 @@ fn AnswerForm(
                     TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
                     Choice { name: CHANNEL, options: channels, fields, errors, scope: scope.clone() }
                     TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
+                    ChangesField { scope: scope.clone(), targets: targets.clone(), fields, errors }
                     button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
                         if pending { "Recording…" } else { "Record answer" }
                     }
@@ -913,6 +1163,7 @@ mod tests {
             recorder: "owner".into(),
             topic_version: 4,
             recorded_at_micros: 3_000_000,
+            context_change: None,
         }
     }
 
@@ -938,6 +1189,7 @@ mod tests {
             topic_version: 4,
             read_at_micros: 5_000_000,
             questions,
+            context_targets: ClientContextCandidatesWire::default(),
         }
     }
 
@@ -946,6 +1198,7 @@ mod tests {
             question,
             statement,
             cursor: "c".into(),
+            context_topic_version: None,
         }
     }
 
@@ -966,7 +1219,81 @@ mod tests {
             speaker: "Ms. Han".into(),
             channel: ClientChannelWire::Meeting,
             source_time_micros: 0,
+            changes: vec![],
         }
+    }
+
+    /// Two claims, an invariant and the decision, as read.
+    fn targets() -> ClientContextCandidatesWire {
+        ClientContextCandidatesWire {
+            claims: vec![
+                ClientClaimCandidateWire {
+                    claim_id: Uuid::from_u128(10),
+                    version: 1,
+                    text: "Folders are archived monthly".into(),
+                    state: "Conditional assumption".into(),
+                },
+                ClientClaimCandidateWire {
+                    claim_id: Uuid::from_u128(11),
+                    version: 2,
+                    text: "Only the pilot team uses it".into(),
+                    state: "Uncertainty".into(),
+                },
+            ],
+            invariants: vec![ClientInvariantCandidateWire {
+                invariant_id: Uuid::from_u128(20),
+                version: 3,
+                text: "Keep an audit trail".into(),
+            }],
+            decision: Some(ClientDecisionCandidateWire {
+                wording_version: 2,
+                text: "Archive every folder".into(),
+            }),
+        }
+    }
+
+    fn claim_label(text: &str, state: &str) -> String {
+        format!("Claim: “{text}” ({state})")
+    }
+
+    /// A valid answer with these candidate keys checked.
+    fn checked(keys: &[&str]) -> Fields {
+        let mut fields = Fields::from([
+            (QUOTE.into(), "The client's words".into()),
+            (SPEAKER.into(), "Ms. Han".into()),
+            (CHANNEL.into(), "email".into()),
+            (SAID_ON.into(), "2025-11-03".into()),
+        ]);
+        for key in keys {
+            fields.insert((*key).into(), "marked".into());
+        }
+        fields
+    }
+
+    /// An answer marked as changing a claim, an invariant and the decision.
+    fn marked_answer(statement: u64) -> ClientAnswerWire {
+        let mut said = answer(statement);
+        said.context_change = Some(ClientContextChangeWire {
+            topic_version: 5,
+            targets: vec![
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Claim,
+                    version: 1,
+                    text: "Folders are archived monthly".into(),
+                },
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Invariant,
+                    version: 3,
+                    text: "Keep an audit trail".into(),
+                },
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Decision,
+                    version: 2,
+                    text: "Archive every folder".into(),
+                },
+            ],
+        });
+        said
     }
 
     /// The server-side rendering of an apostrophe.
@@ -996,6 +1323,8 @@ mod tests {
         reload: Signal<u64>,
         /// A live re-read's version of the harness question.
         live: Signal<Option<ClientQuestionWire>>,
+        /// A live re-read's candidates.
+        live_targets: Signal<Option<ClientContextCandidatesWire>>,
         pose: Signal<Option<Controller<PoseClientQuestionWire>>>,
         answer: Signal<Option<Controller<RecordClientAnswerWire>>>,
     }
@@ -1015,14 +1344,18 @@ mod tests {
     /// One question whose answer controller outlives its form and its
     /// live re-reads, as in `QuestionItem`.
     #[component]
-    fn QuestionHarness(question: ClientQuestionWire) -> Element {
+    fn QuestionHarness(
+        question: ClientQuestionWire,
+        targets: ClientContextCandidatesWire,
+    ) -> Element {
         let mut probe = use_context::<Probe>();
         let reload_generation = (probe.reload)();
         let answer = use_controller::<RecordClientAnswerWire>(reload_generation);
         use_effect(move || probe.answer.set(Some(answer)));
         let question = (probe.live)().unwrap_or(question);
+        let targets = (probe.live_targets)().unwrap_or(targets);
         rsx! {
-            ol { QuestionRecord { topic_id: topic(), question, answer, onanswer: move |_| {}, onrecover: move |_| {} } }
+            ol { QuestionRecord { topic_id: topic(), question, targets, answer, onanswer: move |_| {}, onrecover: move |_| {} } }
         }
     }
 
@@ -1036,6 +1369,7 @@ mod tests {
         let probe = dom.in_scope(ScopeId::ROOT, || Probe {
             reload: Signal::new(0),
             live: Signal::new(None),
+            live_targets: Signal::new(None),
             pose: Signal::new(None),
             answer: Signal::new(None),
         });
@@ -1050,7 +1384,14 @@ mod tests {
     }
 
     fn question_dom(question: ClientQuestionWire) -> VirtualDom {
-        VirtualDom::new_with_props(QuestionHarness, QuestionHarnessProps { question })
+        question_dom_with(question, ClientContextCandidatesWire::default())
+    }
+
+    fn question_dom_with(
+        question: ClientQuestionWire,
+        targets: ClientContextCandidatesWire,
+    ) -> VirtualDom {
+        VirtualDom::new_with_props(QuestionHarness, QuestionHarnessProps { question, targets })
     }
 
     fn render_records(data: ClientRelayWire) -> String {
@@ -1060,7 +1401,14 @@ mod tests {
     }
 
     fn render_question(question: ClientQuestionWire) -> String {
-        let mut dom = question_dom(question);
+        render_question_with(question, ClientContextCandidatesWire::default())
+    }
+
+    fn render_question_with(
+        question: ClientQuestionWire,
+        targets: ClientContextCandidatesWire,
+    ) -> String {
+        let mut dom = question_dom_with(question, targets);
         probe(&mut dom);
         dioxus_ssr::render(&dom)
     }
@@ -1070,7 +1418,7 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_has_its_own_route_and_wakes_only_on_topic_and_client_relay_changes() {
+    fn the_screen_has_its_own_route_and_wakes_on_topic_relay_claim_and_agreement_changes() {
         let route = crate::Route::ClientRelay {
             topic_id: topic().to_string(),
         };
@@ -1078,9 +1426,20 @@ mod tests {
             route.to_string(),
             "/topics/00000000-0000-0000-0000-000000000007/client-relay"
         );
+        assert_eq!(route.to_string(), client_relay_href(topic()));
+        assert_eq!(
+            client_statement_href(topic(), 3),
+            "/topics/00000000-0000-0000-0000-000000000007/client-relay#client-statement-3"
+        );
+        // Claims and the decision are candidates a recorder can mark.
         assert_eq!(
             CLIENT_RELAY_KINDS,
-            &[ChangeKind::Topic, ChangeKind::ClientRelay]
+            &[
+                ChangeKind::Topic,
+                ChangeKind::ClientRelay,
+                ChangeKind::Claim,
+                ChangeKind::Agreement
+            ]
         );
     }
 
@@ -1092,6 +1451,7 @@ mod tests {
             &[
                 "<p>Topic v4 · Read at 1970-01-01 00:00:05 UTC</p>",
                 &format!("<p id=\"client-relay-boundary\">{}</p>", esc(BOUNDARY)),
+                "<p id=\"client-relay-context-boundary\">The no-change rule above applies to answers with no records marked as changed. Marking a record changes the existing context and can open reconsideration of official content.</p>",
                 "<section id=\"client-questions\" aria-labelledby=\"client-questions-heading\"",
                 "<h2 id=\"client-questions-heading\" class=\"text-doc-h3\">Client questions and answers</h2>",
                 "<details",
@@ -1174,7 +1534,8 @@ mod tests {
                 "<p id=\"client-statement-1-kind\">Client answer (client statement, verbatim)</p>",
                 "<blockquote id=\"client-statement-1-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1 too.\nAll of them.</blockquote>",
                 "<p id=\"client-statement-1-source\">Said by Ms. Han, client PM · Email · said on 1970-01-02 UTC</p>",
-                "<p id=\"client-statement-1-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p></li>",
+                "<p id=\"client-statement-1-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p>",
+                "<p id=\"client-statement-1-context\">Not marked as changing the existing context.</p></li>",
                 // Answers in the order they were recorded, as read.
                 "<li id=\"client-statement-3\" data-record-kind=\"client_answer\"",
                 "<p id=\"client-statement-3-source\">Said by Ms. Han, client PM · Email · said on 1970-01-02 UTC</p>",
@@ -1239,6 +1600,12 @@ mod tests {
         assert_eq!(
             answered_text(&result(1, Some(3))),
             "Client answer recorded for question 1 as statement 3."
+        );
+        let mut marked = result(1, Some(3));
+        marked.context_topic_version = Some(6);
+        assert_eq!(
+            answered_text(&marked),
+            "Client answer recorded for question 1 as statement 3. It changed the existing context at Topic v6."
         );
         for (message, expected) in [
             (crate::command::CONFLICT, Some(CONFLICT_TEXT)),
@@ -1600,7 +1967,7 @@ mod tests {
             if let Some(channel) = channel {
                 fields.insert(CHANNEL.into(), channel.into());
             }
-            validate_answer(&fields)
+            validate_answer(&fields, &ClientContextCandidatesWire::default())
         };
         assert_eq!(
             answer(
@@ -1614,6 +1981,7 @@ mod tests {
                 speaker: "Ms. Han".into(),
                 channel: ClientChannelWire::Email,
                 source_time_micros: 1_762_128_000_000_000,
+                changes: vec![],
             })
         );
         assert_eq!(
@@ -1707,7 +2075,7 @@ mod tests {
                     let mut fields = valid_answer.clone();
                     fields.insert(field.into(), value.clone());
                     assert_eq!(
-                        validate_answer(&fields),
+                        validate_answer(&fields, &ClientContextCandidatesWire::default()),
                         Err(Fields::from([(field.into(), wording.into())])),
                         "{field}: {value:?}"
                     );
@@ -1718,7 +2086,7 @@ mod tests {
             let mut fields = valid_answer.clone();
             fields.insert(SPEAKER.into(), speaker.into());
             assert_eq!(
-                validate_answer(&fields),
+                validate_answer(&fields, &ClientContextCandidatesWire::default()),
                 Err(Fields::from([(
                     SPEAKER.into(),
                     "Remove control characters and line breaks from who said it.".into(),
@@ -1733,7 +2101,8 @@ mod tests {
         let mut fields = valid_answer;
         fields.insert(QUOTE.into(), "\n Client words \n".into());
         assert_eq!(
-            validate_answer(&fields).map(|answer| answer.quote),
+            validate_answer(&fields, &ClientContextCandidatesWire::default())
+                .map(|answer| answer.quote),
             Ok("Client words".into())
         );
     }
@@ -1760,7 +2129,7 @@ mod tests {
                 (SAID_ON.into(), invalid_date.into()),
             ]);
             assert_eq!(
-                validate_answer(&fields),
+                validate_answer(&fields, &ClientContextCandidatesWire::default()),
                 Err(Fields::from([(SAID_ON.into(), DATE_FORMAT.into())])),
                 "{invalid_date:?}"
             );
@@ -1770,5 +2139,276 @@ mod tests {
             assert_eq!(midnight.rem_euclid(86_400_000_000), 0);
             assert_eq!(utc_date(midnight), format!("{valid_date} UTC"));
         }
+    }
+
+    #[test]
+    fn the_answer_form_offers_optional_marks_after_the_date_and_says_when_there_is_nothing_to_mark()
+    {
+        let html = render_question(question(1, vec![]));
+        let id = "client-answer-1-changes";
+        assert_in_order(
+            &html,
+            &[
+                "Said on (UTC date)<input",
+                &format!("<fieldset id=\"{id}\" class=\"mt-3 rounded border border-rule p-3\" aria-describedby=\"{id}-help\">"),
+                &format!("<legend>{}</legend>", esc(CHANGES_LEGEND)),
+                &format!("<p id=\"{id}-help\">{}</p>", esc(CHANGES_HELP)),
+                &format!("<p id=\"{id}-none\">{NO_CANDIDATES}</p>"),
+                "</fieldset>",
+                "<button type=\"submit\"",
+                "Record answer</button>",
+            ],
+        );
+        assert!(!html.contains("type=\"checkbox\""), "{html}");
+        assert!(!html.contains(&format!("{id}-error")), "{html}");
+        assert_quiet(&html);
+        assert_eq!(CHANGES_LEGEND, "What the client's words change (optional)");
+        assert_eq!(
+            CHANGES_HELP,
+            "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing."
+        );
+        assert_eq!(
+            NO_CANDIDATES,
+            "This topic has no claims, invariants or decision to mark yet."
+        );
+    }
+
+    #[test]
+    fn candidates_are_checkboxes_named_by_their_record_in_claim_invariant_decision_order() {
+        let html = render_question_with(question(1, vec![]), targets());
+        assert_in_order(
+            &html,
+            &[
+                "<fieldset id=\"client-answer-1-changes\"",
+                "<p id=\"client-answer-1-changes-help\">",
+                "<ul><li><label class=\"block\"><input type=\"checkbox\"",
+                &format!(
+                    "{}</label></li>",
+                    claim_label("Folders are archived monthly", "Conditional assumption")
+                ),
+                "<li><label class=\"block\"><input type=\"checkbox\"",
+                &format!(
+                    "{}</label></li>",
+                    claim_label("Only the pilot team uses it", "Uncertainty")
+                ),
+                "<li><label class=\"block\"><input type=\"checkbox\"",
+                "Invariant: “Keep an audit trail” (v3)</label></li>",
+                "<li><label class=\"block\"><input type=\"checkbox\"",
+                "Decision wording v2: “Archive every folder”</label></li></ul>",
+                "</fieldset>",
+                "Record answer</button>",
+            ],
+        );
+        assert_eq!(html.matches("type=\"checkbox\"").count(), 4, "{html}");
+        assert!(!html.contains("client-answer-1-changes-none"), "{html}");
+        // Candidates are addressed by their text: no identifier reaches the DOM.
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn statements_say_whether_they_were_marked_and_a_marked_one_lists_its_records_and_links_to_s09()
+    {
+        let html = render_question(question(1, vec![answer(1), marked_answer(2)]));
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\"",
+                "<p id=\"client-statement-1-recorder\">",
+                &format!("<p id=\"client-statement-1-context\">{NOT_MARKED}</p></li>"),
+                "<li id=\"client-statement-2\" data-record-kind=\"client_answer\" data-context-change=\"marked\"",
+                "<blockquote id=\"client-statement-2-quote\"",
+                "<p id=\"client-statement-2-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p>",
+                "<p id=\"client-statement-2-context\">Changed the existing context at Topic v5. Marked as changed:</p>",
+                "<ul id=\"client-statement-2-targets\"><li>Claim: “Folders are archived monthly” (v1)</li><li>Invariant: “Keep an audit trail” (v3)</li><li>Decision wording v2: “Archive every folder”</li></ul>",
+                "<a id=\"client-statement-2-impact\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5\">Review the impact (S-09)</a></li>",
+            ],
+        );
+        for absent in [
+            "client-statement-1-targets",
+            "client-statement-1-impact",
+            "Marked as changed:</p><p",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_eq!(html.matches("data-context-change=").count(), 2, "{html}");
+        assert_eq!(NOT_MARKED, "Not marked as changing the existing context.");
+        // The only identifier is the topic's, in the S-09 link.
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("00000000-") {
+            assert_eq!(&rest[at..at + 36], topic().to_string(), "{html}");
+            rest = &rest[at + 36..];
+        }
+    }
+
+    #[test]
+    fn marks_go_in_candidate_order_at_the_versions_on_screen_and_at_most_eight() {
+        let read = targets();
+        let keys: Vec<String> = candidates(&read)
+            .into_iter()
+            .map(|candidate| candidate.key)
+            .collect();
+        assert_eq!(keys.len(), 4);
+        // Checked in any order, sent claims, then invariants, then the decision.
+        let fields = checked(&[keys[3].as_str(), keys[1].as_str(), keys[2].as_str()]);
+        assert_eq!(
+            validate_answer(&fields, &read).map(|input| input.changes),
+            Ok(vec![
+                ClientContextMarkWire::Claim {
+                    claim_id: Uuid::from_u128(11),
+                    version: 2
+                },
+                ClientContextMarkWire::Invariant {
+                    invariant_id: Uuid::from_u128(20),
+                    version: 3
+                },
+                ClientContextMarkWire::Decision { wording_version: 2 },
+            ])
+        );
+        // Nothing checked: the request has no marks.
+        assert_eq!(
+            validate_answer(&checked(&[]), &read).map(|input| input.changes),
+            Ok(vec![])
+        );
+        // A live re-read at a newer version keeps the box checked and sends
+        // the version now on screen.
+        let mut reviewed = read.clone();
+        reviewed.claims[1].version = 3;
+        reviewed.claims[1].state = "Verified fact".into();
+        assert_eq!(
+            validate_answer(&checked(&[keys[1].as_str()]), &reviewed).map(|input| input.changes),
+            Ok(vec![ClientContextMarkWire::Claim {
+                claim_id: Uuid::from_u128(11),
+                version: 3
+            }])
+        );
+        // Nine checked: the server's wording, under the marks.
+        let nine = ClientContextCandidatesWire {
+            claims: (0..8_u128)
+                .map(|n| ClientClaimCandidateWire {
+                    claim_id: Uuid::from_u128(100 + n),
+                    version: 1,
+                    text: format!("Claim {n}"),
+                    state: "Uncertainty".into(),
+                })
+                .collect(),
+            invariants: vec![],
+            decision: read.decision.clone(),
+        };
+        let all: Vec<String> = candidates(&nine)
+            .into_iter()
+            .map(|candidate| candidate.key)
+            .collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        assert_eq!(all.len(), 9);
+        assert_eq!(
+            validate_answer(&checked(&all), &nine),
+            Err(Fields::from([(CHANGES.into(), TOO_MANY_MARKS.into())]))
+        );
+        assert_eq!(
+            validate_answer(&checked(&all[..8]), &nine).map(|input| input.changes.len()),
+            Ok(8)
+        );
+        assert_eq!(
+            TOO_MANY_MARKS,
+            "Mark at most 8 records the client's words change."
+        );
+    }
+
+    #[test]
+    fn too_many_marks_show_their_error_under_the_marks() {
+        let mut dom = question_dom_with(question(1, vec![]), targets());
+        let probe = probe(&mut dom);
+        let answer_controller = dom.in_runtime(|| *probe.answer.peek()).expect("mounted");
+        dom.in_runtime(|| {
+            let mut errors = answer_controller.errors;
+            errors.set(Fields::from([(CHANGES.into(), TOO_MANY_MARKS.into())]));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                "<fieldset id=\"client-answer-1-changes\" class=\"mt-3 rounded border border-rule p-3\" aria-describedby=\"client-answer-1-changes-help client-answer-1-changes-error\">",
+                "Decision wording v2: “Archive every folder”</label></li></ul>",
+                &format!(
+                    "<p id=\"client-answer-1-changes-error\">{}</p>",
+                    esc(TOO_MANY_MARKS)
+                ),
+                "</fieldset>",
+                "Record answer</button>",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unknown_marked_answer_keeps_its_exact_request_through_live_candidate_changes_and_a_reload(
+    ) {
+        let mut dom = question_dom_with(question(1, vec![]), targets());
+        let probe = probe(&mut dom);
+        let answer_controller = dom.in_runtime(|| *probe.answer.peek()).expect("mounted");
+        let mut request = answer_request("Yes, all folders.");
+        request.changes = vec![
+            ClientContextMarkWire::Claim {
+                claim_id: Uuid::from_u128(10),
+                version: 1,
+            },
+            ClientContextMarkWire::Decision { wording_version: 2 },
+        ];
+        let sent = dom.in_runtime(|| {
+            let mut retry = answer_controller.retry;
+            let sent = retry.write().submit(0, |_| request.clone());
+            answer_controller.sending();
+            assert_eq!(answer_controller.settle(Err(offline())), None);
+            // It was committed: live re-reads show the marked statement and
+            // newer candidates, then the viewer reloads.
+            let mut live = probe.live;
+            live.set(Some(question(1, vec![marked_answer(1)])));
+            let mut newer = targets();
+            newer.claims[0].version = 2;
+            newer.decision = Some(ClientDecisionCandidateWire {
+                wording_version: 3,
+                text: "Archive old folders".into(),
+            });
+            let mut live_targets = probe.live_targets;
+            live_targets.set(Some(newer));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        assert_eq!(sent.changes, request.changes);
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\" data-context-change=\"marked\"",
+                "</ul>",
+                &format!("<p id=\"client-answer-1-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                "<button id=\"client-answer-1-recovery\" type=\"button\"",
+                "Record answer again to confirm</button>",
+            ],
+        );
+        // Only the recovery: no form, no marks to change meanwhile.
+        for absent in [
+            "<form",
+            "<details",
+            "client-answer-1-changes",
+            "type=\"checkbox\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        dom.in_runtime(|| {
+            assert_eq!(
+                answer_controller.retry.read().request,
+                Some(sent.clone()),
+                "live updates and a reload keep the exact request with its marks"
+            );
+            assert_eq!(
+                answer_controller.recover(),
+                Some(sent.clone()),
+                "the recovery resends it unchanged"
+            );
+        });
     }
 }

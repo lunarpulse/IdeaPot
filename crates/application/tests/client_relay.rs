@@ -624,6 +624,7 @@ impl Fixture {
             speaker: SPEAKER.into(),
             channel: ClientChannel::Email,
             source_time_micros: YESTERDAY,
+            changes: vec![],
         }
     }
 
@@ -816,6 +817,7 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             speaker: format!("  {SPEAKER} "),
             channel: ClientChannel::Email,
             source_time_micros: YESTERDAY,
+            changes: vec![],
         },
     )
     .await
@@ -875,6 +877,7 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             channel: ClientChannel::Email,
             source_time_micros: YESTERDAY,
             recorder: id(OWNER),
+            changes: None,
         }
     );
     assert_eq!((recorded.quote.version, recorded.speaker.version), (1, 1));
@@ -920,6 +923,7 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             recorder: "owner".into(),
             topic_version: version,
             recorded_at_micros: (NOW_MS + 5_000) * 1_000,
+            context_change: None,
         }]
     );
     assert_eq!(read.posed_at_micros, NOW_MS * 1_000);
@@ -1477,6 +1481,7 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
         recorder: recorder.into(),
         topic_version: version,
         recorded_at_micros: at_ms * 1_000,
+        context_change: None,
     };
     assert_eq!(
         read,
@@ -1484,6 +1489,7 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
             schema_version: 1,
             topic_version: version,
             read_at_micros: (NOW_MS + 6_000) * 1_000,
+            context_targets: Default::default(),
             questions: vec![
                 ClientQuestionWire {
                     question: 3,

@@ -274,6 +274,49 @@ pub(crate) fn scope_objection_source<'a>(
     Some((raised, source))
 }
 
+/// A client-statement cause names a statement on this topic's relay stream
+/// that marked existing records as changed. Only current members get its
+/// reason; anyone else, and any forged carrier, gets the generic sentence.
+pub(crate) fn client_statement_source<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(
+    &'a ideapot_domain::client_relay::ClientStatementRecorded,
+    &'a crate::RecordedDomainEvent,
+)> {
+    use ideapot_domain::client_relay::{client_relay_stream_id, context_cause, ClientRelayEvent};
+    if cause.kind != ChangeCauseKind::ClientStatementRecorded
+        || !snapshot.access.facts.members.contains(&viewer)
+    {
+        return None;
+    }
+    let ChangeTarget::ClientStatement { id } = cause.target else {
+        return None;
+    };
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = client_relay_stream_id(topic_id);
+    snapshot
+        .events
+        .iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(event))
+                if record.header.event_id == cause.event_id
+                    && record.header.stream_id == stream_id
+                    && event.statement_id == id
+                    && event.topic_id == topic_id
+                    && event
+                        .changes
+                        .as_ref()
+                        .is_some_and(|changes| !changes.is_empty())
+                    && context_cause(record.header.event_id, event).as_ref() == Some(cause) =>
+            {
+                Some((event, record))
+            }
+            _ => None,
+        })
+}
+
 /// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
 /// folded once per read by the caller.
 pub(crate) fn valid_cause(
@@ -326,6 +369,11 @@ pub(crate) fn valid_cause(
             material_id.is_none()
                 && material_version.is_none()
                 && scope_objection_source(snapshot, cause).is_some()
+        }
+        ChangeCauseKind::ClientStatementRecorded => {
+            material_id.is_none()
+                && material_version.is_none()
+                && client_statement_source(viewer, snapshot, cause).is_some()
         }
         ChangeCauseKind::PremiseChanged => premise_change(
             viewer,
@@ -528,6 +576,18 @@ async fn resolve(
                 raised.objection
             )))
         }
+        ChangeCauseKind::ClientStatementRecorded => {
+            let Some((statement, _)) = client_statement_source(viewer, snapshot, cause) else {
+                return Ok(None);
+            };
+            // The quote stays on S-11/S-09; a reason sentence never carries it.
+            Ok(Some(format!(
+                "Client statement {} recorded by {} changed the existing context at Topic v{}.",
+                statement.statement,
+                super::member_name(snapshot, statement.recorder),
+                context.topic_version
+            )))
+        }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,
             None => Ok(None),
@@ -719,5 +779,209 @@ mod scope_tests {
             event.outcome = ScopeOutcome::Rejected;
         }
         assert!(scope_objection_source(&rejected, &cause).is_none());
+    }
+}
+
+#[cfg(test)]
+mod client_statement_tests {
+    use super::*;
+    use crate::{
+        canonicalize, Actor, ActorKind, ContentRef, EventHeader, LedgerPosition,
+        RecordedDomainEvent, TopicAccessFacts, TopicAccessSnapshot,
+    };
+    use ideapot_domain::{
+        client_relay::{
+            client_relay_stream_id, context_cause, ClientChannel, ClientContextTarget,
+            ClientRelayEvent, ClientStatementKind, ClientStatementRecorded,
+        },
+        topic::TopicContextAdvanced,
+    };
+
+    const STATEMENT: usize = 0;
+    const CARRIER: usize = 1;
+
+    fn id(value: u128) -> Uuid {
+        Uuid::from_u128(value)
+    }
+
+    fn recorded(event_id: Uuid, stream_id: Uuid, event: DomainEvent) -> RecordedDomainEvent {
+        RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id,
+                causation_id: id(90),
+                correlation_id: id(90),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: id(2).to_string(),
+                },
+                recorded_at: 100,
+                stream_id,
+                payload: canonicalize(&event),
+            },
+            event,
+        }
+    }
+
+    fn statement(snapshot: &mut WorkbenchSnapshot) -> &mut ClientStatementRecorded {
+        match &mut snapshot.events[STATEMENT].event {
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(event)) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    /// A marked statement on the relay stream and its topic-stream carrier at
+    /// Topic v1, with recorder id(2) the only current member.
+    fn fixture() -> (WorkbenchSnapshot, ChangeCause) {
+        let reference = ContentRef {
+            content_id: id(5),
+            version: 1,
+        };
+        let statement = ClientStatementRecorded {
+            statement: 1,
+            statement_id: id(3),
+            topic_id: id(1),
+            topic_version: 0,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: reference.clone(),
+            speaker: reference,
+            channel: ClientChannel::Meeting,
+            source_time_micros: 0,
+            recorder: id(2),
+            changes: Some(vec![ClientContextTarget::Claim {
+                id: id(8),
+                version: 1,
+            }]),
+        };
+        let cause = context_cause(id(7), &statement).expect("a marked statement has a cause");
+        let snapshot = WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: id(1),
+                    members: BTreeSet::from([id(2)]),
+                    related: BTreeSet::new(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(10),
+            },
+            events: vec![
+                recorded(
+                    id(7),
+                    client_relay_stream_id(id(1)),
+                    DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(statement)),
+                ),
+                recorded(
+                    id(11),
+                    id(1),
+                    DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                        schema_version: 1,
+                        topic_id: id(1),
+                        material_id: None,
+                        material_version: None,
+                        cause: Some(cause.clone()),
+                        advanced_by: id(2),
+                    }),
+                ),
+            ],
+            handles: BTreeMap::from([(id(2), "recorder".into())]),
+            artifact_streams: BTreeMap::new(),
+        };
+        (snapshot, cause)
+    }
+
+    async fn reason_for(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Vec<String> {
+        let causes = causes_since(viewer, snapshot, &[], 0, None);
+        let content = crate::testkit::commit_memory::MemoryCommitPort::default();
+        reasons(viewer, snapshot, &content, &causes).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn member_reads_the_statement_sentence_at_the_carrier_version_without_the_quote() {
+        let (snapshot, cause) = fixture();
+        assert!(valid_cause(id(2), &snapshot, &[], &cause, None, None));
+        assert!(!valid_cause(
+            id(2),
+            &snapshot,
+            &[],
+            &cause,
+            Some(id(8)),
+            None
+        ));
+        assert!(!valid_cause(id(2), &snapshot, &[], &cause, None, Some(1)));
+        let causes = causes_since(id(2), &snapshot, &[], 0, None);
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].cause(), &cause);
+        assert_eq!(causes[0].topic_version, 1);
+        assert!(causes[0].valid());
+        assert_eq!(
+            reason_for(id(2), &snapshot).await,
+            vec![
+                "Client statement 1 recorded by recorder changed the existing context at Topic v1."
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_viewer_who_is_not_a_current_member_gets_the_generic_reason() {
+        let (snapshot, cause) = fixture();
+        assert!(client_statement_source(id(99), &snapshot, &cause).is_none());
+        assert!(!valid_cause(id(99), &snapshot, &[], &cause, None, None));
+        assert_eq!(
+            reason_for(id(99), &snapshot).await,
+            vec![GENERIC_REASON.to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn forged_carriers_and_sources_fall_back_to_the_generic_reason() {
+        let (snapshot, cause) = fixture();
+        assert!(client_statement_source(id(2), &snapshot, &cause).is_some());
+        for changed in [
+            ChangeCause {
+                event_id: id(99),
+                ..cause.clone()
+            },
+            ChangeCause {
+                target: ChangeTarget::ClientStatement { id: id(99) },
+                ..cause.clone()
+            },
+            ChangeCause {
+                target: ChangeTarget::Claim { id: id(3) },
+                ..cause.clone()
+            },
+            ChangeCause {
+                kind: ChangeCauseKind::ClaimCorrected,
+                ..cause.clone()
+            },
+        ] {
+            assert!(client_statement_source(id(2), &snapshot, &changed).is_none());
+            let mut forged = snapshot.clone();
+            if let DomainEvent::TopicContextAdvanced(event) = &mut forged.events[CARRIER].event {
+                event.cause = Some(changed);
+            }
+            assert_eq!(
+                reason_for(id(2), &forged).await,
+                vec![GENERIC_REASON.to_owned()]
+            );
+        }
+        let mut wrong_stream = snapshot.clone();
+        wrong_stream.events[STATEMENT].header.stream_id = id(99);
+        let mut other_topic = snapshot.clone();
+        statement(&mut other_topic).topic_id = id(99);
+        let mut unmarked = snapshot.clone();
+        statement(&mut unmarked).changes = None;
+        let mut empty = snapshot.clone();
+        statement(&mut empty).changes = Some(Vec::new());
+        let mut other_statement = snapshot;
+        statement(&mut other_statement).statement_id = id(99);
+        for forged in [wrong_stream, other_topic, unmarked, empty, other_statement] {
+            assert!(client_statement_source(id(2), &forged, &cause).is_none());
+            assert!(!valid_cause(id(2), &forged, &[], &cause, None, None));
+            assert_eq!(
+                reason_for(id(2), &forged).await,
+                vec![GENERIC_REASON.to_owned()]
+            );
+        }
     }
 }

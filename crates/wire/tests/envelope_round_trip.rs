@@ -1934,6 +1934,27 @@ fn scope_objection_change_target_keeps_the_external_tag_shape() {
     );
 }
 
+#[test]
+fn client_statement_change_target_keeps_the_external_tag_shape() {
+    use ideapot_wire::workbench::{ChangeCauseWire, ChangeTargetWire};
+    let cause = ChangeCauseWire {
+        kind: "ClientStatementRecorded".into(),
+        target: ChangeTargetWire::ClientStatement {
+            id: Uuid::from_u128(3),
+        },
+        event_id: Uuid::from_u128(4),
+    };
+    let text = serde_json::to_string(&cause).unwrap();
+    assert_eq!(
+        text,
+        r#"{"kind":"ClientStatementRecorded","target":{"ClientStatement":{"id":"00000000-0000-0000-0000-000000000003"}},"event_id":"00000000-0000-0000-0000-000000000004"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeCauseWire>(&text).unwrap(),
+        cause
+    );
+}
+
 fn judge_statement(
     judgment: ideapot_wire::ExecutionJudgmentWire,
 ) -> ideapot_wire::JudgeStatementWire {
@@ -2466,6 +2487,7 @@ fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
         artifacts: vec![],
         people: vec![],
         scope_objection: None,
+        client_statement: None,
     }
 }
 
@@ -2563,6 +2585,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
             assignee_of: vec![1],
         }],
         scope_objection: None,
+        client_statement: None,
     }
 }
 
@@ -2896,6 +2919,10 @@ fn impact_enums_are_snake_case() {
             ImpactCauseKindWire::ParticipationScopeAccepted,
             r#""participation_scope_accepted""#,
         ),
+        (
+            ImpactCauseKindWire::ClientStatementRecorded,
+            r#""client_statement_recorded""#,
+        ),
         (ImpactCauseKindWire::Unverified, r#""unverified""#),
     ]);
     check(&[
@@ -2907,6 +2934,10 @@ fn impact_enums_are_snake_case() {
         ),
         (ImpactClaimRoleWire::Premise, r#""premise""#),
         (ImpactClaimRoleWire::PremiseChain, r#""premise_chain""#),
+        (
+            ImpactClaimRoleWire::ChangedByClientStatement,
+            r#""changed_by_client_statement""#,
+        ),
     ]);
     check(&[
         (ImpactClaimReviewWire::ReviewNeeded, r#""review_needed""#),
@@ -3615,6 +3646,88 @@ fn impact_row_names_its_participation_objection_only_when_it_is_the_cause() {
 }
 
 #[test]
+fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
+        ImpactCauseKindWire, ImpactChangeWire, ImpactClientStatementWire,
+    };
+    let plain = sparse_impact_change();
+    assert!(!serde_json::to_string(&plain)
+        .unwrap()
+        .contains("client_statement"));
+    assert!(!serde_json::to_string(&full_impact_change())
+        .unwrap()
+        .contains("client_statement"));
+    let statement = ImpactClientStatementWire {
+        statement: 1,
+        question: 1,
+        quote: "We need the pilot by March.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_consultant".into(),
+        topic_version: 4,
+        recorded_at_micros: 1_762_200_000_000_000,
+        targets: vec![
+            ClientContextTargetWire {
+                kind: ClientContextTargetKindWire::Claim,
+                version: 1,
+                text: "The pilot runs in March.".into(),
+            },
+            ClientContextTargetWire {
+                kind: ClientContextTargetKindWire::Decision,
+                version: 1,
+                text: "Ship the pilot.".into(),
+            },
+        ],
+    };
+    assert_eq!(
+        keys(&statement),
+        [
+            "channel",
+            "question",
+            "quote",
+            "recorded_at_micros",
+            "recorder",
+            "source_time_micros",
+            "speaker",
+            "statement",
+            "targets",
+            "topic_version"
+        ]
+    );
+    assert_eq!(keys(&statement.targets[0]), ["kind", "text", "version"]);
+    let marked = ImpactChangeWire {
+        kinds: vec![ImpactCauseKindWire::ClientStatementRecorded],
+        causes: vec![
+            "Client statement 1 (an answer to question 1) changes the existing context.".into(),
+        ],
+        client_statement: Some(statement),
+        ..plain
+    };
+    let mut expected = IMPACT_CHANGE_KEYS.map(String::from).to_vec();
+    expected.push("client_statement".into());
+    expected.sort();
+    assert_eq!(keys(&marked), expected);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert!(
+        text.contains(r#""kinds":["client_statement_recorded"]"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""targets":[{"kind":"claim","version":1,"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""channel":"meeting""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ImpactChangeWire>(&text).unwrap(),
+        marked
+    );
+    // The statement block carries no statement, event or account id.
+    assert!(!text.contains("00000000-"), "{text}");
+}
+
+#[test]
 fn client_relay_requests_and_result_round_trip_with_exact_keys() {
     use ideapot_wire::{
         ClientChannelWire, ClientRelayResultWire, PoseClientQuestionWire, RecordClientAnswerWire,
@@ -3645,6 +3758,7 @@ fn client_relay_requests_and_result_round_trip_with_exact_keys() {
         speaker: "S".into(),
         channel: ClientChannelWire::Email,
         source_time_micros: 1_762_128_000_000_000,
+        changes: vec![],
     };
     assert_eq!(
         keys(&answer),
@@ -3676,6 +3790,7 @@ fn client_relay_requests_and_result_round_trip_with_exact_keys() {
         question: 1,
         statement: None,
         cursor: "c".into(),
+        context_topic_version: None,
     };
     assert_eq!(keys(&question), ["cursor", "question", "statement"]);
     assert_eq!(
@@ -3691,6 +3806,109 @@ fn client_relay_requests_and_result_round_trip_with_exact_keys() {
     assert_eq!(
         serde_json::from_str::<ClientRelayResultWire>(&text).unwrap(),
         recorded
+    );
+}
+
+#[test]
+fn a_marked_answer_request_and_result_add_only_their_context_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextMarkWire, ClientRelayResultWire, RecordClientAnswerWire,
+    };
+    let answer = RecordClientAnswerWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        question: 1,
+        quote: "W".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        changes: vec![
+            ClientContextMarkWire::Claim {
+                claim_id: Uuid::from_u128(3),
+                version: 1,
+            },
+            ClientContextMarkWire::Invariant {
+                invariant_id: Uuid::from_u128(4),
+                version: 2,
+            },
+            ClientContextMarkWire::Decision { wording_version: 1 },
+        ],
+    };
+    assert_eq!(
+        keys(&answer),
+        [
+            "changes",
+            "channel",
+            "command_id",
+            "question",
+            "quote",
+            "source_time_micros",
+            "speaker",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&answer).unwrap();
+    assert!(
+        text.ends_with(r#""source_time_micros":1762128000000000,"changes":[{"claim":{"claim_id":"00000000-0000-0000-0000-000000000003","version":1}},{"invariant":{"invariant_id":"00000000-0000-0000-0000-000000000004","version":2}},{"decision":{"wording_version":1}}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientAnswerWire>(&text).unwrap(),
+        answer
+    );
+    // An explicit empty list reads as unmarked; unknown kinds and fields fail.
+    let unmarked = RecordClientAnswerWire {
+        changes: vec![],
+        ..answer.clone()
+    };
+    let empty = serde_json::to_string(&unmarked)
+        .unwrap()
+        .replace('}', r#","changes":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<RecordClientAnswerWire>(&empty).unwrap(),
+        unmarked
+    );
+    for bad in [
+        r#"{"material":{"material_id":"00000000-0000-0000-0000-000000000003","version":1}}"#,
+        r#"{"Claim":{"claim_id":"00000000-0000-0000-0000-000000000003","version":1}}"#,
+        r#"{"claim":{"claim_id":"00000000-0000-0000-0000-000000000003","version":1,"topic_id":"x"}}"#,
+        r#"{"decision":{"wording_version":1,"id":"00000000-0000-0000-0000-000000000003"}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ClientContextMarkWire>(bad).is_err(),
+            "{bad}"
+        );
+    }
+
+    let recorded = ClientRelayResultWire {
+        question: 1,
+        statement: Some(1),
+        cursor: "c".into(),
+        context_topic_version: Some(5),
+    };
+    assert_eq!(
+        keys(&recorded),
+        ["context_topic_version", "cursor", "question", "statement"]
+    );
+    let text = serde_json::to_string(&recorded).unwrap();
+    assert_eq!(
+        text,
+        r#"{"question":1,"statement":1,"cursor":"c","context_topic_version":5}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientRelayResultWire>(&text).unwrap(),
+        recorded
+    );
+    // An entry 1 result (no key) still reads, unmarked.
+    assert_eq!(
+        serde_json::from_str::<ClientRelayResultWire>(
+            r#"{"question":1,"statement":1,"cursor":"c"}"#
+        )
+        .unwrap(),
+        ClientRelayResultWire {
+            context_topic_version: None,
+            ..recorded
+        }
     );
 }
 
@@ -3725,14 +3943,15 @@ const CLIENT_ANSWER_KEYS: [&str; 8] = [
 #[test]
 fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
     use ideapot_wire::{
-        ClientAnswerWire, ClientChannelWire, ClientQuestionStatusWire, ClientQuestionWire,
-        ClientRelayWire,
+        ClientAnswerWire, ClientChannelWire, ClientContextCandidatesWire, ClientQuestionStatusWire,
+        ClientQuestionWire, ClientRelayWire,
     };
     let empty = ClientRelayWire {
         schema_version: 1,
         topic_version: 3,
         read_at_micros: 5,
         questions: vec![],
+        context_targets: ClientContextCandidatesWire::default(),
     };
     assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
     assert_eq!(
@@ -3748,6 +3967,7 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         recorder: "tracer_owner".into(),
         topic_version: 3,
         recorded_at_micros: 1_762_200_000_000_000,
+        context_change: None,
     };
     let relay = ClientRelayWire {
         questions: vec![
@@ -3793,8 +4013,138 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
 }
 
 #[test]
+fn context_candidates_and_a_marked_answer_add_only_their_keys() {
+    use ideapot_wire::{
+        ClientAnswerWire, ClientChannelWire, ClientClaimCandidateWire, ClientContextCandidatesWire,
+        ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
+        ClientDecisionCandidateWire, ClientInvariantCandidateWire, ClientRelayWire,
+    };
+    let none = ClientContextCandidatesWire::default();
+    assert!(none.is_empty());
+    let claims_only = ClientContextCandidatesWire {
+        claims: vec![ClientClaimCandidateWire {
+            claim_id: Uuid::from_u128(3),
+            version: 1,
+            text: "The pilot runs in March.".into(),
+            state: "Conditional assumption".into(),
+        }],
+        ..ClientContextCandidatesWire::default()
+    };
+    assert!(!claims_only.is_empty());
+    let decision_only = ClientContextCandidatesWire {
+        decision: Some(ClientDecisionCandidateWire {
+            wording_version: 1,
+            text: "Ship the pilot.".into(),
+        }),
+        ..ClientContextCandidatesWire::default()
+    };
+    assert!(!decision_only.is_empty());
+    let candidates = ClientContextCandidatesWire {
+        invariants: vec![ClientInvariantCandidateWire {
+            invariant_id: Uuid::from_u128(4),
+            version: 2,
+            text: "No customer data leaves the region.".into(),
+        }],
+        decision: decision_only.decision.clone(),
+        ..claims_only
+    };
+    assert_eq!(keys(&candidates), ["claims", "decision", "invariants"]);
+    assert_eq!(
+        keys(&candidates.claims[0]),
+        ["claim_id", "state", "text", "version"]
+    );
+    assert_eq!(
+        keys(&candidates.invariants[0]),
+        ["invariant_id", "text", "version"]
+    );
+    assert_eq!(
+        keys(candidates.decision.as_ref().unwrap()),
+        ["text", "wording_version"]
+    );
+    let relay = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![],
+        context_targets: candidates,
+    };
+    let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
+    expected.push("context_targets".into());
+    expected.sort();
+    assert_eq!(keys(&relay), expected);
+    let text = serde_json::to_string(&relay).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        relay
+    );
+    // An entry 1 read (no key) still reads, with no candidates.
+    let old: ClientRelayWire = serde_json::from_str(
+        r#"{"schema_version":1,"topic_version":3,"read_at_micros":5,"questions":[]}"#,
+    )
+    .unwrap();
+    assert!(old.context_targets.is_empty());
+    // The only ids are the candidates' claim and invariant ids.
+    let ids: Vec<&str> = text
+        .match_indices("00000000-")
+        .map(|(at, _)| &text[at..at + 36])
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "00000000-0000-0000-0000-000000000003",
+            "00000000-0000-0000-0000-000000000004"
+        ]
+    );
+
+    let answer = ClientAnswerWire {
+        statement: 1,
+        quote: "We need the pilot by March.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_owner".into(),
+        topic_version: 3,
+        recorded_at_micros: 1_762_200_000_000_000,
+        context_change: Some(ClientContextChangeWire {
+            topic_version: 4,
+            targets: vec![
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Invariant,
+                    version: 1,
+                    text: "No customer data leaves the region.".into(),
+                },
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Decision,
+                    version: 1,
+                    text: "Ship the pilot.".into(),
+                },
+            ],
+        }),
+    };
+    let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
+    expected.push("context_change".into());
+    expected.sort();
+    assert_eq!(keys(&answer), expected);
+    assert_eq!(
+        keys(answer.context_change.as_ref().unwrap()),
+        ["targets", "topic_version"]
+    );
+    let text = serde_json::to_string(&answer).unwrap();
+    assert!(
+        text.ends_with(r#""context_change":{"topic_version":4,"targets":[{"kind":"invariant","version":1,"text":"No customer data leaves the region."},{"kind":"decision","version":1,"text":"Ship the pilot."}]}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientAnswerWire>(&text).unwrap(),
+        answer
+    );
+    assert!(!text.contains("00000000-"), "{text}");
+    assert!(!text.contains("_id"), "{text}");
+}
+
+#[test]
 fn client_relay_enums_are_snake_case() {
-    use ideapot_wire::{ClientChannelWire, ClientQuestionStatusWire};
+    use ideapot_wire::{ClientChannelWire, ClientContextTargetKindWire, ClientQuestionStatusWire};
     fn check<T>(cases: &[(T, &str)])
     where
         T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug + Copy,
@@ -3820,6 +4170,11 @@ fn client_relay_enums_are_snake_case() {
             ClientQuestionStatusWire::AnswerRecorded,
             r#""answer_recorded""#,
         ),
+    ]);
+    check(&[
+        (ClientContextTargetKindWire::Claim, r#""claim""#),
+        (ClientContextTargetKindWire::Invariant, r#""invariant""#),
+        (ClientContextTargetKindWire::Decision, r#""decision""#),
     ]);
     assert!(serde_json::from_str::<ClientChannelWire>(r#""Email""#).is_err());
 }

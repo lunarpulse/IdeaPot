@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 41 spec files and 104 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 42 spec files and 107 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -884,6 +884,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response is confirmed by resending the exact request through a live refresh and Reload, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
 `epic-officialization.spec.ts` (the epic's KF-3 integration across five accounts: officialization after explicit consensus on a wording with a linked premise, a related expert's new Topic members evidence and S-02 claim review reopening official version 1 and halting the irreversible execution in the same commit, the S-09 row with its cause, premise chain, past agreement, official version, execution requests and affected people, a linked artifact's impact fact from an invariant revision that joins the open reconsideration, a participation objection from S-09 accepted by every required party that also joins it and adds a third required judge, joint Stop, Maintain and Resume judgments that leave consensus untouched, a private AI wording suggestion and a preview refinement submitted as wording v2 that all three related members agree to and that is officialized as official version 2 with the past version kept, statement reasons and private content visible only to the right members, an unrelated member without action items, an outsider who cannot tell the topic from a random one and another topic left unchanged; and an unresolved objection, a hold and silent judges that settle nothing while officializing again leaves an unclassified execution halted; requires `DEMO_MINSEO_PASSWORD` and `DEMO_JIMIN_PASSWORD`),
 `client-relay.spec.ts` (S-11 opened from the S-02 link: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response is confirmed by resending the exact request through a live refresh and Reload, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
+`client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and Reload, advancing the topic once with one S-09 row and no reconsideration),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -892,7 +893,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 40 baseline specifications first;
+The `existing` Playwright project runs the 41 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1750,8 +1751,9 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 as **Impact review (S-09)** from the topic after **Sharing settings**. It lists,
 newest first, every topic change with a recorded cause: a **Topic members**
 material revised, withdrawn or reported without its original location, a claim
-corrected after an accepted objection, an invariant revision and a decision
-premise change. One row is one source event, keyed by its first topic version
+corrected after an accepted objection, an invariant revision, a decision
+premise change and a client answer marked on S-11 as changing the existing
+context. One row is one source event, keyed by its first topic version
 (`#impact-change-v…`); a source that records both its own cause and a premise
 change advances the topic twice and is one row spanning both versions. Topic
 changes without a recorded cause (purpose, key questions, members and
@@ -1778,6 +1780,15 @@ changed, and nothing is inferred. **Past agreement** is recomputed for the
 topic version just before the change from the related members, wording and
 statements of that time; **Current decision state** above the rows shows the
 new agreement at the current topic version and the current official version.
+
+A marked client answer's row (`client_statement_recorded`) says **Client
+statement … (an answer to question …) changes the existing context.** and
+shows the client's words verbatim, who said it, the channel and the date, the
+recorder with the topic version and time it was recorded at, the records marked
+as changed and **Open the client statement (S-11)**. No one is named as the
+changer and no reason is shown; only the marked claims are listed (**Marked as
+changed by the client statement.**, with their review state), and the decision
+impact stays **Undetermined**.
 
 Every member reads the same rows by handle (removed people are **a former
 member**); the only difference is their own understanding-check line, and other
@@ -1961,16 +1972,41 @@ recorded at.
 
 Recording questions and answers writes only the topic's client relay record: it
 does not change the topic version, alignment, agreement or official content,
-and the records are not used as AI context. Every current member reads the same
-records (`read_client_relay_reflected`: one workbench snapshot and one access
-check, no identifiers); a nonmember, an unknown topic and an unparsable id get
-the same `not found`. The commands (`pose_client_question`,
-`record_client_answer`) authorize before replaying, carry no identifiers but the
-topic's and the command's, and a lost response keeps its exact request: **Save
-question again to confirm** or **Record answer again to confirm** resends it
-after live updates and Reload. Content-free `client_relay` notifications go to
-current members only and, with topic notifications, refresh an open S-11
-(batched for 300 ms); S-02 and attention do not read client relay records.
+and the records are not used as AI context. The one exception is an answer the
+recorder marks as changing the existing context. Inside the answer form, **What
+the client's words change (optional)** lists this topic's claims (in record
+order, with their state), its invariants (with their version) and the current
+decision wording, the same for every member; materials, key questions, the
+purpose and AI content are not candidates, and nothing is suggested or inferred.
+Marking one to eight of them records the statement together with a caused topic
+context advance (+1) in the same commit: understanding checks and decision
+statements stop being current, S-07, S-08, attention and the reconsideration
+causes say **Client statement … recorded by … changed the existing context at
+Topic v…**, S-09 lists the change, and current official content goes under
+reconsideration (5.8), halting irreversible executions (5.9). Marking reviews
+no claim and changes no invariant or wording. The marks carry the version shown
+on screen: a record changed since then is a conflict, and a mark of anything that
+is not this topic's claim, invariant or decision (another topic's claim, a
+material, an unknown id or version 0) gets one answer, **Choose what the client's
+words change from this topic's claims, invariants and decision.**, after the
+membership check. Each statement says **Not marked as changing the existing
+context.** or lists what it marked with **Review the impact (S-09)**; an
+unmarked answer keeps the earlier request, receipt and event bytes, and marks
+cannot be added after recording.
+
+Every current member reads the same records (`read_client_relay_reflected`: one
+workbench snapshot and one access check; the only identifiers are the candidate
+claims' and invariants' ids that S-02 and S-08 already show); a nonmember, an
+unknown topic and an unparsable id get the same `not found`. The commands
+(`pose_client_question`, `record_client_answer`) authorize before replaying,
+carry no identifiers but the topic's, the command's and the marked claims' and
+invariants', and a lost response keeps its exact request, marks included:
+**Save question again to confirm** or **Record answer again to confirm** resends
+it after live updates and Reload. Content-free `client_relay` notifications go to
+current members only and, with topic, claim and agreement notifications, refresh
+an open S-11 (batched for 300 ms); a first visit with a statement anchor scrolls
+to it once. S-02 and attention read a client statement only for the cause
+sentence of a marked answer, never its words.
 
 `client-relay.spec.ts` is a configured Playwright specification. Each of its two
 scenarios seeds its own topic with `tracer_owner` (the topic owner, related) and
@@ -1981,6 +2017,21 @@ through the CLI. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/client-relay.spec.ts --repeat-each=3
+```
+
+`client-relay-context.spec.ts` is a configured Playwright specification. Each of
+its three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related (the recorder), with claims, an Only-me material and an invariant
+recorded through the CLI; the first two take the topic to official version 1
+through S-07 and S-08 (the first with an irreversible execution), the second
+also seeds another topic of the consultant and removes the consultant through
+the CLI, and the third loses a response without official content. Set all
+three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/client-relay-context.spec.ts --repeat-each=3
 ```
 
 ## Live updates

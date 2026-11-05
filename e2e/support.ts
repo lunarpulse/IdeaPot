@@ -1158,6 +1158,10 @@ export const conflict = "Context changed since you loaded it; reload to compare"
 export const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 export const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 export const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** Every identifier outside the test's unique marker belongs to the allowed set. */
+export function onlyIds(json: string, unique: string, allowed: string[]) {
+  expect((json.split(unique).join("").match(uuids) ?? []).filter(id => !allowed.includes(id.toLowerCase()))).toEqual([]);
+}
 export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
 export const missing = (stated: number, required: number) => `Judgment pending: ${stated} of ${required} required judges stated. ${holdsOnly}`;
@@ -1175,8 +1179,10 @@ export const opened = (x: number, text: string) => `Opened reconsideration — T
 export const reofficializedLine = (r: number, n: number, m: number, c: number) => `Reconsideration ${r} of official version ${n} — closed by official version ${m} at Topic v${c}`;
 
 // Client relay (6.1, S-11 at `/topics/{topic}/client-relay`).
-export type ClientAnswerInput = { quote: string; speaker: string; channel: "meeting" | "call" | "email" | "message" | "other"; date: string };
-export type ClientRelayResult = { question: number; statement: number | null; cursor: string };
+/** `marks` are the exact accessible names of the context-change checkboxes (6.3) to check; without them nothing is marked. */
+export type ClientAnswerInput = { quote: string; speaker: string; channel: "meeting" | "call" | "email" | "message" | "other"; date: string; marks?: string[] };
+/** `context_topic_version` is present only when the answer marked records it changes (6.3). */
+export type ClientRelayResult = { question: number; statement: number | null; cursor: string; context_topic_version?: number };
 export type ClientRelayCommand<P> = { payload: { request: P }; request: Request; result: ClientRelayResult };
 
 /** The failure line of a question or answer whose response was lost. */
@@ -1184,6 +1190,35 @@ export const clientRelayUnknown = "Outcome unknown. Reload the client relay befo
 export const clientRelay = (page: Page) => page.locator('section[data-component="client-relay"]');
 /** Client question `number` in the open S-11's question list. */
 export const clientQuestion = (page: Page, number: number) => clientRelay(page).locator(`ol#client-questions-list > li#client-question-${number}`);
+/** Client statement `statement` (a recorded answer) in the open S-11. */
+export const clientStatement = (page: Page, statement: number) => clientRelay(page).locator(`li#client-statement-${statement}`);
+/** The answer-form checkbox that marks one record the client's words change, by its exact accessible name (6.3). */
+export const clientContextBox = (scope: Page | Locator, name: string) => scope.getByRole("checkbox", { name, exact: true });
+
+// Client statements that change the existing context (6.3; crates/web/src/client_relay.rs, crates/domain/src/client_relay.rs,
+// crates/application/src/services/{context_reason,impact}.rs).
+/** The S-07, S-08, attention and reconsideration cause sentence of a statement that changed the context at Topic v`t`. */
+export const contextCause = (s: number, recorder: string, t: number) => `Client statement ${s} recorded by ${recorder} changed the existing context at Topic v${t}.`;
+/** The S-09 cause sentence of that statement's row. */
+export const contextRowCause = (s: number, q: number) => `Client statement ${s} (an answer to question ${q}) changes the existing context.`;
+/** The S-11 result line of a marked answer. */
+export const contextResult = (n: number, s: number, t: number) => `Client answer recorded for question ${n} as statement ${s}. It changed the existing context at Topic v${t}.`;
+export const notMarked = "Not marked as changing the existing context.";
+export const noSuchTarget = "Choose what the client's words change from this topic's claims, invariants and decision.";
+export const tooMany = "Mark at most 8 records the client's words change.";
+export const duplicate = "Mark each claim, invariant or the decision only once.";
+
+/** The UTC calendar date `days` from now, as the answer form takes it. */
+export const utcDay = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+/** The UTC midnight of `date` in microseconds, as the browser sends it. */
+export const utcMidnight = (date: string) => Date.parse(`${date}T00:00:00Z`) * 1000;
+/** A new command with the same body except `change`. */
+export const freshCommand = <P extends object>(body: { request: P }, change: Partial<P> = {}) => ({ request: { ...body.request, command_id: randomUUID(), ...change } });
+
+/** The open S-11 shows `version` as its topic version. */
+export async function clientRelayAt(page: Page, version: number, options?: { timeout: number }) {
+  await expect(clientRelay(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+}
 
 /**
  * Runs `navigate` (by default a visit to the topic's S-11) and returns the client relay read the screen applied, picked by its
@@ -1232,6 +1267,8 @@ export async function fillClientAnswer(page: Page, number: number, input: Client
   await answer.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await answer.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
   await answer.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  const changes = answer.locator(`fieldset#client-answer-${number}-changes`);
+  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
   return answer;
 }
 
@@ -1240,7 +1277,11 @@ export async function recordClientAnswer<P>(page: Page, number: number, input: C
   const answer = await fillClientAnswer(page, number, input);
   const command = await clientRelayCommand<P>(page, answer, "Record answer", "record_client_answer");
   const result = clientQuestion(page, number).locator(`#client-answer-${number}-result`);
-  await expect(result).toHaveText(`Client answer recorded for question ${number} as statement ${command.result.statement}.`);
+  const statement = command.result.statement!;
+  const context = command.result.context_topic_version;
+  await expect(result).toHaveText(context === undefined
+    ? `Client answer recorded for question ${number} as statement ${statement}.`
+    : contextResult(number, statement, context));
   await expect(result).toHaveAttribute("role", "status");
   await expect(result).toBeFocused();
   return command;

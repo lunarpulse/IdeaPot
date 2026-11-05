@@ -18,6 +18,7 @@ use crate::{
 use ideapot_domain::{
     agreement,
     claim::{ClaimRecorded, EpistemicState, MaterialCitation, ObjectionStatus, RelationKind},
+    client_relay::{ClientContextTarget, ClientStatementKind},
     execution,
 };
 use ideapot_wire::*;
@@ -50,6 +51,7 @@ pub struct ImpactChange {
     pub changed_by: Option<String>,
     pub material_id: Option<Uuid>,
     pub scope_objection: Option<u64>,
+    pub client_statement: Option<ImpactClientStatementWire>,
     pub claims: Vec<ImpactClaimWire>,
     pub objections: Vec<ImpactObjectionWire>,
     pub my_understanding: Option<ImpactUnderstandingWire>,
@@ -72,6 +74,7 @@ impl From<ImpactChange> for ImpactChangeWire {
             changed_by: change.changed_by,
             material_id: change.material_id,
             scope_objection: change.scope_objection,
+            client_statement: change.client_statement,
             claims: change.claims,
             objections: change.objections,
             my_understanding: change.my_understanding,
@@ -120,10 +123,7 @@ impl ImpactReviewService {
             return Err(WorkbenchError::NotFound);
         }
         let facts = collect(viewer, &snapshot)?;
-        let content = CachedContent {
-            inner: self.content.as_ref(),
-            bodies: Mutex::new(BTreeMap::new()),
-        };
+        let content = CachedContent::new(self.content.as_ref());
         let (_, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
         let mut review = resolve(viewer, &snapshot, facts, &content, &reconsideration).await?;
         review.reconsiderations = super::reconsideration::reconsideration_views(
@@ -424,6 +424,24 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                         }
                     }
                     ChangeCauseKind::ParticipationScopeAccepted => {}
+                    ChangeCauseKind::ClientStatementRecorded => {
+                        // Only the claims the recorder marked; the statement
+                        // changes no claim, invariant or decision itself.
+                        if let Some((statement, _)) =
+                            context_reason::client_statement_source(viewer, snapshot, cause.cause())
+                        {
+                            for target in statement.changes.iter().flatten() {
+                                if let ClientContextTarget::Claim { id, .. } = target {
+                                    if claims.contains_key(id) {
+                                        group.claims.entry(*id).or_insert((
+                                            ImpactClaimRoleWire::ChangedByClientStatement,
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -556,10 +574,20 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
 }
 
 /// Request-local cache also covers premise descriptions, so a ref shared between
-/// causes, claims and objections reaches the content port exactly once.
-struct CachedContent<'a> {
+/// causes, claims and objections reaches the content port exactly once. S-11
+/// reads share it for the same reason.
+pub(crate) struct CachedContent<'a> {
     inner: &'a dyn ContentStorePort,
     bodies: Mutex<BTreeMap<(Uuid, u64), Option<String>>>,
+}
+
+impl<'a> CachedContent<'a> {
+    pub(crate) fn new(inner: &'a dyn ContentStorePort) -> Self {
+        Self {
+            inner,
+            bodies: Mutex::new(BTreeMap::new()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -735,6 +763,7 @@ async fn resolve(
             changed_by: None,
             material_id: None,
             scope_objection: None,
+            client_statement: None,
             claims: Vec::new(),
             objections: Vec::new(),
             my_understanding: None,
@@ -842,6 +871,37 @@ async fn resolve(
                             kind = ImpactCauseKindWire::ParticipationScopeAccepted;
                             change.reason = Some(body(content, &raised.reason).await?);
                             change.scope_objection = Some(raised.objection);
+                        }
+                    }
+                    ChangeCauseKind::ClientStatementRecorded => {
+                        if let Some((statement, source)) =
+                            context_reason::client_statement_source(viewer, snapshot, cause.cause())
+                        {
+                            let ClientStatementKind::Answer { question } = statement.kind;
+                            description = Some(format!(
+                                "Client statement {} (an answer to question {question}) changes the existing context.",
+                                statement.statement
+                            ));
+                            kind = ImpactCauseKindWire::ClientStatementRecorded;
+                            // The row names no changer and no reason: the words
+                            // are the client's, quoted in `client_statement`.
+                            change.client_statement = Some(ImpactClientStatementWire {
+                                statement: statement.statement,
+                                question,
+                                quote: body(content, &statement.quote).await?,
+                                speaker: body(content, &statement.speaker).await?,
+                                channel: super::client_relay::channel_wire(statement.channel),
+                                source_time_micros: statement.source_time_micros,
+                                recorder: member_name(snapshot, statement.recorder),
+                                topic_version: statement.topic_version,
+                                recorded_at_micros: source.header.recorded_at,
+                                targets: super::client_relay::context_targets_wire(
+                                    content,
+                                    snapshot,
+                                    statement.changes.as_deref().unwrap_or_default(),
+                                )
+                                .await?,
+                            });
                         }
                     }
                     ChangeCauseKind::PremiseChanged => {
@@ -1096,4 +1156,153 @@ async fn resolve(
         reconsiderations: Vec::new(),
         scope,
     })
+}
+
+#[cfg(test)]
+mod client_statement_tests {
+    use super::*;
+    use crate::{canonicalize, Actor, ActorKind, EventHeader, RecordedDomainEvent};
+    use ideapot_domain::{
+        claim::ContributionForm,
+        client_relay::{
+            client_relay_stream_id, context_cause, ClientChannel, ClientRelayEvent,
+            ClientStatementRecorded,
+        },
+        topic::TopicContextAdvanced,
+    };
+
+    const MARKED: u128 = 20;
+    const UNMARKED: u128 = 21;
+
+    fn id(value: u128) -> Uuid {
+        Uuid::from_u128(value)
+    }
+
+    fn recorded(event_id: Uuid, stream_id: Uuid, event: DomainEvent) -> RecordedDomainEvent {
+        RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id,
+                causation_id: id(90),
+                correlation_id: id(90),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: id(2).to_string(),
+                },
+                recorded_at: 100,
+                stream_id,
+                payload: canonicalize(&event),
+            },
+            event,
+        }
+    }
+
+    fn claim(claim_id: Uuid) -> RecordedDomainEvent {
+        recorded(
+            Uuid::from_u128(claim_id.as_u128() + 100),
+            claim_id,
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                schema_version: 1,
+                claim_id,
+                topic_id: id(1),
+                body: ContentRef {
+                    content_id: claim_id,
+                    version: 1,
+                },
+                form: ContributionForm::Claim,
+                state: EpistemicState::ConditionalAssumption,
+                evidence: Vec::new(),
+                condition: None,
+                scope: None,
+                review_result: None,
+                contributor: id(2),
+            }),
+        )
+    }
+
+    /// Two claims; the recorder id(2), the only member, marks the first.
+    fn snapshot() -> WorkbenchSnapshot {
+        let reference = ContentRef {
+            content_id: id(5),
+            version: 1,
+        };
+        let statement = ClientStatementRecorded {
+            statement: 1,
+            statement_id: id(3),
+            topic_id: id(1),
+            topic_version: 0,
+            kind: ClientStatementKind::Answer { question: 1 },
+            quote: reference.clone(),
+            speaker: reference,
+            channel: ClientChannel::Meeting,
+            source_time_micros: 0,
+            recorder: id(2),
+            changes: Some(vec![ClientContextTarget::Claim {
+                id: id(MARKED),
+                version: 1,
+            }]),
+        };
+        let cause = context_cause(id(7), &statement);
+        WorkbenchSnapshot {
+            access: crate::TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: id(1),
+                    members: BTreeSet::from([id(2)]),
+                    related: BTreeSet::new(),
+                    version: 1,
+                },
+                authorization_position: LedgerPosition(10),
+            },
+            events: vec![
+                claim(id(MARKED)),
+                claim(id(UNMARKED)),
+                recorded(
+                    id(7),
+                    client_relay_stream_id(id(1)),
+                    DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(statement)),
+                ),
+                recorded(
+                    id(11),
+                    id(1),
+                    DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                        schema_version: 1,
+                        topic_id: id(1),
+                        material_id: None,
+                        material_version: None,
+                        cause,
+                        advanced_by: id(2),
+                    }),
+                ),
+            ],
+            handles: BTreeMap::from([(id(2), "recorder".into())]),
+            artifact_streams: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn only_marked_claims_join_the_row_as_changed_by_the_client_statement() {
+        let snapshot = snapshot();
+        let facts = collect(id(2), &snapshot).unwrap();
+        assert_eq!(facts.groups.len(), 1);
+        let group = &facts.groups[0];
+        assert_eq!(group.causes[0].topic_version, 1);
+        assert!(group.source.is_some());
+        assert_eq!(
+            group
+                .claims
+                .iter()
+                .map(|(id, (role, previous))| (*id, *role, *previous))
+                .collect::<Vec<_>>(),
+            vec![(
+                id(MARKED),
+                ImpactClaimRoleWire::ChangedByClientStatement,
+                None
+            )]
+        );
+        // A viewer who is not a current member keeps only the public carrier row.
+        let outsider = collect(id(99), &snapshot).unwrap();
+        assert_eq!(outsider.groups.len(), 1);
+        assert!(outsider.groups[0].source.is_none());
+        assert!(outsider.groups[0].claims.is_empty());
+    }
 }
