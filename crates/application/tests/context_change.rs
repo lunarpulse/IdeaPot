@@ -299,6 +299,7 @@ fn claim(evidence: Vec<MaterialCitationWire>) -> WorkbenchActionWire {
         condition: None,
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     }
 }
 
@@ -328,6 +329,7 @@ async fn stale_allowed_citations_conflict_but_unreadable_and_unknown_citations_s
                 state: "Uncertainty".into(),
                 evidence,
                 result: "Draft review".into(),
+                interprets: None,
             },
         ] {
             assert_eq!(
@@ -441,6 +443,7 @@ async fn revision_preserves_metadata_history_and_citations_until_explicit_review
             version: 4,
         }],
         result: "Reviewed latest evidence".into(),
+        interprets: None,
     })
     .await;
     assert_eq!(
@@ -1145,6 +1148,7 @@ async fn withdrawal_and_access_loss_react_atomically_with_source_causation() {
                     version: 1,
                 }],
                 result: "Cannot reuse withdrawn evidence".into(),
+                interprets: None,
             },
         ] {
             assert_eq!(
@@ -1461,6 +1465,7 @@ async fn private_revisions_only_mark_registrants_current_citations_and_preserve_
         }],
         result: "Reviewed current private version".into(),
         condition: None,
+        interprets: None,
     })
     .await;
     let owner = f.workbench().read(f.owner, f.topic).await.unwrap();

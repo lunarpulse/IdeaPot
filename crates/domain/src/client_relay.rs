@@ -4,11 +4,17 @@
 //!
 //! Every client relay fact of one topic lives on that topic's own relay stream
 //! (`client_relay_stream_id`), never on the topic stream. Keeping a question
-//! or recording an unmarked answer never moves the topic version, the
-//! agreement or the official content. Question numbers and statement numbers
-//! each count from 1 in relay-stream order and never change. The client has
-//! no account: the speaker is display text, and the author and recorder are
-//! the members who wrote the record.
+//! or recording an unmarked answer or opinion never moves the topic version,
+//! the agreement or the official content. Question numbers and statement
+//! numbers each count from 1 in relay-stream order and never change; answers
+//! and opinions share the statement numbers. The client has no account: the
+//! speaker is display text, and the author and recorder are the members who
+//! wrote the record.
+//!
+//! A team interpretation is a claim that cites client statements
+//! (`claim::ClientStatementCitation`); `cite_statements` resolves the
+//! statement numbers a member chose against this relay state. The relay never
+//! records interpretations itself.
 //!
 //! A recorder may mark, at recording time only, which of this topic's claims,
 //! invariants or decision the client's words change (D5: the recorder picks;
@@ -17,6 +23,7 @@
 //! batch advances the topic context with.
 use crate::access::TopicAccessFacts;
 use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
+use crate::claim::ClientStatementCitation;
 use crate::topic::ContentRef;
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
@@ -63,11 +70,13 @@ impl CanonicalEncode for ClientChannel {
     }
 }
 
-/// What a client statement is. This entry records only answers to a kept
-/// question.
+/// What a client statement is: an answer to a kept question, or an opinion
+/// the client volunteered without being asked. Both share one statement
+/// number sequence and the same source fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientStatementKind {
     Answer { question: u64 },
+    Opinion,
 }
 
 impl CanonicalEncode for ClientStatementKind {
@@ -78,6 +87,7 @@ impl CanonicalEncode for ClientStatementKind {
                 enc.field("kind", "Answer");
                 enc.field("question", question);
             }
+            Self::Opinion => enc.field("kind", "Opinion"),
         }
         enc.finish_map();
     }
@@ -259,6 +269,14 @@ pub struct StatementRecord {
     pub recorded: ClientStatementRecorded,
 }
 
+impl StatementRecord {
+    /// The statement's wording version, the version a claim citation names.
+    /// Every statement is recorded at version 1 and nothing rewrites it yet.
+    pub fn version(&self) -> u64 {
+        1
+    }
+}
+
 /// Every client relay record of one topic, folded from its relay stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientRelayState {
@@ -277,14 +295,42 @@ impl ClientRelayState {
     }
 
     /// The answers recorded to the question, in statement-number order.
+    /// Opinions are never answers.
     pub fn answers_to(&self, question: u64) -> impl Iterator<Item = &StatementRecord> {
         self.statements
             .iter()
             .filter(move |record| record.recorded.kind == ClientStatementKind::Answer { question })
     }
 
+    /// The client opinions, in statement-number order.
+    pub fn opinions(&self) -> impl Iterator<Item = &StatementRecord> {
+        self.statements
+            .iter()
+            .filter(|record| record.recorded.kind == ClientStatementKind::Opinion)
+    }
+
+    /// The statement with this number, answer or opinion.
+    pub fn statement(&self, statement: u64) -> Option<&StatementRecord> {
+        let index = usize::try_from(statement.checked_sub(1)?).ok()?;
+        self.statements.get(index)
+    }
+
+    /// The statement with this entity id, answer or opinion.
+    pub fn statement_by_id(&self, statement_id: Uuid) -> Option<&StatementRecord> {
+        self.statements
+            .iter()
+            .find(|record| record.recorded.statement_id == statement_id)
+    }
+
     fn topic(&self) -> Option<Uuid> {
-        self.questions.first().map(|record| record.posed.topic_id)
+        self.questions
+            .first()
+            .map(|record| record.posed.topic_id)
+            .or_else(|| {
+                self.statements
+                    .first()
+                    .map(|record| record.recorded.topic_id)
+            })
     }
 
     fn next_question(&self) -> Option<u64> {
@@ -324,6 +370,36 @@ pub struct RecordClientAnswer {
     pub changes: Vec<ClientContextMark>,
 }
 
+/// Records what the client said on their own, not as an answer to a kept
+/// question; the same source fields and optional marks as an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientOpinion {
+    pub topic_id: Uuid,
+    pub statement_id: Uuid,
+    pub recorder: Uuid,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+    /// What the recorder marks as changed by the client's words, in request
+    /// order; empty when the opinion changes nothing.
+    pub changes: Vec<ClientContextMark>,
+}
+
+/// How many client statements one claim may cite as the statements it
+/// interprets.
+pub const MAX_CITED_STATEMENTS: usize = 8;
+
+/// One client statement a claim cites, by the statement number members see
+/// and the wording version they saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatementCite {
+    pub statement: u64,
+    pub version: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientRelayError {
     NotMember,
@@ -337,6 +413,10 @@ pub enum ClientRelayError {
     DuplicateContextTarget,
     /// Not one of this topic's claims, invariants or decision, or a version 0.
     NoSuchContextTarget,
+    TooManyCitedStatements,
+    DuplicateCitedStatement,
+    /// Not a statement on this topic's relay, or a version 0.
+    NoSuchClientStatement,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -358,6 +438,11 @@ impl core::fmt::Display for ClientRelayError {
             }
             Self::NoSuchContextTarget => {
                 "Choose what the client's words change from this topic's claims, invariants and decision."
+            }
+            Self::TooManyCitedStatements => "Cite at most 8 client statements.",
+            Self::DuplicateCitedStatement => "Cite each client statement only once.",
+            Self::NoSuchClientStatement => {
+                "Choose client statements recorded in this topic's client relay (S-11)."
             }
         })
     }
@@ -391,9 +476,12 @@ pub fn evolve(
             });
         }
         ClientRelayEvent::ClientStatementRecorded(recorded) => {
-            let ClientStatementKind::Answer { question } = recorded.kind;
+            let source_known = match recorded.kind {
+                ClientStatementKind::Answer { question } => state.question(question).is_some(),
+                ClientStatementKind::Opinion => true,
+            };
             if state.next_statement() != Some(recorded.statement)
-                || state.question(question).is_none()
+                || !source_known
                 || recorded.changes.as_ref().is_some_and(Vec::is_empty)
             {
                 return Err(ClientRelayError::OutOfOrder);
@@ -434,9 +522,9 @@ pub fn decide_pose(
     })
 }
 
-/// The change cause a marked statement carries: `None` for an unmarked one.
-/// The record-answer command, the cause readers and later entries all build
-/// the cause here.
+/// The change cause a marked statement carries: `None` for an unmarked one,
+/// whatever its kind. The record-answer and record-opinion commands, the
+/// cause readers and later entries all build the cause here.
 pub fn context_cause(event_id: Uuid, recorded: &ClientStatementRecorded) -> Option<ChangeCause> {
     recorded.changes.as_ref()?;
     Some(ChangeCause {
@@ -450,8 +538,9 @@ pub fn context_cause(event_id: Uuid, recorded: &ClientStatementRecorded) -> Opti
 
 /// The input-only checks of a statement's marks, needing no topic state: at
 /// most `MAX_CONTEXT_TARGETS`, each claim, invariant or the decision at most
-/// once, and no version 0. The command runs it before any port call;
-/// `decide_record_answer` runs it again in its own order.
+/// once, and no version 0. The commands run it before any port call;
+/// `decide_record_answer` and `decide_record_opinion` run it again in their
+/// own order.
 pub fn check_context_marks(marks: &[ClientContextMark]) -> Result<(), ClientRelayError> {
     if marks.len() > MAX_CONTEXT_TARGETS {
         return Err(ClientRelayError::TooManyContextTargets);
@@ -547,6 +636,58 @@ fn context_targets(
     Ok(Some(targets))
 }
 
+/// What an answer and an opinion share, checked in one order by
+/// `decide_statement` after each command's own membership (and, for an
+/// answer, question) check.
+struct StatementDraft {
+    topic_id: Uuid,
+    statement_id: Uuid,
+    recorder: Uuid,
+    kind: ClientStatementKind,
+    quote: ContentRef,
+    speaker: ContentRef,
+    channel: ClientChannel,
+    source_time_micros: i64,
+    recorded_at_micros: i64,
+    changes: Vec<ClientContextMark>,
+}
+
+/// The shared stages of both statement decisions, in order: the date the
+/// client said it, the marks (count, repeats, unknown targets, stale
+/// versions), the content references, then the next statement number.
+fn decide_statement(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    context: &ClientContextFacts,
+    draft: StatementDraft,
+) -> Result<ClientStatementRecorded, ClientRelayError> {
+    if draft.source_time_micros
+        > draft
+            .recorded_at_micros
+            .saturating_add(SOURCE_TIME_LEEWAY_MICROS)
+    {
+        return Err(ClientRelayError::SaidAfterRecording);
+    }
+    let changes = context_targets(context, &draft.changes)?;
+    if draft.quote.version == 0 || draft.speaker.version == 0 {
+        return Err(ClientRelayError::InvalidContentReference);
+    }
+    let statement = state.next_statement().ok_or(ClientRelayError::Conflict)?;
+    Ok(ClientStatementRecorded {
+        statement,
+        statement_id: draft.statement_id,
+        topic_id: draft.topic_id,
+        topic_version: facts.version,
+        kind: draft.kind,
+        quote: draft.quote,
+        speaker: draft.speaker,
+        channel: draft.channel,
+        source_time_micros: draft.source_time_micros,
+        recorder: draft.recorder,
+        changes,
+    })
+}
+
 /// Records the client's answer to a kept question: any current topic member
 /// may, for any question, and may mark what of `context` the answer changes.
 pub fn decide_record_answer(
@@ -564,31 +705,101 @@ pub fn decide_record_answer(
     {
         return Err(ClientRelayError::NoSuchQuestion);
     }
-    if command.source_time_micros
-        > command
-            .recorded_at_micros
-            .saturating_add(SOURCE_TIME_LEEWAY_MICROS)
-    {
-        return Err(ClientRelayError::SaidAfterRecording);
-    }
-    let changes = context_targets(context, &command.changes)?;
-    if command.quote.version == 0 || command.speaker.version == 0 {
-        return Err(ClientRelayError::InvalidContentReference);
-    }
-    let statement = state.next_statement().ok_or(ClientRelayError::Conflict)?;
-    Ok(ClientStatementRecorded {
-        statement,
-        statement_id: command.statement_id,
-        topic_id: command.topic_id,
-        topic_version: facts.version,
-        kind: ClientStatementKind::Answer {
-            question: command.question,
+    decide_statement(
+        facts,
+        state,
+        context,
+        StatementDraft {
+            topic_id: command.topic_id,
+            statement_id: command.statement_id,
+            recorder: command.recorder,
+            kind: ClientStatementKind::Answer {
+                question: command.question,
+            },
+            quote: command.quote,
+            speaker: command.speaker,
+            channel: command.channel,
+            source_time_micros: command.source_time_micros,
+            recorded_at_micros: command.recorded_at_micros,
+            changes: command.changes,
         },
-        quote: command.quote,
-        speaker: command.speaker,
-        channel: command.channel,
-        source_time_micros: command.source_time_micros,
-        recorder: command.recorder,
-        changes,
-    })
+    )
+}
+
+/// Records what the client said on their own: any current topic member may,
+/// related or not, and may mark what of `context` the opinion changes. The
+/// order is `decide_record_answer`'s without the question check.
+pub fn decide_record_opinion(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    context: &ClientContextFacts,
+    command: RecordClientOpinion,
+) -> Result<ClientStatementRecorded, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.recorder) {
+        return Err(ClientRelayError::NotMember);
+    }
+    decide_statement(
+        facts,
+        state,
+        context,
+        StatementDraft {
+            topic_id: command.topic_id,
+            statement_id: command.statement_id,
+            recorder: command.recorder,
+            kind: ClientStatementKind::Opinion,
+            quote: command.quote,
+            speaker: command.speaker,
+            channel: command.channel,
+            source_time_micros: command.source_time_micros,
+            recorded_at_micros: command.recorded_at_micros,
+            changes: command.changes,
+        },
+    )
+}
+
+/// Resolves the statement numbers a claim cites into this topic's statements,
+/// from one relay state of `topic_id`. In order: at most
+/// `MAX_CITED_STATEMENTS`, each number at most once, every number a statement
+/// of this topic at a positive version (an unknown number, another topic's
+/// statement and version 0 are one refusal), then every version the
+/// statement's current one. The citations come back in statement-number
+/// order, so the same choice in any order cites the same way.
+pub fn cite_statements(
+    state: &ClientRelayState,
+    topic_id: Uuid,
+    cites: &[StatementCite],
+) -> Result<Vec<ClientStatementCitation>, ClientRelayError> {
+    if cites.len() > MAX_CITED_STATEMENTS {
+        return Err(ClientRelayError::TooManyCitedStatements);
+    }
+    for (index, cite) in cites.iter().enumerate() {
+        if cites[..index]
+            .iter()
+            .any(|seen| seen.statement == cite.statement)
+        {
+            return Err(ClientRelayError::DuplicateCitedStatement);
+        }
+    }
+    let mut cited = Vec::with_capacity(cites.len());
+    for cite in cites {
+        let record = state
+            .statement(cite.statement)
+            .filter(|record| cite.version != 0 && record.recorded.topic_id == topic_id)
+            .ok_or(ClientRelayError::NoSuchClientStatement)?;
+        cited.push((cite.statement, cite.version, record));
+    }
+    if cited
+        .iter()
+        .any(|(_, version, record)| *version != record.version())
+    {
+        return Err(ClientRelayError::Conflict);
+    }
+    cited.sort_unstable_by_key(|(statement, _, _)| *statement);
+    Ok(cited
+        .into_iter()
+        .map(|(_, version, record)| ClientStatementCitation {
+            statement_id: record.recorded.statement_id,
+            version,
+        })
+        .collect())
 }

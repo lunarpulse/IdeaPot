@@ -565,6 +565,7 @@ impl Fixture {
                 condition: condition.map(Into::into),
                 scope: None,
                 review_result: (state == VERIFIED).then(|| "The cited source was checked.".into()),
+                interprets: Vec::new(),
             },
         )
         .await
@@ -609,6 +610,7 @@ impl Fixture {
                 state: state.into(),
                 evidence: self.citations(cites),
                 result: "Checked again".into(),
+                interprets: None,
             },
         )
         .await;

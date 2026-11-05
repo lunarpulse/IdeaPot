@@ -182,6 +182,7 @@ impl Fixture {
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         })
         .await
         .target_id
@@ -659,6 +660,7 @@ async fn correction_sources_are_validated_and_hidden_citations_do_not_change_pub
         evidence: vec![cite(public)],
         condition: None,
         result: "Later ordinary review".into(),
+        interprets: None,
     })
     .await;
     let later = f.snapshot().await;
@@ -1263,6 +1265,7 @@ async fn foreign_objection_is_not_found_before_inference_and_ordinary_question_i
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -1586,6 +1589,7 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             evidence: vec![cite(claim_source)],
             condition: None,
             result: "Recorded private review".into(),
+            interprets: None,
         })
         .await;
         for material in [target, claim_source] {

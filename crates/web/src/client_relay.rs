@@ -1,17 +1,23 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-11 client relay: the questions the team keeps for the client and the
 //! client's answers, recorded by topic members, newest question first, each
-//! followed by its answers in the order they were recorded. A team question,
-//! a client answer and a question without a recorded answer carry distinct
-//! fixed labels; every current topic member sees the same records.
+//! followed by its answers in the order they were recorded, then the
+//! client's opinions (what the client said on their own), newest first. A
+//! team question, a client answer, a client opinion, a team interpretation
+//! and a question without a recorded answer carry distinct fixed labels;
+//! every current topic member sees the same records.
 //!
-//! The question command's retained request belongs to the records component,
-//! which stays mounted inside the reflected read while the form comes and
-//! goes; each answer command's belongs to its question's item, keyed by the
-//! question number (questions are never removed). A live update, a reload
-//! or a lost form never drops a request whose outcome is unknown, and only
-//! sending that exact request again confirms it, including the records it
-//! marked as changed by the client's words.
+//! A team interpretation is a claim recorded on S-02 that cites a client
+//! statement; it is listed under the statement it cites, apart from the
+//! client's words, and is only read here.
+//!
+//! The question and opinion commands' retained requests belong to the
+//! records component, which stays mounted inside the reflected read while
+//! the forms come and go; each answer command's belongs to its question's
+//! item, keyed by the question number (questions are never removed). A live
+//! update, a reload or a lost form never drops a request whose outcome is
+//! unknown, and only sending that exact request again confirms it, including
+//! the records it marked as changed by the client's words.
 use crate::command::{
     check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
 };
@@ -74,6 +80,17 @@ async fn viewer() -> Result<Uuid, ServerFnError> {
 fn result_wire(receipt: ideapot_application::ClientRelayReceipt) -> ClientRelayResultWire {
     ClientRelayResultWire {
         question: receipt.question,
+        statement: receipt.statement,
+        cursor: receipt.cursor,
+        context_topic_version: receipt.context_topic_version,
+    }
+}
+
+#[cfg(feature = "server")]
+fn opinion_result_wire(
+    receipt: ideapot_application::ClientOpinionReceipt,
+) -> ClientOpinionResultWire {
+    ClientOpinionResultWire {
         statement: receipt.statement,
         cursor: receipt.cursor,
         context_topic_version: receipt.context_topic_version,
@@ -163,6 +180,31 @@ pub async fn record_client_answer(
     Ok(result_wire(receipt))
 }
 
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn record_client_opinion(
+    request: RecordClientOpinionWire,
+) -> Result<ClientOpinionResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::record_client_opinion(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordClientOpinionRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            quote: request.quote,
+            speaker: request.speaker,
+            channel: client_channel(request.channel),
+            source_time_micros: request.source_time_micros,
+            changes: request.changes.into_iter().map(context_mark).collect(),
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(opinion_result_wire(receipt))
+}
+
 /// Unreflected read for server tests.
 #[cfg(feature = "server")]
 pub async fn read_client_relay(topic_id: String) -> Result<ClientRelayWire, ServerFnError> {
@@ -196,8 +238,25 @@ const SCOPE: &str = "Questions the team keeps for the client and what the client
 const BOUNDARY: &str = "A client statement is what the client said, in their own words. It is not the team's interpretation and not the client's acceptance. Recording questions and answers does not change the topic, its agreement or its official content.";
 const NO_QUESTIONS: &str = "No client questions in this topic yet.";
 const TEAM_QUESTION: &str = "Team question (written by the team)";
-pub(crate) const CLIENT_ANSWER: &str = "Client answer (client statement, verbatim)";
+const CLIENT_ANSWER: &str = "Client answer (client statement, verbatim)";
 const NO_ANSWER: &str = "No client answer recorded";
+const CLIENT_OPINION: &str = "Client opinion (client statement, verbatim)";
+const NO_OPINIONS: &str = "No client opinions in this topic yet.";
+/// The fixed label of a claim that cites a client statement, here and on S-02.
+pub(crate) const TEAM_INTERPRETATION: &str =
+    "Team interpretation (written by the team, not a client statement)";
+const INTERPRETATIONS_HEADING: &str = "Team interpretations";
+const NO_INTERPRETATION: &str = "No team interpretation recorded";
+const OPEN_CLAIM: &str = "Open the claim (S-02)";
+
+/// The fixed label of a client statement by its kind, here and in the S-09
+/// client statement block.
+pub(crate) fn statement_label(kind: ClientStatementKindWire) -> &'static str {
+    match kind {
+        ClientStatementKindWire::Answer => CLIENT_ANSWER,
+        ClientStatementKindWire::Opinion => CLIENT_OPINION,
+    }
+}
 
 const POSE_FORM: &str = "Add a question for the client";
 const POSE_HELP: &str = "Write the question the team wants to confirm with the client. It is kept here with your handle and is visible to every topic member. Nothing is sent to the client.";
@@ -211,6 +270,10 @@ const CHANNEL: &str = "Channel";
 const SAID_ON: &str = "Said on (UTC date)";
 const CHOOSE_CHANNEL: &str = "Choose the channel.";
 const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
+
+const OPINION_FORM: &str = "Record a client opinion";
+const OPINION_HELP: &str = "Record what the client said on their own, not as an answer to a kept question, in their own words. Your handle is shown as the recorder, and the record is visible to every topic member. The client has no account here: who said it is display text.";
+const OPINION_SCOPE: &str = "client-opinion";
 
 const CHANGES_LEGEND: &str = "What the client's words change (optional)";
 const CHANGES_HELP: &str = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
@@ -256,6 +319,11 @@ const ANSWER_RECOVERY: RecoveryWording = RecoveryWording {
     reason: "Record answer again to confirm sends your earlier request unchanged; it cannot record a second answer.",
     label: "Record answer again to confirm",
     busy: "Confirming answer…",
+};
+const OPINION_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record opinion again to confirm sends your earlier request unchanged; it cannot record a second opinion.",
+    label: "Record opinion again to confirm",
+    busy: "Confirming opinion…",
 };
 
 const CHANNELS: [ClientChannelWire; 5] = [
@@ -307,12 +375,18 @@ pub(crate) fn client_relay_href(topic_id: impl std::fmt::Display) -> String {
     format!("/topics/{topic_id}/client-relay")
 }
 
-/// One statement on S-11; the S-09 client statement block links here.
+/// One statement on S-11; the S-09 client statement block and the S-02
+/// interpretation links point here.
 pub(crate) fn client_statement_href(topic_id: impl std::fmt::Display, statement: u64) -> String {
     format!(
         "{}#client-statement-{statement}",
         client_relay_href(topic_id)
     )
+}
+
+/// A claim's record on S-02.
+fn claim_href(topic_id: Uuid, claim_id: Uuid) -> String {
+    format!("/topic/{topic_id}#claim-{claim_id}")
 }
 
 /// A marked record at the version it was marked at; the same line on S-11
@@ -392,6 +466,16 @@ fn answered_text(result: &ClientRelayResultWire) -> String {
     }
 }
 
+/// A recorded opinion's statement number, and the topic version its marks
+/// advanced the context to when it marked any.
+fn opinion_text(result: &ClientOpinionResultWire) -> String {
+    let recorded = format!("Client opinion recorded as statement {}.", result.statement);
+    match result.context_topic_version {
+        Some(t) => format!("{recorded} It changed the existing context at Topic v{t}."),
+        None => recorded,
+    }
+}
+
 /// The failure line: a conflict in this screen's wording, anything else in
 /// the server's (an unavailable topic says so). An unknown outcome has no
 /// line of its own: its recovery says so.
@@ -442,6 +526,7 @@ fn validate_question(fields: &Fields) -> Result<String, Fields> {
     .ok_or(errors)
 }
 
+/// A client statement's input, the same for an answer and an opinion.
 #[derive(Debug, Clone, PartialEq)]
 struct AnswerInput {
     quote: String,
@@ -486,6 +571,7 @@ fn marked(fields: &Fields, targets: &ClientContextCandidatesWire) -> Vec<ClientC
         .collect()
 }
 
+/// Checks an answer's or an opinion's input; both take the same fields.
 fn validate_answer(
     fields: &Fields,
     targets: &ClientContextCandidatesWire,
@@ -554,6 +640,32 @@ impl Command for RecordClientAnswerWire {
     }
 }
 
+impl Command for RecordClientOpinionWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
+/// A client relay request and the result its server function returns.
+trait RelayCommand: Command {
+    type Result;
+}
+
+impl RelayCommand for PoseClientQuestionWire {
+    type Result = ClientRelayResultWire;
+}
+
+impl RelayCommand for RecordClientAnswerWire {
+    type Result = ClientRelayResultWire;
+}
+
+impl RelayCommand for RecordClientOpinionWire {
+    type Result = ClientOpinionResultWire;
+}
+
 // ── Controllers ────────────────────────────────────────────────────────────
 
 /// One command's state: its retained request, its form input and its last
@@ -606,7 +718,7 @@ fn use_controller<T: Command + 'static>(reload_generation: u64) -> Controller<T>
     controller
 }
 
-impl<T: Command + 'static> Controller<T> {
+impl<T: RelayCommand + 'static> Controller<T> {
     fn report(mut self, success: bool, text: String) {
         let seq = *self.seq.peek() + 1;
         self.seq.set(seq);
@@ -626,10 +738,7 @@ impl<T: Command + 'static> Controller<T> {
     /// Settles a sent request: the confirmed result, or `None` after a
     /// definitive failure was reported or an unknown outcome was kept for
     /// confirmation.
-    fn settle(
-        mut self,
-        sent: Result<ClientRelayResultWire, ServerFnError>,
-    ) -> Option<ClientRelayResultWire> {
+    fn settle(mut self, sent: Result<T::Result, ServerFnError>) -> Option<T::Result> {
         match sent {
             Ok(result) => {
                 self.retry.write().succeeded();
@@ -763,10 +872,10 @@ pub fn ClientRelay(topic_id: String) -> Element {
     }
 }
 
-/// The records of one reflected read. It owns the question command, so the
-/// retained request outlives the form and every live re-read;
-/// `reload_generation` counts explicit reloads and `oncommitted` receives
-/// the commit cursor of a confirmed command.
+/// The records of one reflected read. It owns the question and opinion
+/// commands, so their retained requests outlive the forms and every live
+/// re-read; `reload_generation` counts explicit reloads and `oncommitted`
+/// receives the commit cursor of a confirmed command.
 #[component]
 fn ClientRelayRecords(
     topic_id: Uuid,
@@ -775,7 +884,8 @@ fn ClientRelayRecords(
     oncommitted: EventHandler<String>,
 ) -> Element {
     let pose = use_controller::<PoseClientQuestionWire>(reload_generation);
-    // The form and the recovery share this path, spawned from this stable
+    let opinion = use_controller::<RecordClientOpinionWire>(reload_generation);
+    // Each form and its recovery share one path, spawned from this stable
     // scope; the recovery supplies the exact retained request.
     let send = move |request: PoseClientQuestionWire| {
         pose.sending();
@@ -786,8 +896,20 @@ fn ClientRelayRecords(
             }
         });
     };
+    let send_opinion = move |request: RecordClientOpinionWire| {
+        opinion.sending();
+        spawn(async move {
+            if let Some(result) = opinion.settle(record_client_opinion(request).await) {
+                opinion.report(true, opinion_text(&result));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
     rsx! {
-        RecordsBody { topic_id, data, reload_generation, pose, onpose: send, onrecover: move |_| { if let Some(request) = pose.recover() { send(request); } }, oncommitted }
+        RecordsBody { topic_id, data, reload_generation, pose, onpose: send, onrecover: move |_| { if let Some(request) = pose.recover() { send(request); } },
+            opinion, onopinion: send_opinion, onrecoveropinion: move |_| { if let Some(request) = opinion.recover() { send_opinion(request); } },
+            oncommitted
+        }
     }
 }
 
@@ -799,6 +921,9 @@ fn RecordsBody(
     pose: Controller<PoseClientQuestionWire>,
     onpose: EventHandler<PoseClientQuestionWire>,
     onrecover: EventHandler<()>,
+    opinion: Controller<RecordClientOpinionWire>,
+    onopinion: EventHandler<RecordClientOpinionWire>,
+    onrecoveropinion: EventHandler<()>,
     oncommitted: EventHandler<String>,
 ) -> Element {
     rsx! {
@@ -814,6 +939,19 @@ fn RecordsBody(
                 ol { id: "client-questions-list", class: "mt-4 flex flex-col gap-4",
                     for question in data.questions.iter() {
                         QuestionItem { key: "{question.question}", topic_id, question: question.clone(), targets: data.context_targets.clone(), reload_generation, oncommitted }
+                    }
+                }
+            }
+        }
+        section { id: "client-opinions", "aria-labelledby": "client-opinions-heading", class: "mt-5 rounded border border-rule p-5",
+            h2 { id: "client-opinions-heading", class: "text-doc-h3", "Client opinions" }
+            OpinionCommand { topic_id, targets: data.context_targets.clone(), controller: opinion, onopinion, onrecover: onrecoveropinion }
+            if data.opinions.is_empty() {
+                p { id: "client-opinions-none", "{NO_OPINIONS}" }
+            } else {
+                ol { id: "client-opinions-list", class: "mt-4 flex flex-col gap-4",
+                    for said in data.opinions.iter() {
+                        OpinionRecord { key: "{said.statement}", topic_id, opinion: said.clone() }
                     }
                 }
             }
@@ -946,32 +1084,132 @@ fn QuestionRecord(
     }
 }
 
-/// One recorded answer; whether its recorder marked it as changing the
-/// existing context, and if so what, at the versions marked, and where S-09
-/// lists the change.
-#[component]
-fn AnswerRecord(topic_id: Uuid, answer: ClientAnswerWire) -> Element {
-    let id = format!("client-statement-{}", answer.statement);
-    let context = if answer.context_change.is_some() {
+/// The lines every client statement shows after its kind label, the same
+/// for an answer and an opinion.
+struct Said<'a> {
+    statement: u64,
+    quote: &'a str,
+    speaker: &'a str,
+    channel: &'a ClientChannelWire,
+    source_time_micros: i64,
+    recorder: &'a str,
+    topic_version: u64,
+    recorded_at_micros: i64,
+    context_change: Option<&'a ClientContextChangeWire>,
+    interpretations: &'a [ClientInterpretationWire],
+}
+
+/// Whether the recorder marked the statement as changing the existing
+/// context.
+fn context_attr(change: Option<&ClientContextChangeWire>) -> &'static str {
+    if change.is_some() {
         "marked"
     } else {
         "unmarked"
-    };
+    }
+}
+
+/// The client's words, where they came from and who recorded them; whether
+/// its recorder marked it as changing the existing context, and if so what,
+/// at the versions marked, and where S-09 lists the change; then the team's
+/// interpretations of it, apart from the client's words.
+fn said_lines(topic_id: Uuid, id: &str, said: Said<'_>) -> Element {
     rsx! {
-        li { id: "{id}", "data-record-kind": "client_answer", "data-context-change": context, class: "rounded border border-rule p-3",
+        blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{said.quote}" }
+        p { id: "{id}-source", "Said by {said.speaker} · {channel_text(said.channel)} · said on {utc_date(said.source_time_micros)}" }
+        p { id: "{id}-recorder", "Recorded by {said.recorder} at Topic v{said.topic_version} · {utc(said.recorded_at_micros)}" }
+        match said.context_change {
+            None => rsx! { p { id: "{id}-context", "{NOT_MARKED}" } },
+            Some(change) => rsx! {
+                p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
+                ul { id: "{id}-targets",
+                    for (index, target) in change.targets.iter().enumerate() { li { key: "{index}", "{target_text(target)}" } }
+                }
+                a { id: "{id}-impact", class: "block underline", href: "{crate::impact::impact_href(topic_id)}#impact-change-v{change.topic_version}", "{crate::impact::REVIEW_IMPACT}" }
+            },
+        }
+        Interpretations { topic_id, statement: said.statement, interpretations: said.interpretations.to_vec() }
+    }
+}
+
+/// One recorded answer.
+#[component]
+fn AnswerRecord(topic_id: Uuid, answer: ClientAnswerWire) -> Element {
+    let id = format!("client-statement-{}", answer.statement);
+    let change = answer.context_change.as_ref();
+    rsx! {
+        li { id: "{id}", "data-record-kind": "client_answer", "data-context-change": context_attr(change), class: "rounded border border-rule p-3",
             p { id: "{id}-kind", "{CLIENT_ANSWER}" }
-            blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{answer.quote}" }
-            p { id: "{id}-source", "Said by {answer.speaker} · {channel_text(&answer.channel)} · said on {utc_date(answer.source_time_micros)}" }
-            p { id: "{id}-recorder", "Recorded by {answer.recorder} at Topic v{answer.topic_version} · {utc(answer.recorded_at_micros)}" }
-            match &answer.context_change {
-                None => rsx! { p { id: "{id}-context", "{NOT_MARKED}" } },
-                Some(change) => rsx! {
-                    p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
-                    ul { id: "{id}-targets",
-                        for (index, target) in change.targets.iter().enumerate() { li { key: "{index}", "{target_text(target)}" } }
+            {said_lines(topic_id, &id, Said {
+                statement: answer.statement,
+                quote: &answer.quote,
+                speaker: &answer.speaker,
+                channel: &answer.channel,
+                source_time_micros: answer.source_time_micros,
+                recorder: &answer.recorder,
+                topic_version: answer.topic_version,
+                recorded_at_micros: answer.recorded_at_micros,
+                context_change: change,
+                interpretations: &answer.interpretations,
+            })}
+        }
+    }
+}
+
+/// One recorded opinion: what the client said on their own, not tied to a
+/// kept question.
+#[component]
+fn OpinionRecord(topic_id: Uuid, opinion: ClientOpinionWire) -> Element {
+    let id = format!("client-statement-{}", opinion.statement);
+    let change = opinion.context_change.as_ref();
+    rsx! {
+        li { id: "{id}", "data-record-kind": "client_opinion", "data-context-change": context_attr(change), class: "rounded border border-rule p-3",
+            p { id: "{id}-kind", "{CLIENT_OPINION}" }
+            {said_lines(topic_id, &id, Said {
+                statement: opinion.statement,
+                quote: &opinion.quote,
+                speaker: &opinion.speaker,
+                channel: &opinion.channel,
+                source_time_micros: opinion.source_time_micros,
+                recorder: &opinion.recorder,
+                topic_version: opinion.topic_version,
+                recorded_at_micros: opinion.recorded_at_micros,
+                context_change: change,
+                interpretations: &opinion.interpretations,
+            })}
+        }
+    }
+}
+
+/// The claims that currently cite one statement, in the order they were
+/// recorded, each with its fixed label, its text, its state, author and
+/// version, and its record on S-02.
+#[component]
+fn Interpretations(
+    topic_id: Uuid,
+    statement: u64,
+    interpretations: Vec<ClientInterpretationWire>,
+) -> Element {
+    let id = format!("client-statement-{statement}");
+    rsx! {
+        h4 { id: "{id}-interpretations-heading", class: "mt-3 font-semibold", "{INTERPRETATIONS_HEADING}" }
+        if interpretations.is_empty() {
+            p { id: "{id}-interpretations-none", "data-record-kind": "no_team_interpretation", "{NO_INTERPRETATION}" }
+        } else {
+            ul { id: "{id}-interpretations", class: "mt-2 flex flex-col gap-2",
+                for (index, interpretation) in interpretations.iter().enumerate() {
+                    {
+                        let item = format!("{id}-interpretation-{}", index + 1);
+                        rsx! {
+                            li { key: "{interpretation.claim_id}", id: "{item}", "data-record-kind": "team_interpretation", class: "rounded border border-rule p-3",
+                                p { id: "{item}-label", "{TEAM_INTERPRETATION}" }
+                                p { id: "{item}-text", class: "whitespace-pre-wrap", "{interpretation.text}" }
+                                p { id: "{item}-by", "{interpretation.state} · Written by {interpretation.author} · claim v{interpretation.version}" }
+                                a { id: "{item}-claim", class: "block underline", href: "{claim_href(topic_id, interpretation.claim_id)}", "{OPEN_CLAIM}" }
+                            }
+                        }
                     }
-                    a { id: "{id}-impact", class: "block underline", href: "{crate::impact::impact_href(topic_id)}#impact-change-v{change.topic_version}", "{crate::impact::REVIEW_IMPACT}" }
-                },
+                }
             }
         }
     }
@@ -1027,6 +1265,33 @@ fn ChangesField(
     }
 }
 
+/// The inputs an answer and an opinion share: the client's words, who said
+/// it, the channel, the date and the optional marks.
+#[component]
+fn StatementFields(
+    scope: String,
+    targets: ClientContextCandidatesWire,
+    fields: Signal<Fields>,
+    errors: Signal<Fields>,
+) -> Element {
+    let channels: Vec<(String, String)> = CHANNELS
+        .iter()
+        .map(|channel| {
+            (
+                channel_value(channel).to_owned(),
+                channel_text(channel).to_owned(),
+            )
+        })
+        .collect();
+    rsx! {
+        TextField { name: QUOTE, fields, errors, scope: scope.clone(), multiline: true }
+        TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
+        Choice { name: CHANNEL, options: channels, fields, errors, scope: scope.clone() }
+        TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
+        ChangesField { scope, targets, fields, errors }
+    }
+}
+
 #[component]
 fn AnswerForm(
     topic_id: Uuid,
@@ -1045,15 +1310,6 @@ fn AnswerForm(
     let scope = answer_scope(question);
     let help = format!("client-question-{question}-answer-help");
     let form_name = answer_form(question);
-    let channels: Vec<(String, String)> = CHANNELS
-        .iter()
-        .map(|channel| {
-            (
-                channel_value(channel).to_owned(),
-                channel_text(channel).to_owned(),
-            )
-        })
-        .collect();
     // The submit handler marks from the candidates of this render, the ones
     // on screen.
     let submitted_targets = targets.clone();
@@ -1084,13 +1340,88 @@ fn AnswerForm(
                     if let Some(request) = request { onanswer.call(request); }
                 },
                 fieldset { disabled: pending,
-                    TextField { name: QUOTE, fields, errors, scope: scope.clone(), multiline: true }
-                    TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
-                    Choice { name: CHANNEL, options: channels, fields, errors, scope: scope.clone() }
-                    TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
-                    ChangesField { scope: scope.clone(), targets: targets.clone(), fields, errors }
+                    StatementFields { scope, targets, fields, errors }
                     button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
                         if pending { "Recording…" } else { "Record answer" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The opinion form, and after an unknown outcome, in its place, the action
+/// that sends the exact retained request again.
+#[component]
+fn OpinionCommand(
+    topic_id: Uuid,
+    targets: ClientContextCandidatesWire,
+    controller: Controller<RecordClientOpinionWire>,
+    onopinion: EventHandler<RecordClientOpinionWire>,
+    onrecover: EventHandler<()>,
+) -> Element {
+    let (pending, unknown) = {
+        let retry = controller.retry.read();
+        (retry.pending, retry.unknown)
+    };
+    rsx! {
+        if !unknown {
+            OpinionForm { topic_id, targets, controller, onopinion }
+        }
+        if unknown {
+            Recovery { id: OPINION_SCOPE.to_owned(), wording: OPINION_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+        }
+        OutcomeLine { id: OPINION_SCOPE.to_owned(), slot: controller.outcome }
+    }
+}
+
+#[component]
+fn OpinionForm(
+    topic_id: Uuid,
+    targets: ClientContextCandidatesWire,
+    controller: Controller<RecordClientOpinionWire>,
+    onopinion: EventHandler<RecordClientOpinionWire>,
+) -> Element {
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let help = format!("{OPINION_SCOPE}-help");
+    // The submit handler marks from the candidates of this render, the ones
+    // on screen.
+    let submitted_targets = targets.clone();
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{OPINION_FORM}" }
+            p { id: "{help}", "{OPINION_HELP}" }
+            form { "aria-label": "{OPINION_FORM}", "aria-describedby": "{help}",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let input = match validate_answer(&fields.read(), &submitted_targets) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    // An opinion has no version of its own: the request is
+                    // fixed by its input, its marks at the versions on screen.
+                    let request = retry.write().submit(0, |_| RecordClientOpinionWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        quote: input.quote,
+                        speaker: input.speaker,
+                        channel: input.channel,
+                        source_time_micros: input.source_time_micros,
+                        changes: input.changes,
+                    });
+                    if let Some(request) = request { onopinion.call(request); }
+                },
+                fieldset { disabled: pending,
+                    StatementFields { scope: OPINION_SCOPE.to_owned(), targets, fields, errors }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record opinion" }
                     }
                 }
             }
@@ -1164,7 +1495,38 @@ mod tests {
             topic_version: 4,
             recorded_at_micros: 3_000_000,
             context_change: None,
+            interpretations: vec![],
         }
+    }
+
+    fn opinion(statement: u64) -> ClientOpinionWire {
+        ClientOpinionWire {
+            statement,
+            quote: format!("Opinion {statement}: weekly is too slow."),
+            speaker: "Mr. Lee, client lead".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 2 * 86_400_000_000,
+            recorder: "consultant".into(),
+            topic_version: 4,
+            recorded_at_micros: 4_000_000,
+            context_change: None,
+            interpretations: vec![],
+        }
+    }
+
+    fn interpretation(claim: u128, state: &str, author: &str) -> ClientInterpretationWire {
+        ClientInterpretationWire {
+            claim_id: Uuid::from_u128(claim),
+            version: 2,
+            text: format!("Claim {claim} reads it as\na monthly need."),
+            state: state.into(),
+            author: author.into(),
+        }
+    }
+
+    /// The heading and the no-interpretation line that end statement `s`.
+    fn no_interpretation(s: u64) -> String {
+        format!("<h4 id=\"client-statement-{s}-interpretations-heading\" class=\"mt-3 font-semibold\">Team interpretations</h4><p id=\"client-statement-{s}-interpretations-none\" data-record-kind=\"no_team_interpretation\">No team interpretation recorded</p></li>")
     }
 
     fn question(n: u64, answers: Vec<ClientAnswerWire>) -> ClientQuestionWire {
@@ -1190,6 +1552,7 @@ mod tests {
             read_at_micros: 5_000_000,
             questions,
             context_targets: ClientContextCandidatesWire::default(),
+            opinions: vec![],
         }
     }
 
@@ -1327,17 +1690,27 @@ mod tests {
         live_targets: Signal<Option<ClientContextCandidatesWire>>,
         pose: Signal<Option<Controller<PoseClientQuestionWire>>>,
         answer: Signal<Option<Controller<RecordClientAnswerWire>>>,
+        opinion: Signal<Option<Controller<RecordClientOpinionWire>>>,
+        /// A live re-read of the whole relay.
+        live_relay: Signal<Option<ClientRelayWire>>,
     }
 
-    /// The records with a question controller the test can reach.
+    /// The records with question and opinion controllers the test can
+    /// reach, which outlive the forms and the live re-reads, as in
+    /// `ClientRelayRecords`.
     #[component]
     fn RecordsHarness(data: ClientRelayWire) -> Element {
         let mut probe = use_context::<Probe>();
         let reload_generation = (probe.reload)();
         let pose = use_controller::<PoseClientQuestionWire>(reload_generation);
+        let opinion = use_controller::<RecordClientOpinionWire>(reload_generation);
         use_effect(move || probe.pose.set(Some(pose)));
+        use_effect(move || probe.opinion.set(Some(opinion)));
+        let data = (probe.live_relay)().unwrap_or(data);
         rsx! {
-            RecordsBody { topic_id: topic(), data, reload_generation, pose, onpose: move |_| {}, onrecover: move |_| {}, oncommitted: move |_| {} }
+            RecordsBody { topic_id: topic(), data, reload_generation, pose, onpose: move |_| {}, onrecover: move |_| {},
+                opinion, onopinion: move |_| {}, onrecoveropinion: move |_| {}, oncommitted: move |_| {}
+            }
         }
     }
 
@@ -1372,6 +1745,8 @@ mod tests {
             live_targets: Signal::new(None),
             pose: Signal::new(None),
             answer: Signal::new(None),
+            opinion: Signal::new(None),
+            live_relay: Signal::new(None),
         });
         dom.provide_root_context(probe);
         dom.rebuild_in_place();
@@ -1444,7 +1819,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_relay_states_the_boundary_offers_the_question_form_and_lists_nothing() {
+    fn an_empty_relay_states_the_boundary_offers_the_question_and_opinion_forms_and_lists_nothing()
+    {
         let html = render_records(relay(vec![]));
         assert_in_order(
             &html,
@@ -1463,17 +1839,43 @@ mod tests {
                 "Save question</button>",
                 "</details>",
                 "<p id=\"client-questions-none\">No client questions in this topic yet.</p></section>",
+                // The opinions follow the questions.
+                "<section id=\"client-opinions\" aria-labelledby=\"client-opinions-heading\"",
+                "<h2 id=\"client-opinions-heading\" class=\"text-doc-h3\">Client opinions</h2>",
+                "<details",
+                "<summary>Record a client opinion</summary>",
+                &format!("<p id=\"client-opinion-help\">{OPINION_HELP}</p>"),
+                "<form aria-label=\"Record a client opinion\" aria-describedby=\"client-opinion-help\"",
+                &format!("{}<textarea", esc(QUOTE)),
+                "Who said it (client side)<input",
+                "Channel<select",
+                "Said on (UTC date)<input",
+                "<fieldset id=\"client-opinion-changes\" class=\"mt-3 rounded border border-rule p-3\" aria-describedby=\"client-opinion-changes-help\">",
+                &format!("<legend>{}</legend>", esc(CHANGES_LEGEND)),
+                &format!("<p id=\"client-opinion-changes-help\">{}</p>", esc(CHANGES_HELP)),
+                &format!("<p id=\"client-opinion-changes-none\">{NO_CANDIDATES}</p>"),
+                "</fieldset>",
+                "<button type=\"submit\"",
+                "Record opinion</button>",
+                "</details>",
+                "<p id=\"client-opinions-none\">No client opinions in this topic yet.</p></section>",
             ],
         );
         for absent in [
             "<ol",
             "client-question-1",
+            "client-statement-",
             "data-record-kind",
             "<blockquote",
         ] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }
         assert_quiet(&html);
+        assert_eq!(
+            OPINION_HELP,
+            "Record what the client said on their own, not as an answer to a kept question, in their own words. Your handle is shown as the recorder, and the record is visible to every topic member. The client has no account here: who said it is display text."
+        );
+        assert_eq!(NO_OPINIONS, "No client opinions in this topic yet.");
     }
 
     #[test]
@@ -1535,7 +1937,9 @@ mod tests {
                 "<blockquote id=\"client-statement-1-quote\" class=\"whitespace-pre-wrap\">Yes, folder 1 too.\nAll of them.</blockquote>",
                 "<p id=\"client-statement-1-source\">Said by Ms. Han, client PM · Email · said on 1970-01-02 UTC</p>",
                 "<p id=\"client-statement-1-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p>",
-                "<p id=\"client-statement-1-context\">Not marked as changing the existing context.</p></li>",
+                "<p id=\"client-statement-1-context\">Not marked as changing the existing context.</p>",
+                // Every statement ends with the team's interpretations of it.
+                &no_interpretation(1),
                 // Answers in the order they were recorded, as read.
                 "<li id=\"client-statement-3\" data-record-kind=\"client_answer\"",
                 "<p id=\"client-statement-3-source\">Said by Ms. Han, client PM · Email · said on 1970-01-02 UTC</p>",
@@ -1724,9 +2128,17 @@ mod tests {
                 "<p id=\"client-questions-none\">",
             ],
         );
+        let questions_html = html
+            .split_once("<section id=\"client-opinions\"")
+            .expect("the independent opinions section remains mounted")
+            .0;
+        assert!(
+            html.contains("<summary>Record a client opinion</summary>"),
+            "{html}"
+        );
         for absent in ["<form", "<details", POSE_FORM] {
             assert!(
-                !html.contains(absent),
+                !questions_html.contains(absent),
                 "the form is hidden meanwhile: {html}"
             );
         }
@@ -1741,7 +2153,11 @@ mod tests {
         settle_dom(&mut dom);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Confirming question…</button>"), "{html}");
-        assert!(!html.contains("<form"), "{html}");
+        let questions_html = html
+            .split_once("<section id=\"client-opinions\"")
+            .expect("the independent opinions section remains mounted")
+            .0;
+        assert!(!questions_html.contains("<form"), "{html}");
         dom.in_runtime(|| {
             assert_eq!(
                 pose.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
@@ -2214,13 +2630,15 @@ mod tests {
             &[
                 "<li id=\"client-statement-1\" data-record-kind=\"client_answer\" data-context-change=\"unmarked\"",
                 "<p id=\"client-statement-1-recorder\">",
-                &format!("<p id=\"client-statement-1-context\">{NOT_MARKED}</p></li>"),
+                &format!("<p id=\"client-statement-1-context\">{NOT_MARKED}</p>"),
+                &no_interpretation(1),
                 "<li id=\"client-statement-2\" data-record-kind=\"client_answer\" data-context-change=\"marked\"",
                 "<blockquote id=\"client-statement-2-quote\"",
                 "<p id=\"client-statement-2-recorder\">Recorded by owner at Topic v4 · 1970-01-01 00:00:03 UTC</p>",
                 "<p id=\"client-statement-2-context\">Changed the existing context at Topic v5. Marked as changed:</p>",
                 "<ul id=\"client-statement-2-targets\"><li>Claim: “Folders are archived monthly” (v1)</li><li>Invariant: “Keep an audit trail” (v3)</li><li>Decision wording v2: “Archive every folder”</li></ul>",
-                "<a id=\"client-statement-2-impact\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5\">Review the impact (S-09)</a></li>",
+                "<a id=\"client-statement-2-impact\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5\">Review the impact (S-09)</a>",
+                &no_interpretation(2),
             ],
         );
         for absent in [
@@ -2409,6 +2827,358 @@ mod tests {
                 Some(sent.clone()),
                 "the recovery resends it unchanged"
             );
+        });
+    }
+
+    fn opinion_request(quote: &str) -> RecordClientOpinionWire {
+        RecordClientOpinionWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            quote: quote.into(),
+            speaker: "Mr. Lee".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 0,
+            changes: vec![],
+        }
+    }
+
+    fn opinion_result(
+        statement: u64,
+        context_topic_version: Option<u64>,
+    ) -> ClientOpinionResultWire {
+        ClientOpinionResultWire {
+            statement,
+            cursor: "c".into(),
+            context_topic_version,
+        }
+    }
+
+    #[test]
+    fn opinions_are_listed_newest_first_with_their_own_label_after_the_questions() {
+        let mut data = relay(vec![question(1, vec![answer(1)])]);
+        data.opinions = vec![opinion(4), opinion(2)];
+        let html = render_records(data);
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\"",
+                "<p id=\"client-statement-1-kind\">Client answer (client statement, verbatim)</p>",
+                "</ol></section>",
+                "<section id=\"client-opinions\" aria-labelledby=\"client-opinions-heading\"",
+                "<summary>Record a client opinion</summary>",
+                "Record opinion</button>",
+                "<ol id=\"client-opinions-list\" class=\"mt-4 flex flex-col gap-4\">",
+                "<li id=\"client-statement-4\" data-record-kind=\"client_opinion\" data-context-change=\"unmarked\"",
+                "<p id=\"client-statement-4-kind\">Client opinion (client statement, verbatim)</p>",
+                "<blockquote id=\"client-statement-4-quote\" class=\"whitespace-pre-wrap\">Opinion 4: weekly is too slow.</blockquote>",
+                "<p id=\"client-statement-4-source\">Said by Mr. Lee, client lead · Meeting · said on 1970-01-03 UTC</p>",
+                "<p id=\"client-statement-4-recorder\">Recorded by consultant at Topic v4 · 1970-01-01 00:00:04 UTC</p>",
+                &format!("<p id=\"client-statement-4-context\">{NOT_MARKED}</p>"),
+                &no_interpretation(4),
+                "<li id=\"client-statement-2\" data-record-kind=\"client_opinion\" data-context-change=\"unmarked\"",
+                "<p id=\"client-statement-2-kind\">Client opinion (client statement, verbatim)</p>",
+                &no_interpretation(2),
+                "</ol></section>",
+            ],
+        );
+        assert!(!html.contains("client-opinions-none"), "{html}");
+        assert_eq!(
+            html.matches("data-record-kind=\"client_opinion\"").count(),
+            2
+        );
+        assert_eq!(
+            html.matches("data-record-kind=\"client_answer\"").count(),
+            1
+        );
+        assert_eq!(
+            CLIENT_OPINION,
+            "Client opinion (client statement, verbatim)"
+        );
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn interpretations_list_each_citing_claim_apart_from_the_clients_words_and_link_to_s02() {
+        let mut said = answer(1);
+        said.interpretations = vec![
+            interpretation(10, "Conditional assumption", "owner"),
+            interpretation(11, "Uncertainty", "a former member"),
+        ];
+        let html = render_question(question(1, vec![said, answer(3)]));
+        let id = "client-statement-1-interpretation";
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\"",
+                "<p id=\"client-statement-1-kind\">Client answer (client statement, verbatim)</p>",
+                "<blockquote id=\"client-statement-1-quote\"",
+                &format!("<p id=\"client-statement-1-context\">{NOT_MARKED}</p>"),
+                "<h4 id=\"client-statement-1-interpretations-heading\" class=\"mt-3 font-semibold\">Team interpretations</h4>",
+                "<ul id=\"client-statement-1-interpretations\" class=\"mt-2 flex flex-col gap-2\">",
+                &format!("<li id=\"{id}-1\" data-record-kind=\"team_interpretation\" class=\"rounded border border-rule p-3\">"),
+                &format!("<p id=\"{id}-1-label\">Team interpretation (written by the team, not a client statement)</p>"),
+                &format!("<p id=\"{id}-1-text\" class=\"whitespace-pre-wrap\">Claim 10 reads it as\na monthly need.</p>"),
+                &format!("<p id=\"{id}-1-by\">Conditional assumption · Written by owner · claim v2</p>"),
+                &format!("<a id=\"{id}-1-claim\" class=\"block underline\" href=\"/topic/00000000-0000-0000-0000-000000000007#claim-00000000-0000-0000-0000-00000000000a\">Open the claim (S-02)</a></li>"),
+                &format!("<li id=\"{id}-2\" data-record-kind=\"team_interpretation\""),
+                &format!("<p id=\"{id}-2-label\">Team interpretation (written by the team, not a client statement)</p>"),
+                &format!("<p id=\"{id}-2-text\" class=\"whitespace-pre-wrap\">Claim 11 reads it as\na monthly need.</p>"),
+                &format!("<p id=\"{id}-2-by\">Uncertainty · Written by a former member · claim v2</p>"),
+                &format!("<a id=\"{id}-2-claim\" class=\"block underline\" href=\"/topic/00000000-0000-0000-0000-000000000007#claim-00000000-0000-0000-0000-00000000000b\">Open the claim (S-02)</a></li></ul></li>"),
+                // A statement no claim cites says so.
+                "<li id=\"client-statement-3\" data-record-kind=\"client_answer\"",
+                &no_interpretation(3),
+            ],
+        );
+        assert!(
+            !html.contains("client-statement-1-interpretations-none"),
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("data-record-kind=\"team_interpretation\"")
+                .count(),
+            2
+        );
+        assert!(!html.contains("<article"), "{html}");
+        // The only identifiers are the topic's and the citing claims'.
+        let allowed = [topic(), Uuid::from_u128(10), Uuid::from_u128(11)].map(|id| id.to_string());
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("00000000-") {
+            assert!(allowed.contains(&rest[at..at + 36].to_owned()), "{html}");
+            rest = &rest[at + 36..];
+        }
+        assert_eq!(
+            TEAM_INTERPRETATION,
+            "Team interpretation (written by the team, not a client statement)"
+        );
+        assert_eq!(NO_INTERPRETATION, "No team interpretation recorded");
+    }
+
+    #[test]
+    fn an_opinion_shows_its_interpretations_and_its_marks_like_an_answer() {
+        let mut said = opinion(2);
+        said.interpretations = vec![interpretation(10, "Uncertainty", "observer")];
+        said.context_change = marked_answer(2).context_change;
+        let mut data = relay(vec![]);
+        data.opinions = vec![said];
+        let html = render_records(data);
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-statement-2\" data-record-kind=\"client_opinion\" data-context-change=\"marked\"",
+                "<p id=\"client-statement-2-kind\">Client opinion (client statement, verbatim)</p>",
+                "<p id=\"client-statement-2-context\">Changed the existing context at Topic v5. Marked as changed:</p>",
+                "<ul id=\"client-statement-2-targets\">",
+                "<a id=\"client-statement-2-impact\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5\">Review the impact (S-09)</a>",
+                "<h4 id=\"client-statement-2-interpretations-heading\"",
+                "<ul id=\"client-statement-2-interpretations\"",
+                "<p id=\"client-statement-2-interpretation-1-by\">Uncertainty · Written by observer · claim v2</p>",
+                "</li></ul></li></ol></section>",
+            ],
+        );
+        assert!(
+            !html.contains("client-statement-2-interpretations-none"),
+            "{html}"
+        );
+        assert!(!html.contains("<article"), "{html}");
+    }
+
+    #[test]
+    fn an_opinion_result_says_its_statement_and_any_context_change() {
+        assert_eq!(
+            opinion_text(&opinion_result(2, None)),
+            "Client opinion recorded as statement 2."
+        );
+        assert_eq!(
+            opinion_text(&opinion_result(2, Some(6))),
+            "Client opinion recorded as statement 2. It changed the existing context at Topic v6."
+        );
+        assert_eq!(
+            OPINION_RECOVERY.reason,
+            "Record opinion again to confirm sends your earlier request unchanged; it cannot record a second opinion."
+        );
+        assert_eq!(OPINION_RECOVERY.label, "Record opinion again to confirm");
+        assert_eq!(OPINION_RECOVERY.busy, "Confirming opinion…");
+    }
+
+    #[test]
+    fn opinion_result_and_failure_lines_appear_only_after_an_action() {
+        let mut dom = records_dom(relay(vec![]));
+        let probe = probe(&mut dom);
+        let opinion = dom.in_runtime(|| *probe.opinion.peek()).expect("mounted");
+        assert_quiet(&dioxus_ssr::render(&dom));
+        dom.in_runtime(|| opinion.report(true, opinion_text(&opinion_result(1, None))));
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                "<section id=\"client-opinions\"",
+                "Record opinion</button>",
+                "</details>",
+                "<p id=\"client-opinion-result\" role=\"status\" tabindex=\"-1\">Client opinion recorded as statement 1.</p>",
+                "<p id=\"client-opinions-none\">",
+            ],
+        );
+        dom.in_runtime(|| {
+            opinion.sending();
+            let rejected = "The date the client said it cannot be later than today.";
+            assert_eq!(opinion.settle(Err(ServerFnError::new(rejected))), None);
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("<p id=\"client-opinion-error\" role=\"alert\">The date the client said it cannot be later than today.</p>"), "{html}");
+        assert!(!html.contains("role=\"status\""), "{html}");
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(
+            html.contains("<summary>Record a client opinion</summary>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_opinion_shows_only_its_recovery_and_live_updates_and_a_reload_keep_the_exact_request(
+    ) {
+        let mut dom = records_dom(relay(vec![]));
+        let probe = probe(&mut dom);
+        let opinion_controller = dom.in_runtime(|| *probe.opinion.peek()).expect("mounted");
+        let mut request = opinion_request("Weekly is too slow.");
+        request.changes = vec![ClientContextMarkWire::Claim {
+            claim_id: Uuid::from_u128(10),
+            version: 1,
+        }];
+        let sent = dom.in_runtime(|| {
+            let mut retry = opinion_controller.retry;
+            let sent = retry.write().submit(0, |_| request.clone());
+            opinion_controller.sending();
+            assert_eq!(opinion_controller.settle(Err(offline())), None);
+            // While the outcome is unknown the form cannot send another request.
+            assert_eq!(retry.write().submit(0, |_| opinion_request("Other")), None);
+            // It was committed: a live re-read shows the opinion with newer
+            // candidates, then the viewer reloads.
+            let mut read = relay(vec![]);
+            read.opinions = vec![opinion(1)];
+            read.context_targets = targets();
+            let mut live = probe.live_relay;
+            live.set(Some(read));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        assert_eq!(sent.changes, request.changes);
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                // The question form is unaffected.
+                "<summary>Add a question for the client</summary>",
+                "<section id=\"client-opinions\"",
+                "<h2 id=\"client-opinions-heading\" class=\"text-doc-h3\">Client opinions</h2>",
+                &format!("<p id=\"client-opinion-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                &format!("<p id=\"client-opinion-recovery-reason\">{}</p>", OPINION_RECOVERY.reason),
+                "<button id=\"client-opinion-recovery\" type=\"button\"",
+                "aria-describedby=\"client-opinion-recovery-reason\"",
+                "Record opinion again to confirm</button>",
+                "<ol id=\"client-opinions-list\"",
+                "<li id=\"client-statement-1\" data-record-kind=\"client_opinion\"",
+            ],
+        );
+        for absent in [
+            OPINION_FORM,
+            "client-opinion-changes",
+            "client-opinion-help",
+        ] {
+            assert!(
+                !html.contains(absent),
+                "the form is hidden meanwhile: {html}"
+            );
+        }
+        dom.in_runtime(|| {
+            assert_eq!(
+                opinion_controller.retry.read().request,
+                Some(sent.clone()),
+                "live updates and a reload keep the exact request with its marks"
+            );
+            assert_eq!(
+                opinion_controller.recover(),
+                Some(sent.clone()),
+                "the recovery resends it unchanged"
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Confirming opinion…</button>"), "{html}");
+        assert!(!html.contains(OPINION_FORM), "{html}");
+        dom.in_runtime(|| {
+            let confirmed = opinion_controller
+                .settle(Ok(opinion_result(1, Some(5))))
+                .expect("confirmed");
+            opinion_controller.report(true, opinion_text(&confirmed));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(!html.contains("client-opinion-error"), "{html}");
+        assert!(html.contains("<p id=\"client-opinion-result\" role=\"status\" tabindex=\"-1\">Client opinion recorded as statement 1. It changed the existing context at Topic v5.</p>"), "{html}");
+        assert!(
+            html.contains("<summary>Record a client opinion</summary>"),
+            "{html}"
+        );
+        dom.in_runtime(|| assert_eq!(opinion_controller.retry.read().request, None));
+    }
+
+    #[test]
+    fn only_a_reload_after_a_conflict_starts_a_new_opinion_command() {
+        let mut dom = records_dom(relay(vec![]));
+        let probe = probe(&mut dom);
+        let opinion_controller = dom.in_runtime(|| *probe.opinion.peek()).expect("mounted");
+        let first = dom.in_runtime(|| {
+            let mut retry = opinion_controller.retry;
+            let first = retry
+                .write()
+                .submit(0, |_| opinion_request("Weekly"))
+                .expect("sent");
+            assert_eq!(opinion_controller.settle(Err(offline())), None);
+            let mut reload = probe.reload;
+            reload += 1;
+            first
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!(
+                opinion_controller.retry.read().request,
+                Some(first.clone()),
+                "a reload keeps an unknown request"
+            );
+            assert_eq!(opinion_controller.recover(), Some(first.clone()));
+            assert_eq!(
+                opinion_controller.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("client-opinion-recovery"), "{html}");
+        assert!(
+            html.contains("<summary>Record a client opinion</summary>"),
+            "{html}"
+        );
+        dom.in_runtime(|| {
+            let mut retry = opinion_controller.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted command"
+            );
+            let fresh = retry
+                .write()
+                .submit(0, |_| opinion_request("Weekly"))
+                .expect("sent");
+            assert_ne!(fresh.command_id, first.command_id);
         });
     }
 }

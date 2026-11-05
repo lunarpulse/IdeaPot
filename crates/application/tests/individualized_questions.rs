@@ -803,6 +803,7 @@ impl World {
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         };
         self.wb(who, action).await
     }

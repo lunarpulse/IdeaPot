@@ -1727,3 +1727,204 @@ fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
     verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
         .expect("canonical payload preserved");
 }
+
+#[test]
+fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        client_relay_stream_id, ClaimRecorded, ClaimReviewed, ClientChannel, ClientRelayEvent,
+        ClientStatementCitation, ClientStatementKind, ClientStatementRecorded, ContentRef,
+        ContributionForm, EpistemicState, MaterialCitation,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128, version: u64| ContentRef {
+        content_id: id(n),
+        version,
+    };
+    let citation = |n: u128| ClientStatementCitation {
+        statement_id: id(n),
+        version: 1,
+    };
+
+    // The entry 1 statement golden values with kind `Opinion`: the payload
+    // keeps entry 1's key set, `kind` is the bare variant name and no
+    // question is stored.
+    let opinion = DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(
+        ClientStatementRecorded {
+            statement: 1,
+            statement_id: id(2),
+            topic_id: id(1),
+            topic_version: 7,
+            kind: ClientStatementKind::Opinion,
+            quote: reference(6, 1),
+            speaker: reference(7, 1),
+            channel: ClientChannel::Email,
+            source_time_micros: 1_762_128_000_000_000,
+            recorder: id(4),
+            changes: None,
+        },
+    ));
+    let recorded = record_of(&opinion, client_relay_stream_id(id(1)));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/client_relay_statement_recorded_opinion.canonical.hex"
+        ))
+    );
+    let stored = recorded.header.payload.as_bytes();
+    assert!(contains(stored, b"Opinion"));
+    assert!(!contains(stored, b"question"));
+    let wire = recorded_event_to_wire(&recorded).expect("client opinion wire");
+    assert_eq!(wire.kind, "ClientRelay");
+    let outer = wire.payload.as_object().expect("externally tagged event");
+    assert_eq!(outer.len(), 1);
+    let fields = outer["ClientStatementRecorded"]
+        .as_object()
+        .expect("client statement fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "channel",
+            "kind",
+            "quote",
+            "recorder",
+            "source_time_micros",
+            "speaker",
+            "statement",
+            "statement_id",
+            "topic_id",
+            "topic_version",
+        ]
+    );
+    for key in &keys {
+        assert!(contains(stored, key.as_bytes()), "canonical key {key}");
+    }
+    assert_eq!(fields["kind"], serde_json::json!("Opinion"));
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event("ClientRelay", &metadata).expect("client relay codec");
+    assert_eq!(rebuilt, opinion);
+    verify_reconstructed_event_payload("ClientRelay", &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+
+    // The workbench claim goldens with and without citations: `None` keeps
+    // the existing bytes and has no `interprets` key; a citing record, a
+    // replacing review and a clearing review (present-empty) carry the key
+    // in both the payload and the canonical map.
+    let claim = ClaimRecorded {
+        schema_version: 1,
+        topic_id: id(1),
+        claim_id: id(14),
+        body: reference(15, 1),
+        form: ContributionForm::Insight,
+        state: EpistemicState::ConditionalAssumption,
+        evidence: vec![MaterialCitation {
+            material_id: id(9),
+            version: 1,
+        }],
+        condition: Some(reference(16, 1)),
+        scope: None,
+        review_result: None,
+        contributor: id(2),
+        interprets: None,
+    };
+    let review = ClaimReviewed {
+        schema_version: 1,
+        topic_id: id(1),
+        claim_id: id(14),
+        state: EpistemicState::VerifiedFact,
+        evidence: vec![MaterialCitation {
+            material_id: id(9),
+            version: 1,
+        }],
+        condition: Some(reference(16, 2)),
+        result: reference(17, 1),
+        reviewer: id(2),
+        interprets: None,
+    };
+    let cases = [
+        (
+            DomainEvent::ClaimRecorded(claim.clone()),
+            "ClaimRecorded",
+            None,
+            include_str!("../../domain/tests/golden/workbench_claim_recorded.canonical.hex"),
+        ),
+        (
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                interprets: Some(vec![citation(20), citation(21)]),
+                ..claim
+            }),
+            "ClaimRecorded",
+            Some(serde_json::json!([
+                { "statement_id": id(20), "version": 1 },
+                { "statement_id": id(21), "version": 1 },
+            ])),
+            include_str!(
+                "../../domain/tests/golden/workbench_claim_recorded_interprets.canonical.hex"
+            ),
+        ),
+        (
+            DomainEvent::ClaimReviewed(review.clone()),
+            "ClaimReviewed",
+            None,
+            include_str!("../../domain/tests/golden/workbench_claim_reviewed.canonical.hex"),
+        ),
+        (
+            DomainEvent::ClaimReviewed(ClaimReviewed {
+                interprets: Some(vec![citation(20)]),
+                ..review.clone()
+            }),
+            "ClaimReviewed",
+            Some(serde_json::json!([{ "statement_id": id(20), "version": 1 }])),
+            include_str!(
+                "../../domain/tests/golden/workbench_claim_reviewed_interprets.canonical.hex"
+            ),
+        ),
+        (
+            DomainEvent::ClaimReviewed(ClaimReviewed {
+                interprets: Some(vec![]),
+                ..review
+            }),
+            "ClaimReviewed",
+            Some(serde_json::json!([])),
+            include_str!(
+                "../../domain/tests/golden/workbench_claim_reviewed_interprets_cleared.canonical.hex"
+            ),
+        ),
+    ];
+    for (domain, kind, interprets, golden) in cases {
+        let recorded = record_of(&domain, id(14));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{kind}");
+        let stored = recorded.header.payload.as_bytes();
+        assert_eq!(contains(stored, b"interprets"), interprets.is_some());
+        let wire = recorded_event_to_wire(&recorded).expect("claim wire");
+        assert_eq!(wire.kind, kind);
+        let fields = wire.payload.as_object().expect("claim fields");
+        assert_eq!(fields.get("interprets"), interprets.as_ref(), "{kind}");
+        // Every present payload key is a canonical key; absent options are
+        // `null` in the payload and absent from the canonical map.
+        for (key, value) in fields {
+            if !value.is_null() {
+                assert!(
+                    contains(stored, key.as_bytes()),
+                    "{kind}: canonical key {key}"
+                );
+            }
+        }
+        // Citations are canonical `{statement_id, version}` maps; a cleared
+        // list encodes as present-empty.
+        assert_eq!(
+            contains(stored, b"statement_id"),
+            interprets
+                .as_ref()
+                .is_some_and(|cited| cited != &serde_json::json!([])),
+            "{kind}"
+        );
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(kind, &metadata).expect("claim codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload(kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+}

@@ -877,16 +877,31 @@ async fn resolve(
                         if let Some((statement, source)) =
                             context_reason::client_statement_source(viewer, snapshot, cause.cause())
                         {
-                            let ClientStatementKind::Answer { question } = statement.kind;
-                            description = Some(format!(
-                                "Client statement {} (an answer to question {question}) changes the existing context.",
-                                statement.statement
-                            ));
+                            let (statement_kind, question, sentence) = match statement.kind {
+                                ClientStatementKind::Answer { question } => (
+                                    ClientStatementKindWire::Answer,
+                                    Some(question),
+                                    format!(
+                                        "Client statement {} (an answer to question {question}) changes the existing context.",
+                                        statement.statement
+                                    ),
+                                ),
+                                ClientStatementKind::Opinion => (
+                                    ClientStatementKindWire::Opinion,
+                                    None,
+                                    format!(
+                                        "Client statement {} (a client opinion) changes the existing context.",
+                                        statement.statement
+                                    ),
+                                ),
+                            };
+                            description = Some(sentence);
                             kind = ImpactCauseKindWire::ClientStatementRecorded;
                             // The row names no changer and no reason: the words
                             // are the client's, quoted in `client_statement`.
                             change.client_statement = Some(ImpactClientStatementWire {
                                 statement: statement.statement,
+                                kind: statement_kind,
                                 question,
                                 quote: body(content, &statement.quote).await?,
                                 speaker: body(content, &statement.speaker).await?,
@@ -1212,6 +1227,7 @@ mod client_statement_tests {
                 form: ContributionForm::Claim,
                 state: EpistemicState::ConditionalAssumption,
                 evidence: Vec::new(),
+                interprets: None,
                 condition: None,
                 scope: None,
                 review_result: None,

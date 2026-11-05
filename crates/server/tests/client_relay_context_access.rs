@@ -41,8 +41,9 @@ use ideapot_wire::{
     },
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
     ClientChannelWire, ClientContextMarkWire, ClientContextTargetKindWire, ClientContextTargetWire,
-    ClientRelayResultWire, ClientRelayWire, ImpactCauseKindWire, ImpactClaimRoleWire,
-    ImpactReconsiderationWire, ImpactReviewWire, PoseClientQuestionWire, RecordClientAnswerWire,
+    ClientRelayResultWire, ClientRelayWire, ClientStatementKindWire, ImpactCauseKindWire,
+    ImpactClaimRoleWire, ImpactReconsiderationWire, ImpactReviewWire, PoseClientQuestionWire,
+    RecordClientAnswerWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -80,6 +81,22 @@ fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
 fn shared_relay(mut read: ClientRelayWire) -> String {
     read.read_at_micros = 0;
     serde_json::to_string(&read).expect("client relay DTO")
+}
+
+/// The claims that currently interpret a client statement (epic 6 entry 4):
+/// S-11 may carry their ids next to the context candidates.
+fn cited_claims(read: &ClientRelayWire) -> BTreeSet<Uuid> {
+    read.questions
+        .iter()
+        .flat_map(|question| &question.answers)
+        .flat_map(|answer| &answer.interpretations)
+        .chain(
+            read.opinions
+                .iter()
+                .flat_map(|opinion| &opinion.interpretations),
+        )
+        .map(|interpretation| interpretation.claim_id)
+        .collect()
 }
 
 /// The S-09 read without its clock and the viewer's own check and
@@ -177,6 +194,7 @@ fn claim(body: &str) -> WorkbenchActionWire {
         condition: None,
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     }
 }
 
@@ -552,8 +570,9 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
 
     // Every member reads the same S-11: the candidates and the marked
     // targets, whose only identifiers are the candidate claim and invariant
-    // ids every member already reads on S-02.
-    let allowed: BTreeSet<Uuid> = [claim_a, claim_b, invariant].into();
+    // ids every member already reads on S-02 (and the ids of claims that
+    // interpret a statement, none here).
+    let allowed_candidate_ids: BTreeSet<Uuid> = [claim_a, claim_b, invariant].into();
     let mut reads = Vec::new();
     for who in [owner, related, consultant] {
         let value = relay(who, topic).await;
@@ -644,6 +663,10 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
             ]
         );
         assert_eq!(keys_of(&change.targets[0]), ["kind", "text", "version"]);
+        let allowed: BTreeSet<Uuid> = allowed_candidate_ids
+            .union(&cited_claims(&value))
+            .copied()
+            .collect();
         let json = shared_relay(value);
         let found = uuids(&json);
         assert_eq!(found, allowed, "reader {who}: {json}");
@@ -697,6 +720,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
             keys_of(statement),
             [
                 "channel",
+                "kind",
                 "question",
                 "quote",
                 "recorded_at_micros",
@@ -708,7 +732,10 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
                 "topic_version"
             ]
         );
-        assert_eq!((statement.statement, statement.question), (1, 1));
+        assert_eq!(
+            (statement.statement, statement.question, statement.kind),
+            (1, Some(1), ClientStatementKindWire::Answer)
+        );
         assert_eq!(
             (statement.quote.as_str(), statement.speaker.as_str()),
             (QUOTE, SPEAKER)

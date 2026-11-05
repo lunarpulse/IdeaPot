@@ -241,6 +241,7 @@ fn claim(body: &str, state: &str, evidence: Vec<MaterialCitationWire>) -> Workbe
         condition: None,
         scope: None,
         review_result: (state == "Verified fact").then(|| "The cited source was checked.".into()),
+        interprets: Vec::new(),
     }
 }
 

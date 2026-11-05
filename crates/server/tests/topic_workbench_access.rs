@@ -300,6 +300,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             condition: Some("Run a pilot".into()),
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
     )
     .await
@@ -396,6 +397,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
         WorkbenchActionWire::ReviewClaim {
             claim_id: claim,
@@ -404,6 +406,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             state: "Uncertainty".into(),
             evidence: vec![],
             result: "Review".into(),
+            interprets: None,
         },
         WorkbenchActionWire::RelateClaim {
             claim_id: claim,
@@ -436,6 +439,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -453,6 +457,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
     )
     .await
@@ -513,6 +518,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
     ] {
         let before = store

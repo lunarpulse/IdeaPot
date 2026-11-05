@@ -210,10 +210,12 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// Objection review links, claim-correction causes, invariant-revision causes,
 /// artifact link/impact facts, sharing policy facts, reconsideration facts
 /// (official record, cause and confirmation event ids), participation scope
-/// objection facts (objection, party and judgment event ids) and client relay
+/// objection facts (objection, party and judgment event ids), client relay
 /// facts (question, statement, author and recorder ids, marked context
-/// targets and their client statement cause) were introduced after durable
-/// UUID identities; they have no historical numeric representation.
+/// targets and their client statement cause) and claim interpretation
+/// citations (client statement ids and wording versions) were introduced
+/// after durable UUID identities; they have no historical numeric
+/// representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -764,6 +766,95 @@ mod tests {
                     sequence,
                     stream,
                     1,
+                    command,
+                    json!({ "event": payload, "event_id": sequence }),
+                )
+            })
+            .collect();
+        let planned = plan_legacy_identity(rows).unwrap();
+        assert_eq!(planned.len(), payloads.len());
+        for (planned, original) in planned.iter().zip(&payloads) {
+            assert_eq!(&planned.metadata["event"], original);
+        }
+    }
+
+    #[test]
+    fn claim_interpretation_references_do_not_acquire_legacy_rewrites() {
+        let topic = Uuid::from_u128(90);
+        let claim = Uuid::from_u128(91);
+        let citations = json!([
+            { "statement_id": Uuid::from_u128(96), "version": 1 },
+            { "statement_id": Uuid::from_u128(97), "version": 1 }
+        ]);
+        // A client opinion: the entry 1 statement shape with a bare kind.
+        let opinion = json!({ "ClientRelay": { "ClientStatementRecorded": {
+            "statement": 2,
+            "statement_id": Uuid::from_u128(97),
+            "topic_id": topic,
+            "topic_version": 6,
+            "kind": "Opinion",
+            "quote": { "content_id": Uuid::from_u128(98), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(99), "version": 1 },
+            "channel": "Meeting",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "recorder": Uuid::from_u128(94)
+        }}});
+        // Citing claims carry statement entity ids and small numeric
+        // versions, neither of which is a legacy event reference; a
+        // clearing review carries a present-empty list.
+        let recorded = json!({
+            "schema_version": 1,
+            "claim_id": claim,
+            "topic_id": topic,
+            "body": { "content_id": Uuid::from_u128(92), "version": 1 },
+            "form": "Claim",
+            "state": "Uncertainty",
+            "evidence": [],
+            "condition": null,
+            "scope": null,
+            "review_result": null,
+            "contributor": Uuid::from_u128(94),
+            "interprets": citations
+        });
+        let replaced = json!({
+            "schema_version": 1,
+            "claim_id": claim,
+            "topic_id": topic,
+            "state": "Uncertainty",
+            "evidence": [],
+            "condition": null,
+            "result": { "content_id": Uuid::from_u128(93), "version": 1 },
+            "reviewer": Uuid::from_u128(94),
+            "interprets": [{ "statement_id": Uuid::from_u128(96), "version": 1 }]
+        });
+        let mut cleared = replaced.clone();
+        cleared["interprets"] = json!([]);
+        let payloads = [opinion, recorded, replaced, cleared];
+        for original in &payloads {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(&payload, original);
+        }
+        // Planned as pending rows on their own streams, every payload keeps
+        // its current UUID references verbatim.
+        let command = Uuid::from_u128(110);
+        let rows = payloads
+            .iter()
+            .zip([
+                (Uuid::from_u128(111), 1),
+                (claim, 1),
+                (claim, 2),
+                (claim, 3),
+            ])
+            .zip(1i64..)
+            .map(|((payload, (stream, version)), sequence)| {
+                row(
+                    sequence,
+                    stream,
+                    version,
                     command,
                     json!({ "event": payload, "event_id": sequence }),
                 )

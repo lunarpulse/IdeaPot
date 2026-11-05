@@ -1,17 +1,21 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-11 client relay: the questions the team keeps for the client and the
-//! client's answers, recorded verbatim by topic members.
+//! S-11 client relay: the questions the team keeps for the client, the
+//! client's answers and opinions, recorded verbatim by topic members, and
+//! under each statement the team's interpretations (claims citing it).
 //!
 //! Every current topic member reads the same records; there is no per-viewer
-//! field. The only identifiers are the request's `command_id` and `topic_id`
-//! and the `claim_id`/`invariant_id` of the records an answer may mark, which
-//! every member already reads on S-02 and S-08; questions and statements are
+//! field. The only identifiers are the request's `command_id` and `topic_id`,
+//! the `claim_id`/`invariant_id` of the records a statement may mark, which
+//! every member already reads on S-02 and S-08, and the `claim_id` of an
+//! interpretation, also an S-02 claim; questions and statements are
 //! addressed by their per-topic numbers and members appear as handles (former
 //! members as `a former member`). The client's speaker is display text, never
 //! an account. Optional fields always serialize (as `null`) so the key set of
 //! every type is fixed; only the context-change additions (`changes`,
-//! `context_topic_version`, `context_change`, `context_targets`) are omitted
-//! when absent or empty, so an unmarked relay keeps its earlier bytes.
+//! `context_topic_version`, `context_change`, `context_targets`) and the
+//! opinion and interpretation additions (`opinions`, `interpretations`) are
+//! omitted when absent or empty, so a relay without them keeps its earlier
+//! bytes.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +39,15 @@ pub enum ClientQuestionStatusWire {
     AnswerRecorded,
 }
 
+/// What a client statement is: an answer to a kept question or an opinion
+/// the client volunteered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientStatementKindWire {
+    Answer,
+    Opinion,
+}
+
 /// Request to keep a question the team wants to confirm with the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +65,24 @@ pub struct RecordClientAnswerWire {
     pub command_id: Uuid,
     pub topic_id: Uuid,
     pub question: u64,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    pub source_time_micros: i64,
+    /// What the client's words change, in the order marked; omitted when
+    /// nothing is marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ClientContextMarkWire>,
+}
+
+/// Request to record what the client said on their own, not as an answer to
+/// a kept question. `source_time_micros` is UTC midnight of the day the
+/// client said it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordClientOpinionWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
     pub quote: String,
     pub speaker: String,
     pub channel: ClientChannelWire,
@@ -84,6 +115,18 @@ pub struct ClientRelayResultWire {
     pub context_topic_version: Option<u64>,
 }
 
+/// Result of recording a client opinion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientOpinionResultWire {
+    /// The recorded statement's number.
+    pub statement: u64,
+    pub cursor: String,
+    /// The topic version a marked opinion advanced the context to; omitted
+    /// for an unmarked opinion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+}
+
 /// The S-11 client relay screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayWire {
@@ -95,6 +138,10 @@ pub struct ClientRelayWire {
     /// What an answer may mark; omitted when the topic has none.
     #[serde(default, skip_serializing_if = "ClientContextCandidatesWire::is_empty")]
     pub context_targets: ClientContextCandidatesWire,
+    /// Newest first (descending statement number); omitted when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opinions: Vec<ClientOpinionWire>,
 }
 
 /// The records of this topic an answer may mark as changed, the same for
@@ -198,4 +245,49 @@ pub struct ClientAnswerWire {
     /// Omitted when the statement is not marked as changing the context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_change: Option<ClientContextChangeWire>,
+    /// The claims that currently cite this statement, in claim record order;
+    /// omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interpretations: Vec<ClientInterpretationWire>,
+}
+
+/// A client opinion: the same source fields as an answer, without a
+/// question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientOpinionWire {
+    pub statement: u64,
+    /// The client's words, verbatim.
+    pub quote: String,
+    /// Who said it on the client side (display text).
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the client said it.
+    pub source_time_micros: i64,
+    /// The recorder's handle.
+    pub recorder: String,
+    /// The topic version the opinion was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+    /// Omitted when the statement is not marked as changing the context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_change: Option<ClientContextChangeWire>,
+    /// The claims that currently cite this statement, in claim record order;
+    /// omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interpretations: Vec<ClientInterpretationWire>,
+}
+
+/// A team interpretation of a client statement: an S-02 claim that currently
+/// cites it, written by the team and never a client statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInterpretationWire {
+    pub claim_id: Uuid,
+    /// The claim's current version (S-02 `ClaimWire.version`).
+    pub version: u64,
+    /// The claim body.
+    pub text: String,
+    /// The claim's current epistemic state label.
+    pub state: String,
+    /// The claim author's handle.
+    pub author: String,
 }

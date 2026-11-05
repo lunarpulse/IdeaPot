@@ -42,9 +42,9 @@ pub(super) async fn client_relay_context(
     use ideapot_kernel::sha2::{Digest, Sha256};
     use ideapot_wire::{
         ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
-        ExecutionStateWire, ImpactCauseKindWire, ImpactChangeWire, ImpactClaimReviewWire,
-        ImpactClaimRoleWire, ImpactClaimWire, ImpactClientStatementWire, ImpactReconsiderationWire,
-        JudgmentRequestEffectWire,
+        ClientStatementKindWire, ExecutionStateWire, ImpactCauseKindWire, ImpactChangeWire,
+        ImpactClaimReviewWire, ImpactClaimRoleWire, ImpactClaimWire, ImpactClientStatementWire,
+        ImpactReconsiderationWire, JudgmentRequestEffectWire,
     };
 
     const TOPIC: Uuid = Uuid::from_u128(0x6A300);
@@ -465,6 +465,7 @@ pub(super) async fn client_relay_context(
             scope: None,
             review_result: None,
             contributor: owner,
+            interprets: None,
         };
         officialization_events(
             &mut seed,
@@ -562,6 +563,7 @@ pub(super) async fn client_relay_context(
                 condition: None,
                 result: reference(identity - 0x6A360 + 16),
                 reviewer: owner,
+                interprets: None,
             })],
         );
         p.commit
@@ -930,7 +932,8 @@ pub(super) async fn client_relay_context(
         row.client_statement,
         Some(ImpactClientStatementWire {
             statement: 1,
-            question: 1,
+            question: Some(1),
+            kind: ClientStatementKindWire::Answer,
             quote: QUOTE_ONE.into(),
             speaker: SPEAKER_ONE.into(),
             channel: ClientChannelWire::Meeting,

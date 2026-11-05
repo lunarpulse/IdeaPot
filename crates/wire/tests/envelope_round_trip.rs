@@ -3649,7 +3649,7 @@ fn impact_row_names_its_participation_objection_only_when_it_is_the_cause() {
 fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
     use ideapot_wire::{
         ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
-        ImpactCauseKindWire, ImpactChangeWire, ImpactClientStatementWire,
+        ClientStatementKindWire, ImpactCauseKindWire, ImpactChangeWire, ImpactClientStatementWire,
     };
     let plain = sparse_impact_change();
     assert!(!serde_json::to_string(&plain)
@@ -3660,7 +3660,8 @@ fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
         .contains("client_statement"));
     let statement = ImpactClientStatementWire {
         statement: 1,
-        question: 1,
+        kind: ClientStatementKindWire::Answer,
+        question: Some(1),
         quote: "We need the pilot by March.".into(),
         speaker: "Ms. Han, client PM".into(),
         channel: ClientChannelWire::Meeting,
@@ -3685,6 +3686,7 @@ fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
         keys(&statement),
         [
             "channel",
+            "kind",
             "question",
             "quote",
             "recorded_at_micros",
@@ -3719,11 +3721,38 @@ fn impact_row_carries_its_client_statement_only_when_it_is_the_cause() {
         "{text}"
     );
     assert!(text.contains(r#""channel":"meeting""#), "{text}");
+    // An answer keeps its question number as a plain number.
+    assert!(
+        text.contains(r#""statement":1,"kind":"answer","question":1,"#),
+        "{text}"
+    );
     assert_eq!(
         serde_json::from_str::<ImpactChangeWire>(&text).unwrap(),
         marked
     );
     // The statement block carries no statement, event or account id.
+    assert!(!text.contains("00000000-"), "{text}");
+
+    // An opinion row: the same keys, `kind` opinion and a `null` question.
+    let opinion = ImpactClientStatementWire {
+        statement: 2,
+        kind: ClientStatementKindWire::Opinion,
+        question: None,
+        ..marked.client_statement.clone().unwrap()
+    };
+    assert_eq!(
+        keys(&opinion),
+        keys(marked.client_statement.as_ref().unwrap())
+    );
+    let text = serde_json::to_string(&opinion).unwrap();
+    assert!(
+        text.starts_with(r#"{"statement":2,"kind":"opinion","question":null,"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ImpactClientStatementWire>(&text).unwrap(),
+        opinion
+    );
     assert!(!text.contains("00000000-"), "{text}");
 }
 
@@ -3952,6 +3981,7 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         read_at_micros: 5,
         questions: vec![],
         context_targets: ClientContextCandidatesWire::default(),
+        opinions: vec![],
     };
     assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
     assert_eq!(
@@ -3968,6 +3998,7 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         topic_version: 3,
         recorded_at_micros: 1_762_200_000_000_000,
         context_change: None,
+        interpretations: vec![],
     };
     let relay = ClientRelayWire {
         questions: vec![
@@ -4067,6 +4098,7 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
         read_at_micros: 5,
         questions: vec![],
         context_targets: candidates,
+        opinions: vec![],
     };
     let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
     expected.push("context_targets".into());
@@ -4120,6 +4152,7 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
                 },
             ],
         }),
+        interpretations: vec![],
     };
     let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
     expected.push("context_change".into());
@@ -4144,7 +4177,10 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
 
 #[test]
 fn client_relay_enums_are_snake_case() {
-    use ideapot_wire::{ClientChannelWire, ClientContextTargetKindWire, ClientQuestionStatusWire};
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextTargetKindWire, ClientQuestionStatusWire,
+        ClientStatementKindWire,
+    };
     fn check<T>(cases: &[(T, &str)])
     where
         T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug + Copy,
@@ -4176,5 +4212,427 @@ fn client_relay_enums_are_snake_case() {
         (ClientContextTargetKindWire::Invariant, r#""invariant""#),
         (ClientContextTargetKindWire::Decision, r#""decision""#),
     ]);
+    check(&[
+        (ClientStatementKindWire::Answer, r#""answer""#),
+        (ClientStatementKindWire::Opinion, r#""opinion""#),
+    ]);
+    assert!(serde_json::from_str::<ClientStatementKindWire>(r#""Opinion""#).is_err());
     assert!(serde_json::from_str::<ClientChannelWire>(r#""Email""#).is_err());
+}
+
+#[test]
+fn client_opinion_request_and_result_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextMarkWire, ClientOpinionResultWire, RecordClientAnswerWire,
+        RecordClientOpinionWire,
+    };
+    let opinion = RecordClientOpinionWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        quote: "W".into(),
+        speaker: "S".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        changes: vec![],
+    };
+    assert_eq!(
+        keys(&opinion),
+        [
+            "channel",
+            "command_id",
+            "quote",
+            "source_time_micros",
+            "speaker",
+            "topic_id"
+        ]
+    );
+    // The answer request's keys without `question`.
+    let answer = RecordClientAnswerWire {
+        command_id: opinion.command_id,
+        topic_id: opinion.topic_id,
+        question: 1,
+        quote: opinion.quote.clone(),
+        speaker: opinion.speaker.clone(),
+        channel: opinion.channel,
+        source_time_micros: opinion.source_time_micros,
+        changes: vec![],
+    };
+    let mut answer_keys = keys(&answer);
+    answer_keys.retain(|key| key != "question");
+    assert_eq!(keys(&opinion), answer_keys);
+    let text = serde_json::to_string(&opinion).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","quote":"W","speaker":"S","channel":"meeting","source_time_micros":1762128000000000}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientOpinionWire>(&text).unwrap(),
+        opinion
+    );
+    // Unknown fields fail, a question among them; an explicit empty list
+    // reads as unmarked.
+    for extra in [
+        text.replace(r#""quote":"W""#, r#""question":1,"quote":"W""#),
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","recorder":"m""#),
+        text.replace(r#""speaker":"S""#, r#""speaker":"S","kind":"opinion""#),
+    ] {
+        assert!(
+            serde_json::from_str::<RecordClientOpinionWire>(&extra).is_err(),
+            "{extra}"
+        );
+    }
+    let empty = text.replace('}', r#","changes":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<RecordClientOpinionWire>(&empty).unwrap(),
+        opinion
+    );
+    let marked = RecordClientOpinionWire {
+        changes: vec![ClientContextMarkWire::Claim {
+            claim_id: Uuid::from_u128(3),
+            version: 1,
+        }],
+        ..opinion.clone()
+    };
+    let mut expected = keys(&opinion);
+    expected.push("changes".into());
+    expected.sort();
+    assert_eq!(keys(&marked), expected);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert!(
+        text.ends_with(r#""source_time_micros":1762128000000000,"changes":[{"claim":{"claim_id":"00000000-0000-0000-0000-000000000003","version":1}}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientOpinionWire>(&text).unwrap(),
+        marked
+    );
+
+    let recorded = ClientOpinionResultWire {
+        statement: 2,
+        cursor: "c".into(),
+        context_topic_version: None,
+    };
+    assert_eq!(keys(&recorded), ["cursor", "statement"]);
+    let text = serde_json::to_string(&recorded).unwrap();
+    assert_eq!(text, r#"{"statement":2,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<ClientOpinionResultWire>(&text).unwrap(),
+        recorded
+    );
+    let advanced = ClientOpinionResultWire {
+        context_topic_version: Some(5),
+        ..recorded
+    };
+    assert_eq!(
+        keys(&advanced),
+        ["context_topic_version", "cursor", "statement"]
+    );
+    let text = serde_json::to_string(&advanced).unwrap();
+    assert_eq!(
+        text,
+        r#"{"statement":2,"cursor":"c","context_topic_version":5}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientOpinionResultWire>(&text).unwrap(),
+        advanced
+    );
+}
+
+const CLIENT_INTERPRETATION_KEYS: [&str; 5] = ["author", "claim_id", "state", "text", "version"];
+
+#[test]
+fn opinions_and_interpretations_add_only_their_keys() {
+    use ideapot_wire::{
+        ClientAnswerWire, ClientChannelWire, ClientContextCandidatesWire, ClientInterpretationWire,
+        ClientOpinionWire, ClientQuestionStatusWire, ClientQuestionWire, ClientRelayWire,
+    };
+    let interpretation = ClientInterpretationWire {
+        claim_id: Uuid::from_u128(7),
+        version: 2,
+        text: "The pilot slips to April.".into(),
+        state: "Uncertainty".into(),
+        author: "tracer_observer".into(),
+    };
+    assert_eq!(keys(&interpretation), CLIENT_INTERPRETATION_KEYS);
+    let opinion = ClientOpinionWire {
+        statement: 2,
+        quote: "Two teams are enough.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "a former member".into(),
+        topic_version: 3,
+        recorded_at_micros: 1_762_200_000_000_000,
+        context_change: None,
+        interpretations: vec![],
+    };
+    // An opinion has exactly an answer's keys.
+    assert_eq!(keys(&opinion), CLIENT_ANSWER_KEYS);
+    let answer = ClientAnswerWire {
+        statement: 1,
+        quote: "We need the pilot by March.".into(),
+        speaker: "Ms. Han, client PM".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_owner".into(),
+        topic_version: 3,
+        recorded_at_micros: 1_762_200_000_000_000,
+        context_change: None,
+        interpretations: vec![interpretation.clone()],
+    };
+    let mut expected = CLIENT_ANSWER_KEYS.map(String::from).to_vec();
+    expected.push("interpretations".into());
+    expected.sort();
+    assert_eq!(keys(&answer), expected);
+    let text = serde_json::to_string(&answer).unwrap();
+    assert!(
+        text.ends_with(r#""recorded_at_micros":1762200000000000,"interpretations":[{"claim_id":"00000000-0000-0000-0000-000000000007","version":2,"text":"The pilot slips to April.","state":"Uncertainty","author":"tracer_observer"}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientAnswerWire>(&text).unwrap(),
+        answer
+    );
+    let interpreted = ClientOpinionWire {
+        interpretations: vec![interpretation],
+        ..opinion.clone()
+    };
+    assert_eq!(keys(&interpreted), expected);
+
+    let relay = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![ClientQuestionWire {
+            question: 1,
+            text: "When is the pilot due?".into(),
+            author: "tracer_consultant".into(),
+            topic_version: 2,
+            posed_at_micros: 1,
+            status: ClientQuestionStatusWire::AnswerRecorded,
+            answers: vec![answer.clone()],
+        }],
+        context_targets: ClientContextCandidatesWire::default(),
+        opinions: vec![interpreted, opinion],
+    };
+    let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
+    expected.push("opinions".into());
+    expected.sort();
+    assert_eq!(keys(&relay), expected);
+    let text = serde_json::to_string(&relay).unwrap();
+    assert!(
+        text.contains(r#""opinions":[{"statement":2,"quote":"Two teams are enough.","#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        relay
+    );
+    // The only ids are the interpretations' claim ids.
+    let ids: Vec<&str> = text
+        .match_indices("00000000-")
+        .map(|(at, _)| &text[at..at + 36])
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "00000000-0000-0000-0000-000000000007",
+            "00000000-0000-0000-0000-000000000007"
+        ]
+    );
+    // Entry 1 and 3 reads (no keys) still read, with no opinions and no
+    // interpretations.
+    let old: ClientRelayWire = serde_json::from_str(
+        r#"{"schema_version":1,"topic_version":3,"read_at_micros":5,"questions":[]}"#,
+    )
+    .unwrap();
+    assert!(old.opinions.is_empty());
+    let plain = ClientAnswerWire {
+        interpretations: vec![],
+        ..answer
+    };
+    let old: ClientAnswerWire =
+        serde_json::from_str(&serde_json::to_string(&plain).unwrap()).unwrap();
+    assert!(old.interpretations.is_empty());
+    assert_eq!(keys(&old), CLIENT_ANSWER_KEYS);
+}
+
+#[test]
+fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
+    use ideapot_wire::{
+        ClaimWire, ClientStatementCandidateWire, ClientStatementCitationWire,
+        ClientStatementKindWire, TopicWorkbenchWire, WorkbenchActionWire,
+    };
+    let cite = |statement: u64| ClientStatementCitationWire {
+        statement,
+        version: 1,
+    };
+    assert_eq!(keys(&cite(1)), ["statement", "version"]);
+
+    // Record: no citations keep the earlier request bytes.
+    let record = |interprets: Vec<ClientStatementCitationWire>| WorkbenchActionWire::RecordClaim {
+        body: "B".into(),
+        form: "Claim".into(),
+        state: "Conditional assumption".into(),
+        evidence: vec![],
+        condition: Some("C".into()),
+        scope: None,
+        review_result: None,
+        interprets,
+    };
+    let uncited = record(vec![]);
+    let earlier = r#"{"RecordClaim":{"body":"B","form":"Claim","state":"Conditional assumption","evidence":[],"condition":"C","scope":null,"review_result":null}}"#;
+    assert_eq!(serde_json::to_string(&uncited).unwrap(), earlier);
+    assert_eq!(
+        serde_json::from_str::<WorkbenchActionWire>(earlier).unwrap(),
+        uncited
+    );
+    let cited = record(vec![cite(1), cite(2)]);
+    let text = serde_json::to_string(&cited).unwrap();
+    assert!(
+        text.ends_with(r#""review_result":null,"interprets":[{"statement":1,"version":1},{"statement":2,"version":1}]}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<WorkbenchActionWire>(&text).unwrap(),
+        cited
+    );
+    assert!(!text.contains("00000000-"), "{text}");
+
+    // Review: no key keeps the citations, an empty list clears them, a list
+    // replaces them.
+    let review =
+        |interprets: Option<Vec<ClientStatementCitationWire>>| WorkbenchActionWire::ReviewClaim {
+            claim_id: Uuid::from_u128(3),
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            result: "R".into(),
+            interprets,
+        };
+    let keep = review(None);
+    let earlier = r#"{"ReviewClaim":{"claim_id":"00000000-0000-0000-0000-000000000003","version":1,"condition":null,"state":"Uncertainty","evidence":[],"result":"R"}}"#;
+    assert_eq!(serde_json::to_string(&keep).unwrap(), earlier);
+    assert_eq!(
+        serde_json::from_str::<WorkbenchActionWire>(earlier).unwrap(),
+        keep
+    );
+    for (interprets, tail) in [
+        (Some(vec![]), r#""result":"R","interprets":[]}}"#),
+        (
+            Some(vec![cite(1)]),
+            r#""result":"R","interprets":[{"statement":1,"version":1}]}}"#,
+        ),
+    ] {
+        let action = review(interprets);
+        let text = serde_json::to_string(&action).unwrap();
+        assert!(text.ends_with(tail), "{text}");
+        assert_eq!(
+            serde_json::from_str::<WorkbenchActionWire>(&text).unwrap(),
+            action
+        );
+    }
+
+    // A claim read: the citations are numbers, omitted when there are none.
+    let legacy = r#"{"claim_id":"00000000-0000-0000-0000-000000000001","version":1,"body":"Claim","form":"Claim","state":"Uncertainty","contributor":"owner","evidence":[],"inaccessible_evidence_count":0,"condition":null,"scope":null,"review_history":[],"evidence_unavailable_count":0}"#;
+    let claim: ClaimWire = serde_json::from_str(legacy).unwrap();
+    assert!(claim.interprets.is_empty());
+    assert_eq!(serde_json::to_string(&claim).unwrap(), legacy);
+    let interpreting = ClaimWire {
+        interprets: vec![cite(2)],
+        ..claim.clone()
+    };
+    let mut expected = keys(&claim);
+    expected.push("interprets".into());
+    expected.sort();
+    assert_eq!(keys(&interpreting), expected);
+    let text = serde_json::to_string(&interpreting).unwrap();
+    assert!(
+        text.ends_with(
+            r#""evidence_unavailable_count":0,"interprets":[{"statement":2,"version":1}]}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClaimWire>(&text).unwrap(),
+        interpreting
+    );
+
+    // The workbench read: the statements a claim may cite, omitted when the
+    // topic has none.
+    let workbench = TopicWorkbenchWire {
+        schema_version: 1,
+        topic_id: Uuid::from_u128(1),
+        title: "Topic".into(),
+        purpose: "Purpose".into(),
+        purpose_version: 1,
+        purpose_change: None,
+        topic_version: 3,
+        read_at_micros: 5,
+        related_members: vec![],
+        invariants: vec![],
+        materials: vec![],
+        claims: vec![],
+        relations: vec![],
+        summary: vec![],
+        inaccessible_evidence_count: 0,
+        client_statements: vec![],
+    };
+    let plain = serde_json::to_string(&workbench).unwrap();
+    assert!(!plain.contains("client_statements"), "{plain}");
+    assert_eq!(
+        serde_json::from_str::<TopicWorkbenchWire>(&plain).unwrap(),
+        workbench
+    );
+    let candidates = vec![
+        ClientStatementCandidateWire {
+            statement: 1,
+            version: 1,
+            kind: ClientStatementKindWire::Answer,
+            question: Some(1),
+            recorder: "tracer_consultant".into(),
+            source_time_micros: 1_762_128_000_000_000,
+        },
+        ClientStatementCandidateWire {
+            statement: 2,
+            version: 1,
+            kind: ClientStatementKindWire::Opinion,
+            question: None,
+            recorder: "a former member".into(),
+            source_time_micros: 1_762_128_000_000_000,
+        },
+    ];
+    for candidate in &candidates {
+        assert_eq!(
+            keys(candidate),
+            [
+                "kind",
+                "question",
+                "recorder",
+                "source_time_micros",
+                "statement",
+                "version"
+            ]
+        );
+    }
+    assert_eq!(
+        serde_json::to_string(&candidates).unwrap(),
+        r#"[{"statement":1,"version":1,"kind":"answer","question":1,"recorder":"tracer_consultant","source_time_micros":1762128000000000},{"statement":2,"version":1,"kind":"opinion","question":null,"recorder":"a former member","source_time_micros":1762128000000000}]"#
+    );
+    let with = TopicWorkbenchWire {
+        client_statements: candidates,
+        ..workbench.clone()
+    };
+    let mut expected = keys(&workbench);
+    expected.push("client_statements".into());
+    expected.sort();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(
+        serde_json::from_str::<TopicWorkbenchWire>(&text).unwrap(),
+        with
+    );
+    // Only the topic id is an id; statements carry none.
+    assert_eq!(text.matches("00000000-").count(), 1, "{text}");
 }

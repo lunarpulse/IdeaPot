@@ -71,6 +71,25 @@ impl CanonicalEncode for MaterialCitation {
     }
 }
 
+/// One client statement a team-interpretation claim cites: the statement's
+/// entity id on its topic's client relay and the wording version the claim
+/// interprets. A citation is never evidence: it does not count towards a
+/// verified fact's readable evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientStatementCitation {
+    pub statement_id: Uuid,
+    pub version: u64,
+}
+
+impl CanonicalEncode for ClientStatementCitation {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("statement_id", &self.statement_id);
+        enc.field("version", &self.version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimRecorded {
     pub schema_version: u32,
@@ -84,6 +103,11 @@ pub struct ClaimRecorded {
     pub scope: Option<ContentRef>,
     pub review_result: Option<ContentRef>,
     pub contributor: Uuid,
+    /// `None` = not an interpretation (absent from the canonical bytes);
+    /// `Some` = the cited client statements in statement-number order, never
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interprets: Option<Vec<ClientStatementCitation>>,
 }
 
 impl CanonicalEncode for ClaimRecorded {
@@ -95,6 +119,7 @@ impl CanonicalEncode for ClaimRecorded {
         enc.field("contributor", &self.contributor);
         enc.field("evidence", &self.evidence);
         enc.field("form", &self.form);
+        enc.field("interprets", &self.interprets);
         enc.field("review_result", &self.review_result);
         enc.field("schema_version", &self.schema_version);
         enc.field("scope", &self.scope);
@@ -116,6 +141,8 @@ pub struct RecordClaim {
     pub scope: Option<ContentRef>,
     pub review_result: Option<ContentRef>,
     pub contributor: Uuid,
+    /// The cited client statements; empty when the claim interprets none.
+    pub interprets: Vec<ClientStatementCitation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +155,10 @@ pub struct ClaimReviewed {
     pub condition: Option<ContentRef>,
     pub result: ContentRef,
     pub reviewer: Uuid,
+    /// `None` = the citations stay as they are (absent from the canonical
+    /// bytes); `Some` = they are replaced, `Some(empty)` clearing them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interprets: Option<Vec<ClientStatementCitation>>,
 }
 
 impl CanonicalEncode for ClaimReviewed {
@@ -136,6 +167,7 @@ impl CanonicalEncode for ClaimReviewed {
         enc.field("claim_id", &self.claim_id);
         enc.field("condition", &self.condition);
         enc.field("evidence", &self.evidence);
+        enc.field("interprets", &self.interprets);
         enc.field("result", &self.result);
         enc.field("reviewer", &self.reviewer);
         enc.field("schema_version", &self.schema_version);
@@ -154,6 +186,8 @@ pub struct ReviewClaim {
     pub condition: Option<ContentRef>,
     pub result: ContentRef,
     pub reviewer: Uuid,
+    /// `None` keeps the citations; `Some` replaces them, empty clearing them.
+    pub interprets: Option<Vec<ClientStatementCitation>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +303,10 @@ pub fn decide_record(
         command.condition.as_ref(),
         command.review_result.as_ref(),
     )?;
-    if command.body.version == 0 || command.scope.as_ref().is_some_and(|r| r.version == 0) {
+    if command.body.version == 0
+        || command.scope.as_ref().is_some_and(|r| r.version == 0)
+        || command.interprets.iter().any(|c| c.version == 0)
+    {
         return Err(ClaimError::InvalidContentReference);
     }
     Ok(ClaimRecorded {
@@ -284,6 +321,7 @@ pub fn decide_record(
         scope: command.scope,
         review_result: command.review_result,
         contributor: command.contributor,
+        interprets: Some(command.interprets).filter(|cited| !cited.is_empty()),
     })
 }
 
@@ -307,6 +345,13 @@ pub fn decide_review(
         command.condition.as_ref().or(claim.condition.as_ref()),
         Some(&command.result),
     )?;
+    if command
+        .interprets
+        .as_ref()
+        .is_some_and(|cited| cited.iter().any(|c| c.version == 0))
+    {
+        return Err(ClaimError::InvalidContentReference);
+    }
     Ok(ClaimReviewed {
         schema_version: 1,
         claim_id: command.claim_id,
@@ -316,6 +361,7 @@ pub fn decide_review(
         condition: command.condition,
         result: command.result,
         reviewer: command.reviewer,
+        interprets: command.interprets,
     })
 }
 
@@ -367,6 +413,9 @@ pub fn evolve(state: &mut ClaimState, event: &crate::DomainEvent) {
                     claim.condition = Some(condition.clone());
                 }
                 claim.review_result = Some(review.result.clone());
+                if let Some(cited) = &review.interprets {
+                    claim.interprets = Some(cited.clone()).filter(|cited| !cited.is_empty());
+                }
             }
         }
         crate::DomainEvent::ClaimRelated(relation)

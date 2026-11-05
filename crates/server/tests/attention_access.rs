@@ -370,6 +370,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
             condition: Some("Only while the heater stays on".into()),
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
     )
     .await

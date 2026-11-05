@@ -1495,6 +1495,7 @@ impl StaleSharingFixture {
                 scope: None,
                 review_result: None,
                 contributor: owner,
+                interprets: None,
             }),
             claim_id,
             0,

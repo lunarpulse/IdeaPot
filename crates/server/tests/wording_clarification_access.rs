@@ -368,6 +368,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
             condition: Some(PREMISE_CONDITION.into()),
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         },
     )
     .await;

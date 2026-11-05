@@ -1283,6 +1283,7 @@ fn record_claim(
         condition: (state == "Conditional assumption").then(|| "Confirm with the memo".into()),
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     }
 }
 
@@ -1440,6 +1441,7 @@ async fn caused(cause: Cause, executions: bool) -> Caused {
             state: "If premise".into(),
             evidence: vec![],
             result: "Notes are kept only sometimes".into(),
+            interprets: None,
         },
     };
     let s1 = f.snapshot().await;

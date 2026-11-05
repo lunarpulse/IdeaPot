@@ -620,6 +620,7 @@ fn empty_workbench(topic_id: Uuid, topic_version: u64, now: i64) -> TopicWorkben
         invariants: Vec::new(),
         materials: Vec::new(),
         claims: Vec::new(),
+        client_statements: Vec::new(),
         relations: Vec::new(),
         summary: Vec::new(),
         inaccessible_evidence_count: 0,

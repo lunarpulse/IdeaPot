@@ -33,12 +33,12 @@ use crate::{
 use ideapot_domain::{
     agreement::decision_stream_id,
     cause::{ChangeCause, ChangeCauseKind},
-    claim::EpistemicState,
+    claim::{ClientStatementCitation, EpistemicState},
     client_relay::{
         self, check_context_marks, client_relay_stream_id, context_cause, ClientChannel,
         ClientContextFacts, ClientContextMark, ClientContextTarget, ClientRelayError,
         ClientRelayEvent, ClientRelayState, ClientStatementRecorded, PoseClientQuestion,
-        RecordClientAnswer,
+        RecordClientAnswer, RecordClientOpinion,
     },
     topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
 };
@@ -49,8 +49,8 @@ use ideapot_kernel::{
 use ideapot_wire::{
     ClientAnswerWire, ClientChannelWire, ClientClaimCandidateWire, ClientContextCandidatesWire,
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
-    ClientDecisionCandidateWire, ClientInvariantCandidateWire, ClientQuestionStatusWire,
-    ClientQuestionWire, ClientRelayWire,
+    ClientDecisionCandidateWire, ClientInterpretationWire, ClientInvariantCandidateWire,
+    ClientOpinionWire, ClientQuestionStatusWire, ClientQuestionWire, ClientRelayWire,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -58,6 +58,7 @@ use std::{collections::BTreeMap, sync::Arc};
 const SERVICE: &str = "client_relay";
 const POSE: &str = "PoseClientQuestion";
 const RECORD: &str = "RecordClientAnswer";
+const RECORD_OPINION: &str = "RecordClientOpinion";
 
 const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
 
@@ -108,6 +109,33 @@ pub struct RecordClientAnswerRequest {
     pub changes: Vec<ClientContextMark>,
 }
 
+/// Records the client's own, unprompted words with their source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientOpinionRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    pub changes: Vec<ClientContextMark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientOpinionReceipt {
+    pub statement: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredOpinionReceipt {
+    statement: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_topic_version: Option<u64>,
+}
+
 /// Receipt of a client relay command; the cursor is filled from the commit
 /// receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,14 +182,17 @@ fn line<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, W
 /// current) is `Conflict`, and a bad reference or stream order is the service
 /// being unavailable. Every target that is not one of this topic's claims,
 /// invariants or decision gets the same sentence.
-fn relay_error(error: ClientRelayError) -> WorkbenchError {
+pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
     match error {
         ClientRelayError::NotMember => WorkbenchError::NotFound,
         ClientRelayError::NoSuchQuestion
         | ClientRelayError::SaidAfterRecording
         | ClientRelayError::TooManyContextTargets
         | ClientRelayError::DuplicateContextTarget
-        | ClientRelayError::NoSuchContextTarget => WorkbenchError::Invalid(error.to_string()),
+        | ClientRelayError::NoSuchContextTarget
+        | ClientRelayError::TooManyCitedStatements
+        | ClientRelayError::DuplicateCitedStatement
+        | ClientRelayError::NoSuchClientStatement => WorkbenchError::Invalid(error.to_string()),
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -214,9 +245,30 @@ fn record_digest(request: &RecordClientAnswerRequest, quote: &str, speaker: &str
     length_prefixed(&mut hasher, speaker);
     hasher.update([channel_code(request.channel)]);
     hasher.update(request.source_time_micros.to_be_bytes());
-    if !request.changes.is_empty() {
-        hasher.update((request.changes.len() as u64).to_be_bytes());
-        for mark in &request.changes {
+    digest_marks(&mut hasher, &request.changes);
+    hasher.finalize().into()
+}
+
+fn opinion_digest(request: &RecordClientOpinionRequest, quote: &str, speaker: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(if request.changes.is_empty() {
+        b"client-opinion-v1"
+    } else {
+        b"client-opinion-v2"
+    });
+    hasher.update(request.topic_id.as_bytes());
+    length_prefixed(&mut hasher, quote);
+    length_prefixed(&mut hasher, speaker);
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.source_time_micros.to_be_bytes());
+    digest_marks(&mut hasher, &request.changes);
+    hasher.finalize().into()
+}
+
+fn digest_marks(hasher: &mut Sha256, marks: &[ClientContextMark]) {
+    if !marks.is_empty() {
+        hasher.update((marks.len() as u64).to_be_bytes());
+        for mark in marks {
             match *mark {
                 ClientContextMark::Claim { id, version } => {
                     hasher.update([0u8]);
@@ -235,7 +287,6 @@ fn record_digest(request: &RecordClientAnswerRequest, quote: &str, speaker: &str
             }
         }
     }
-    hasher.finalize().into()
 }
 
 fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ClientRelayReceipt, WorkbenchError> {
@@ -305,21 +356,21 @@ struct Pending {
 }
 
 /// One judged batch, ready to commit; every header carries `recorded_at`.
-struct Judged {
+struct Judged<R = StoredReceipt> {
     recorded_at: i64,
     events: Vec<Pending>,
     expected_versions: Vec<ExpectedStreamVersion>,
     content_writes: Vec<ContentWrite>,
-    stored: StoredReceipt,
+    stored: R,
 }
 
-async fn commit_judged(
+async fn commit_judged<R: Serialize>(
     ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     key: IdempotencyKey,
     digest: [u8; 32],
-    judged: Judged,
-) -> Result<ClientRelayReceipt, WorkbenchError> {
+    judged: Judged<R>,
+) -> Result<crate::CommitReceipt, WorkbenchError> {
     let correlation_id = key.key;
     let recorded_at = judged.recorded_at;
     let events = judged
@@ -341,7 +392,7 @@ async fn commit_judged(
         .collect();
     let result_bytes =
         serde_json::to_vec(&judged.stored).map_err(|_| WorkbenchError::Unavailable)?;
-    let committed = ports
+    ports
         .commit
         .commit(CommitBatch {
             expected_versions: judged.expected_versions,
@@ -356,8 +407,8 @@ async fn commit_judged(
                 result_bytes,
             },
         })
-        .await?;
-    receipt(&committed.result_bytes, committed.cursor_tokens)
+        .await
+        .map_err(WorkbenchError::from)
 }
 
 /// The client relay of the snapshot's topic, folded from its relay stream in
@@ -389,6 +440,8 @@ struct ContextClaim<'s> {
     /// Claims keep their body for good, so every version shows it.
     body: &'s ContentRef,
     state: EpistemicState,
+    contributor: Uuid,
+    interprets: &'s [ClientStatementCitation],
 }
 
 /// One invariant of the topic with every version's statement.
@@ -458,6 +511,8 @@ impl<'s> ContextRecords<'s> {
                         stream_version: 0,
                         body: &event.body,
                         state: event.state,
+                        contributor: event.contributor,
+                        interprets: event.interprets.as_deref().unwrap_or_default(),
                     });
                 }
                 DomainEvent::ClaimReviewed(event) => {
@@ -467,6 +522,9 @@ impl<'s> ContextRecords<'s> {
                     {
                         claim.version += 1;
                         claim.state = event.state;
+                        if let Some(interprets) = &event.interprets {
+                            claim.interprets = interprets;
+                        }
                     }
                 }
                 DomainEvent::TopicInvariantProposed(event)
@@ -763,8 +821,11 @@ async fn pose_inner(
         expected_versions: vec![topic_expected(facts), relay_expected(topic_id, &state)],
         content_writes,
     };
-    let receipt = commit_judged(ports, principal, key, digest, judged).await?;
-    Ok((receipt, false))
+    let committed = commit_judged(ports, principal, key, digest, judged).await?;
+    Ok((
+        receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
 }
 
 /// Records the client's answer to a question on the topic's relay stream.
@@ -878,8 +939,137 @@ async fn record_inner(
         expected_versions,
         content_writes,
     };
-    let receipt = commit_judged(ports, principal, key, digest, judged).await?;
-    Ok((receipt, false))
+    let committed = commit_judged(ports, principal, key, digest, judged).await?;
+    Ok((
+        receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
+/// Records an unprompted client opinion, sharing answer validation and the
+/// same-batch context reaction while retaining its own digest and receipt.
+pub async fn record_client_opinion(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientOpinionRequest,
+) -> Result<ClientOpinionReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        RECORD_OPINION,
+        request.topic_id,
+        opinion_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn opinion_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientOpinionReceipt, WorkbenchError> {
+    let stored: StoredOpinionReceipt =
+        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    Ok(ClientOpinionReceipt {
+        statement: stored.statement,
+        context_topic_version: stored.context_topic_version,
+        cursor: cursor_tokens
+            .into_iter()
+            .last()
+            .ok_or(WorkbenchError::Unavailable)?,
+    })
+}
+
+async fn opinion_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientOpinionRequest,
+) -> Result<(ClientOpinionReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+    }
+    check_context_marks(&request.changes).map_err(relay_error)?;
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, RECORD_OPINION, topic_id, request.command_id);
+    let digest = opinion_digest(&request, quote, speaker);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    let records = ContextRecords::of(&snapshot);
+    let context = records.facts();
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            opinion_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let mut content_writes = Vec::with_capacity(2);
+    let statement_id = ports.ids.next_uuid();
+    let quote = new_content(ports.ids, quote, &mut content_writes);
+    let speaker = new_content(ports.ids, speaker, &mut content_writes);
+    let event_id = ports.ids.next_event_id();
+    let recorded = client_relay::decide_record_opinion(
+        facts,
+        &state,
+        &context,
+        RecordClientOpinion {
+            topic_id,
+            statement_id,
+            recorder: principal_id,
+            quote,
+            speaker,
+            channel: request.channel,
+            source_time_micros: request.source_time_micros,
+            recorded_at_micros: recorded_at,
+            changes: request.changes,
+        },
+    )
+    .map_err(relay_error)?;
+    let reaction = context_reaction(
+        ports,
+        &snapshot,
+        &records,
+        &recorded,
+        event_id,
+        principal_id,
+    )?;
+    let mut expected_versions = vec![topic_expected(facts), relay_expected(topic_id, &state)];
+    let mut stored = StoredOpinionReceipt {
+        statement: recorded.statement,
+        context_topic_version: None,
+    };
+    let mut events = vec![Pending {
+        event_id,
+        stream_id: client_relay_stream_id(topic_id),
+        causation_id: key.key,
+        event: DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(recorded)),
+    }];
+    if let Some(reaction) = reaction {
+        expected_versions.extend(reaction.expected);
+        events.extend(reaction.events);
+        stored.context_topic_version = Some(reaction.topic_version);
+    }
+    let committed = commit_judged(
+        ports,
+        principal,
+        key,
+        digest,
+        Judged {
+            recorded_at,
+            stored,
+            events,
+            expected_versions,
+            content_writes,
+        },
+    )
+    .await?;
+    Ok((
+        opinion_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
 }
 
 /// The same-batch reaction of a marked statement.
@@ -1037,30 +1227,16 @@ impl ClientRelayService {
             let posed = &record.posed;
             let mut answers = Vec::new();
             for statement in state.answers_to(posed.question) {
-                let answer = &statement.recorded;
-                let context_change = match (
-                    context_cause(statement.event_id, answer),
-                    answer.changes.as_deref(),
-                ) {
-                    (Some(cause), Some(targets)) => Some(ClientContextChangeWire {
-                        topic_version: records
-                            .advanced_to(&cause)
-                            .ok_or(WorkbenchError::Unavailable)?,
-                        targets: records.targets_wire(content, targets).await?,
-                    }),
-                    _ => None,
-                };
-                answers.push(ClientAnswerWire {
-                    statement: answer.statement,
-                    quote: body(content, &answer.quote).await?,
-                    speaker: body(content, &answer.speaker).await?,
-                    channel: channel_wire(answer.channel),
-                    source_time_micros: answer.source_time_micros,
-                    recorder: member_name(&snapshot, answer.recorder),
-                    topic_version: answer.topic_version,
-                    recorded_at_micros: at(statement.event_id)?,
-                    context_change,
-                });
+                answers.push(
+                    statement_wire(
+                        content,
+                        &snapshot,
+                        &records,
+                        statement,
+                        at(statement.event_id)?,
+                    )
+                    .await?,
+                );
             }
             let status = if answers.is_empty() {
                 ClientQuestionStatusWire::NoAnswerRecorded
@@ -1077,6 +1253,31 @@ impl ClientRelayService {
                 answers,
             });
         }
+        let mut opinions = Vec::new();
+        for statement in state.statements.iter().rev().filter(|statement| {
+            statement.recorded.kind == client_relay::ClientStatementKind::Opinion
+        }) {
+            let wire = statement_wire(
+                content,
+                &snapshot,
+                &records,
+                statement,
+                at(statement.event_id)?,
+            )
+            .await?;
+            opinions.push(ClientOpinionWire {
+                statement: wire.statement,
+                quote: wire.quote,
+                speaker: wire.speaker,
+                channel: wire.channel,
+                source_time_micros: wire.source_time_micros,
+                recorder: wire.recorder,
+                topic_version: wire.topic_version,
+                recorded_at_micros: wire.recorded_at_micros,
+                context_change: wire.context_change,
+                interpretations: wire.interpretations,
+            });
+        }
         let context_targets = records.candidates_wire(content).await?;
         let topic_version = snapshot.access.facts.version;
         recheck_topic_access(&self.access, viewer, topic_id, topic_version).await?;
@@ -1086,11 +1287,62 @@ impl ClientRelayService {
                 topic_version,
                 read_at_micros: self.clock.now_micros(),
                 questions,
+                opinions,
                 context_targets,
             },
             snapshot.access.authorization_position,
         ))
     }
+}
+
+async fn statement_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    records: &ContextRecords<'_>,
+    statement: &client_relay::StatementRecord,
+    recorded_at_micros: i64,
+) -> Result<ClientAnswerWire, WorkbenchError> {
+    let recorded = &statement.recorded;
+    let context_change = match (
+        context_cause(statement.event_id, recorded),
+        recorded.changes.as_deref(),
+    ) {
+        (Some(cause), Some(targets)) => Some(ClientContextChangeWire {
+            topic_version: records
+                .advanced_to(&cause)
+                .ok_or(WorkbenchError::Unavailable)?,
+            targets: records.targets_wire(content, targets).await?,
+        }),
+        _ => None,
+    };
+    let mut interpretations = Vec::new();
+    for claim in &records.claims {
+        if claim
+            .interprets
+            .iter()
+            .any(|citation| citation.statement_id == recorded.statement_id)
+        {
+            interpretations.push(ClientInterpretationWire {
+                claim_id: claim.id,
+                version: claim.version,
+                text: body(content, claim.body).await?,
+                state: state_label(claim.state).into(),
+                author: member_name(snapshot, claim.contributor),
+            });
+        }
+    }
+    Ok(ClientAnswerWire {
+        statement: recorded.statement,
+        quote: body(content, &recorded.quote).await?,
+        speaker: body(content, &recorded.speaker).await?,
+        channel: channel_wire(recorded.channel),
+        source_time_micros: recorded.source_time_micros,
+        recorder: member_name(snapshot, recorded.recorder),
+        topic_version: recorded.topic_version,
+        recorded_at_micros,
+        context_change,
+        interpretations,
+    })
 }
 
 async fn body(

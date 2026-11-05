@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 42 spec files and 107 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 43 spec files and 110 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -885,6 +885,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `epic-officialization.spec.ts` (the epic's KF-3 integration across five accounts: officialization after explicit consensus on a wording with a linked premise, a related expert's new Topic members evidence and S-02 claim review reopening official version 1 and halting the irreversible execution in the same commit, the S-09 row with its cause, premise chain, past agreement, official version, execution requests and affected people, a linked artifact's impact fact from an invariant revision that joins the open reconsideration, a participation objection from S-09 accepted by every required party that also joins it and adds a third required judge, joint Stop, Maintain and Resume judgments that leave consensus untouched, a private AI wording suggestion and a preview refinement submitted as wording v2 that all three related members agree to and that is officialized as official version 2 with the past version kept, statement reasons and private content visible only to the right members, an unrelated member without action items, an outsider who cannot tell the topic from a random one and another topic left unchanged; and an unresolved objection, a hold and silent judges that settle nothing while officializing again leaves an unclassified execution halted; requires `DEMO_MINSEO_PASSWORD` and `DEMO_JIMIN_PASSWORD`),
 `client-relay.spec.ts` (S-11 opened from the S-02 link: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response is confirmed by resending the exact request through a live refresh and Reload, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
 `client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and Reload, advancing the topic once with one S-09 row and no reconsideration),
+`client-relay-interpretation.spec.ts` (a member who is not related recording a client answer and, without a question, a client opinion with the exact request and result keys, shown live on two S-11 apart from the answer as **Client opinion (client statement, verbatim)** with who said it, the channel, the date and the recorder and **No team interpretation recorded** under both statements; the owner's open S-02 offering both statements to cite by number, kind, date and recorder handle only, without reloading, with the exact candidate keys and no client words; two related members each recording a claim that interprets them, sent as ascending `{statement, version}` citations, shown live under each cited statement as **Team interpretation (written by the team, not a client statement)** with the claim text, its state, author and version and an S-02 link, the same for every member with only the two claim ids, and S-02 marking each claim as the team's interpretation with links to the cited statements; a review that keeps the citation (no `interprets` key) and one that removes a citation changing only the interpretation lines while every statement stays as recorded; a verified fact citing only a client statement refused with the existing evidence wording; content-free `claim` and `client_relay` notifications only and the topic version unchanged; another topic's statement number, an unknown number and version 0 refused with one identical answer, a later version and the same command with another citation conflicting, nine and repeated citations refused, all with nothing written; a nonmember's claim answered like an unknown topic and a removed member's original claim request answered `not found` while the interpretation stays, written by **a former member**; and a client opinion and a citing claim whose lost responses are confirmed by resending their exact requests after Reload, recording each once, then a marked client opinion advancing the topic once with the S-09 cause **Client statement 2 (a client opinion) changes the existing context.**),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -893,7 +894,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 41 baseline specifications first;
+The `existing` Playwright project runs the 42 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1121,6 +1122,33 @@ true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
 Validation errors appear inline and are linked to the offending controls' accessible descriptions; editing a field clears its error.
 
+**Team interpretations of client statements (S-02).** When the topic's client
+relay (S-11) has client statements, **Record claim** and **Review claim** show
+**Client statements this claim interprets (optional)** after **Readable
+evidence**: one checkbox per statement in number order, named by number, kind,
+the date it was said and the recorder's handle only (**Client statement 1 —
+client answer to question 1 · said on … · recorded by …** or **Client statement
+2 — client opinion · said on … · recorded by …**); the client's words are not
+shown on S-02. Citing one to eight statements records the claim as the team's
+interpretation of what the client said; the request carries ascending
+`{statement, version}` numbers, never statement ids, and the server resolves them
+against this topic's client relay in the same snapshot. A citation is not
+evidence: a **Verified fact** still needs readable evidence, and citing a
+statement never changes the statement. A review starts with the current
+citations selected and sends `interprets` only when the selection changed (an
+empty list removes every citation). Another topic's number, an unknown number
+and version 0 all get **Choose client statements recorded in this topic's
+client relay (S-11).**; nine citations get **Cite at most 8 client
+statements.** and a repeated number **Cite each client statement only once.**,
+all after the membership check. A citing claim shows **Team interpretation
+(written by the team, not a client statement) of:** with links to the cited
+statements on S-11. Claims without citations keep their earlier request, event
+bytes and screen, and the form shows no citation group while the topic has no
+client statement. An open S-02 also refreshes on `client_relay` notifications
+(batched for 300 ms) so new statements become citable without reloading; a lost
+response is confirmed by submitting the retained form again, which reuses the
+same request.
+
 **PDF and DOCX originals (S-05).** **Register material** also accepts a `.pdf`
 file that starts with the `%PDF-` signature and a `.docx` file that starts with
 the zip signature `PK\x03\x04`. On submit the browser posts the bytes to
@@ -1313,6 +1341,10 @@ qualifiers, and judgments, premises, key evidence, uncertainties, and both
 endpoints of disputes retain valid scope.
 An unavailable server or lost response reports **Outcome unknown**, retaining
 the same request for retry rather than claiming the write was not committed.
+Client-statement citation replacements and removals keep the draft's original
+citation baseline alongside its version: live reflection and **Reload workbench**
+cannot change an unknown review's retained request. Confirming it returns the
+original receipt without adding another review.
 
 The exploration view also has an **Executions** section (never in the official
 view or S-08): related members register work the team does on the current
@@ -1970,10 +2002,29 @@ answer, agreement or acceptance. Every line names its writer or recorder by
 handle (removed people are **a former member**) and the topic version it was
 recorded at.
 
-Recording questions and answers writes only the topic's client relay record: it
+What the client said on their own, not in answer to a kept question, is a
+**client opinion**: **Record a client opinion** in the **Client opinions**
+section (after the questions) takes the same verbatim words, who said it, the
+channel and the date. Opinions share the topic's statement numbers with answers,
+are listed newest first labelled **Client opinion (client statement,
+verbatim)** with the same source and recorder lines (**No client opinions in
+this topic yet.** while there are none), and are recorded by any current member,
+related or not.
+
+Under every answer and opinion, **Team interpretations** lists the claims that
+currently cite it on S-02 (see the topic workbench above), in claim record order,
+each labelled **Team interpretation (written by the team, not a client
+statement)** with the claim text, **{state} · Written by {handle} · claim v{n}**
+and **Open the claim (S-02)**; a statement no claim cites says **No team
+interpretation recorded**. An interpretation is the team's claim, not the
+client's words or acceptance: recording, reviewing or removing a citation
+changes only these lines, never the statement, and recording a statement
+changes no claim.
+
+Recording questions, answers and opinions writes only the topic's client relay record: it
 does not change the topic version, alignment, agreement or official content,
-and the records are not used as AI context. The one exception is an answer the
-recorder marks as changing the existing context. Inside the answer form, **What
+and the records are not used as AI context. The one exception is an answer or
+opinion the recorder marks as changing the existing context. Inside its form, **What
 the client's words change (optional)** lists this topic's claims (in record
 order, with their state), its invariants (with their version) and the current
 decision wording, the same for every member; materials, key questions, the
@@ -1990,23 +2041,27 @@ is not this topic's claim, invariant or decision (another topic's claim, a
 material, an unknown id or version 0) gets one answer, **Choose what the client's
 words change from this topic's claims, invariants and decision.**, after the
 membership check. Each statement says **Not marked as changing the existing
-context.** or lists what it marked with **Review the impact (S-09)**; an
-unmarked answer keeps the earlier request, receipt and event bytes, and marks
-cannot be added after recording.
+context.** or lists what it marked with **Review the impact (S-09)**; S-09 names a
+marked opinion **Client statement … (a client opinion) changes the existing
+context.** An unmarked answer keeps the earlier request, receipt and event bytes,
+and marks cannot be added after recording.
 
 Every current member reads the same records (`read_client_relay_reflected`: one
-workbench snapshot and one access check; the only identifiers are the candidate
-claims' and invariants' ids that S-02 and S-08 already show); a nonmember, an
+workbench snapshot and one access check, each interpreting claim's text read
+once; the only identifiers are the candidate claims' and invariants' ids and the
+interpreting claims' ids that S-02 and S-08 already show); a nonmember, an
 unknown topic and an unparsable id get the same `not found`. The commands
-(`pose_client_question`, `record_client_answer`) authorize before replaying,
-carry no identifiers but the topic's, the command's and the marked claims' and
-invariants', and a lost response keeps its exact request, marks included:
-**Save question again to confirm** or **Record answer again to confirm** resends
-it after live updates and Reload. Content-free `client_relay` notifications go to
-current members only and, with topic, claim and agreement notifications, refresh
-an open S-11 (batched for 300 ms); a first visit with a statement anchor scrolls
-to it once. S-02 and attention read a client statement only for the cause
-sentence of a marked answer, never its words.
+(`pose_client_question`, `record_client_answer`, `record_client_opinion`)
+authorize before replaying, carry no identifiers but the topic's, the command's
+and the marked claims' and invariants', and a lost response keeps its exact
+request, marks included: **Save question again to confirm**, **Record answer
+again to confirm** or **Record opinion again to confirm** resends it after live
+updates and Reload. Content-free `client_relay` notifications go to current
+members only and, with topic, claim and agreement notifications, refresh an open
+S-11 (batched for 300 ms); a first visit with a statement anchor scrolls to it
+once. S-02 reads client statements only as numbered citation candidates (number,
+kind, question number, date and recorder) and attention only for the cause
+sentence of a marked statement, never their words.
 
 `client-relay.spec.ts` is a configured Playwright specification. Each of its two
 scenarios seeds its own topic with `tracer_owner` (the topic owner, related) and
@@ -2032,6 +2087,20 @@ three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/client-relay-context.spec.ts --repeat-each=3
+```
+
+`client-relay-interpretation.spec.ts` is a configured Playwright specification.
+Each of its three scenarios seeds its own topic with `tracer_owner` (the topic
+owner) and `tracer_observer` as related members and `tracer_consultant` as a
+member who is not related (the recorder); the second also seeds another topic of
+the consultant and a topic of the owner alone and removes the consultant through
+the CLI, and the third loses an opinion's, a citing claim's, and both a
+citation-replacing and citation-clearing claim review's responses. Set all
+three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/client-relay-interpretation.spec.ts --repeat-each=3
 ```
 
 ## Live updates

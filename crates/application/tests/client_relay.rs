@@ -924,6 +924,7 @@ async fn the_owner_records_an_answer_with_two_bodies_and_the_question_shows_it()
             topic_version: version,
             recorded_at_micros: (NOW_MS + 5_000) * 1_000,
             context_change: None,
+            interpretations: Vec::new(),
         }]
     );
     assert_eq!(read.posed_at_micros, NOW_MS * 1_000);
@@ -1482,6 +1483,7 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
         topic_version: version,
         recorded_at_micros: at_ms * 1_000,
         context_change: None,
+        interpretations: Vec::new(),
     };
     assert_eq!(
         read,
@@ -1543,6 +1545,7 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
                     ],
                 },
             ],
+            opinions: Vec::new(),
         }
     );
 }

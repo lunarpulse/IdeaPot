@@ -3,13 +3,13 @@ title: '고객 의견과 팀 해석의 분리 기록'
 type: 'feature'
 ticket: '4'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '0b0f688beef43be5986f3a2722e03c2da0e155e4'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -348,9 +348,34 @@ deferred: []
 
 ## Implementation Notes
 
+- [E1]·[E2]·[E3] 이름을 구현 코드에서 확인했다. 의견 명령은 실제 `TopicCommandPorts`를 사용하며, 기존 `check_context_marks`·`ContextRecords`·`context_reaction`을 공유한다. 원문·진술자 검증은 trim 이전의 제어 문자 검사를 그대로 거친다.
+- 의견은 기존 중계 이벤트의 `Opinion` 변형이며 질문 없이 같은 진술 번호를 쓴다. 표시 없는 의견은 사안·중계 stream만 선언하고, 표시한 의견은 답의 동일 batch 반응을 재사용한다. 의견 digest는 `client-opinion-v1/v2`, 저장 receipt는 별도 의견 모양이다.
+- 주장 인용은 허가 뒤 기존 snapshot 안에서 번호를 id로 해석한다. 중계 stream 선언이나 본문 읽기를 늘리지 않는다. 기록의 빈 목록은 생략하고 검토의 유지·교체·해제를 구별하며, 진술 인용을 자료 근거로 세지 않는다.
+- S-02 후보는 현재 handle(제거된 구성원은 `a former member`)과 번호·종류·날짜만 싣는다. S-11 해석은 현재 인용한 주장만 기록순으로 표시하며 `CachedContent`를 맥락 후보·표시와 공유한다. S-09는 답·의견 종류와 선택 질문 번호를 구별한다.
+- domain·wire·application·공용 persistence conformance·adapter·서버 접근·web 렌더·브라우저 회귀 테스트를 추가했다. 새 canonical golden은 계획한 4개만 추가했다. README에는 S-02 인용·S-11 의견/해석 및 43 spec·42 baseline·110 test 수를 반영했다.
+- 새 PG compose 브라우저 spec의 3개 시나리오가 통과했다. S-11 의견과 S-02 인용 주장 모두 응답 유실 후 Reload와 정확히 같은 요청 본문 재전송으로 같은 receipt/target을 받았다. 실제 S-02 폼은 Reload 동안 mount와 입력·인용 선택을 유지하므로 별도 생명주기 재구성은 필요하지 않았다.
+- domain·wire·application 전체 테스트, web server 테스트, event-wire·legacy-identity, 관련 서버 접근 테스트, 실제 SSE library 테스트 31개, memory·PG·Turso 공용 conformance가 통과했다. workspace check·strict clippy와 wasm web clippy, fmt 검사를 수행했다. 브라우저 등록 목록은 실제 `--list`에서 43 파일·110 테스트로 확인했다. 실행별 명령·종료 코드·시간·원문 로그는 `/tmp/ideapot-entry64-opinion-20261105-050410/`에 남겼다.
+- 요청된 PG compose 회귀를 각 spec 별도 invocation으로 실행하여 새 spec 포함 22 spec·61 테스트가 모두 통과했다(`client-relay`, `client-relay-context`, `topic-workbench`, `stale`, `withdrawal`, `offline-records`, `attachments`, `partial-perspective`, `answer-reuse`, `facilitation-mode`, `premise-links`, `objection`, `objection-ai`, `impact-review`, `consensus`, `attention-list`, `ai-stale`, `private-revision`, `invariant-impact`, `s07-reasons`, `live-updates`). 테스트용 compose 프로젝트는 `down -v`로 제거했다.
+- 범위에 따라 전체 PG·Turso compose suite와 repo 전체 full gates는 오케스트레이터에게 남겼다. 이 작업의 targeted 검증은 모두 통과했으며 frontmatter의 `in-progress`와 frozen intent-contract는 유지했다. 기존 golden 변경은 없고 신규 파일 4개만 존재한다.
+- 독립 리뷰의 medium 지적에 따라 `Review claim`의 인용 비교 기준을 최신 props가 아닌 편집 초안의 기준 인용으로 고정했다. 기준은 초안 버전과 함께 dirty 동안 유지하고 성공 또는 확정 Conflict 후 Reload로 clean 상태가 될 때만 최신 인용을 따른다. 기존 세 번째 브라우저 시나리오에 인용 교체·전체 해제 검토의 응답 유실, live 반영, Reload, 바이트 동일 재전송·원 receipt·검토 이력 1회 검증을 덧붙여 spec/test 수는 바꾸지 않았다.
+- 리뷰 수정 후 fmt·workspace strict clippy·wasm web clippy·web server 테스트 280개가 통과했다. compose 이미지를 한 번 재빌드하고 PG에서 `client-relay-interpretation`·`topic-workbench`·`stale`·`attachments`·`epic-officialization`을 각각 실행하여 5 spec·12 테스트가 통과했다. 인용 교체와 해제 모두 live 반영 뒤 Reload해도 바이트 동일 요청과 원 receipt를 재사용하고 검토 버전/이력이 한 번만 증가함을 실제 브라우저에서 확인했다. `down -v` 완료; 검증 원문은 `/tmp/ideapot-entry64-reviewfix-20261105-063416/`에 보존했다.
+
+
 ## Plan Change Log
 
+- 2026-11-05: 실제 코드에서 [E2] ports 이름은 `TopicCommandPorts`임을 확인하여 사용했다. [E3]의 표시·캐시·반응 이름은 기존 구현을 따랐다. 승인된 intent-contract는 수정하지 않았다.
+- 2026-11-05: 진술의 현재 문안 버전을 한 곳에서 얻도록 `StatementRecord::version()`을 추가했다(이 엔트리에서는 1). `cite_statements`와 S-02 후보가 같은 버전 원천을 쓴다.
+- 2026-11-05: S-09의 `kind` 추가에 맞춰 엔트리 3의 기존 domain 밖 테스트와 `client-relay-context.spec.ts`의 정확한 키 집합에 `kind`를 추가하고 답의 `question = 1`·`kind = answer`를 함께 고정했다. 기존 단정을 제거하거나 약화하지 않았다.
+- 2026-11-05: 엔트리 1·3 서버 접근 테스트의 S-11 UUID 허용 집합을 기존 맥락 후보 id와 `interpretations[].claim_id`의 합집합으로 명시했다. 진술·이벤트·content·구성원 UUID 금지는 유지한다.
+- 2026-11-05: 기존 S-11 질문 unknown-outcome 렌더 테스트의 “form/details 없음” 검사를 질문 절로 한정했다. 새 독립 의견 폼이 질문 복구 동안 계속 보인다는 양성 단정을 더했으며, 질문 폼 숨김·정확한 요청 보존·Conflict 후 복구 규칙 검사는 유지했다.
+- 2026-11-05: 첫 실제 브라우저 실행이 S-02 인용 체크박스 날짜의 불필요한 ` UTC` 접미사를 발견했다. 승인 문구에 맞게 UI와 렌더 테스트를 고쳤고 e2e 기대값은 바꾸지 않았다. 이 실제 결함 수정의 검증을 위해 오케스트레이터가 compose 이미지 추가 빌드를 승인했다(최초 1회 제한의 예외).
+- 2026-11-05: 독립 리뷰 [medium][patch]의 검토 인용 unknown-outcome 복구 결함을 수정했다. `Some(교체/빈 목록)`이 live/Reload 후 `None`으로 재계산되어 새 command id를 만들지 않도록 기준 인용을 초안 상태에 보존한다. 기존 브라우저 시나리오를 확장했으므로 README 수는 43/42/110 그대로이며 복구 설명을 보강했다.
+
+
 ## Review Triage Log
+
+- [medium][patch] 주장 검토의 인용 교체·해제 뒤 응답이 유실되면 최신 props와 비교해 요청 action이 달라지는 문제 — 초안 인용 baseline 보존으로 수정. 기준 로직 unit test와 기존 e2e 세 번째 시나리오에 교체·해제 양쪽의 live→Reload→정확 재전송·원 receipt·검토 버전/이력 불변 검사를 추가했다.
+
 
 ## Design Notes
 
@@ -632,3 +657,10 @@ deferred: []
 19. [E3] S-09 wire 확장 — 기본값: `ImpactClientStatementWire.question`을 `Option<u64>`로 바꾸고 `kind`를 더한다(답 JSON 값은 그대로). 대안: 의견 전용 필드 `opinion: bool`.
 20. 화면 문구 — 기본값: Design Notes의 영어 문구 전부. 특히 `Client opinion (client statement, verbatim)`·`Team interpretation (written by the team, not a client statement)`·`No team interpretation recorded`·후보 체크박스 이름이다. 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 21. e2e 범위 — 기본값: 3개 시나리오, 3개 계정 + 바깥 사안 2개. 엔트리 1·3 반영 뒤 43 spec·`existing` 42·stack당 110 test다. 대안: 시나리오 2개(응답 유실을 시나리오 1에 합침, +2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-06.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 1895 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 110 passed, e2e_turso 110 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 1건(인용을 바꾸는 ReviewClaim의 응답 유실 복구에서 인용 기준선이 최신 props로 바뀜)을 패치하고 브라우저 회귀(교체·비움 두 경우)를 추가했다.
+- 새 golden 4개(기존 golden 변경 없음), 새 이벤트 없음(`ClientStatementKind::Opinion`, `ClaimRecorded`/`ClaimReviewed`의 선택 필드 `interprets`), 마이그레이션·의존성 없음.

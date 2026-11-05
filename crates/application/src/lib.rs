@@ -190,8 +190,9 @@ pub use services::breadth_depth::{
     CheckBreadthDepthRequest, MissingMemberView,
 };
 pub use services::client_relay::{
-    fold_client_relay, pose_client_question, record_client_answer, ClientRelayReceipt,
-    ClientRelayService, PoseClientQuestionRequest, RecordClientAnswerRequest,
+    fold_client_relay, pose_client_question, record_client_answer, record_client_opinion,
+    ClientOpinionReceipt, ClientRelayReceipt, ClientRelayService, PoseClientQuestionRequest,
+    RecordClientAnswerRequest, RecordClientOpinionRequest,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -246,15 +247,17 @@ pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRe
 
 pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{
-    ClaimRecorded, ClaimRelated, ClaimReviewed, ContributionForm, EpistemicState, MaterialCitation,
-    ObjectionPositionMaintained, ObjectionRaised, ObjectionResolved, ObjectionStatus, RelationKind,
+    ClaimRecorded, ClaimRelated, ClaimReviewed, ClientStatementCitation, ContributionForm,
+    EpistemicState, MaterialCitation, ObjectionPositionMaintained, ObjectionRaised,
+    ObjectionResolved, ObjectionStatus, RelationKind,
 };
 pub use ideapot_domain::client_relay::{
-    check_context_marks, client_relay_stream_id, context_cause, ClientChannel, ClientContextFacts,
-    ClientContextMark, ClientContextTarget, ClientQuestionPosed, ClientRelayError,
-    ClientRelayEvent, ClientRelayState, ClientStatementKind, ClientStatementRecorded,
-    PoseClientQuestion, QuestionRecord, RecordClientAnswer, StatementRecord,
-    CLIENT_RELAY_NAMESPACE, MAX_CONTEXT_TARGETS, SOURCE_TIME_LEEWAY_MICROS,
+    check_context_marks, cite_statements, client_relay_stream_id, context_cause,
+    decide_record_opinion, ClientChannel, ClientContextFacts, ClientContextMark,
+    ClientContextTarget, ClientQuestionPosed, ClientRelayError, ClientRelayEvent, ClientRelayState,
+    ClientStatementKind, ClientStatementRecorded, PoseClientQuestion, QuestionRecord,
+    RecordClientAnswer, RecordClientOpinion, StatementCite, StatementRecord,
+    CLIENT_RELAY_NAMESPACE, MAX_CITED_STATEMENTS, MAX_CONTEXT_TARGETS, SOURCE_TIME_LEEWAY_MICROS,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

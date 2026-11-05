@@ -908,6 +908,7 @@ pub(super) async fn client_relay(
                         topic_version: 3,
                         recorded_at_micros: relay_events[1].header.recorded_at,
                         context_change: None,
+                        interpretations: vec![],
                     },
                     ClientAnswerWire {
                         statement: 2,
@@ -919,10 +920,12 @@ pub(super) async fn client_relay(
                         topic_version: 3,
                         recorded_at_micros: relay_events[3].header.recorded_at,
                         context_change: None,
+                        interpretations: vec![],
                     },
                 ],
             },
         ],
+        opinions: vec![],
     };
     let service = commands.relay();
     let mut reads = Vec::new();

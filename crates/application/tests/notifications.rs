@@ -1400,6 +1400,151 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
 }
 
 #[tokio::test]
+async fn client_opinions_and_interpretation_claims_notify_members_with_their_existing_kinds() {
+    use ideapot_application::{
+        client_relay_stream_id, ClaimRecorded, ClaimReviewed, ClientChannel, ClientRelayEvent as R,
+        ClientStatementCitation, ClientStatementKind, ClientStatementRecorded, ContributionForm,
+        EpistemicState,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let claim = Uuid::from_u128(500);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let opinion = |topic_id: Uuid| {
+        DomainEvent::ClientRelay(R::ClientStatementRecorded(ClientStatementRecorded {
+            statement: 1,
+            statement_id: Uuid::from_u128(800),
+            topic_id,
+            topic_version: 4,
+            kind: ClientStatementKind::Opinion,
+            quote: content(901),
+            speaker: content(902),
+            channel: ClientChannel::Meeting,
+            source_time_micros: 1_762_128_000_000_000,
+            recorder: consultant,
+            changes: None,
+        }))
+    };
+    let cited = vec![ClientStatementCitation {
+        statement_id: Uuid::from_u128(800),
+        version: 1,
+    }];
+    // The consultant's unprompted client opinion, then the owner's claim
+    // interpreting it and the review that clears the citation.
+    let page = vec![
+        sequenced(1, client_relay_stream_id(topic), opinion(topic)),
+        sequenced(
+            2,
+            claim,
+            DomainEvent::ClaimRecorded(ClaimRecorded {
+                schema_version: 1,
+                claim_id: claim,
+                topic_id: topic,
+                body: content(903),
+                form: ContributionForm::Claim,
+                state: EpistemicState::Uncertainty,
+                evidence: Vec::new(),
+                condition: None,
+                scope: None,
+                review_result: None,
+                contributor: owner,
+                interprets: Some(cited),
+            }),
+        ),
+        sequenced(
+            3,
+            claim,
+            DomainEvent::ClaimReviewed(ClaimReviewed {
+                schema_version: 1,
+                claim_id: claim,
+                topic_id: topic,
+                state: EpistemicState::Uncertainty,
+                evidence: Vec::new(),
+                condition: None,
+                result: content(904),
+                reviewer: owner,
+                interprets: Some(Vec::new()),
+            }),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(3),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    // No new kind: the opinion is a client relay change and the
+    // interpretation is a claim change, for every current member alike.
+    let told = vec![
+        Some((N::ClientRelay, topic)),
+        Some((N::Claim, topic)),
+        Some((N::Claim, topic)),
+    ];
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 3]
+    );
+    // Another topic's opinion tells nobody here.
+    let elsewhere = vec![sequenced(
+        4,
+        client_relay_stream_id(other_topic),
+        opinion(other_topic),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 3]
+    );
+    assert_eq!(access.notifications(related, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
 async fn a_marked_client_statement_batch_notifies_current_members_with_every_changed_section() {
     use ideapot_application::{
         client_relay_stream_id, context_cause, ClientChannel, ClientContextTarget,

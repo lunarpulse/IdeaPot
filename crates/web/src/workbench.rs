@@ -2,6 +2,7 @@
 //! S-02: authorized exploration, explicit contributions, and deterministic summary.
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::client_relay::ClientStatementKindWire;
 use ideapot_wire::workbench::*;
 use std::collections::BTreeMap;
 
@@ -204,6 +205,34 @@ fn digest_prefix(digest: &str) -> &str {
     digest.get(..12).unwrap_or(digest)
 }
 
+/// `Topic`, `Material`, `Claim` and `Share` change the records; `ClientRelay`
+/// changes the client statements a claim can cite and the citations' links.
+const WORKBENCH_KINDS: &[ideapot_wire::ChangeKind] = &[
+    ideapot_wire::ChangeKind::Topic,
+    ideapot_wire::ChangeKind::Material,
+    ideapot_wire::ChangeKind::Claim,
+    ideapot_wire::ChangeKind::Share,
+    ideapot_wire::ChangeKind::ClientRelay,
+];
+
+/// Whether a read was woken by a new client relay change: the latest
+/// notification is a client relay one and its cursor is the read's new
+/// minimum. Only that read waits briefly, so a burst of relay records
+/// reaches the server once; reloads, commits and the other kinds read at
+/// once.
+fn relay_woke(
+    previous: Option<&str>,
+    minimum: Option<&str>,
+    notification: Option<&ideapot_wire::ChangeNotificationWire>,
+) -> bool {
+    minimum.is_some()
+        && minimum != previous
+        && notification.is_some_and(|notification| {
+            notification.kind == ideapot_wire::ChangeKind::ClientRelay
+                && Some(notification.cursor.as_str()) == minimum
+        })
+}
+
 #[component]
 pub fn TopicWorkbench(
     topic_id: String,
@@ -213,22 +242,30 @@ pub fn TopicWorkbench(
     #[props(default)] onshare: EventHandler<Uuid>,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum_cursor = crate::live_updates::use_minimum(
-        Some(topic_id.clone()),
-        &[
-            ideapot_wire::ChangeKind::Topic,
-            ideapot_wire::ChangeKind::Material,
-            ideapot_wire::ChangeKind::Claim,
-            ideapot_wire::ChangeKind::Share,
-        ],
-    );
+    let minimum_cursor = crate::live_updates::use_minimum(Some(topic_id.clone()), WORKBENCH_KINDS);
     let mut reload_generation = use_signal(|| 0_u64);
+    // The minimum of the previous read, to tell a new live change from a
+    // reload or a commit at the same minimum. Kept outside the render: the
+    // resource runs the latest render's closure.
+    let previous_minimum = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let requested_target = detail_request();
         let _revision = workbench_revision();
         let reload = reload_generation();
         let minimum = minimum_cursor();
+        let debounce = relay_woke(
+            previous_minimum.borrow().as_deref(),
+            minimum.as_deref(),
+            live.notification.peek().as_ref(),
+        );
+        *previous_minimum.borrow_mut() = minimum.clone();
         async move {
+            #[cfg(feature = "web")]
+            if debounce {
+                gloo_timers::future::TimeoutFuture::new(300).await;
+            }
+            #[cfg(not(feature = "web"))]
+            let _ = debounce;
             let refreshed = minimum.is_some();
             crate::live_updates::read_reflected(|| {
                 read_topic_workbench_reflected(topic_id.clone(), minimum.clone())
@@ -371,6 +408,9 @@ pub fn TopicWorkbench(
                                         a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" if citation.version != material.version { " (now v{material.version})" } }
                                     }
                                 }
+                                if !claim.interprets.is_empty() {
+                                    {claim_interpretation(data.topic_id, claim, &data.client_statements)}
+                                }
                                 for revision in &claim.private_material_revisions {
                                     p { "Cited material revised: v{revision.previous_version} → v{revision.current_version} (your Only-me material) — review needed" }
                                 }
@@ -391,7 +431,7 @@ pub fn TopicWorkbench(
                                         }
                                     }
                                 }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), statements: data.client_statements.clone(), oncommitted: move |_| workbench_revision += 1 }
                                 Objections { topic_id: data.topic_id, claim: claim.clone(), materials: data.materials.clone(), claims: data.claims.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1, selected_objection }
                             }
                         }
@@ -411,7 +451,7 @@ pub fn TopicWorkbench(
                     }
                     crate::execution::Executions { key: "executions-{topic_id}", topic_id: topic_id.clone() }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
-                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
+                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), statements: if mode == "Record claim" { data.client_statements.clone() } else { Vec::new() }, oncommitted: move |_| workbench_revision += 1 }
                     }
                 }
             }
@@ -1297,6 +1337,164 @@ fn initial_evidence(
     }
 }
 
+/// The field-error key of the cited client statements.
+const CLIENT_STATEMENTS: &str = "Client statements";
+const CITATIONS_LEGEND: &str = "Client statements this claim interprets (optional)";
+const CITATIONS_HELP: &str = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change.";
+const REVIEW_CITATIONS_HELP: &str = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
+/// The server's limit and wording.
+const MAX_CITED_STATEMENTS: usize = 8;
+const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
+
+/// The client statements a claim cites, by number, at the cited version. A
+/// review starts from the target claim's current citations, a new claim
+/// from none.
+fn initial_citations(mode: &str, target: Option<Uuid>, claims: &[ClaimWire]) -> BTreeMap<u64, u64> {
+    current_client_citations(mode, target, claims)
+        .iter()
+        .map(|citation| (citation.statement, citation.version))
+        .collect()
+}
+
+fn current_client_citations<'a>(
+    mode: &str,
+    target: Option<Uuid>,
+    claims: &'a [ClaimWire],
+) -> &'a [ClientStatementCitationWire] {
+    if mode != "Review claim" {
+        return &[];
+    }
+    claims
+        .iter()
+        .find(|claim| Some(claim.claim_id) == target)
+        .map_or(&[], |claim| claim.interprets.as_slice())
+}
+
+/// The chosen statements in ascending number, so the same choice is the
+/// same action whatever order it was made in; more than the server takes is
+/// refused before any request.
+fn cited(selected: &BTreeMap<u64, u64>) -> Result<Vec<ClientStatementCitationWire>, &'static str> {
+    if selected.len() > MAX_CITED_STATEMENTS {
+        return Err(TOO_MANY_STATEMENTS);
+    }
+    Ok(selected
+        .iter()
+        .map(|(&statement, &version)| ClientStatementCitationWire { statement, version })
+        .collect())
+}
+
+/// A review replaces the claim's citations only when the choice differs
+/// from them; an unchanged choice sends nothing and keeps them.
+fn review_citations(
+    chosen: Vec<ClientStatementCitationWire>,
+    current: &[ClientStatementCitationWire],
+) -> Option<Vec<ClientStatementCitationWire>> {
+    let unchanged =
+        chosen.len() == current.len() && current.iter().all(|citation| chosen.contains(citation));
+    (!unchanged).then_some(chosen)
+}
+
+/// What a client statement is: an answer to a numbered question or an
+/// opinion the client gave on their own.
+fn statement_kind_text(kind: ClientStatementKindWire, question: Option<u64>) -> String {
+    match (kind, question) {
+        (ClientStatementKindWire::Answer, Some(question)) => {
+            format!("client answer to question {question}")
+        }
+        (ClientStatementKindWire::Answer, None) => "client answer".into(),
+        (ClientStatementKindWire::Opinion, _) => "client opinion".into(),
+    }
+}
+
+/// The accessible name of a citable statement: its number, its kind, when
+/// the client said it and who recorded it; never its words.
+fn statement_choice(statement: &ClientStatementCandidateWire) -> String {
+    let stamp = utc(statement.source_time_micros);
+    let date = stamp
+        .split_once(' ')
+        .map_or(stamp.as_str(), |(date, _)| date);
+    format!(
+        "Client statement {} — {} · said on {} · recorded by {}",
+        statement.statement,
+        statement_kind_text(statement.kind, statement.question),
+        date,
+        statement.recorder
+    )
+}
+
+/// A cited statement's link text, named by its number and kind as read.
+fn cited_statement_text(statement: u64, statements: &[ClientStatementCandidateWire]) -> String {
+    match statements
+        .iter()
+        .find(|candidate| candidate.statement == statement)
+    {
+        Some(candidate) => format!(
+            "Client statement {statement} ({})",
+            statement_kind_text(candidate.kind, candidate.question)
+        ),
+        None => format!("Client statement {statement}"),
+    }
+}
+
+/// A claim that cites client statements is the team's interpretation of
+/// them: the fixed label, then a link to each cited statement on S-11.
+fn claim_interpretation(
+    topic_id: Uuid,
+    claim: &ClaimWire,
+    statements: &[ClientStatementCandidateWire],
+) -> Element {
+    let id = format!("claim-{}", claim.claim_id);
+    rsx! {
+        p { id: "{id}-interpretation", "data-record-kind": "team_interpretation", "{crate::client_relay::TEAM_INTERPRETATION} of:" }
+        ul { id: "{id}-interprets",
+            for citation in claim.interprets.iter() {
+                li { key: "{citation.statement}",
+                    a { class: "underline", href: "{crate::client_relay::client_statement_href(topic_id, citation.statement)}", "{cited_statement_text(citation.statement, statements)}" }
+                }
+            }
+        }
+    }
+}
+
+/// The optional citations of a recorded or reviewed claim: every client
+/// statement of the topic by number, checked when chosen.
+#[component]
+fn StatementCitations(
+    scope: String,
+    review: bool,
+    statements: Vec<ClientStatementCandidateWire>,
+    selected: Signal<BTreeMap<u64, u64>>,
+    errors: Signal<Fields>,
+) -> Element {
+    let error = errors.read().contains_key(CLIENT_STATEMENTS);
+    let described_by = error.then(|| field_error_id(&scope, CLIENT_STATEMENTS));
+    rsx! {
+        fieldset { class: "mt-3", "aria-describedby": described_by, legend { "{CITATIONS_LEGEND}" }
+            p { "{CITATIONS_HELP}" }
+            if review {
+                p { "{REVIEW_CITATIONS_HELP}" }
+            }
+            for statement in statements.iter() {
+                label { key: "{statement.statement}", class: "block",
+                    input { r#type: "checkbox", checked: selected.read().contains_key(&statement.statement), onchange: {
+                        let (number, version) = (statement.statement, statement.version);
+                        move |event: Event<FormData>| {
+                            errors.write().remove(CLIENT_STATEMENTS);
+                            if event.checked() {
+                                selected.write().insert(number, version);
+                            } else {
+                                selected.write().remove(&number);
+                            }
+                        }
+                    } }
+                    "{statement_choice(statement)}"
+                }
+            }
+        }
+        FieldError { name: CLIENT_STATEMENTS, errors, scope }
+    }
+}
+
 const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Purpose is required", "Purpose"),
     ("A change reason is required", "Change reason"),
@@ -1397,6 +1595,13 @@ const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     (
         "Material with unconfirmed extraction cannot be cited as evidence",
         "Readable evidence",
+    ),
+    // The cited client statements; every such refusal names them.
+    (TOO_MANY_STATEMENTS, CLIENT_STATEMENTS),
+    ("Cite each client statement only once.", CLIENT_STATEMENTS),
+    (
+        "Choose client statements recorded in this topic's client relay (S-11).",
+        CLIENT_STATEMENTS,
     ),
     ("Choose a relation kind", "Relation kind"),
     (KIND_REQUIRED, OFFLINE_KIND),
@@ -1530,6 +1735,7 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
                     | "Confirmation condition"
                     | "Review result"
                     | "Readable evidence"
+                    | CLIENT_STATEMENTS
             ),
             "Review claim" => matches!(
                 field,
@@ -1537,6 +1743,7 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
                     | "Confirmation condition"
                     | "Review result"
                     | "Readable evidence"
+                    | CLIENT_STATEMENTS
             ),
             "Raise objection" => matches!(field, "Reason" | "Target cited evidence"),
             "Maintain objection" => field == "Known reason",
@@ -1711,11 +1918,20 @@ fn WorkbenchForm(
     /// A new version of an uploaded original takes only that channel's file.
     #[props(default)]
     original: Option<OriginalKind>,
+    /// The client statements of the topic a recorded or reviewed claim can
+    /// cite, by ascending number.
+    #[props(default)]
+    statements: Vec<ClientStatementCandidateWire>,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
     let mut registration_generation = use_signal(|| 0_u64);
     let mut field_errors = use_signal(Fields::new);
     let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
+    let mut citations = use_signal(|| initial_citations(mode, target, &claims));
+    // Keep the citation baseline with the draft version, not the latest live
+    // props: an unknown replacement/clear must reconstruct the same action.
+    let mut citation_baseline =
+        use_signal(|| current_client_citations(mode, target, &claims).to_vec());
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
     let current_claim_version = claims
@@ -1757,6 +1973,11 @@ fn WorkbenchForm(
                 fields.write().extend(initial_fields);
                 if mode == "Review claim" || mode == "Record claim" {
                     evidence.set(initial_evidence(mode, target, &claims, &materials));
+                    citations.set(initial_citations(mode, target, &claims));
+                    let current = current_client_citations(mode, target, &claims);
+                    if citation_baseline.peek().as_slice() != current {
+                        citation_baseline.set(current.to_vec());
+                    }
                 }
             }
         }
@@ -1802,6 +2023,13 @@ fn WorkbenchForm(
     let input_error = field_errors.read().get(MATERIAL_INPUT).cloned();
     let date_error = field_errors.read().get(AUTHORED_ON).cloned();
     let evidence_error = field_errors.read().get("Readable evidence").cloned();
+    // Citations are offered when the topic has client statements, or when the
+    // reviewed claim already cites some; never to resolve an objection.
+    let offers_citations = matches!(mode, "Record claim" | "Review claim")
+        && (!statements.is_empty()
+            || claims
+                .iter()
+                .any(|claim| Some(claim.claim_id) == target && !claim.interprets.is_empty()));
     rsx! {
         details { class: "mt-5 rounded border border-rule p-4",
             summary { "{mode}" }
@@ -1819,6 +2047,15 @@ fn WorkbenchForm(
                 if matches!(mode, "Withdraw material" | "Report original location unavailable") && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if mode == "Raise objection" && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
+                // Checked statements in ascending number; more than the server takes sends nothing.
+                let interprets = if matches!(mode, "Record claim" | "Review claim") {
+                    match cited(&citations.read()) {
+                        Ok(interprets) => interprets,
+                        Err(text) => { field_errors.write().insert(CLIENT_STATEMENTS.into(), text.into()); message.set(Some(text.into())); return; }
+                    }
+                } else {
+                    Vec::new()
+                };
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
                 let get = |name| value(&f, name);
@@ -1838,8 +2075,12 @@ fn WorkbenchForm(
                         let file = offline.is_none();
                         WorkbenchActionWire::RegisterMaterial { filename: if file { get("Filename") } else { String::new() }, title: get("Material title"), body: if file { get("Markdown") } else { String::new() }, audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded().filter(|_| file), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)), offline }
                     },
-                    "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result") },
-                    "Review claim" => { let Some(claim_id) = target else { return; }; WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") } },
+                    "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result"), interprets },
+                    "Review claim" => {
+                        let Some(claim_id) = target else { return; };
+                        // Unchanged citations are not sent, so the review keeps them.
+                        WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result"), interprets: review_citations(interprets, &citation_baseline.read()) }
+                    },
                     "Raise objection" => {
                         let Some(claim_id) = target else { return; };
                         let cited_evidence = claims.iter().find(|c| c.claim_id == claim_id).and_then(|c| c.evidence.iter().find(|e| format!("{}:{}", e.material_id, e.version) == get("Target cited evidence"))).cloned();
@@ -2123,6 +2364,9 @@ fn WorkbenchForm(
                             }
                         }
                         FieldError { name: "Readable evidence", errors: field_errors, scope: feedback_id.clone() }
+                        if offers_citations {
+                            StatementCitations { scope: feedback_id.clone(), review: mode == "Review claim", statements: statements.clone(), selected: citations, errors: field_errors }
+                        }
                     }
                     if mode == "Relate claims" {
                         Choice { name: "From claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
@@ -3111,6 +3355,7 @@ mod tests {
             evidence_unavailable_count: 0,
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
+            interprets: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3172,6 +3417,7 @@ mod tests {
             evidence_unavailable_count: 0,
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
+            interprets: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3300,6 +3546,7 @@ mod objection_tests {
             review_history: vec![],
             evidence_unavailable_count: 0,
             private_material_revisions: vec![],
+            interprets: vec![],
             objections: vec![ObjectionWire {
                 objection_id: Uuid::from_u128(2),
                 version: 3,
@@ -3492,5 +3739,450 @@ mod invariant_history_tests {
         });
         vdom.rebuild_in_place();
         assert!(dioxus_ssr::render(&vdom).contains("Invariant revised"));
+    }
+}
+
+#[cfg(test)]
+mod interpretation_tests {
+    use super::*;
+    use ideapot_wire::ChangeKind;
+
+    const TOPIC: u128 = 3;
+
+    /// An answer to `question`, or an opinion when there is none.
+    fn candidate(statement: u64, question: Option<u64>) -> ClientStatementCandidateWire {
+        ClientStatementCandidateWire {
+            statement,
+            version: 1,
+            kind: if question.is_some() {
+                ClientStatementKindWire::Answer
+            } else {
+                ClientStatementKindWire::Opinion
+            },
+            question,
+            recorder: "consultant".into(),
+            source_time_micros: 86_400_000_000,
+        }
+    }
+
+    fn cite(statement: u64) -> ClientStatementCitationWire {
+        ClientStatementCitationWire {
+            statement,
+            version: 1,
+        }
+    }
+
+    fn claim(interprets: Vec<ClientStatementCitationWire>) -> ClaimWire {
+        ClaimWire {
+            claim_id: Uuid::from_u128(1),
+            version: 2,
+            body: "Monthly archiving is enough".into(),
+            form: "Claim".into(),
+            state: "Conditional assumption".into(),
+            contributor: "owner".into(),
+            evidence: vec![],
+            inaccessible_evidence_count: 0,
+            condition: Some("Until the pilot ends".into()),
+            scope: None,
+            review_history: vec![],
+            evidence_unavailable_count: 0,
+            private_material_revisions: vec![],
+            objections: vec![],
+            interprets,
+        }
+    }
+
+    const ANSWER_CHOICE: &str =
+        "Client statement 1 — client answer to question 1 · said on 1970-01-02 · recorded by consultant";
+    const OPINION_CHOICE: &str =
+        "Client statement 2 — client opinion · said on 1970-01-02 · recorded by consultant";
+
+    /// The server-side rendering of an apostrophe.
+    fn esc(text: &str) -> String {
+        text.replace('\'', "&#39;")
+    }
+
+    #[component]
+    fn FormHarness(
+        mode: &'static str,
+        target: Option<Uuid>,
+        claims: Vec<ClaimWire>,
+        statements: Vec<ClientStatementCandidateWire>,
+        initial_fields: Fields,
+    ) -> Element {
+        rsx! {
+            WorkbenchForm { topic_id: Uuid::from_u128(TOPIC), mode, target, viewed_version: 2, reload_generation: 0, initial_fields, materials: vec![], claims, statements, oncommitted: |_| {} }
+        }
+    }
+
+    fn render_form(
+        mode: &'static str,
+        target: Option<Uuid>,
+        claims: Vec<ClaimWire>,
+        statements: Vec<ClientStatementCandidateWire>,
+    ) -> String {
+        let initial_fields = if mode == "Resolve objection" {
+            Fields::from([("Resolution".into(), "Accepted".into())])
+        } else {
+            Fields::new()
+        };
+        let mut vdom = VirtualDom::new_with_props(
+            FormHarness,
+            FormHarnessProps {
+                mode,
+                target,
+                claims,
+                statements,
+                initial_fields,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
+    }
+
+    /// Whether the checkbox named `name` renders checked.
+    fn checked(html: &str, name: &str) -> bool {
+        let end = html.find(name).unwrap_or_else(|| panic!("{name}: {html}"));
+        let start = html[..end].rfind("<label").expect("a label");
+        html[start..end].contains("checked=true")
+    }
+
+    #[test]
+    fn no_client_statement_means_no_citation_fieldset() {
+        for mode in ["Record claim", "Review claim"] {
+            let target = (mode == "Review claim").then(|| Uuid::from_u128(1));
+            let html = render_form(mode, target, vec![claim(vec![])], vec![]);
+            assert!(
+                html.contains("<legend>Readable evidence</legend>"),
+                "{html}"
+            );
+            for absent in [CITATIONS_LEGEND, "Client statement", "client-statements"] {
+                assert!(!html.contains(absent), "{mode}: {absent}: {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn record_claim_offers_every_client_statement_by_number_after_readable_evidence() {
+        let html = render_form(
+            "Record claim",
+            None,
+            vec![],
+            vec![candidate(1, Some(1)), candidate(2, None)],
+        );
+        assert_in_order(
+            &html,
+            &[
+                "<legend>Readable evidence</legend>",
+                "</fieldset>",
+                &format!("<fieldset class=\"mt-3\"><legend>{CITATIONS_LEGEND}</legend>"),
+                &format!("<p>{}</p>", esc(CITATIONS_HELP)),
+                "<label class=\"block\"><input type=\"checkbox\"",
+                &format!("{ANSWER_CHOICE}</label>"),
+                "<label class=\"block\"><input type=\"checkbox\"",
+                &format!("{OPINION_CHOICE}</label></fieldset>"),
+                "<button type=\"submit\"",
+            ],
+        );
+        assert!(!checked(&html, ANSWER_CHOICE));
+        assert!(!checked(&html, OPINION_CHOICE));
+        assert!(!html.contains(REVIEW_CITATIONS_HELP), "{html}");
+        assert_eq!(
+            CITATIONS_HELP,
+            "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change."
+        );
+        assert_eq!(
+            CITATIONS_LEGEND,
+            "Client statements this claim interprets (optional)"
+        );
+    }
+
+    #[test]
+    fn review_claim_starts_from_the_current_citations() {
+        let html = render_form(
+            "Review claim",
+            Some(Uuid::from_u128(1)),
+            vec![claim(vec![cite(2)])],
+            vec![candidate(1, Some(1)), candidate(2, None)],
+        );
+        assert_in_order(
+            &html,
+            &[
+                &format!("<legend>{CITATIONS_LEGEND}</legend>"),
+                &format!("<p>{}</p>", esc(CITATIONS_HELP)),
+                &format!("<p>{REVIEW_CITATIONS_HELP}</p>"),
+                ANSWER_CHOICE,
+                OPINION_CHOICE,
+            ],
+        );
+        assert!(!checked(&html, ANSWER_CHOICE));
+        assert!(checked(&html, OPINION_CHOICE));
+        assert_eq!(
+            REVIEW_CITATIONS_HELP,
+            "Current citations start selected. Unchecking removes a citation; the client statement itself does not change."
+        );
+        // A claim that already cites statements is offered its citations
+        // even when no statement is listed.
+        let html = render_form(
+            "Review claim",
+            Some(Uuid::from_u128(1)),
+            vec![claim(vec![cite(2)])],
+            vec![],
+        );
+        assert!(html.contains(CITATIONS_LEGEND), "{html}");
+        assert!(html.contains(REVIEW_CITATIONS_HELP), "{html}");
+    }
+
+    #[test]
+    fn resolving_an_objection_never_offers_citations() {
+        let mut disputed = claim(vec![cite(1)]);
+        disputed.objections = vec![ObjectionWire {
+            objection_id: Uuid::from_u128(2),
+            version: 1,
+            status: "Reviewing".into(),
+            raised_by: "member".into(),
+            raised_at_micros: 0,
+            cited_evidence: None,
+            inaccessible_evidence_count: 0,
+            reason: "Check it".into(),
+            positions: vec![],
+            resolutions: vec![],
+            correction: None,
+        }];
+        let html = render_form(
+            "Resolve objection",
+            Some(Uuid::from_u128(2)),
+            vec![disputed],
+            vec![candidate(1, Some(1))],
+        );
+        assert!(
+            html.contains("<legend>Readable evidence</legend>"),
+            "{html}"
+        );
+        assert!(!html.contains(CITATIONS_LEGEND), "{html}");
+    }
+
+    #[component]
+    fn CitationErrorHarness() -> Element {
+        let selected = use_signal(BTreeMap::new);
+        let errors =
+            use_signal(|| Fields::from([(CLIENT_STATEMENTS.into(), TOO_MANY_STATEMENTS.into())]));
+        rsx! {
+            StatementCitations { scope: "workbench-Record-claim-x".to_owned(), review: false, statements: vec![candidate(1, Some(1))], selected, errors }
+        }
+    }
+
+    #[test]
+    fn a_citation_error_shows_under_the_citations_and_describes_them() {
+        let mut vdom = VirtualDom::new(CitationErrorHarness);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert_in_order(
+            &html,
+            &[
+                "<fieldset class=\"mt-3\" aria-describedby=\"workbench-Record-claim-x-client-statements-error\">",
+                ANSWER_CHOICE,
+                "</fieldset>",
+                "<p id=\"workbench-Record-claim-x-client-statements-error\">Cite at most 8 client statements.</p>",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_same_choice_is_the_same_action_and_more_than_eight_send_nothing() {
+        // Checked in either order, the statements go in ascending number.
+        let mut one_then_two = BTreeMap::new();
+        one_then_two.insert(1, 1);
+        one_then_two.insert(2, 1);
+        let mut two_then_one = BTreeMap::new();
+        two_then_one.insert(2, 1);
+        two_then_one.insert(1, 1);
+        assert_eq!(cited(&one_then_two), Ok(vec![cite(1), cite(2)]));
+        assert_eq!(cited(&one_then_two), cited(&two_then_one));
+        let action = |interprets| WorkbenchActionWire::RecordClaim {
+            body: "Monthly archiving is enough".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets,
+        };
+        assert_eq!(
+            action(cited(&one_then_two).expect("cited")),
+            action(cited(&two_then_one).expect("cited"))
+        );
+        // Nothing chosen: no citation.
+        assert_eq!(cited(&BTreeMap::new()), Ok(vec![]));
+        // Nine refuse with the server's wording; eight pass.
+        let nine: BTreeMap<u64, u64> = (1..=9).map(|statement| (statement, 1)).collect();
+        assert_eq!(cited(&nine), Err("Cite at most 8 client statements."));
+        let eight: BTreeMap<u64, u64> = (1..=8).map(|statement| (statement, 1)).collect();
+        assert_eq!(cited(&eight).map(|citations| citations.len()), Ok(8));
+        // A review sends its citations only when they change.
+        assert_eq!(
+            review_citations(vec![cite(1), cite(2)], &[cite(2), cite(1)]),
+            None
+        );
+        assert_eq!(review_citations(vec![], &[]), None);
+        assert_eq!(
+            review_citations(vec![cite(1)], &[cite(1), cite(2)]),
+            Some(vec![cite(1)])
+        );
+        assert_eq!(review_citations(vec![], &[cite(1)]), Some(vec![]));
+        assert_eq!(review_citations(vec![cite(1)], &[]), Some(vec![cite(1)]));
+        // A review starts from the target claim's citations; a new claim from none.
+        let claims = [claim(vec![cite(1), cite(3)])];
+        assert_eq!(
+            initial_citations("Review claim", Some(Uuid::from_u128(1)), &claims),
+            BTreeMap::from([(1, 1), (3, 1)])
+        );
+        assert!(initial_citations("Record claim", Some(Uuid::from_u128(1)), &claims).is_empty());
+        assert!(initial_citations("Review claim", Some(Uuid::from_u128(9)), &claims).is_empty());
+    }
+
+    #[test]
+    fn a_review_uses_its_draft_citation_baseline_after_live_reflection_and_reload() {
+        let target = Some(Uuid::from_u128(1));
+        for (baseline, selected) in [(vec![cite(1)], vec![cite(2)]), (vec![cite(2)], vec![])] {
+            let original_claims = [claim(baseline.clone())];
+            let draft_baseline =
+                current_client_citations("Review claim", target, &original_claims).to_vec();
+            let original = review_citations(selected.clone(), &draft_baseline);
+            assert_eq!(original, Some(selected.clone()));
+            // The committed review is now reflected in props, even though its
+            // response was lost. The dirty draft survives both live and Reload.
+            let reflected_claims = [claim(selected.clone())];
+            assert_eq!(
+                review_citations(
+                    selected.clone(),
+                    current_client_citations("Review claim", target, &reflected_claims)
+                ),
+                None,
+                "latest props would incorrectly change the retained action"
+            );
+            for _refresh in ["live", "Reload"] {
+                assert_eq!(
+                    review_citations(selected.clone(), &draft_baseline),
+                    original
+                );
+            }
+            // Once the draft settles (or a confirmed Conflict is reloaded),
+            // the clean form adopts that reflected baseline.
+            let clean_baseline =
+                current_client_citations("Review claim", target, &reflected_claims).to_vec();
+            assert_eq!(review_citations(selected.clone(), &clean_baseline), None);
+        }
+    }
+
+    #[test]
+    fn citation_refusals_name_the_client_statements() {
+        for message in [
+            "Cite at most 8 client statements.",
+            "Cite each client statement only once.",
+            "Choose client statements recorded in this topic's client relay (S-11).",
+        ] {
+            for mode in ["Record claim", "Review claim"] {
+                assert_eq!(
+                    server_field_errors(
+                        mode,
+                        MaterialInput::File(None),
+                        &ServerFnError::new(message)
+                    ),
+                    Fields::from([("Client statements".into(), message.into())]),
+                    "{mode}: {message}"
+                );
+            }
+            assert!(server_field_errors(
+                "Resolve objection",
+                MaterialInput::File(None),
+                &ServerFnError::new(message)
+            )
+            .is_empty());
+        }
+    }
+
+    #[component]
+    fn InterpretationHarness(
+        claim: ClaimWire,
+        statements: Vec<ClientStatementCandidateWire>,
+    ) -> Element {
+        claim_interpretation(Uuid::from_u128(TOPIC), &claim, &statements)
+    }
+
+    #[test]
+    fn a_citing_claim_is_labelled_as_the_teams_interpretation_and_links_each_statement_to_s11() {
+        let mut vdom = VirtualDom::new_with_props(
+            InterpretationHarness,
+            InterpretationHarnessProps {
+                claim: claim(vec![cite(1), cite(2)]),
+                statements: vec![candidate(1, Some(1)), candidate(2, None)],
+            },
+        );
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        let id = "claim-00000000-0000-0000-0000-000000000001";
+        let relay = "/topics/00000000-0000-0000-0000-000000000003/client-relay";
+        assert_eq!(
+            html,
+            format!(
+                "<p id=\"{id}-interpretation\" data-record-kind=\"team_interpretation\">Team interpretation (written by the team, not a client statement) of:</p><ul id=\"{id}-interprets\"><li><a class=\"underline\" href=\"{relay}#client-statement-1\">Client statement 1 (client answer to question 1)</a></li><li><a class=\"underline\" href=\"{relay}#client-statement-2\">Client statement 2 (client opinion)</a></li></ul>"
+            )
+        );
+        assert_eq!(cited_statement_text(5, &[]), "Client statement 5");
+    }
+
+    #[test]
+    fn only_a_new_client_relay_change_waits_before_the_workbench_reads_again() {
+        let note = |kind, cursor: &str| ideapot_wire::ChangeNotificationWire {
+            schema_version: 1,
+            kind,
+            topic_id: Some(Uuid::from_u128(TOPIC)),
+            cursor: cursor.into(),
+        };
+        let relay = note(ChangeKind::ClientRelay, "c2");
+        assert!(relay_woke(None, Some("c2"), Some(&relay)));
+        assert!(relay_woke(Some("c1"), Some("c2"), Some(&relay)));
+        // A reload, a commit or a retry at the same minimum reads at once.
+        assert!(!relay_woke(Some("c2"), Some("c2"), Some(&relay)));
+        assert!(!relay_woke(None, None, None));
+        // The other kinds read at once.
+        for kind in [
+            ChangeKind::Topic,
+            ChangeKind::Material,
+            ChangeKind::Claim,
+            ChangeKind::Share,
+            ChangeKind::Resync,
+            ChangeKind::AccessRecheck,
+        ] {
+            assert!(!relay_woke(Some("c1"), Some("c2"), Some(&note(kind, "c2"))));
+        }
+        // A later notification the minimum did not take reads at once.
+        assert!(!relay_woke(
+            Some("c1"),
+            Some("c2"),
+            Some(&note(ChangeKind::ClientRelay, "c3"))
+        ));
+        assert_eq!(
+            WORKBENCH_KINDS,
+            &[
+                ChangeKind::Topic,
+                ChangeKind::Material,
+                ChangeKind::Claim,
+                ChangeKind::Share,
+                ChangeKind::ClientRelay,
+            ]
+        );
     }
 }

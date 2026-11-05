@@ -15,9 +15,9 @@ use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ClientChannelWire, ClientContextTargetWire, ExecutionJudgmentRequestWire,
-    ExecutionJudgmentWire, ExecutionStateWire, ParticipationScopeWire, ReconsiderationWire,
-    ReversibilityWire, RoundStatusWire,
+    ClientChannelWire, ClientContextTargetWire, ClientStatementKindWire,
+    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
+    ParticipationScopeWire, ReconsiderationWire, ReversibilityWire, RoundStatusWire,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +110,9 @@ pub struct ImpactChangeWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactClientStatementWire {
     pub statement: u64,
-    pub question: u64,
+    pub kind: ClientStatementKindWire,
+    /// The question an answer answers; `null` for an opinion.
+    pub question: Option<u64>,
     pub quote: String,
     /// Who said it on the client side (display text).
     pub speaker: String,

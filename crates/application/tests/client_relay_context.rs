@@ -64,10 +64,10 @@ use ideapot_wire::{
     },
     ClientChannelWire, ClientClaimCandidateWire, ClientContextCandidatesWire,
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
-    ClientDecisionCandidateWire, ClientInvariantCandidateWire, ClientRelayWire, ExecutionStateWire,
-    ImpactCauseKindWire, ImpactClaimReviewWire, ImpactClaimRoleWire, ImpactClaimWire,
-    ImpactClientStatementWire, ImpactReviewWire, MaterialCitationWire, WorkbenchActionWire,
-    WorkbenchCommandWire,
+    ClientDecisionCandidateWire, ClientInvariantCandidateWire, ClientRelayWire,
+    ClientStatementKindWire, ExecutionStateWire, ImpactCauseKindWire, ImpactClaimReviewWire,
+    ImpactClaimRoleWire, ImpactClaimWire, ImpactClientStatementWire, ImpactReviewWire,
+    MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use parking_lot::Mutex;
 
@@ -732,6 +732,7 @@ impl Fixture {
                         condition: Some(A_CONDITION.into()),
                         scope: None,
                         review_result: None,
+                        interprets: Vec::new(),
                     },
                 )
                 .await;
@@ -752,6 +753,7 @@ impl Fixture {
                         condition: None,
                         scope: None,
                         review_result: None,
+                        interprets: Vec::new(),
                     },
                 )
                 .await;
@@ -875,6 +877,7 @@ impl Fixture {
                 state: state.into(),
                 evidence: Vec::new(),
                 result: "Checked again".into(),
+                interprets: None,
             },
         )
         .await;
@@ -2694,7 +2697,8 @@ async fn the_s09_row_quotes_the_statement_and_lists_only_the_marked_claims() {
             first.client_statement,
             Some(ImpactClientStatementWire {
                 statement: 1,
-                question: 1,
+                kind: ClientStatementKindWire::Answer,
+                question: Some(1),
                 quote: QUOTE.into(),
                 speaker: SPEAKER.into(),
                 channel: ClientChannelWire::Meeting,
@@ -2963,6 +2967,7 @@ async fn long_candidates_are_excerpts_and_a_topic_without_records_omits_the_cand
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await;

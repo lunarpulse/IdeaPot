@@ -659,6 +659,7 @@ pub(super) async fn decision_premise_change(
             state: state.into(),
             evidence: Vec::new(),
             result: result.into(),
+            interprets: None,
         }
     };
     let reference = |counter: u128| ContentRef {
@@ -722,6 +723,7 @@ pub(super) async fn decision_premise_change(
         scope: None,
         review_result: None,
         contributor: owner,
+        interprets: None,
     };
     officialization_events(
         &mut seed,

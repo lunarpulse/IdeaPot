@@ -28,6 +28,7 @@ fn record(state: EpistemicState) -> RecordClaim {
         scope: None,
         review_result: None,
         contributor: id(2),
+        interprets: Vec::new(),
     }
 }
 fn recorded(state: EpistemicState) -> ClaimState {
@@ -55,6 +56,7 @@ fn review(state: EpistemicState) -> ReviewClaim {
         condition: None,
         result: r(7, 1),
         reviewer: id(8),
+        interprets: None,
     }
 }
 #[test]

@@ -64,6 +64,7 @@ fn claim_in(topic: u128, n: u128, materials: &[u128]) -> DomainEvent {
         scope: None,
         review_result: None,
         contributor: id(ALICE),
+        interprets: None,
     })
 }
 fn claim(n: u128) -> DomainEvent {
@@ -100,6 +101,7 @@ fn review(
         condition,
         result: r(30_000 + n, 1),
         reviewer: id(BORIS),
+        interprets: None,
     })
 }
 fn premises_of(ns: &[u128]) -> Option<Vec<Uuid>> {

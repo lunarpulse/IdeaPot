@@ -212,6 +212,7 @@ fn claim_action(
         condition: (state == "Conditional assumption").then(|| "Confirm with a pilot".into()),
         scope: Some("This topic".into()),
         review_result: (state == "Verified fact").then(|| "Reviewed source".into()),
+        interprets: Vec::new(),
     }
 }
 
@@ -371,6 +372,7 @@ async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targe
         condition: None,
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     });
     invalid.push(WorkbenchActionWire::RecordClaim {
         body: "No condition".into(),
@@ -380,6 +382,7 @@ async fn validation_failures_commit_nothing_and_private_missing_or_foreign_targe
         condition: None,
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     });
     invalid.push(WorkbenchActionWire::RevisePurpose {
         purpose_version: 1,
@@ -464,6 +467,7 @@ async fn reviews_preserve_previous_state_actor_time_result_and_reject_if_premise
             state: "Verified fact".into(),
             evidence: vec![cite(evidence)],
             result: "Pilot measured and checked".into(),
+            interprets: None,
         },
     )
     .await
@@ -481,7 +485,8 @@ async fn reviews_preserve_previous_state_actor_time_result_and_reject_if_premise
                 condition: None,
                 state: "Verified fact".into(),
                 evidence: vec![cite(evidence)],
-                result: "Cannot verify a counterfactual".into()
+                result: "Cannot verify a counterfactual".into(),
+                interprets: None,
             }
         )
         .await,
@@ -875,6 +880,7 @@ async fn topic_or_relation_target_changed_after_snapshot_causes_atomic_conflict(
                     state: "Uncertainty".into(),
                     evidence: Vec::new(),
                     result: "Still unknown".into(),
+                    interprets: None,
                 },
             )
             .await
@@ -1286,6 +1292,7 @@ async fn review_conditions_are_versioned_without_counting_relations() {
         condition,
         evidence: vec![],
         result: "Review recorded".into(),
+        interprets: None,
     };
     let before = f.store.event_count();
     assert!(matches!(
@@ -1345,6 +1352,7 @@ async fn reviews_preserve_inaccessible_citations_and_only_remove_unchecked_reada
         state: "Conditional assumption".into(),
         evidence,
         result: "Condition remains unconfirmed".into(),
+        interprets: None,
     };
     f.execute(f.member, review(1, vec![cite(shared)]))
         .await
@@ -1710,6 +1718,7 @@ async fn reviewed_claims_reach_the_model_with_their_current_state_and_condition(
                 condition: condition.map(Into::into),
                 evidence,
                 result: "Reviewed".into(),
+                interprets: None,
             },
         )
         .await
@@ -1786,6 +1795,7 @@ async fn included_dissent_keeps_its_direction_and_endpoint_qualifiers() {
             condition: None,
             evidence: vec![cite(evidence)],
             result: "Reviewed".into(),
+            interprets: None,
         },
     )
     .await
@@ -5138,6 +5148,7 @@ async fn impact_uses_historical_claim_citations_and_propagates_through_prior_ans
             state: "Uncertainty".into(),
             evidence: vec![cite(unrelated)],
             result: "Updated citation".into(),
+            interprets: None,
         },
     )
     .await
@@ -5244,6 +5255,7 @@ async fn historical_answer_dependencies_are_guarded_even_after_claim_citations_c
             state: "Uncertainty".into(),
             evidence: Vec::new(),
             result: "No longer cites source".into(),
+            interprets: None,
         },
     )
     .await

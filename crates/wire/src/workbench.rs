@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Authorized topic workbench values. No denied evidence identifiers cross this boundary.
+use crate::client_relay::ClientStatementKindWire;
 use ideapot_kernel::blob::BlobRef;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,10 @@ pub enum WorkbenchActionWire {
         condition: Option<String>,
         scope: Option<String>,
         review_result: Option<String>,
+        /// The client statements this claim interprets, by S-11 number in
+        /// ascending order; omitted when it interprets none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        interprets: Vec<ClientStatementCitationWire>,
     },
     ReviewClaim {
         claim_id: Uuid,
@@ -96,6 +101,10 @@ pub enum WorkbenchActionWire {
         state: String,
         evidence: Vec<MaterialCitationWire>,
         result: String,
+        /// Omitted keeps the current citations; present replaces them, an
+        /// empty list clearing them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interprets: Option<Vec<ClientStatementCitationWire>>,
     },
     RaiseObjection {
         claim_id: Uuid,
@@ -129,6 +138,27 @@ pub enum WorkbenchActionWire {
 pub struct MaterialCitationWire {
     pub material_id: Uuid,
     pub version: u64,
+}
+/// One client statement a claim cites: its S-11 statement number and the
+/// statement wording version, never the statement's entity id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientStatementCitationWire {
+    pub statement: u64,
+    pub version: u64,
+}
+/// One client statement a claim may cite, the same for every current member:
+/// its number, wording version, kind, the question an answer answers
+/// (`null` for an opinion), the recorder's handle and the day it was said.
+/// The client's words stay on S-11.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientStatementCandidateWire {
+    pub statement: u64,
+    pub version: u64,
+    pub kind: ClientStatementKindWire,
+    pub question: Option<u64>,
+    pub recorder: String,
+    /// UTC midnight of the day the client said it.
+    pub source_time_micros: i64,
 }
 /// A binary original uploaded before registration; only its reference crosses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +208,10 @@ pub struct TopicWorkbenchWire {
     pub summary: Vec<SummarySectionWire>,
     #[serde(default)]
     pub inaccessible_evidence_count: u32,
+    /// Every client statement of this topic in ascending number, the choices
+    /// a claim may cite; omitted when the topic has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_statements: Vec<ClientStatementCandidateWire>,
 }
 /// Why S-02 marks a claim as needing review. The same single definition feeds
 /// the S-02 claim record and the attention list.
@@ -385,6 +419,10 @@ pub struct ClaimWire {
     pub private_material_revisions: Vec<PrivateMaterialRevisionWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objections: Vec<ObjectionWire>,
+    /// The client statements this claim currently interprets, by S-11
+    /// number in ascending order; omitted when it interprets none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interprets: Vec<ClientStatementCitationWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectionWire {
@@ -524,6 +562,7 @@ mod tests {
             evidence_unavailable_count: 0,
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
+            interprets: Vec::new(),
         }
     }
 
@@ -544,6 +583,7 @@ mod tests {
             relations: Vec::new(),
             summary: Vec::new(),
             inaccessible_evidence_count: 0,
+            client_statements: Vec::new(),
         }
     }
 

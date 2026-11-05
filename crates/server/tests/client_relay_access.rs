@@ -12,7 +12,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
-        inspection::{contains_uuid, json_keys as keys},
+        inspection::{contains_uuid, json_keys as keys, uuids},
         render_stub::StubContentRenderPort,
     },
     MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
@@ -31,7 +31,7 @@ use ideapot_wire::{
     ClientChannelWire, ClientQuestionStatusWire, ClientRelayResultWire, ClientRelayWire,
     PoseClientQuestionWire, RecordClientAnswerWire,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 const NOW: i64 = 1_762_214_400_000_000;
 const QUESTION: &str = "Which pilot boundary should the team confirm?";
@@ -57,6 +57,22 @@ fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
 fn shared(mut read: ClientRelayWire) -> String {
     read.read_at_micros = 0;
     serde_json::to_string(&read).expect("client relay DTO")
+}
+
+/// The only identifiers S-11 may carry (epic 6 entry 4): the claims that
+/// currently interpret a client statement, which every member reads on S-02.
+fn cited_claims(read: &ClientRelayWire) -> BTreeSet<Uuid> {
+    read.questions
+        .iter()
+        .flat_map(|question| &question.answers)
+        .flat_map(|answer| &answer.interpretations)
+        .chain(
+            read.opinions
+                .iter()
+                .flat_map(|opinion| &opinion.interpretations),
+        )
+        .map(|interpretation| interpretation.claim_id)
+        .collect()
 }
 
 fn question_request(topic_id: Uuid) -> PoseClientQuestionWire {
@@ -347,8 +363,9 @@ async fn client_relay_is_member_writable_shared_identifier_free_and_hidden_from_
         assert_eq!(answer.recorder, "consultant");
         assert_eq!(answer.speaker, "Ms. Han, client PM");
         assert_eq!(answer.channel, ClientChannelWire::Email);
+        let allowed = cited_claims(&value);
         let json = shared(value);
-        assert!(!contains_uuid(&json), "{json}");
+        assert_eq!(uuids(&json), allowed, "{json}");
         reads.push(json);
     }
     for value in &reads[1..] {

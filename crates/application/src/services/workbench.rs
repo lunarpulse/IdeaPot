@@ -48,6 +48,39 @@ impl From<PortError> for WorkbenchError {
     }
 }
 
+fn statement_kind(
+    kind: ideapot_domain::client_relay::ClientStatementKind,
+) -> (ideapot_wire::ClientStatementKindWire, Option<u64>) {
+    use ideapot_domain::client_relay::ClientStatementKind;
+    use ideapot_wire::ClientStatementKindWire;
+    match kind {
+        ClientStatementKind::Answer { question } => {
+            (ClientStatementKindWire::Answer, Some(question))
+        }
+        ClientStatementKind::Opinion => (ClientStatementKindWire::Opinion, None),
+    }
+}
+
+fn resolve_client_citations(
+    snapshot: &WorkbenchSnapshot,
+    topic_id: Uuid,
+    citations: &[ClientStatementCitationWire],
+) -> Result<Vec<ideapot_domain::claim::ClientStatementCitation>, WorkbenchError> {
+    if citations.is_empty() {
+        return Ok(Vec::new());
+    }
+    let relay = super::client_relay::fold_client_relay(snapshot)?;
+    let requested: Vec<_> = citations
+        .iter()
+        .map(|citation| ideapot_domain::client_relay::StatementCite {
+            statement: citation.statement,
+            version: citation.version,
+        })
+        .collect();
+    ideapot_domain::client_relay::cite_statements(&relay, topic_id, &requested)
+        .map_err(super::client_relay::relay_error)
+}
+
 #[derive(Clone)]
 pub(crate) struct ChangeRefs {
     reason: ContentRef,
@@ -384,6 +417,10 @@ impl Fold {
                         claim.version += 1;
                         if let Some(condition) = &e.condition {
                             claim.current.condition = Some(condition.clone());
+                        }
+                        if let Some(interprets) = &e.interprets {
+                            claim.current.interprets =
+                                (!interprets.is_empty()).then(|| interprets.clone());
                         }
                         claim.current.state = e.state;
                         claim.current.evidence = e.evidence.clone();
@@ -858,6 +895,7 @@ impl TopicWorkbenchService {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
         let allowed = allowed_materials(principal, &snapshot, &fold);
+        let relay = super::client_relay::fold_client_relay(&snapshot)?;
         let purpose = fold.purpose.as_ref().ok_or(WorkbenchError::Unavailable)?;
         let mut view = TopicWorkbenchWire {
             schema_version: 1,
@@ -881,6 +919,22 @@ impl TopicWorkbenchService {
             invariants: Vec::new(),
             materials: Vec::new(),
             claims: Vec::new(),
+            client_statements: relay
+                .statements
+                .iter()
+                .map(|statement| {
+                    let recorded = &statement.recorded;
+                    let (kind, question) = statement_kind(recorded.kind);
+                    ClientStatementCandidateWire {
+                        statement: recorded.statement,
+                        version: statement.version(),
+                        kind,
+                        question,
+                        recorder: super::member_name(&snapshot, recorded.recorder),
+                        source_time_micros: recorded.source_time_micros,
+                    }
+                })
+                .collect(),
             relations: Vec::new(),
             summary: Vec::new(),
             inaccessible_evidence_count: 0,
@@ -973,6 +1027,21 @@ impl TopicWorkbenchService {
                     })
                     .collect(),
                 evidence,
+                interprets: current
+                    .interprets
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|citation| {
+                        let statement = relay
+                            .statement_by_id(citation.statement_id)
+                            .ok_or(WorkbenchError::Unavailable)?;
+                        Ok(ClientStatementCitationWire {
+                            statement: statement.recorded.statement,
+                            version: citation.version,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WorkbenchError>>()?,
                 inaccessible_evidence_count: u32::try_from(claim_denied.len()).unwrap_or(u32::MAX),
                 evidence_unavailable_count: 0,
                 condition: self.optional_body(current.condition.as_ref()).await?,
@@ -2390,6 +2459,7 @@ async fn handle_workbench_inner(
             condition,
             scope,
             review_result,
+            interprets,
         } => {
             required(&body, "Claim body is required")?;
             let form = parse_form(&form)?;
@@ -2413,6 +2483,7 @@ async fn handle_workbench_inner(
                 ));
             }
             let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
+            let interprets = resolve_client_citations(&snapshot, request.topic_id, &interprets)?;
             let claim_id = ids.next_uuid();
             expected.insert(claim_id, 0);
             let event = claim::decide_record(
@@ -2424,6 +2495,7 @@ async fn handle_workbench_inner(
                     form,
                     state,
                     evidence,
+                    interprets,
                     condition: optional_content(&mut writes, ids, condition),
                     scope: optional_content(&mut writes, ids, scope),
                     review_result: optional_content(&mut writes, ids, review_result),
@@ -2440,12 +2512,17 @@ async fn handle_workbench_inner(
             state,
             evidence,
             result,
+            interprets,
         } => {
             let claim = fold.claims.get(&claim_id).ok_or(WorkbenchError::NotFound)?;
             if claim.version != version {
                 return Err(WorkbenchError::Conflict);
             }
             required(&result, "A review result is required")?;
+            let interprets = interprets
+                .as_ref()
+                .map(|citations| resolve_client_citations(&snapshot, request.topic_id, citations))
+                .transpose()?;
             let state = parse_state(&state)?;
             expected.insert(
                 claim_id,
@@ -2501,6 +2578,7 @@ async fn handle_workbench_inner(
                     topic_id: request.topic_id,
                     state,
                     evidence,
+                    interprets,
                     condition: optional_content(&mut writes, ids, condition),
                     result: content(&mut writes, ids, result),
                     reviewer: principal_id,
@@ -2704,6 +2782,7 @@ async fn handle_workbench_inner(
                         topic_id: request.topic_id,
                         state: parse_state(&state)?,
                         evidence,
+                        interprets: None,
                         condition: optional_content(&mut writes, ids, condition),
                         result: content(&mut writes, ids, result),
                         reviewer: principal_id,

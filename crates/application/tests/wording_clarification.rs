@@ -707,6 +707,7 @@ impl World {
                 condition: condition.map(Into::into),
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -841,6 +842,7 @@ impl World {
                     state: "Conditional assumption".into(),
                     evidence: vec![cite(self.material)],
                     result: "Reviewed against the pilot log".into(),
+                    interprets: None,
                 };
                 self.wb(OWNER, action).await;
             }

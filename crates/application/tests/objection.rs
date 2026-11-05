@@ -176,6 +176,7 @@ impl Fixture {
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -726,6 +727,7 @@ async fn acceptance_conflicts_atomically_with_claim_citation_objection_and_snaps
                 state: "Uncertainty".into(),
                 evidence: Vec::new(),
                 result: "Independent review".into(),
+                interprets: None,
             },
             "citation" => WorkbenchActionWire::ReportMaterialAccessLost {
                 material_id: material,

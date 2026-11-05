@@ -1200,6 +1200,7 @@ async fn officializing_changes_no_claim_review_objection_alignment_or_topic_vers
             condition: condition.map(str::to_owned),
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         };
     let assumption = f
         .workbench(
@@ -1423,6 +1424,7 @@ async fn official_wire_rechecks_access_after_a_paused_premise_body_fetch() {
                     condition: None,
                     scope: None,
                     review_result: None,
+                    interprets: Vec::new(),
                 },
             )
             .await

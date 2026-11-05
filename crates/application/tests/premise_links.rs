@@ -363,6 +363,7 @@ impl Fixture {
                 condition: condition.map(Into::into),
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -420,6 +421,7 @@ impl Fixture {
                 state: state.into(),
                 evidence,
                 result: "Checked again".into(),
+                interprets: None,
             },
         )
         .await
@@ -958,6 +960,7 @@ async fn invalid_premise_sets_are_refused_with_one_message_each_and_write_nothin
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -1741,6 +1744,7 @@ async fn forged_or_unverifiable_premise_carriers_explain_nothing_specific() {
                     condition: None,
                     result,
                     reviewer: id(B),
+                    interprets: None,
                 }),
             ),
             (

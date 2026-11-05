@@ -471,6 +471,7 @@ impl ideapot_application::WorkbenchReadPort for ClaimMutationReader {
             condition: None,
             result: content_ref(301),
             reviewer: self.inner.owner,
+            interprets: None,
         });
         snapshot.events.push(RecordedDomainEvent {
             header: EventHeader {
@@ -2939,6 +2940,7 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
                 condition: None,
                 scope: None,
                 review_result: Some("Checked the source".into()),
+                interprets: Vec::new(),
             },
             if lost {
                 WorkbenchActionWire::ReportMaterialAccessLost {
@@ -3107,6 +3109,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
                 condition: None,
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await;

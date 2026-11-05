@@ -34,7 +34,7 @@ type ContextTargets = {
 };
 type ClientRelayView = { schema_version: number; topic_version: number; read_at_micros: number; questions: ClientQuestionRead[]; context_targets?: ContextTargets };
 type ImpactClientStatement = {
-  statement: number; question: number; quote: string; speaker: string; channel: string; source_time_micros: number; recorder: string; topic_version: number;
+  statement: number; kind: "answer" | "opinion"; question: number | null; quote: string; speaker: string; channel: string; source_time_micros: number; recorder: string; topic_version: number;
   recorded_at_micros: number; targets: ContextTarget[];
 };
 type ImpactChangeRead = {
@@ -61,7 +61,7 @@ const recordKeys = ["channel", "command_id", "question", "quote", "source_time_m
 const markedRecordKeys = ["changes", ...recordKeys].sort();
 const resultKeys = ["cursor", "question", "statement"];
 const markedResultKeys = ["context_topic_version", ...resultKeys].sort();
-const impactStatementKeys = ["channel", "question", "quote", "recorded_at_micros", "recorder", "source_time_micros", "speaker", "statement", "targets", "topic_version"];
+const impactStatementKeys = ["channel", "kind", "question", "quote", "recorded_at_micros", "recorder", "source_time_micros", "speaker", "statement", "targets", "topic_version"];
 
 const claimMark = (claim_id: string, version: number): Mark => ({ claim: { claim_id, version } });
 const decisionV1: Mark = { decision: { wording_version: 1 } };
@@ -231,7 +231,7 @@ test("a member who is not related marks a claim and the decision in a client ans
       expect(change).toMatchObject({
         topic_version: t, kinds: ["client_statement_recorded"], causes: [contextRowCause(1, 1)], changed_by: null, reason: null,
         client_statement: {
-          statement: 1, question: 1, quote: said.quote, speaker: said.speaker, channel: "meeting", source_time_micros: utcMidnight(date), recorder: CONSULTANT, topic_version: a,
+          statement: 1, kind: "answer", question: 1, quote: said.quote, speaker: said.speaker, channel: "meeting", source_time_micros: utcMidnight(date), recorder: CONSULTANT, topic_version: a,
           targets: [{ kind: "claim", version: 1, text: text.a }, { kind: "decision", version: 1, text: flow.wording }],
         },
         decision: { wording_version: 1, determined: false },

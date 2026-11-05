@@ -1190,7 +1190,7 @@ export const clientRelayUnknown = "Outcome unknown. Reload the client relay befo
 export const clientRelay = (page: Page) => page.locator('section[data-component="client-relay"]');
 /** Client question `number` in the open S-11's question list. */
 export const clientQuestion = (page: Page, number: number) => clientRelay(page).locator(`ol#client-questions-list > li#client-question-${number}`);
-/** Client statement `statement` (a recorded answer) in the open S-11. */
+/** Client statement `statement` (a recorded answer or opinion) in the open S-11. */
 export const clientStatement = (page: Page, statement: number) => clientRelay(page).locator(`li#client-statement-${statement}`);
 /** The answer-form checkbox that marks one record the client's words change, by its exact accessible name (6.3). */
 export const clientContextBox = (scope: Page | Locator, name: string) => scope.getByRole("checkbox", { name, exact: true });
@@ -1239,20 +1239,20 @@ export async function reloadClientRelay<T>(page: Page): Promise<T> {
 }
 
 /** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function clientRelayCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ClientRelayCommand<P>> {
+async function clientRelayCommand<P, R>(page: Page, target: Locator, button: string, endpoint: string): Promise<{ payload: { request: P }; request: Request; result: R }> {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
     target.getByRole("button", { name: button, exact: true }).click(),
   ]);
   expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ClientRelayResult };
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as R };
 }
 
 /** Saves `question` through the S-11 question form and waits for its focused result line. */
 export async function poseClientQuestion<P>(page: Page, question: string): Promise<ClientRelayCommand<P>> {
   const pose = await form(clientRelay(page), "Add a question for the client");
   await pose.getByRole("textbox", { name: "Question for the client", exact: true }).fill(question);
-  const command = await clientRelayCommand<P>(page, pose, "Save question", "pose_client_question");
+  const command = await clientRelayCommand<P, ClientRelayResult>(page, pose, "Save question", "pose_client_question");
   const result = clientRelay(page).locator("#client-question-result");
   await expect(result).toHaveText(`Question ${command.result.question} saved. No client answer is recorded yet.`);
   await expect(result).toHaveAttribute("role", "status");
@@ -1275,7 +1275,7 @@ export async function fillClientAnswer(page: Page, number: number, input: Client
 /** Records a client answer to question `number` through S-11 and waits for its focused result line. */
 export async function recordClientAnswer<P>(page: Page, number: number, input: ClientAnswerInput): Promise<ClientRelayCommand<P>> {
   const answer = await fillClientAnswer(page, number, input);
-  const command = await clientRelayCommand<P>(page, answer, "Record answer", "record_client_answer");
+  const command = await clientRelayCommand<P, ClientRelayResult>(page, answer, "Record answer", "record_client_answer");
   const result = clientQuestion(page, number).locator(`#client-answer-${number}-result`);
   const statement = command.result.statement!;
   const context = command.result.context_topic_version;
@@ -1285,4 +1285,75 @@ export async function recordClientAnswer<P>(page: Page, number: number, input: C
   await expect(result).toHaveAttribute("role", "status");
   await expect(result).toBeFocused();
   return command;
+}
+
+// Client opinions and team interpretations (6.4; crates/web/src/{client_relay,workbench}.rs, crates/domain/src/client_relay.rs,
+// crates/application/src/services/{client_relay,workbench}.rs).
+/** `context_topic_version` is present only when the opinion marked records it changes (6.3). */
+export type ClientOpinionResult = { statement: number; cursor: string; context_topic_version?: number };
+export type ClientOpinionCommand<P> = { payload: { request: P }; request: Request; result: ClientOpinionResult };
+/** A workbench command as the browser sends it to `submit_workbench`. */
+export type WorkbenchPayload<A> = { request: { command_id: string; topic_id: string; action: A } };
+
+export const clientOpinionKind = "Client opinion (client statement, verbatim)";
+/** The fixed S-11 label of a claim that cites a client statement, and the S-11 line of a statement no claim cites. */
+export const teamInterpretation = "Team interpretation (written by the team, not a client statement)";
+export const noInterpretation = "No team interpretation recorded";
+/** The one answer to a cited number that is not this topic's client statement (unknown, another topic's, version 0). */
+export const noSuchStatement = "Choose client statements recorded in this topic's client relay (S-11).";
+export const tooManyStatements = "Cite at most 8 client statements.";
+export const duplicateStatement = "Cite each client statement only once.";
+/** The S-02 form line of a workbench command whose response was lost. */
+export const workbenchUnknown = "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).";
+
+/** The S-02 header line `Purpose v{p} · Topic v{t}`. */
+export const topicLine = (page: Page) => page.locator('[data-component="topic-workbench"] > header > p').filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
+/** The open S-11's opinion list, newest first; absent while the topic has no client opinion. */
+export const clientOpinions = (page: Page) => clientRelay(page).locator("ol#client-opinions-list");
+/** The team interpretations shown under client statement `statement` in the open S-11, in claim record order. */
+export const interpretations = (page: Page, statement: number) => clientRelay(page).locator(`ul#client-statement-${statement}-interpretations > li`);
+/** The S-02 `Record claim` or `Review claim` group that cites client statements; absent while there is nothing to cite. */
+export const statementCitations = (scope: Locator) => scope.getByRole("group", { name: "Client statements this claim interprets (optional)", exact: true });
+/** The exact accessible name of the S-02 checkbox that cites client statement `statement`. */
+export function statementChoice(statement: number, kind: "answer" | "opinion", question: number | null, date: string, recorder: string): string {
+  const what = kind === "answer" ? `client answer to question ${question}` : "client opinion";
+  return `Client statement ${statement} — ${what} · said on ${date} · recorded by ${recorder}`;
+}
+
+/** Opens the S-11 opinion form and fills it with `input`, without submitting. */
+export async function fillClientOpinion(page: Page, input: ClientAnswerInput): Promise<Locator> {
+  const opinion = await form(clientRelay(page), "Record a client opinion");
+  await opinion.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
+  await opinion.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
+  await opinion.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await opinion.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  const changes = opinion.locator("fieldset#client-opinion-changes");
+  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  return opinion;
+}
+
+/** Records a client opinion through S-11 and waits for its focused result line. */
+export async function recordClientOpinion<P>(page: Page, input: ClientAnswerInput): Promise<ClientOpinionCommand<P>> {
+  const opinion = await fillClientOpinion(page, input);
+  const command = await clientRelayCommand<P, ClientOpinionResult>(page, opinion, "Record opinion", "record_client_opinion");
+  const result = clientRelay(page).locator("#client-opinion-result");
+  const recorded = `Client opinion recorded as statement ${command.result.statement}.`;
+  const context = command.result.context_topic_version;
+  await expect(result).toHaveText(context === undefined ? recorded : `${recorded} It changed the existing context at Topic v${context}.`);
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Waits for the open S-02's next settled workbench read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function workbenchRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_topic_workbench_reflected", accept, timeout);
+}
+
+/** `commit`, also returning the workbench command the browser sent and its request (for exact-body checks and replays). */
+export async function commitWorkbench<A>(page: Page, target: Locator, name: string): Promise<{ payload: WorkbenchPayload<A>; request: Request; result: { target_id: string } }> {
+  const sent = page.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_workbench"));
+  const result = await commit(page, target, name);
+  const request = await sent;
+  return { payload: request.postDataJSON() as WorkbenchPayload<A>, request, result };
 }

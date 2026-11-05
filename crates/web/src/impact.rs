@@ -567,7 +567,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
             }
             if let Some(statement) = &change.client_statement {
                 div { id: "{id}-client-statement",
-                    p { "{crate::client_relay::CLIENT_ANSWER}" }
+                    p { "{crate::client_relay::statement_label(statement.kind)}" }
                     blockquote { id: "{id}-client-quote", class: "whitespace-pre-wrap", "{statement.quote}" }
                     p { id: "{id}-client-source", "Said by {statement.speaker} · {crate::client_relay::channel_text(&statement.channel)} · said on {utc_date(statement.source_time_micros)}" }
                     p { id: "{id}-client-recorder", "Recorded by {statement.recorder} at Topic v{statement.topic_version} · {utc(statement.recorded_at_micros)}" }
@@ -1494,6 +1494,7 @@ mod tests {
     fn client_statement_row(topic_version: u64) -> ImpactChangeWire {
         use ideapot_wire::client_relay::{
             ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
+            ClientStatementKindWire,
         };
         let mut change = bare(
             topic_version,
@@ -1502,7 +1503,8 @@ mod tests {
         );
         change.client_statement = Some(ImpactClientStatementWire {
             statement: 1,
-            question: 2,
+            kind: ClientStatementKindWire::Answer,
+            question: Some(2),
             quote: "We dropped the second team.\nOnly one team now.".into(),
             speaker: "Ms. Han, client PM".into(),
             channel: ClientChannelWire::Meeting,
@@ -1618,6 +1620,35 @@ mod tests {
         let html = render(review(Some(current(true)), vec![full(5)]));
         assert!(!html.contains("-client-statement"), "{html}");
         assert!(!html.contains("Open the client statement"), "{html}");
+    }
+
+    #[test]
+    fn a_client_opinion_row_says_so_and_carries_the_opinion_label() {
+        let mut change = client_statement_row(7);
+        change.causes =
+            vec!["Client statement 2 (a client opinion) changes the existing context.".into()];
+        let statement = change
+            .client_statement
+            .as_mut()
+            .expect("a client statement row");
+        statement.statement = 2;
+        statement.kind = ideapot_wire::client_relay::ClientStatementKindWire::Opinion;
+        statement.question = None;
+        let html = render(review(Some(current(true)), vec![change]));
+        let row = "impact-change-v7";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<ul id=\"{row}-causes\"><li>Client statement 2 (a client opinion) changes the existing context.</li></ul>"),
+                &format!("<div id=\"{row}-client-statement\"><p>Client opinion (client statement, verbatim)</p>"),
+                &format!("<blockquote id=\"{row}-client-quote\" class=\"whitespace-pre-wrap\">"),
+                "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/client-relay#client-statement-2\">Open the client statement (S-11)</a></div>",
+            ],
+        );
+        assert!(
+            !html.contains("Client answer (client statement, verbatim)"),
+            "{html}"
+        );
     }
 
     #[test]

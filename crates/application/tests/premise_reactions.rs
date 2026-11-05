@@ -350,6 +350,7 @@ impl Fixture {
                 condition: Some(condition.into()),
                 scope: None,
                 review_result: None,
+                interprets: Vec::new(),
             },
         )
         .await
@@ -382,6 +383,7 @@ impl Fixture {
             state: state.into(),
             evidence,
             result: "Reviewed against the pilot log".into(),
+            interprets: None,
         }
     }
 

@@ -1036,6 +1036,7 @@ impl World {
             condition: condition.map(str::to_owned),
             scope: None,
             review_result: (state == "Verified fact").then(|| "SECRET-REVIEW-RESULT".into()),
+            interprets: Vec::new(),
         }
     }
 
@@ -1067,6 +1068,7 @@ impl World {
             state: state.into(),
             evidence,
             result: "SECRET-REVIEW-RESULT".into(),
+            interprets: None,
         };
         self.wb(who, action).await;
     }

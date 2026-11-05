@@ -351,6 +351,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             condition: Some("Check source".into()),
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         }),
     )
     .await
@@ -403,6 +404,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             condition: None,
             scope: Some("Pilot".into()),
             review_result: None,
+            interprets: Vec::new(),
         }),
     )
     .await
@@ -429,6 +431,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
                 version: 1,
             }],
             result: "Checked source".into(),
+            interprets: None,
         }),
     )
     .await
@@ -454,6 +457,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
                 state: "Uncertainty".into(),
                 evidence: vec![],
                 result: "Stale review".into(),
+                interprets: None,
             }),
         )
         .await,
@@ -641,6 +645,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             condition: None,
             scope: None,
             review_result: None,
+            interprets: Vec::new(),
         }),
     )
     .await

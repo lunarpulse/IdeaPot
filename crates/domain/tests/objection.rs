@@ -34,6 +34,7 @@ fn claim() -> ClaimState {
             scope: None,
             review_result: None,
             contributor: id(5),
+            interprets: None,
         }),
         relations: vec![],
     }

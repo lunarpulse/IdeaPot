@@ -22,12 +22,14 @@ use std::{
 
 mod client_relay;
 mod client_relay_context;
+mod client_relay_interpretation;
 mod execution;
 mod officialization;
 mod scope_objection;
 
 use client_relay::client_relay;
 use client_relay_context::client_relay_context;
+use client_relay_interpretation::client_relay_interpretation;
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1126,6 +1128,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     participation_scope_objection(h, owner, second_principal, &mut transcript).await;
     client_relay(h, owner, second_principal, &mut transcript).await;
     client_relay_context(h, owner, second_principal, &mut transcript).await;
+    client_relay_interpretation(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,
@@ -3254,6 +3257,7 @@ async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcri
                     scope: None,
                     review_result: None,
                     contributor: owner,
+                    interprets: None,
                 }),
                 DomainEvent::ObjectionRaised(crate::ObjectionRaised {
                     schema_version: 1,
@@ -3315,6 +3319,7 @@ async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcri
                     condition: None,
                     result: reference,
                     reviewer: owner,
+                    interprets: None,
                 }),
                 DomainEvent::ObjectionResolved(crate::ObjectionResolved {
                     schema_version: 1,

@@ -291,6 +291,7 @@ impl Fixture {
                     condition: None,
                     scope: None,
                     review_result: None,
+                    interprets: Vec::new(),
                 },
             },
         )

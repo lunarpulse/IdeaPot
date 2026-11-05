@@ -90,6 +90,7 @@ fn claim(body: &str, state: &str, condition: Option<&str>) -> WorkbenchActionWir
         condition: condition.map(Into::into),
         scope: None,
         review_result: None,
+        interprets: Vec::new(),
     }
 }
 
@@ -337,6 +338,7 @@ async fn premise_links_are_read_alike_with_candidates_only_for_related_members()
         state: "Uncertainty".into(),
         evidence: Vec::new(),
         result: "Reviewed again".into(),
+        interprets: None,
     };
     workbench(owner, topic, review(u, "Confirm the noon slot")).await;
     let unlinked = view(owner, topic).await;

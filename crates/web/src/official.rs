@@ -374,6 +374,7 @@ mod tests {
             review_history: vec![],
             evidence_unavailable_count: 0,
             private_material_revisions: vec![],
+            interprets: vec![],
             objections: ["Reviewing", "Unresolved", "Accepted", "Rejected"]
                 .into_iter()
                 .enumerate()
@@ -421,6 +422,7 @@ mod tests {
             }],
             summary: vec![],
             inaccessible_evidence_count: 0,
+            client_statements: vec![],
         }
     }
 
