@@ -187,6 +187,16 @@ export async function reloadReflected<T>(page: Page, surface: Locator, button: s
 export async function events(page: Page) { return page.evaluate(() => window.sseProbeEvents); }
 export async function kinds(page: Page) { return (await events(page)).map(entry => entry.notification.kind); }
 
+/** Searches decoded JSON string values, including multiline text that serialization would escape. */
+export function containsJsonString(value: unknown, text: string): boolean {
+  if (typeof value === "string") return value.includes(text);
+  if (Array.isArray(value)) return value.some(item => containsJsonString(item, text));
+  if (value !== null && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).some(item => containsJsonString(item, text));
+  }
+  return false;
+}
+
 /** An independent notification stream that records every frame; `lastEventId` resumes a stored cursor. */
 export async function probe(page: Page, lastEventId?: string) {
   await page.evaluate(async token => {
@@ -1183,7 +1193,7 @@ export const reofficializedLine = (r: number, n: number, m: number, c: number) =
 export type ClientAnswerInput = { quote: string; speaker: string; channel: "meeting" | "call" | "email" | "message" | "other"; date: string; marks?: string[] };
 /** `context_topic_version` is present only when the answer marked records it changes (6.3). */
 export type ClientRelayResult = { question: number; statement: number | null; cursor: string; context_topic_version?: number };
-export type ClientRelayCommand<P> = { payload: { request: P }; request: Request; result: ClientRelayResult };
+export type ClientRelayCommand<P, R = ClientRelayResult> = { payload: { request: P }; request: Request; result: R };
 
 /** The failure line of a question or answer whose response was lost. */
 export const clientRelayUnknown = "Outcome unknown. Reload the client relay before trying again.";
@@ -1239,7 +1249,7 @@ export async function reloadClientRelay<T>(page: Page): Promise<T> {
 }
 
 /** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function clientRelayCommand<P, R>(page: Page, target: Locator, button: string, endpoint: string): Promise<{ payload: { request: P }; request: Request; result: R }> {
+async function clientRelayCommand<P, R = ClientRelayResult>(page: Page, target: Locator, button: string, endpoint: string): Promise<ClientRelayCommand<P, R>> {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
     target.getByRole("button", { name: button, exact: true }).click(),
@@ -1439,6 +1449,89 @@ export async function recordLaterStatement<P>(page: Page, s: number, input: Clie
   const command = await clientRelayCommand<P, ClientSupersessionResult>(page, later, "Record later statement", "supersede_client_statement");
   const result = clientStatement(page, s).locator(`#client-statement-${s}-later-result`);
   await expect(result).toHaveText(laterResult(command.result.statement, s, command.result.context_topic_version));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+// Question relays and recorded no responses (6.6; crates/web/src/client_relay.rs, crates/domain/src/client_relay.rs,
+// crates/application/src/services/client_relay.rs).
+export type ClientRelayInput = { channel: ClientAnswerInput["channel"]; date: string };
+export type ClientNoResponseInput = { reason: string; date: string };
+export type ClientQuestionRelayedResult = { question: number; relay: number; cursor: string };
+export type ClientNoResponseResult = { question: number; no_response: number; cursor: string };
+/** A command whose response was dropped after the server answered it, with the exact body the browser sent. */
+export type LostResponse = { request: Request; body: string; ok: boolean; text: string };
+
+/** The line under every unanswered question, and the S-11 stage line of each unanswered status. */
+export const clientUnconfirmed = "Unconfirmed by client";
+export const stageKept = "Not relayed to the client yet.";
+export const stageRelayed = "Relayed to the client; no client answer recorded yet.";
+export const stageNoResponse = "No response recorded for the latest relay. A recorded no response is not an answer, an agreement or an acceptance.";
+/** The kind lines of a relay record and a no-response record. */
+export const relayedKind = "Relayed to the client (recorded by the team)";
+export const noResponseKind = "No response recorded (not an answer, agreement or acceptance)";
+/** The server's refusals of a no response. */
+export const notRelayed = "Record that this question was relayed to the client before recording no response.";
+export const alreadyAnswered = "A client answer to this question is already recorded; record no response only for an unanswered question.";
+export const noSuchRelay = "There is no such relay of this question.";
+export const noResponseTwice = "No response is already recorded for the latest relay of this question. Record a new relay first.";
+export const checkedBeforeRelay = "The date you checked for a response cannot be earlier than the date of the latest relay.";
+/** The summary and form names of the relay and no-response forms of question `n`. */
+export const clientRelayForm = (n: number) => `Record that question ${n} was relayed to the client`;
+export const clientNoResponseForm = (n: number) => `Record that the client did not respond to question ${n}`;
+/** The S-11 result lines of relay `r` and of a no response after relay `r` of question `n`. */
+export const relayResult = (n: number, r: number) => `Relay ${r} recorded for question ${n}.`;
+export const noResponseResult = (n: number, r: number) => `No response recorded for question ${n} after relay ${r}. It is not an answer, an agreement or an acceptance.`;
+
+/** Routes the next `endpoint` request through to the server, then drops its response; the getter requires that the server succeeded. */
+export async function loseNextResponse(page: Page, endpoint: string): Promise<() => LostResponse> {
+  let lost: LostResponse | undefined;
+  await page.route(`**/*${endpoint}*`, async route => {
+    const response = await route.fetch();
+    lost = { request: route.request(), body: route.request().postData() ?? "", ok: response.ok(), text: await response.text() };
+    await route.abort("failed");
+  }, { times: 1 });
+  return () => {
+    expect(lost).toBeDefined();
+    expect(lost!.ok, lost!.text).toBe(true);
+    return lost!;
+  };
+}
+
+/** Opens the relay form of question `n` and fills it with `input`, without submitting. */
+export async function fillClientRelay(page: Page, n: number, input: ClientRelayInput): Promise<Locator> {
+  const relay = await form(clientQuestion(page, n), clientRelayForm(n));
+  await relay.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true }).fill(input.date);
+  return relay;
+}
+
+/** Records that question `n` was relayed to the client through S-11 and waits for its focused result line. */
+export async function recordClientRelay<P>(page: Page, n: number, input: ClientRelayInput): Promise<ClientRelayCommand<P, ClientQuestionRelayedResult>> {
+  const relay = await fillClientRelay(page, n, input);
+  const command = await clientRelayCommand<P, ClientQuestionRelayedResult>(page, relay, "Record relay", "record_client_question_relayed");
+  const result = clientQuestion(page, n).locator(`#client-question-${n}-relay-result`);
+  await expect(result).toHaveText(relayResult(n, command.result.relay));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}
+
+/** Opens the no-response form of question `n` and fills it with `input`, without submitting. */
+export async function fillClientNoResponse(page: Page, n: number, input: ClientNoResponseInput): Promise<Locator> {
+  const record = await form(clientQuestion(page, n), clientNoResponseForm(n));
+  await record.getByRole("textbox", { name: "Reason for recording no response", exact: true }).fill(input.reason);
+  await record.getByRole("textbox", { name: "Checked on (UTC date)", exact: true }).fill(input.date);
+  return record;
+}
+
+/** Records that the client did not respond to the latest relay of question `n` through S-11 and waits for its focused result line. */
+export async function recordClientNoResponse<P extends { relay: number }>(page: Page, n: number, input: ClientNoResponseInput): Promise<ClientRelayCommand<P, ClientNoResponseResult>> {
+  const record = await fillClientNoResponse(page, n, input);
+  const command = await clientRelayCommand<P, ClientNoResponseResult>(page, record, "Record no response", "record_client_no_response");
+  const result = clientQuestion(page, n).locator(`#client-question-${n}-no-response-result`);
+  await expect(result).toHaveText(noResponseResult(n, command.payload.request.relay));
   await expect(result).toHaveAttribute("role", "status");
   await expect(result).toBeFocused();
   return command;

@@ -727,6 +727,40 @@ mod tests {
     }
 
     #[test]
+    fn client_question_relay_records_do_not_acquire_legacy_rewrites() {
+        // A relay and a no response carry question, relay and no response
+        // numbers, UTC dates, account ids and one content reference; none of
+        // them is a legacy event reference.
+        let relayed = json!({ "ClientQuestionRelayed": {
+            "relay": 1,
+            "question": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 7,
+            "channel": "Email",
+            "relayed_on_micros": 1_762_128_000_000_000_i64,
+            "relayer": Uuid::from_u128(94)
+        }});
+        let no_response = json!({ "ClientNoResponseRecorded": {
+            "no_response": 1,
+            "question": 1,
+            "relay": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 7,
+            "checked_on_micros": 1_762_732_800_000_000_i64,
+            "reason": { "content_id": Uuid::from_u128(98), "version": 1 },
+            "recorder": Uuid::from_u128(95)
+        }});
+        for original in [relayed, no_response] {
+            let mut payload = json!({ "ClientRelay": original.clone() });
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, json!({ "ClientRelay": original }));
+        }
+    }
+
+    #[test]
     fn client_statement_context_references_do_not_acquire_legacy_rewrites() {
         let topic = Uuid::from_u128(90);
         let statement_id = Uuid::from_u128(96);

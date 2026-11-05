@@ -891,6 +891,8 @@ pub(super) async fn client_relay(
                 posed_at_micros: relay_events[2].header.recorded_at,
                 status: ClientQuestionStatusWire::NoAnswerRecorded,
                 answers: vec![],
+                relays: vec![],
+                no_responses: vec![],
             },
             ClientQuestionWire {
                 question: 1,
@@ -931,6 +933,8 @@ pub(super) async fn client_relay(
                         supersedes: None,
                     },
                 ],
+                relays: vec![],
+                no_responses: vec![],
             },
         ],
         opinions: vec![],

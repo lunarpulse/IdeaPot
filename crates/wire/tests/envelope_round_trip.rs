@@ -4018,6 +4018,8 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
                 posed_at_micros: 2,
                 status: ClientQuestionStatusWire::NoAnswerRecorded,
                 answers: vec![],
+                relays: vec![],
+                no_responses: vec![],
             },
             ClientQuestionWire {
                 question: 1,
@@ -4027,6 +4029,8 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
                 posed_at_micros: 1,
                 status: ClientQuestionStatusWire::AnswerRecorded,
                 answers: vec![answer],
+                relays: vec![],
+                no_responses: vec![],
             },
         ],
         ..empty
@@ -4212,6 +4216,11 @@ fn client_relay_enums_are_snake_case() {
         (
             ClientQuestionStatusWire::NoAnswerRecorded,
             r#""no_answer_recorded""#,
+        ),
+        (ClientQuestionStatusWire::Relayed, r#""relayed""#),
+        (
+            ClientQuestionStatusWire::NoResponseRecorded,
+            r#""no_response_recorded""#,
         ),
         (
             ClientQuestionStatusWire::AnswerRecorded,
@@ -4429,6 +4438,8 @@ fn opinions_and_interpretations_add_only_their_keys() {
             posed_at_micros: 1,
             status: ClientQuestionStatusWire::AnswerRecorded,
             answers: vec![answer.clone()],
+            relays: vec![],
+            no_responses: vec![],
         }],
         context_targets: ClientContextCandidatesWire::default(),
         opinions: vec![interpreted, opinion],
@@ -4999,4 +5010,269 @@ fn an_impact_client_revision_is_externally_tagged_and_omitted_when_absent() {
         supersedes
     );
     assert!(!text.contains("00000000-"), "{text}");
+}
+
+#[test]
+fn relay_and_no_response_requests_and_results_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientNoResponseResultWire, ClientQuestionRelayedResultWire,
+        RecordClientNoResponseWire, RecordClientQuestionRelayedWire,
+    };
+    let relay = RecordClientQuestionRelayedWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        question: 1,
+        channel: ClientChannelWire::Email,
+        relayed_on_micros: 1_762_128_000_000_000,
+    };
+    assert_eq!(
+        keys(&relay),
+        [
+            "channel",
+            "command_id",
+            "question",
+            "relayed_on_micros",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&relay).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","question":1,"channel":"email","relayed_on_micros":1762128000000000}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientQuestionRelayedWire>(&text).unwrap(),
+        relay
+    );
+    // Unknown fields fail: the relayer is always the signed-in member, and
+    // nothing about a deadline or a reminder is accepted.
+    for extra in [
+        text.replace(r#""question":1"#, r#""question":1,"relayer":"m""#),
+        text.replace(r#""question":1"#, r#""question":1,"due_on_micros":0"#),
+        text.replace(r#""question":1"#, r#""question":1,"note":"n""#),
+    ] {
+        assert!(
+            serde_json::from_str::<RecordClientQuestionRelayedWire>(&extra).is_err(),
+            "{extra}"
+        );
+    }
+
+    let no_response = RecordClientNoResponseWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        question: 1,
+        relay: 2,
+        checked_on_micros: 1_762_732_800_000_000,
+        reason: "No reply after two weeks.".into(),
+    };
+    assert_eq!(
+        keys(&no_response),
+        [
+            "checked_on_micros",
+            "command_id",
+            "question",
+            "reason",
+            "relay",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&no_response).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","question":1,"relay":2,"checked_on_micros":1762732800000000,"reason":"No reply after two weeks."}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientNoResponseWire>(&text).unwrap(),
+        no_response
+    );
+    for extra in [
+        text.replace(r#""relay":2"#, r#""relay":2,"recorder":"m""#),
+        text.replace(r#""relay":2"#, r#""relay":2,"no_response":1"#),
+        text.replace(r#""relay":2"#, r#""relay":2,"channel":"email""#),
+    ] {
+        assert!(
+            serde_json::from_str::<RecordClientNoResponseWire>(&extra).is_err(),
+            "{extra}"
+        );
+    }
+    // The relay number is required: no default picks the latest one.
+    assert!(
+        serde_json::from_str::<RecordClientNoResponseWire>(&text.replace(r#""relay":2,"#, ""))
+            .is_err()
+    );
+
+    let relayed = ClientQuestionRelayedResultWire {
+        question: 1,
+        relay: 2,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&relayed), ["cursor", "question", "relay"]);
+    let text = serde_json::to_string(&relayed).unwrap();
+    assert_eq!(text, r#"{"question":1,"relay":2,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<ClientQuestionRelayedResultWire>(&text).unwrap(),
+        relayed
+    );
+    let recorded = ClientNoResponseResultWire {
+        question: 1,
+        no_response: 1,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&recorded), ["cursor", "no_response", "question"]);
+    let text = serde_json::to_string(&recorded).unwrap();
+    assert_eq!(text, r#"{"question":1,"no_response":1,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<ClientNoResponseResultWire>(&text).unwrap(),
+        recorded
+    );
+}
+
+#[test]
+fn relays_and_no_responses_add_only_their_keys_to_a_question() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientNoResponseWire, ClientQuestionRelayWire, ClientQuestionStatusWire,
+        ClientQuestionWire, ClientRelayWire,
+    };
+    let kept = ClientQuestionWire {
+        question: 3,
+        text: "Who signs off?".into(),
+        author: "tracer_consultant".into(),
+        topic_version: 2,
+        posed_at_micros: 1,
+        status: ClientQuestionStatusWire::NoAnswerRecorded,
+        answers: vec![],
+        relays: vec![],
+        no_responses: vec![],
+    };
+    // Without relays or no responses the entry 1 key set and bytes stay.
+    assert_eq!(keys(&kept), CLIENT_QUESTION_KEYS);
+    let text = serde_json::to_string(&kept).unwrap();
+    assert_eq!(
+        text,
+        r#"{"question":3,"text":"Who signs off?","author":"tracer_consultant","topic_version":2,"posed_at_micros":1,"status":"no_answer_recorded","answers":[]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientQuestionWire>(&text).unwrap(),
+        kept
+    );
+
+    let first = ClientQuestionRelayWire {
+        relay: 1,
+        channel: ClientChannelWire::Email,
+        relayed_on_micros: 1_727_568_000_000_000,
+        relayer: "tracer_owner".into(),
+        topic_version: 2,
+        recorded_at_micros: 1_762_200_000_000_000,
+    };
+    assert_eq!(
+        keys(&first),
+        [
+            "channel",
+            "recorded_at_micros",
+            "relay",
+            "relayed_on_micros",
+            "relayer",
+            "topic_version"
+        ]
+    );
+    let relayed = ClientQuestionWire {
+        question: 2,
+        status: ClientQuestionStatusWire::Relayed,
+        relays: vec![first.clone()],
+        ..kept.clone()
+    };
+    let mut expected = CLIENT_QUESTION_KEYS.map(String::from).to_vec();
+    expected.push("relays".into());
+    expected.sort();
+    assert_eq!(keys(&relayed), expected);
+    let text = serde_json::to_string(&relayed).unwrap();
+    assert!(
+        text.ends_with(r#""status":"relayed","answers":[],"relays":[{"relay":1,"channel":"email","relayed_on_micros":1727568000000000,"relayer":"tracer_owner","topic_version":2,"recorded_at_micros":1762200000000000}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientQuestionWire>(&text).unwrap(),
+        relayed
+    );
+
+    let no_response = ClientNoResponseWire {
+        no_response: 1,
+        relay: 2,
+        checked_on_micros: 1_762_732_800_000_000,
+        reason: "No reply after two weeks.".into(),
+        recorder: "a former member".into(),
+        topic_version: 2,
+        recorded_at_micros: 1_762_800_000_000_000,
+    };
+    assert_eq!(
+        keys(&no_response),
+        [
+            "checked_on_micros",
+            "no_response",
+            "reason",
+            "recorded_at_micros",
+            "recorder",
+            "relay",
+            "topic_version"
+        ]
+    );
+    let unanswered = ClientQuestionWire {
+        question: 1,
+        status: ClientQuestionStatusWire::NoResponseRecorded,
+        relays: vec![
+            first,
+            ClientQuestionRelayWire {
+                relay: 2,
+                channel: ClientChannelWire::Meeting,
+                relayed_on_micros: 1_762_128_000_000_000,
+                relayer: "tracer_consultant".into(),
+                topic_version: 2,
+                recorded_at_micros: 1_762_300_000_000_000,
+            },
+        ],
+        no_responses: vec![no_response],
+        ..kept.clone()
+    };
+    let mut expected = CLIENT_QUESTION_KEYS.map(String::from).to_vec();
+    expected.push("no_responses".into());
+    expected.push("relays".into());
+    expected.sort();
+    assert_eq!(keys(&unanswered), expected);
+    let text = serde_json::to_string(&unanswered).unwrap();
+    assert!(
+        text.contains(r#""status":"no_response_recorded","answers":[],"relays":[{"relay":1,"#),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(r#""no_responses":[{"no_response":1,"relay":2,"checked_on_micros":1762732800000000,"reason":"No reply after two weeks.","recorder":"a former member","topic_version":2,"recorded_at_micros":1762800000000000}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientQuestionWire>(&text).unwrap(),
+        unanswered
+    );
+
+    let relay = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![kept, relayed, unanswered],
+        context_targets: Default::default(),
+        opinions: vec![],
+    };
+    assert_eq!(keys(&relay), CLIENT_RELAY_KEYS);
+    let text = serde_json::to_string(&relay).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        relay
+    );
+    // No member, account, event, relay or content id is carried, and no
+    // elapsed-time, deadline or reading field exists.
+    assert!(!text.contains("00000000-"), "{text}");
+    assert!(!text.contains("_id"), "{text}");
+    for word in [
+        "due", "deadline", "overdue", "elapsed", "days", "read_by", "seen",
+    ] {
+        assert!(!text.contains(&format!(r#""{word}"#)), "{word}: {text}");
+    }
 }

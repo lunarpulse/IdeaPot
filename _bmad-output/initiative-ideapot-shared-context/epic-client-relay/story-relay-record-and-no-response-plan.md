@@ -3,14 +3,14 @@ title: '질문 전달·무응답 기록과 고객 미확인 표시'
 type: 'feature'
 ticket: '6'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '5c1941a2df3fe42e852be24386bfb3f7ec5763ed'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick-core', 'quick-web-e2e']
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -282,7 +282,7 @@ deferred: []
 
 **Execution:**
 
-- [ ] domain -- 이벤트·상태·판정·오류. 결정 표 테스트(`client_relay_record.rs`):
+- [x] domain -- 이벤트·상태·판정·오류. 결정 표 테스트(`client_relay_record.rs`):
   - golden 새 2개. 기존 hex는 재생성하지 않고 `regen_or_assert`는 새 파일에만 쓴다.
     - 전달: relay 1·question 1·topic id(1)·topic_version 7·Email·`relayed_on_micros` 1_762_128_000_000_000·relayer id(4)
     - 무응답: no_response 1·question 1·relay 1·topic id(1)·topic_version 7·`checked_on_micros` 1_762_732_800_000_000·reason r(8,1)·recorder id(3)
@@ -304,7 +304,7 @@ deferred: []
     - `client_unconfirmed` 진리표
   - `topic_id()` arm 2개
   - 알림 표(`access.rs`): 새 이벤트 2개가 구성원(관련·비관련)에게 `ClientRelay`, 비구성원·다른 사안에 `None`
-- [ ] application·persistence -- 명령 2개·읽기 확장·re-export. conformance `client_relay_record`:
+- [x] application·persistence -- 명령 2개·읽기 확장·re-export. conformance `client_relay_record`:
   - 고정 TOPIC `Uuid::from_u128(0x6A600)`, `owner`·`second_principal`(PG 계정 FK)
   - raw seed batch: `TopicOpened`, `TopicMemberAdmitted{second}`, owner `TopicMemberRelated`, `DecisionProposed`, owner Agree `DecisionStatementRecorded`(엔트리 1 `client_relay` 시나리오와 같은 방식)
   - second 질문 Q1·Q2 보관 → owner Q1 전달(고정 ids·clock)
@@ -320,7 +320,7 @@ deferred: []
   - commit fault 단계 전부에서 rollback(선언 stream 버전·본문·receipt 없음)하고, 같은 batch 재시도가 같은 receipt를 낸다.
   - 끝에 사안·decision·statement stream 버전이 seed와 같다.
   - `ClientRelayService::read_reflected`가 owner·second에게 `read_at_micros` 외 같고, 상태·이력이 위 순서와 맞는다.
-- [ ] tests(application `crates/application/tests/client_relay_record.rs`, memory, `crates/application/tests/client_relay.rs`의 기록 reader·commit 패턴):
+- [x] tests(application `crates/application/tests/client_relay_record.rs`, memory, `crates/application/tests/client_relay.rs`의 기록 reader·commit 패턴):
   - I/O 표 전 행
   - batch 고정: expected 정확히 [사안, 중계], guard 없음, 이벤트 1개, stream·causation, 본문 쓰기 0/1, trim 저장
   - 사람 판정·순수 검증(제어 문자 앞/뒤 위치 TAB·CR·VT·FF·NEL·BEL, 빈·공백, 1001자, 비자정·극값 날짜, relay 0)의 port 호출 0. guard·snapshot·replay·commit·id·clock 호출 기록이 모두 0이다. 저장 receipt가 있는 같은 command id에도 port 조회 전에 거부한다.
@@ -343,7 +343,7 @@ deferred: []
     - `workbench_snapshot` 1회 + 접근 재확인 1회(세는 reader), 이유 본문 ref마다 get 1회
     - 전달·무응답이 없으면 `relays`·`no_responses` 키가 직렬화되지 않음
   - `notifications.rs`: 두 이벤트의 구성원 `ClientRelay`, 비구성원·다른 사안 `None`, 제거된 사람은 replay에서 제외
-- [ ] adapters·server:
+- [x] adapters·server:
   - `event_wire.rs` 두 arm round-trip, payload 키 = canonical 키, golden 바이트, `verify_reconstructed_event_payload`
   - `legacy_identity` 새 테스트
   - `client_relay_record_access.rs`. 계정은 소유자·관련 A, 관련 B, 비관련 C, 비구성원 E다.
@@ -352,7 +352,7 @@ deferred: []
     - C의 전달·무응답이 성공한다(D4). 결과 키는 정확히 `cursor, question, relay` / `cursor, no_response, question`이다.
     - A·B·C의 읽기 JSON이 `read_at_micros` 외 같고, 응답에 UUID가 없다. 이 사안에는 주장·불변 조건이 없으므로 `[E3]`·`[E4]` 허용 집합도 비어 있다.
     - 앞 TAB 이유와 `\u{7}` 이유는 그 문구로 거부되고, 다시 읽어도 무변화다.
-- [ ] wire·web:
+- [x] wire·web:
   - DTO·enum, envelope round-trip(`"relayed"`·`"no_response_recorded"`), DTO 키 집합. 엔트리 1 질문 키 집합이 전달·무응답 없이 그대로임을 함께 단정한다.
   - 서버 함수·폼·이력·controller
   - 렌더 테스트(`dioxus_ssr`):
@@ -369,7 +369,7 @@ deferred: []
     - 확정 Conflict만 Reload 뒤 새 command id
   - 클라이언트 검증: 서버와 같은 한도·문구, raw 제어 문자(앞 TAB 포함), `Choose the channel.`, 두 날짜 문구. 요청은 0이다.
   - 엔트리 1 렌더·hook 테스트는 단정을 바꾸지 않고 통과해야 한다(Design Notes "엔트리 1 테스트와의 정합").
-- [ ] e2e·README -- Verification의 spec 3개 시나리오, `support.ts` helper, config 등록, README S-11 절(전달·무응답·고객 미확인·시간 규칙 없음)·목록·수
+- [x] e2e·README -- Verification의 spec 3개 시나리오, `support.ts` helper, config 등록, README S-11 절(전달·무응답·고객 미확인·시간 규칙 없음)·목록·수
 
 **Acceptance Criteria:**
 
@@ -387,9 +387,44 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현 기준은 `5c1941a2df3fe42e852be24386bfb3f7ec5763ed`에 커밋된 엔트리 1–5다. `TopicCommandPorts`·`crate::command::topic_command_ports()`와 `CachedContent`·`ContextRecords`, `ClientStatementCorrected`·`ClientStatementRecorded::supersedes`의 실제 이름을 확인했다. 기존 질문·답·의견·정정·대체의 digest와 canonical golden은 유지한다.
+- 보수적 설계 선택은 승인된 기본값 그대로다. 전달자는 기록 구성원이며 다른 사람 선택 입력은 없다. 무응답은 화면이 본 마지막 전달 번호에만 한 번 연결하고, 다시 전달하면 새 전달 번호가 생긴다. 상태는 중계 기록만 읽는 단일 `question_status`로 정하고 시간·합의·공식 상태로 전환하지 않는다.
+- README의 실제 기준 수 `44 spec / 43 existing / 113 tests`에서 새 spec 1개·시나리오 3개를 더해 `45 / 44 / 116`으로 갱신한다.
+- 도메인에는 기존 `ClientRelayEvent`의 nested arm 두 개만 추가했다. 질문·진술과 독립된 전달/무응답 번호, 연속 순서 fold, 마지막 전달 고정·중복 방지·답/미전달/날짜 오류 순서를 결정 표와 새 canonical golden 두 개로 고정했다. 기존 `answers_to`는 의견을 제외하고 정정·대체된 답도 유지한다.
+- 명령은 사람 → raw 순수 검증 → 구성원 snapshot → replay 순서다. 새 쓰기는 정확히 사안·중계 stream만 선언하고 guard 없이 중계 이벤트 하나를 저장한다. 전달 본문은 0개, 무응답 이유 본문은 trim한 1개이며 header와 판단은 같은 한 번의 시계 값을 쓴다.
+- S-11은 기존 `CachedContent`로 이유 ref당 get 1회를 공유한다. 질문 상태는 순수 함수에 위임하고 현재 handle/`a former member`만 싣는다. 빈 새 배열은 wire에서 생략한다. 기존 질문 key 집합·`no_answer_recorded` 값·답 결과 줄의 마지막 위치를 보존했다.
+- 질문 번호에 고정된 답·전달·무응답 controller는 live·Reload와 폼 소멸 뒤에도 보존 요청을 유지한다. unknown일 때 답 안의 정정·대체를 포함한 모든 폼을 숨기되 stable controller와 diff baseline은 남긴다. 무응답 성공 문구의 전달 번호는 보존 요청에서 얻는다.
+- exhaustive-match 확인: canonical/`topic_id`/fold·application 오류/상태·wire/web 상태·event-wire 표를 확장했다. ledger codec·PG/Turso projection no-op·귀속·memory `belongs`·notification/SSE는 기존 바깥 `ClientRelay(_)` 분기를 쓴다. AI assembler의 선택적 `_ => continue`, attention의 relay 제외, 진술 전용 원천/인용을 그대로 두었다. SSE 표에도 두 이벤트를 넣어 현재 구성원만 내용 없는 기존 종류를 받도록 고정했다.
+- 현재 통과한 Rust 검증: domain 497개, wire 120개, application 837개(memory 공용 conformance 포함), web(server) 311개, event-wire 20개, legacy identity 16개, 서버 접근 2개, SSE 31개. 첫 application 실행에서 새 테스트의 전역 전달 번호와 expected stream 버전 오기를 발견해 테스트 seed/기준을 고쳤으며 제품 규칙이나 기대 상태를 바꾸지 않았다.
+- 명령·종료 코드·총 경과 초·원문 로그는 `/tmp/ideapot-entry66-relay-record-20261105/evidence.jsonl`과 같은 디렉터리의 단계별 `.log`에 보존한다. 서버 접근 테스트의 637.84초 중 빌드는 10분 36초이고 두 테스트 실행은 각각 0.00초다(빌드와 테스트 시간을 구분).
+- PG 공용 conformance는 테스트 실행 130.67초, Turso는 7개 테스트 실행 63.50초로 통과했다. strict workspace clippy·wasm web clippy·workspace check·fmt도 검토 수정 뒤 다시 통과했다. 원래 golden 수정은 0개이며 새 두 파일만 추가했다.
+- 실제 Playwright `--list` 결과는 `116 tests in 45 files`이고 `existing`은 44개 spec이다. 새 PG compose spec의 세 시나리오는 모두 통과했다(브라우저 실행 28.0초, compose/npm 포함 invocation 40.97초). 검토 수정 뒤 compose image rebuild는 별도 515.99초다. 첫 편집 → live 새 전달 → 일반 Reload → 옛 전달 Conflict → Conflict 뒤 Reload의 새 요청까지 같은 세 번째 시나리오 안에서 검증했다.
+- 사용자 지정 PG compose 회귀 9개 spec을 각각 별도 invocation으로 실행해 총 22개 테스트가 모두 통과했다. `client-relay-record` 3개(28.0초), `client-relay` 2개(11.4초), `client-relay-context` 3개(26.5초), `client-relay-interpretation` 3개(25.8초), `client-relay-correction` 3개(30.7초), `attention-list` 3개(24.8초), `topic-workbench` 1개(8.4초), `live-updates` 1개(3.6초), `consensus` 3개(8.7초)다. 괄호는 브라우저 실행 시간이며 compose/npm overhead는 단계 로그와 `evidence.jsonl`에 별도 총 시간으로 남겼다.
+- 새 Rust 테스트는 58개이며 공용 conformance 시나리오 1개·기존 표의 새 이벤트 행·브라우저 시나리오 3개를 더했다. 전용 compose 프로젝트 `ideapot-entry66-record-20261105`는 마지막 `down -v`가 exit 0으로 끝나 disposable DB/RustFS volume까지 정리했다. 저장소 루트 `target/`는 만들지 않았다. 전체 PG/Turso 브라우저 suite와 repo-wide gates·stage/commit은 오케스트레이터 몫으로 남기며 plan 상태는 지시대로 `in-progress`다.
+- 독립 검토 후 e2e의 무응답 이유 누출 검사는 JSON 직렬화 문자열의 부분 문자열 검색 대신 공용 `containsJsonString`으로 decode된 문자열 값을 재귀 검색한다. 구성원의 실제 `no_responses` 읽기 이력에서 같은 전체 여러 줄 이유를 찾는 양성 대조를 먼저 둔다. 최초 두 전달과 무응답 쓰기 전부터 소유자·컨설턴트 SSE probe를 열고 사안 알림 3개의 기존 key 집합·`client_relay` 종류·모든 입력 본문 부재를 단정하며, 뒤늦은 답의 별도 probe 단정도 유지한다.
+- 위 독립 검토 수정은 spec의 strict TypeScript 검사(exit 0, 1.28초), compose image rebuild 1회(exit 0, 426.20초) 뒤 PG에서 `client-relay-record.spec.ts --project=existing --repeat-each=2`를 두 번 별도 실행해 검증했다. 각각 6개가 통과했고 브라우저 실행은 56.3초/58.3초, compose/npm 포함 invocation은 65.73초/61.87초다. 새 양성 대조와 전달·무응답·답의 내용 없는 SSE 검사가 총 12개 실행 안에서 모두 통과했다. 마지막 `down -v`는 exit 0(11.31초)이며 전체 명령·종료 코드·로그는 `/tmp/ideapot-entry66-reviewfix-20261105/evidence.jsonl`에 남겼다.
+
+
 ## Plan Change Log
 
+- 2026-11-05: frozen 계약의 `[E1]`–`[E5]` 구현 여부 설명은 승인 당시 상태로 보존했다. 실제 구현은 모두 커밋된 현재 API를 사용한다. 엔트리 5의 실제 이름은 `CorrectClientStatementRequest`·`SupersedeClientStatementRequest`, `correct_client_statement`·`supersede_client_statement`, `ClientStatementCorrected`·`ClientStatementRecorded::supersedes`다.
+- 2026-11-05: 상세 e2e 시나리오 1의 10단계에서 Q1 전달 이력을 2개로 적은 것은 전역 전달 번호와 질문별 개수를 혼동한 오기다. 같은 시나리오는 Q2에 전역 relay 1, Q1에 전역 relay 2를 각각 한 번 기록하므로 Q1·Q2의 전달 이력은 각각 1개로 검증한다. 기록·상태 전환 범위는 바꾸지 않는다.
+- 2026-11-05: Verification의 수식에 등장하는 엔트리 5 예상 증가분을 다시 더하지 않고, 현재 README 실측 기준 `44/43/113`에 이 엔트리의 `+1/+1/+3`만 적용했다. 사용자 지정 targeted PG compose 목록은 각각 별도 invocation으로 실행한다.
+- 2026-11-05: 공용 rollback 시나리오는 실제로 도달하는 fault 단계만 전달 batch에 주입한다. 전달은 본문 쓰기가 0개라 memory backend의 `ContentWrite` 단계에 도달하지 않는다. 그 반복에서는 전달을 정상 commit한 뒤, 본문이 1개인 무응답 batch에 `ContentWrite`를 포함한 다섯 단계를 모두 주입한다. 전달의 나머지 네 단계와 무응답의 전체 단계에서 원자 rollback·동일 batch 재시도를 유지한다.
+- 2026-11-05: 질문의 전달 결과가 unknown일 때 이미 기록된 답의 정정·대체 폼도 숨기도록 기존 stable `StatementItem`에 기본값 false인 `hide_forms`를 전달한다. controller·draft baseline·복구·결과 줄은 unmount하지 않는다. 답 있는 질문의 전달 응답 유실 회귀도 추가해 “질문 li에 폼 0개” 경계를 지킨다.
+- 2026-11-05: 새 e2e의 바깥 사안은 기존 `setupDecisionTopic`의 준비 hook에서 T 다음에 seed한다. 세 계정·명시적 사안 URL·비구성원/무작위 사안의 동일 응답 검증은 그대로이며 기존 fixture convention을 재사용한다.
+
+- 2026-11-05: 검토에서 무응답 이유의 첫 입력 전에 본 마지막 전달 번호가 submit 시점의 live props로 바뀔 수 있는 문제를 확인했다. 기존 `Retry::drafting`의 첫 편집 고정 규칙을 `NoResponseForm`의 input/change에 적용하고, live 새 전달 → 단순 Reload → 옛 전달 번호 제출 Conflict → Conflict 뒤 Reload만 새 번호/명령 id를 쓰는 hook·브라우저 회귀를 추가해 통과했다.
+- 2026-11-05: 독립 검토의 테스트 결함을 수정했다. 이유 원문의 실제 줄바꿈은 `JSON.stringify` 결과에서 `\\n`으로 escape되므로 기존 `not.toContain(text.reason)`은 누출을 잡지 못했다. decode된 문자열 재귀 검색과 실제 구성원 이력의 양성 대조로 바꾸고, 기존 뒤늦은 답 외에 앞선 두 전달·무응답 쓰기도 SSE 내용 없음 검증 범위에 넣었다. 제품 코드·계약·spec/test 수는 바꾸지 않았다.
+
 ## Review Triage Log
+
+| 검토 | 판정 | 근거·조치 |
+|---|---|---|
+| quick-core | 해당 없음 | domain/wire/application의 상태·입력 순서·snapshot/commit·privacy와 바깥 relay 분기를 검토했고 구체적 결함은 없었다. 테스트 본문·conformance 전체를 별도 전수 검토한 것으로 확대 주장하지 않는다. |
+| quick-web-e2e: 첫 편집 전달 번호 | medium · patch · 해결 | `Retry::submit`만 쓰면 처음 이유를 쓰는 동안 새 전달이 live 반영된 뒤 새 전달 번호에 기록할 수 있었다. 기존 첫 편집 `drafting(relay)` 패턴으로 baseline을 고정했고 hook·PG compose 브라우저 회귀가 실제 경로를 통과했다. |
+| 독립 검토: 여러 줄 이유 누출 검사의 양성 대조·SSE 범위 | low · patch · 해결 | 직렬화 JSON에 실제 줄바꿈 원문을 찾는 기존 단정은 참 누출도 통과시킬 수 있었다. decode된 문자열 값을 재귀 검색하고 실제 구성원 이력으로 같은 전체 이유를 찾는 양성 대조를 추가했다. 두 전달·무응답 쓰기 전의 별도 probe 2개가 세 알림을 모두 검증하며 뒤늦은 답 probe도 유지한다. strict typecheck와 PG의 두 번 `--repeat-each=2` 실행(총 12개)이 통과했다. |
+
 
 ## Design Notes
 
@@ -647,3 +682,11 @@ deferred: []
   - `question_status`·S-11 읽기·web 렌더 어디에도 `now_micros`·`Date`·경과 계산이 없는가(`read_at_micros` 한 곳 제외)
   - `services/attention`이 바뀌지 않았는가
 - 전달·무응답이 있는 사안의 S-02·S-07·S-08·공식 뷰·attention JSON이 기록 전과 같은지 확인한다(`read_at_micros` 제외).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-07.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 2031 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 116 passed, e2e_turso 116 passed.
+- e2e는 첫 실행에서 PG·Turso 모두 `topic-workbench`가 90초 테스트 타임아웃(컨텍스트 close에서 걸림), Turso에서 `facilitation-mode`·`objection` 각 1건이 실패했다. `topic-workbench`는 단독 실행에서 11초에 통과했고 두 stage 재실행에서 전부 통과했다(호스트 부하성 flake로 판단, 5.2의 Turso 1회 flake와 같은 spec).
+- 리뷰: gpt-6.1-sol 리뷰어 1회, low 1건(여러 줄 사유 누출 검사가 JSON 이스케이프 때문에 무의미)을 패치하고 SSE 프로브 범위를 넓혔다.
+- 새 golden 2개(기존 golden 변경 없음), 새 이벤트 2종(`ClientQuestionRelayed`, `ClientNoResponseRecorded`, 중첩 arm), 마이그레이션·의존성 없음.

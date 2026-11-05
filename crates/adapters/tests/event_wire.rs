@@ -1469,8 +1469,9 @@ fn participation_scope_carrier_roundtrips_the_ledger_codec() {
 fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
-        client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
-        ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded, ContentRef,
+        client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
+        ClientQuestionRelayed, ClientRelayEvent, ClientStatementCorrected, ClientStatementKind,
+        ClientStatementRecorded, ContentRef,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ContentRef {
@@ -1566,12 +1567,60 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                 "../../domain/tests/golden/client_relay_statement_recorded_supersedes.canonical.hex"
             ),
         ),
+        (
+            ClientRelayEvent::ClientQuestionRelayed(ClientQuestionRelayed {
+                relay: 1,
+                question: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                channel: ClientChannel::Email,
+                relayed_on_micros: 1_762_128_000_000_000,
+                relayer: id(4),
+            }),
+            vec![
+                "channel",
+                "question",
+                "relay",
+                "relayed_on_micros",
+                "relayer",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!("../../domain/tests/golden/client_relay_question_relayed.canonical.hex"),
+        ),
+        (
+            ClientRelayEvent::ClientNoResponseRecorded(ClientNoResponseRecorded {
+                no_response: 1,
+                question: 1,
+                relay: 1,
+                topic_id: id(1),
+                topic_version: 7,
+                checked_on_micros: 1_762_732_800_000_000,
+                reason: reference(8),
+                recorder: id(3),
+            }),
+            vec![
+                "checked_on_micros",
+                "no_response",
+                "question",
+                "reason",
+                "recorder",
+                "relay",
+                "topic_id",
+                "topic_version",
+            ],
+            include_str!(
+                "../../domain/tests/golden/client_relay_no_response_recorded.canonical.hex"
+            ),
+        ),
     ];
     for (event, expected_keys, golden) in cases {
         let variant = match &event {
             ClientRelayEvent::ClientQuestionPosed(_) => "ClientQuestionPosed",
             ClientRelayEvent::ClientStatementRecorded(_) => "ClientStatementRecorded",
             ClientRelayEvent::ClientStatementCorrected(_) => "ClientStatementCorrected",
+            ClientRelayEvent::ClientQuestionRelayed(_) => "ClientQuestionRelayed",
+            ClientRelayEvent::ClientNoResponseRecorded(_) => "ClientNoResponseRecorded",
         };
         let domain = DomainEvent::ClientRelay(event);
         let recorded = record_of(&domain, client_relay_stream_id(id(1)));
@@ -1594,12 +1643,39 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         if let Some(supersedes) = fields.get("supersedes") {
             assert_eq!(supersedes, &serde_json::json!(1));
         }
-        if let Some(reason) = fields.get("reason") {
-            assert_eq!(
-                reason,
-                &serde_json::json!({ "content_id": id(10), "version": 1 })
-            );
-            assert_eq!(fields["version"], serde_json::json!(2));
+        match variant {
+            "ClientStatementCorrected" => {
+                assert_eq!(
+                    fields["reason"],
+                    serde_json::json!({ "content_id": id(10), "version": 1 })
+                );
+                assert_eq!(fields["version"], serde_json::json!(2));
+            }
+            // A relay and a no response carry numbers and dates only, never
+            // a statement number or entity id.
+            "ClientQuestionRelayed" => {
+                assert_eq!(fields["relay"], serde_json::json!(1));
+                assert_eq!(fields["channel"].as_str(), Some("Email"));
+                assert_eq!(
+                    fields["relayed_on_micros"],
+                    serde_json::json!(1_762_128_000_000_000_i64)
+                );
+            }
+            "ClientNoResponseRecorded" => {
+                assert_eq!(
+                    fields["reason"],
+                    serde_json::json!({ "content_id": id(8), "version": 1 })
+                );
+                assert_eq!(
+                    (&fields["no_response"], &fields["relay"]),
+                    (&serde_json::json!(1), &serde_json::json!(1))
+                );
+                assert_eq!(
+                    fields["checked_on_micros"],
+                    serde_json::json!(1_762_732_800_000_000_i64)
+                );
+            }
+            _ => assert!(!fields.contains_key("reason")),
         }
         if let Some(kind) = fields.get("kind") {
             assert_eq!(kind, &serde_json::json!({ "Answer": { "question": 1 } }));

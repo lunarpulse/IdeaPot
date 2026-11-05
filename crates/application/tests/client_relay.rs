@@ -985,6 +985,8 @@ async fn a_member_who_is_not_related_keeps_a_question_on_the_relay_stream() {
             posed_at_micros: f.clock.now_micros(),
             status: ClientQuestionStatusWire::NoAnswerRecorded,
             answers: Vec::new(),
+            relays: Vec::new(),
+            no_responses: Vec::new(),
         }
     );
 }
@@ -1707,6 +1709,8 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
                         "yuna",
                         NOW_MS + 4_000
                     )],
+                    relays: Vec::new(),
+                    no_responses: Vec::new(),
                 },
                 ClientQuestionWire {
                     question: 2,
@@ -1716,6 +1720,8 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
                     posed_at_micros: (NOW_MS + 1_000) * 1_000,
                     status: ClientQuestionStatusWire::NoAnswerRecorded,
                     answers: Vec::new(),
+                    relays: Vec::new(),
+                    no_responses: Vec::new(),
                 },
                 ClientQuestionWire {
                     question: 1,
@@ -1742,6 +1748,8 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
                             NOW_MS + 5_000
                         ),
                     ],
+                    relays: Vec::new(),
+                    no_responses: Vec::new(),
                 },
             ],
             opinions: Vec::new(),

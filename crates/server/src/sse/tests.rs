@@ -2244,12 +2244,13 @@ fn participation_scope_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
-/// Questions, the client's verbatim answer, its correction and what the
-/// client said later share topic 100's relay stream.
+/// Questions, relay/no-response records, the client's verbatim answer, its
+/// correction and what the client said later share topic 100's relay stream.
 fn client_relay_page() -> Vec<SequencedEvent> {
     use ideapot_application::{
-        client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent,
-        ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded,
+        client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
+        ClientQuestionRelayed, ClientRelayEvent, ClientStatementCorrected, ClientStatementKind,
+        ClientStatementRecorded,
     };
     let topic = Uuid::from_u128(100);
     let reference = |n: u128| ContentRef {
@@ -2277,6 +2278,25 @@ fn client_relay_page() -> Vec<SequencedEvent> {
             topic_version: 1,
             author: Uuid::from_u128(3),
             body: reference(970),
+        }),
+        ClientRelayEvent::ClientQuestionRelayed(ClientQuestionRelayed {
+            relay: 1,
+            question: 1,
+            topic_id: topic,
+            topic_version: 1,
+            channel: ClientChannel::Email,
+            relayed_on_micros: 1_762_128_000_000_000,
+            relayer: Uuid::from_u128(3),
+        }),
+        ClientRelayEvent::ClientNoResponseRecorded(ClientNoResponseRecorded {
+            no_response: 1,
+            question: 1,
+            relay: 1,
+            topic_id: topic,
+            topic_version: 1,
+            checked_on_micros: 1_762_732_800_000_000,
+            reason: reference(980),
+            recorder: Uuid::from_u128(2),
         }),
         ClientRelayEvent::ClientStatementRecorded(answer.clone()),
         ClientRelayEvent::ClientStatementCorrected(ClientStatementCorrected {
@@ -2320,8 +2340,8 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
     for removed in [false, true] {
         for viewer in [1, 2, 3, 4] {
             let mut page = client_relay_page();
-            page.push(other_topic_sentinel(5));
-            let (state, _, reads) = fixture_as(page, 5, viewer);
+            page.push(other_topic_sentinel(7));
+            let (state, _, reads) = fixture_as(page, 7, viewer);
             {
                 let mut topics = reads.topics.lock();
                 let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
@@ -2355,7 +2375,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
                 (ChangeKind::AccessRecheck, None)
             );
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=4 {
+                for position in 1..=6 {
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
                         (decoded(&change), change.kind, change.topic_id),
@@ -2375,7 +2395,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(5),
+                    LedgerPosition(7),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),

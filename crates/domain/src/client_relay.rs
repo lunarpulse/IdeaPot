@@ -31,6 +31,18 @@
 //! client said earlier. When the corrected or superseded statement had moved
 //! the topic context or is cited by a current interpretation, the same batch
 //! advances the context with `revision_cause`.
+//!
+//! The team also records that a member relayed a kept question to the client
+//! (`ClientQuestionRelayed`: how and on which UTC date) and, against the
+//! question's latest relay, that the client has not responded
+//! (`ClientNoResponseRecorded`, with a reason). Relay numbers and no-response
+//! numbers each count from 1 in relay-stream order, apart from question and
+//! statement numbers. A recorded no response is not a statement, an answer,
+//! an agreement or an acceptance, and never moves the topic context. A
+//! question's status (`ClientRelayState::question_status`) follows from these
+//! records alone: no clock, deadline, elapsed time, reading, team agreement
+//! or officialization ever changes it, and only a recorded client answer
+//! ends "unconfirmed by client".
 use crate::access::TopicAccessFacts;
 use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 use crate::claim::ClientStatementCitation;
@@ -46,9 +58,10 @@ pub const CLIENT_RELAY_NAMESPACE: Uuid = Uuid::from_bytes([
     0x4a, 0x71, 0xc2, 0x0d, 0x6e, 0x93, 0x5b, 0x27, 0x8e, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x72,
 ]);
 
-/// How far past the recording time the date the client said it may lie: one
-/// day, so a UTC date that reads as "tomorrow" in the recorder's time zone is
-/// still accepted.
+/// How far past the recording time the date the client said it (or the date
+/// a question was relayed or a response checked for) may lie: one day, so a
+/// UTC date that reads as "tomorrow" in the recorder's time zone is still
+/// accepted.
 pub const SOURCE_TIME_LEEWAY_MICROS: i64 = 86_400_000_000;
 
 /// How many existing records one client statement may mark as changed.
@@ -58,7 +71,7 @@ pub fn client_relay_stream_id(topic_id: Uuid) -> Uuid {
     Uuid::new_v5(&CLIENT_RELAY_NAMESPACE, topic_id.as_bytes())
 }
 
-/// How the client said it.
+/// How the client said it, or how a question was relayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientChannel {
     Meeting,
@@ -292,11 +305,81 @@ impl CanonicalEncode for ClientStatementCorrected {
     }
 }
 
+/// A topic member records that they relayed a kept question to the client:
+/// how and on which UTC date. Nothing is sent from the system; the record is
+/// the member's own account. The relayer is always the recording member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientQuestionRelayed {
+    /// The topic's relay number, from 1, in relay-stream order.
+    pub relay: u64,
+    pub question: u64,
+    pub topic_id: Uuid,
+    /// The topic version of the snapshot the relay was recorded at.
+    pub topic_version: u64,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the question was relayed.
+    pub relayed_on_micros: i64,
+    pub relayer: Uuid,
+}
+
+impl CanonicalEncode for ClientQuestionRelayed {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("channel", &self.channel);
+        enc.field("event_type", "ClientQuestionRelayed");
+        enc.field("question", &self.question);
+        enc.field("relay", &self.relay);
+        enc.field("relayed_on_micros", &self.relayed_on_micros);
+        enc.field("relayer", &self.relayer);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
+/// A topic member records that the client has not responded to the latest
+/// relay of a question, with why. It is not a statement, an answer, an
+/// agreement or an acceptance; a later client answer can still be recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNoResponseRecorded {
+    /// The topic's no-response number, from 1, in relay-stream order.
+    pub no_response: u64,
+    pub question: u64,
+    /// The relay number this no response is about: the question's latest
+    /// relay when it was recorded.
+    pub relay: u64,
+    pub topic_id: Uuid,
+    /// The topic version of the snapshot the no response was recorded at.
+    pub topic_version: u64,
+    /// UTC midnight of the day the member checked for a response.
+    pub checked_on_micros: i64,
+    pub reason: ContentRef,
+    pub recorder: Uuid,
+}
+
+impl CanonicalEncode for ClientNoResponseRecorded {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("checked_on_micros", &self.checked_on_micros);
+        enc.field("event_type", "ClientNoResponseRecorded");
+        enc.field("no_response", &self.no_response);
+        enc.field("question", &self.question);
+        enc.field("reason", &self.reason);
+        enc.field("recorder", &self.recorder);
+        enc.field("relay", &self.relay);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientRelayEvent {
     ClientQuestionPosed(ClientQuestionPosed),
     ClientStatementRecorded(ClientStatementRecorded),
     ClientStatementCorrected(ClientStatementCorrected),
+    ClientQuestionRelayed(ClientQuestionRelayed),
+    ClientNoResponseRecorded(ClientNoResponseRecorded),
 }
 
 impl ClientRelayEvent {
@@ -305,6 +388,8 @@ impl ClientRelayEvent {
             Self::ClientQuestionPosed(e) => e.topic_id,
             Self::ClientStatementRecorded(e) => e.topic_id,
             Self::ClientStatementCorrected(e) => e.topic_id,
+            Self::ClientQuestionRelayed(e) => e.topic_id,
+            Self::ClientNoResponseRecorded(e) => e.topic_id,
         }
     }
 }
@@ -315,6 +400,8 @@ impl CanonicalEncode for ClientRelayEvent {
             Self::ClientQuestionPosed(e) => e.encode(enc),
             Self::ClientStatementRecorded(e) => e.encode(enc),
             Self::ClientStatementCorrected(e) => e.encode(enc),
+            Self::ClientQuestionRelayed(e) => e.encode(enc),
+            Self::ClientNoResponseRecorded(e) => e.encode(enc),
         }
     }
 }
@@ -361,6 +448,42 @@ pub struct StatementRecord {
     pub superseded_by: Option<u64>,
 }
 
+/// One recorded relay of a question with its header event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayRecord {
+    pub event_id: Uuid,
+    pub relayed: ClientQuestionRelayed,
+}
+
+/// One recorded no response with its header event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoResponseRecord {
+    pub event_id: Uuid,
+    pub recorded: ClientNoResponseRecorded,
+}
+
+/// Where a kept question stands, from the relay records alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientQuestionStatus {
+    /// No client answer and no relay recorded.
+    Kept,
+    /// No client answer; the latest relay has no recorded no response.
+    Relayed,
+    /// No client answer; the latest relay has a recorded no response.
+    NoResponseRecorded,
+    /// At least one client answer to the question is recorded.
+    AnswerRecorded,
+}
+
+impl ClientQuestionStatus {
+    /// Whether no client answer to the question is recorded. Relaying it, a
+    /// recorded no response, time passing, team agreement and
+    /// officialization never confirm a question.
+    pub fn client_unconfirmed(self) -> bool {
+        !matches!(self, Self::AnswerRecorded)
+    }
+}
+
 /// Every client relay record of one topic, folded from its relay stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientRelayState {
@@ -370,6 +493,10 @@ pub struct ClientRelayState {
     pub questions: Vec<QuestionRecord>,
     /// In statement-number order.
     pub statements: Vec<StatementRecord>,
+    /// In relay-number order.
+    pub relays: Vec<RelayRecord>,
+    /// In no-response-number order.
+    pub no_responses: Vec<NoResponseRecord>,
 }
 
 impl ClientRelayState {
@@ -406,6 +533,60 @@ impl ClientRelayState {
             .find(|record| record.recorded.statement_id == statement_id)
     }
 
+    /// The relays of the question, in relay-number order.
+    pub fn relays_of(&self, question: u64) -> impl Iterator<Item = &RelayRecord> {
+        self.relays
+            .iter()
+            .filter(move |record| record.relayed.question == question)
+    }
+
+    /// The no responses recorded for the question, in no-response-number
+    /// order.
+    pub fn no_responses_of(&self, question: u64) -> impl Iterator<Item = &NoResponseRecord> {
+        self.no_responses
+            .iter()
+            .filter(move |record| record.recorded.question == question)
+    }
+
+    /// The question's relay with the highest relay number.
+    pub fn latest_relay(&self, question: u64) -> Option<&RelayRecord> {
+        self.relays
+            .iter()
+            .rev()
+            .find(|record| record.relayed.question == question)
+    }
+
+    /// The no response recorded against this relay number; at most one.
+    pub fn no_response_for(&self, relay: u64) -> Option<&NoResponseRecord> {
+        self.no_responses
+            .iter()
+            .find(|record| record.recorded.relay == relay)
+    }
+
+    /// Where the question stands, from these records alone (`None` for no
+    /// such question): any recorded answer first, then the latest relay and
+    /// whether it has a recorded no response. No clock, date, deadline,
+    /// reading, decision, officialization or alignment fact is an input.
+    pub fn question_status(&self, question: u64) -> Option<ClientQuestionStatus> {
+        self.question(question)?;
+        if self.answers_to(question).next().is_some() {
+            return Some(ClientQuestionStatus::AnswerRecorded);
+        }
+        let Some(latest) = self.latest_relay(question) else {
+            return Some(ClientQuestionStatus::Kept);
+        };
+        Some(if self.no_response_for(latest.relayed.relay).is_some() {
+            ClientQuestionStatus::NoResponseRecorded
+        } else {
+            ClientQuestionStatus::Relayed
+        })
+    }
+
+    fn relay(&self, relay: u64) -> Option<&RelayRecord> {
+        let index = usize::try_from(relay.checked_sub(1)?).ok()?;
+        self.relays.get(index)
+    }
+
     fn topic(&self) -> Option<Uuid> {
         self.questions
             .first()
@@ -425,6 +606,18 @@ impl ClientRelayState {
 
     fn next_statement(&self) -> Option<u64> {
         u64::try_from(self.statements.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+    }
+
+    fn next_relay(&self) -> Option<u64> {
+        u64::try_from(self.relays.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+    }
+
+    fn next_no_response(&self) -> Option<u64> {
+        u64::try_from(self.no_responses.len())
             .ok()
             .and_then(|count| count.checked_add(1))
     }
@@ -517,6 +710,36 @@ pub struct SupersedeClientStatement {
     pub changes: Vec<ClientContextMark>,
 }
 
+/// Records that the recording member relayed a kept question to the client,
+/// how and on which UTC date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientQuestionRelayed {
+    pub topic_id: Uuid,
+    /// The recording member, who relayed the question.
+    pub relayer: Uuid,
+    pub question: u64,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the question was relayed.
+    pub relayed_on_micros: i64,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+}
+
+/// Records that the client has not responded to the question's latest relay
+/// (`relay`, the one on screen), with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientNoResponse {
+    pub topic_id: Uuid,
+    pub recorder: Uuid,
+    pub question: u64,
+    pub relay: u64,
+    /// UTC midnight of the day the member checked for a response.
+    pub checked_on_micros: i64,
+    pub reason: ContentRef,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+}
+
 /// How many client statements one claim may cite as the statements it
 /// interprets.
 pub const MAX_CITED_STATEMENTS: usize = 8;
@@ -552,6 +775,20 @@ pub enum ClientRelayError {
     NotRecorder,
     /// A statement is superseded at most once.
     AlreadySuperseded,
+    /// The relay date lies past the recording time plus the leeway.
+    RelayedAfterRecording,
+    /// The checked date lies past the recording time plus the leeway.
+    CheckedAfterRecording,
+    /// A no response is recorded only for a question without an answer.
+    AlreadyAnswered,
+    /// A no response needs a recorded relay of the question.
+    NotRelayed,
+    /// Not a relay of this question (or relay 0).
+    NoSuchRelay,
+    /// The latest relay already has its one no response.
+    NoResponseAlreadyRecorded,
+    /// The checked date lies before the latest relay's date.
+    CheckedBeforeRelay,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -586,6 +823,25 @@ impl core::fmt::Display for ClientRelayError {
             Self::AlreadySuperseded => {
                 "This client statement was already superseded. Record what the client said later against the latest statement."
             }
+            Self::RelayedAfterRecording => {
+                "The date the question was relayed cannot be later than today."
+            }
+            Self::CheckedAfterRecording => {
+                "The date you checked for a response cannot be later than today."
+            }
+            Self::AlreadyAnswered => {
+                "A client answer to this question is already recorded; record no response only for an unanswered question."
+            }
+            Self::NotRelayed => {
+                "Record that this question was relayed to the client before recording no response."
+            }
+            Self::NoSuchRelay => "There is no such relay of this question.",
+            Self::NoResponseAlreadyRecorded => {
+                "No response is already recorded for the latest relay of this question. Record a new relay first."
+            }
+            Self::CheckedBeforeRelay => {
+                "The date you checked for a response cannot be earlier than the date of the latest relay."
+            }
         })
     }
 }
@@ -597,7 +853,9 @@ impl std::error::Error for ClientRelayError {}
 /// untouched. A correction must name an existing statement by number and id
 /// at its next wording version; a superseding statement must name an earlier
 /// statement of the same kind (and question) that is not yet superseded, so
-/// supersession chains never branch.
+/// supersession chains never branch. A relay must name an existing question;
+/// a no response must name an existing question and its latest relay, which
+/// has no no response yet. Relay and no-response numbers follow the stream.
 pub fn evolve(
     state: &mut ClientRelayState,
     event_id: Uuid,
@@ -680,6 +938,37 @@ pub fn evolve(
             record.corrections.push(CorrectionRecord {
                 event_id,
                 corrected: corrected.clone(),
+            });
+        }
+        ClientRelayEvent::ClientQuestionRelayed(relayed) => {
+            if state.next_relay() != Some(relayed.relay)
+                || state.question(relayed.question).is_none()
+            {
+                return Err(ClientRelayError::OutOfOrder);
+            }
+            state.relays.push(RelayRecord {
+                event_id,
+                relayed: relayed.clone(),
+            });
+        }
+        ClientRelayEvent::ClientNoResponseRecorded(recorded) => {
+            let relay_of_question = state
+                .relay(recorded.relay)
+                .is_some_and(|relay| relay.relayed.question == recorded.question);
+            let latest = state
+                .latest_relay(recorded.question)
+                .is_some_and(|relay| relay.relayed.relay == recorded.relay);
+            if state.next_no_response() != Some(recorded.no_response)
+                || state.question(recorded.question).is_none()
+                || !relay_of_question
+                || !latest
+                || state.no_response_for(recorded.relay).is_some()
+            {
+                return Err(ClientRelayError::OutOfOrder);
+            }
+            state.no_responses.push(NoResponseRecord {
+                event_id,
+                recorded: recorded.clone(),
             });
         }
     }
@@ -868,7 +1157,8 @@ struct StatementDraft {
     supersedes: Option<u64>,
 }
 
-/// Whether the date the client said it lies past the recording time plus
+/// Whether a recorded date (the day the client said it, the question was
+/// relayed or a response was checked for) lies past the recording time plus
 /// `SOURCE_TIME_LEEWAY_MICROS`.
 fn said_after_recording(source_time_micros: i64, recorded_at_micros: i64) -> bool {
     source_time_micros > recorded_at_micros.saturating_add(SOURCE_TIME_LEEWAY_MICROS)
@@ -1086,6 +1376,102 @@ pub fn decide_supersede(
             supersedes: Some(command.supersedes),
         },
     )
+}
+
+/// Records that a member relayed a kept question to the client: any current
+/// topic member may (D4), for any question, as often as needed, also after
+/// an answer is recorded. In order: membership, the question, the relay date
+/// against the recording time plus `SOURCE_TIME_LEEWAY_MICROS`, then the
+/// next relay number.
+pub fn decide_record_relay(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    command: RecordClientQuestionRelayed,
+) -> Result<ClientQuestionRelayed, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.relayer) {
+        return Err(ClientRelayError::NotMember);
+    }
+    if state
+        .question(command.question)
+        .is_none_or(|record| record.posed.topic_id != command.topic_id)
+    {
+        return Err(ClientRelayError::NoSuchQuestion);
+    }
+    if said_after_recording(command.relayed_on_micros, command.recorded_at_micros) {
+        return Err(ClientRelayError::RelayedAfterRecording);
+    }
+    let relay = state.next_relay().ok_or(ClientRelayError::Conflict)?;
+    Ok(ClientQuestionRelayed {
+        relay,
+        question: command.question,
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        channel: command.channel,
+        relayed_on_micros: command.relayed_on_micros,
+        relayer: command.relayer,
+    })
+}
+
+/// Records that the client has not responded to a question's latest relay:
+/// any current topic member may (D4). In order: membership, the question,
+/// the checked date against the recording time plus
+/// `SOURCE_TIME_LEEWAY_MICROS`, no recorded answer, a recorded relay, the
+/// relay is one of the question's, it is the latest one (else the screen is
+/// stale), it has no no response yet, the checked date is not before its
+/// relay date, the reason reference, then the next no-response number. The
+/// dates are compared here only; a stored status never reads them.
+pub fn decide_record_no_response(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    command: RecordClientNoResponse,
+) -> Result<ClientNoResponseRecorded, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.recorder) {
+        return Err(ClientRelayError::NotMember);
+    }
+    if state
+        .question(command.question)
+        .is_none_or(|record| record.posed.topic_id != command.topic_id)
+    {
+        return Err(ClientRelayError::NoSuchQuestion);
+    }
+    if said_after_recording(command.checked_on_micros, command.recorded_at_micros) {
+        return Err(ClientRelayError::CheckedAfterRecording);
+    }
+    if state.answers_to(command.question).next().is_some() {
+        return Err(ClientRelayError::AlreadyAnswered);
+    }
+    let latest = state
+        .latest_relay(command.question)
+        .ok_or(ClientRelayError::NotRelayed)?;
+    if state
+        .relay(command.relay)
+        .is_none_or(|relay| relay.relayed.question != command.question)
+    {
+        return Err(ClientRelayError::NoSuchRelay);
+    }
+    if command.relay != latest.relayed.relay {
+        return Err(ClientRelayError::Conflict);
+    }
+    if state.no_response_for(command.relay).is_some() {
+        return Err(ClientRelayError::NoResponseAlreadyRecorded);
+    }
+    if command.checked_on_micros < latest.relayed.relayed_on_micros {
+        return Err(ClientRelayError::CheckedBeforeRelay);
+    }
+    if command.reason.version == 0 {
+        return Err(ClientRelayError::InvalidContentReference);
+    }
+    let no_response = state.next_no_response().ok_or(ClientRelayError::Conflict)?;
+    Ok(ClientNoResponseRecorded {
+        no_response,
+        question: command.question,
+        relay: command.relay,
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        checked_on_micros: command.checked_on_micros,
+        reason: command.reason,
+        recorder: command.recorder,
+    })
 }
 
 /// Resolves the statement numbers a claim cites into this topic's statements,

@@ -24,6 +24,14 @@
 //! interpretation cites it) advances the topic with the correction or the
 //! later statement as the cause in the same batch, declaring the citing
 //! claims' streams.
+//!
+//! Any current member also records that a question was relayed to the
+//! client (how and on which day; the system sends nothing) and, for the
+//! latest relay of an unanswered question, that the client did not respond
+//! (the day checked and why). Neither is a client statement: each writes one
+//! event on the relay stream only, never moves the topic, and the question's
+//! status is judged from the relay records alone, never from a clock, a
+//! deadline, team agreement or officialization.
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
 use super::reconsideration::{react, ReconsiderationReactionInput};
@@ -45,9 +53,10 @@ use ideapot_domain::{
     claim::{ClientStatementCitation, EpistemicState},
     client_relay::{
         self, check_context_marks, client_relay_stream_id, context_cause, ClientChannel,
-        ClientContextFacts, ClientContextMark, ClientContextTarget, ClientRelayError,
-        ClientRelayEvent, ClientRelayState, ClientStatementRecorded, PoseClientQuestion,
-        RecordClientAnswer, RecordClientOpinion,
+        ClientContextFacts, ClientContextMark, ClientContextTarget, ClientQuestionStatus,
+        ClientRelayError, ClientRelayEvent, ClientRelayState, ClientStatementRecorded,
+        PoseClientQuestion, RecordClientAnswer, RecordClientNoResponse, RecordClientOpinion,
+        RecordClientQuestionRelayed,
     },
     topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
 };
@@ -59,9 +68,10 @@ use ideapot_wire::{
     ClientAnswerWire, ClientChannelWire, ClientClaimCandidateWire, ClientContextCandidatesWire,
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
     ClientDecisionCandidateWire, ClientInterpretationWire, ClientInvariantCandidateWire,
-    ClientOpinionWire, ClientQuestionStatusWire, ClientQuestionWire, ClientRelayWire,
+    ClientNoResponseWire, ClientOpinionWire, ClientQuestionRelayWire, ClientQuestionStatusWire,
+    ClientQuestionWire, ClientRelayWire,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 const SERVICE: &str = "client_relay";
@@ -70,6 +80,8 @@ const RECORD: &str = "RecordClientAnswer";
 const RECORD_OPINION: &str = "RecordClientOpinion";
 const CORRECT: &str = "CorrectClientStatement";
 const SUPERSEDE: &str = "SupersedeClientStatement";
+const RECORD_RELAY: &str = "RecordClientQuestionRelayed";
+const RECORD_NO_RESPONSE: &str = "RecordClientNoResponse";
 
 const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
 
@@ -79,6 +91,8 @@ const SPEAKER_MAX: usize = 120;
 const UTC_DAY_MICROS: i64 = 86_400_000_000;
 const REASON_MAX: usize = 1000;
 const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
+const RELAY_DATE_FORMAT: &str = "Enter the date the question was relayed as YYYY-MM-DD.";
+const CHECKED_DATE_FORMAT: &str = "Enter the date you checked for a response as YYYY-MM-DD.";
 
 const QUESTION_MESSAGES: [&str; 3] = [
     "Enter the question for the client.",
@@ -97,6 +111,11 @@ const SPEAKER_MESSAGES: [&str; 3] = [
 ];
 const REASON_MESSAGES: [&str; 3] = [
     "Give the reason for the correction.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+const NO_RESPONSE_REASON_MESSAGES: [&str; 3] = [
+    "Enter why you are recording no response.",
     "Remove control characters from the reason.",
     "Keep the reason to 1000 characters or fewer.",
 ];
@@ -251,6 +270,73 @@ struct StoredSupersessionReceipt {
     context_topic_version: Option<u64>,
 }
 
+/// Records that the recording member relayed question `question` to the
+/// client, how, and on which day (the UTC midnight). Nothing is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientQuestionRelayedRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub question: u64,
+    pub channel: ClientChannel,
+    pub relayed_on_micros: i64,
+}
+
+/// Records that the client did not respond to relay `relay` of question
+/// `question`, the latest relay the recorder saw, with the day the recorder
+/// checked (the UTC midnight) and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientNoResponseRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub question: u64,
+    pub relay: u64,
+    pub checked_on_micros: i64,
+    pub reason: String,
+}
+
+/// Receipt of a recorded relay: the question and the new relay number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientQuestionRelayedReceipt {
+    pub question: u64,
+    pub relay: u64,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredRelayReceipt {
+    question: u64,
+    relay: u64,
+}
+
+/// Receipt of a recorded no response: the question and the new no response
+/// number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNoResponseReceipt {
+    pub question: u64,
+    pub no_response: u64,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredNoResponseReceipt {
+    question: u64,
+    no_response: u64,
+}
+
+/// What an idempotency receipt stored, with the commit's cursor (its last
+/// token).
+fn stored_receipt<S: DeserializeOwned>(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<(S, String), WorkbenchError> {
+    let stored = serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let cursor = cursor_tokens
+        .into_iter()
+        .last()
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok((stored, cursor))
+}
+
 fn block<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
     if text
         .chars()
@@ -288,7 +374,14 @@ pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
         | ClientRelayError::NoSuchClientStatement
         | ClientRelayError::NoSuchStatement
         | ClientRelayError::NotRecorder
-        | ClientRelayError::AlreadySuperseded => WorkbenchError::Invalid(error.to_string()),
+        | ClientRelayError::AlreadySuperseded
+        | ClientRelayError::RelayedAfterRecording
+        | ClientRelayError::CheckedAfterRecording
+        | ClientRelayError::AlreadyAnswered
+        | ClientRelayError::NotRelayed
+        | ClientRelayError::NoSuchRelay
+        | ClientRelayError::NoResponseAlreadyRecorded
+        | ClientRelayError::CheckedBeforeRelay => WorkbenchError::Invalid(error.to_string()),
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -313,6 +406,17 @@ pub(crate) fn channel_wire(channel: ClientChannel) -> ClientChannelWire {
         ClientChannel::Email => ClientChannelWire::Email,
         ClientChannel::Message => ClientChannelWire::Message,
         ClientChannel::Other => ClientChannelWire::Other,
+    }
+}
+
+/// A kept question that was never relayed keeps the entry 1 wire value
+/// `no_answer_recorded`.
+fn status_wire(status: ClientQuestionStatus) -> ClientQuestionStatusWire {
+    match status {
+        ClientQuestionStatus::Kept => ClientQuestionStatusWire::NoAnswerRecorded,
+        ClientQuestionStatus::Relayed => ClientQuestionStatusWire::Relayed,
+        ClientQuestionStatus::NoResponseRecorded => ClientQuestionStatusWire::NoResponseRecorded,
+        ClientQuestionStatus::AnswerRecorded => ClientQuestionStatusWire::AnswerRecorded,
     }
 }
 
@@ -433,16 +537,37 @@ fn supersede_digest(
     hasher.finalize().into()
 }
 
+/// `client-question-relayed-v1`: the topic, the question number, the
+/// channel code and the relayed date.
+fn relay_digest(request: &RecordClientQuestionRelayedRequest) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-question-relayed-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.question.to_be_bytes());
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.relayed_on_micros.to_be_bytes());
+    hasher.finalize().into()
+}
+
+/// `client-no-response-v1`: the topic, the question number, the relay
+/// number, the checked date and the trimmed reason.
+fn no_response_digest(request: &RecordClientNoResponseRequest, reason: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-no-response-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.question.to_be_bytes());
+    hasher.update(request.relay.to_be_bytes());
+    hasher.update(request.checked_on_micros.to_be_bytes());
+    length_prefixed(&mut hasher, reason);
+    hasher.finalize().into()
+}
+
 fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ClientRelayReceipt, WorkbenchError> {
-    let stored: StoredReceipt =
-        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let (stored, cursor): (StoredReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
     Ok(ClientRelayReceipt {
         question: stored.question,
         statement: stored.statement,
-        cursor: cursor_tokens
-            .into_iter()
-            .last()
-            .ok_or(WorkbenchError::Unavailable)?,
+        cursor,
         context_topic_version: stored.context_topic_version,
     })
 }
@@ -1137,15 +1262,11 @@ fn opinion_receipt(
     bytes: &[u8],
     cursor_tokens: Vec<String>,
 ) -> Result<ClientOpinionReceipt, WorkbenchError> {
-    let stored: StoredOpinionReceipt =
-        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let (stored, cursor): (StoredOpinionReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
     Ok(ClientOpinionReceipt {
         statement: stored.statement,
         context_topic_version: stored.context_topic_version,
-        cursor: cursor_tokens
-            .into_iter()
-            .last()
-            .ok_or(WorkbenchError::Unavailable)?,
+        cursor,
     })
 }
 
@@ -1411,16 +1532,12 @@ fn correction_receipt(
     bytes: &[u8],
     cursor_tokens: Vec<String>,
 ) -> Result<ClientCorrectionReceipt, WorkbenchError> {
-    let stored: StoredCorrectionReceipt =
-        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let (stored, cursor): (StoredCorrectionReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
     Ok(ClientCorrectionReceipt {
         statement: stored.statement,
         version: stored.version,
         context_topic_version: stored.context_topic_version,
-        cursor: cursor_tokens
-            .into_iter()
-            .last()
-            .ok_or(WorkbenchError::Unavailable)?,
+        cursor,
     })
 }
 
@@ -1572,16 +1689,12 @@ fn supersession_receipt(
     bytes: &[u8],
     cursor_tokens: Vec<String>,
 ) -> Result<ClientSupersessionReceipt, WorkbenchError> {
-    let stored: StoredSupersessionReceipt =
-        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let (stored, cursor): (StoredSupersessionReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
     Ok(ClientSupersessionReceipt {
         statement: stored.statement,
         supersedes: stored.supersedes,
         context_topic_version: stored.context_topic_version,
-        cursor: cursor_tokens
-            .into_iter()
-            .last()
-            .ok_or(WorkbenchError::Unavailable)?,
+        cursor,
     })
 }
 
@@ -1699,9 +1812,224 @@ async fn supersede_inner(
     ))
 }
 
+/// Records that the recording member relayed a kept question to the client,
+/// how and on which day. Any current member may (D4), for any question, more
+/// than once, and after an answer too; nothing is sent to the client.
+///
+/// Order: person check, input validation (the date is a UTC midnight; no
+/// port call), command guard, one snapshot, membership (`not found`
+/// otherwise; the permission), the relay state, and only then an idempotent
+/// replay; one clock read (the header time and the recording time the date
+/// is judged against), the event id; then the question exists and the date
+/// is not after the recording. The batch declares the topic and relay
+/// streams, no topic-wide guard, writes one event on the relay stream and no
+/// body; no topic version changes.
+pub async fn record_client_question_relayed(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientQuestionRelayedRequest,
+) -> Result<ClientQuestionRelayedReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        RECORD_RELAY,
+        request.topic_id,
+        relay_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn relay_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientQuestionRelayedReceipt, WorkbenchError> {
+    let (stored, cursor): (StoredRelayReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
+    Ok(ClientQuestionRelayedReceipt {
+        question: stored.question,
+        relay: stored.relay,
+        cursor,
+    })
+}
+
+async fn relay_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientQuestionRelayedRequest,
+) -> Result<(ClientQuestionRelayedReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    if request.relayed_on_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(RELAY_DATE_FORMAT.into()));
+    }
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, RECORD_RELAY, topic_id, request.command_id);
+    let digest = relay_digest(&request);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    // Membership is the permission (D4); questions and relays are never
+    // removed, so judging them after the replay gives the same result.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            relay_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let event_id = ports.ids.next_event_id();
+    let relayed = client_relay::decide_record_relay(
+        facts,
+        &state,
+        RecordClientQuestionRelayed {
+            topic_id,
+            relayer: principal_id,
+            question: request.question,
+            channel: request.channel,
+            relayed_on_micros: request.relayed_on_micros,
+            recorded_at_micros: recorded_at,
+        },
+    )
+    .map_err(relay_error)?;
+    let judged = Judged {
+        recorded_at,
+        stored: StoredRelayReceipt {
+            question: relayed.question,
+            relay: relayed.relay,
+        },
+        events: vec![Pending {
+            event_id,
+            stream_id: client_relay_stream_id(topic_id),
+            causation_id: key.key,
+            event: DomainEvent::ClientRelay(ClientRelayEvent::ClientQuestionRelayed(relayed)),
+        }],
+        expected_versions: vec![topic_expected(facts), relay_expected(topic_id, &state)],
+        content_writes: Vec::new(),
+    };
+    let committed = commit_judged(ports, principal, key, digest, judged).await?;
+    Ok((
+        relay_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
+/// Records that the client did not respond to the latest relay of an
+/// unanswered question, with the day the recorder checked and why. Any
+/// current member may (D4). A no response is not an answer, an agreement or
+/// an acceptance, and a later client answer can still be recorded.
+///
+/// Order: person check, input validation (the reason with raw control
+/// characters refused before trimming, the date is a UTC midnight, relay 0;
+/// no port call), command guard, one snapshot, membership (`not found`
+/// otherwise; the permission), the relay state, and only then an idempotent
+/// replay, so a retry of a no response that succeeded is never refused by
+/// the record it wrote itself; one clock read, the reason reference, the
+/// event id; then the question exists, the date, no answer yet, the relay is
+/// the question's latest (`Conflict` for a stale one) without a no response
+/// yet, and the date is not before that relay's. The batch declares the
+/// topic and relay streams, no topic-wide guard, writes one event on the
+/// relay stream and the trimmed reason; no topic version changes.
+pub async fn record_client_no_response(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientNoResponseRequest,
+) -> Result<ClientNoResponseReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        RECORD_NO_RESPONSE,
+        request.topic_id,
+        no_response_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn no_response_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientNoResponseReceipt, WorkbenchError> {
+    let (stored, cursor): (StoredNoResponseReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
+    Ok(ClientNoResponseReceipt {
+        question: stored.question,
+        no_response: stored.no_response,
+        cursor,
+    })
+}
+
+async fn no_response_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientNoResponseRequest,
+) -> Result<(ClientNoResponseReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let reason = block(&request.reason, REASON_MAX, NO_RESPONSE_REASON_MESSAGES)?;
+    if request.checked_on_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(CHECKED_DATE_FORMAT.into()));
+    }
+    if request.relay == 0 {
+        return Err(relay_error(ClientRelayError::NoSuchRelay));
+    }
+    let topic_id = request.topic_id;
+    let key = topic_command_key(
+        principal_id,
+        RECORD_NO_RESPONSE,
+        topic_id,
+        request.command_id,
+    );
+    let digest = no_response_digest(&request, reason);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    // Membership is the permission (D4); whether the question is answered
+    // or the relay is still the latest is judged after the replay.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            no_response_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let mut content_writes = Vec::with_capacity(1);
+    let reason = new_content(ports.ids, reason, &mut content_writes);
+    let event_id = ports.ids.next_event_id();
+    let recorded = client_relay::decide_record_no_response(
+        facts,
+        &state,
+        RecordClientNoResponse {
+            topic_id,
+            recorder: principal_id,
+            question: request.question,
+            relay: request.relay,
+            checked_on_micros: request.checked_on_micros,
+            reason,
+            recorded_at_micros: recorded_at,
+        },
+    )
+    .map_err(relay_error)?;
+    let judged = Judged {
+        recorded_at,
+        stored: StoredNoResponseReceipt {
+            question: recorded.question,
+            no_response: recorded.no_response,
+        },
+        events: vec![Pending {
+            event_id,
+            stream_id: client_relay_stream_id(topic_id),
+            causation_id: key.key,
+            event: DomainEvent::ClientRelay(ClientRelayEvent::ClientNoResponseRecorded(recorded)),
+        }],
+        expected_versions: vec![topic_expected(facts), relay_expected(topic_id, &state)],
+        content_writes,
+    };
+    let committed = commit_judged(ports, principal, key, digest, judged).await?;
+    Ok((
+        no_response_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
 /// The S-11 read: every question of the topic newest first, each with its
-/// answers in statement order, and what an answer may mark, the same for
-/// every current member.
+/// answers in statement order, its relays and no responses in number order
+/// and its status from the relay records alone, and what an answer may mark,
+/// the same for every current member.
 pub struct ClientRelayService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
@@ -1729,9 +2057,12 @@ impl ClientRelayService {
     /// names are current handles or `a former member`; a marked statement
     /// shows the topic version its caused advance moved the topic to and its
     /// targets at the marked versions; and a final light access recheck at
-    /// the snapshot's topic version. Carries no member, account, event,
-    /// statement or content id; the only ids are the candidates' claim and
-    /// invariant ids every member already reads on S-02.
+    /// the snapshot's topic version. A question's status comes from its
+    /// answers, relays and no responses only; the clock is read once, for
+    /// `read_at_micros` alone, so no status, field or order depends on time.
+    /// Carries no member, account, event, statement or content id; the only
+    /// ids are the candidates' claim and invariant ids every member already
+    /// reads on S-02.
     pub async fn read_reflected(
         &self,
         viewer: Uuid,
@@ -1779,11 +2110,35 @@ impl ClientRelayService {
                     .await?,
                 );
             }
-            let status = if answers.is_empty() {
-                ClientQuestionStatusWire::NoAnswerRecorded
-            } else {
-                ClientQuestionStatusWire::AnswerRecorded
-            };
+            let mut relays = Vec::new();
+            for relay in state.relays_of(posed.question) {
+                let relayed = &relay.relayed;
+                relays.push(ClientQuestionRelayWire {
+                    relay: relayed.relay,
+                    channel: channel_wire(relayed.channel),
+                    relayed_on_micros: relayed.relayed_on_micros,
+                    relayer: member_name(&snapshot, relayed.relayer),
+                    topic_version: relayed.topic_version,
+                    recorded_at_micros: at(relay.event_id)?,
+                });
+            }
+            let mut no_responses = Vec::new();
+            for no_response in state.no_responses_of(posed.question) {
+                let recorded = &no_response.recorded;
+                no_responses.push(ClientNoResponseWire {
+                    no_response: recorded.no_response,
+                    relay: recorded.relay,
+                    checked_on_micros: recorded.checked_on_micros,
+                    reason: body(content, &recorded.reason).await?,
+                    recorder: member_name(&snapshot, recorded.recorder),
+                    topic_version: recorded.topic_version,
+                    recorded_at_micros: at(no_response.event_id)?,
+                });
+            }
+            let status = state
+                .question_status(posed.question)
+                .map(status_wire)
+                .ok_or(WorkbenchError::Unavailable)?;
             questions.push(ClientQuestionWire {
                 question: posed.question,
                 text: body(content, &posed.body).await?,
@@ -1792,6 +2147,8 @@ impl ClientRelayService {
                 posed_at_micros: at(record.event_id)?,
                 status,
                 answers,
+                relays,
+                no_responses,
             });
         }
         let mut opinions = Vec::new();

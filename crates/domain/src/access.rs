@@ -1910,8 +1910,9 @@ mod tests {
     #[test]
     fn client_relay_notifications_reach_current_members_of_that_topic_only() {
         use crate::client_relay::{
-            client_relay_stream_id, ClientChannel, ClientQuestionPosed, ClientRelayEvent as R,
-            ClientStatementCorrected, ClientStatementKind, ClientStatementRecorded,
+            client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
+            ClientQuestionRelayed, ClientRelayEvent as R, ClientStatementCorrected,
+            ClientStatementKind, ClientStatementRecorded,
         };
         use crate::topic::ContentRef;
         use crate::DomainEvent;
@@ -1962,8 +1963,27 @@ mod tests {
                 speaker: text.clone(),
                 channel: ClientChannel::Call,
                 source_time_micros: 0,
-                reason: text,
+                reason: text.clone(),
                 corrected_by: owner,
+            }),
+            R::ClientQuestionRelayed(ClientQuestionRelayed {
+                relay: 1,
+                question: 1,
+                topic_id,
+                topic_version: 7,
+                channel: ClientChannel::Email,
+                relayed_on_micros: 0,
+                relayer: member,
+            }),
+            R::ClientNoResponseRecorded(ClientNoResponseRecorded {
+                no_response: 1,
+                question: 1,
+                relay: 1,
+                topic_id,
+                topic_version: 7,
+                checked_on_micros: 0,
+                reason: text,
+                recorder: related,
             }),
         ];
         assert_ne!(client_relay_stream_id(topic_id), topic_id);

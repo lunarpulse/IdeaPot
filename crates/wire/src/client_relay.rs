@@ -7,20 +7,22 @@
 //! field. The only identifiers are the request's `command_id` and `topic_id`,
 //! the `claim_id`/`invariant_id` of the records a statement may mark, which
 //! every member already reads on S-02 and S-08, and the `claim_id` of an
-//! interpretation, also an S-02 claim; questions and statements are
-//! addressed by their per-topic numbers and members appear as handles (former
-//! members as `a former member`). The client's speaker is display text, never
-//! an account. Optional fields always serialize (as `null`) so the key set of
-//! every type is fixed; only the context-change additions (`changes`,
-//! `context_topic_version`, `context_change`, `context_targets`), the
-//! opinion and interpretation additions (`opinions`, `interpretations`) and
-//! the correction and supersession additions (`corrections`, `superseded_by`,
-//! `supersedes`, `cited_version`) are omitted when absent or empty, so a
-//! relay without them keeps its earlier bytes.
+//! interpretation, also an S-02 claim; questions, statements, relays and no
+//! responses are addressed by their per-topic numbers and members appear as
+//! handles (former members as `a former member`). The client's speaker is
+//! display text, never an account. Optional fields always serialize (as
+//! `null`) so the key set of every type is fixed; only the context-change
+//! additions (`changes`, `context_topic_version`, `context_change`,
+//! `context_targets`), the opinion and interpretation additions (`opinions`,
+//! `interpretations`), the correction and supersession additions
+//! (`corrections`, `superseded_by`, `supersedes`, `cited_version`) and the
+//! relay and no-response additions (`relays`, `no_responses`) are omitted
+//! when absent or empty, so a relay without them keeps its earlier bytes. No
+//! field reads elapsed time, a deadline or whether anything was read.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
-/// How the client said it.
+/// How the client said it, or how a question was relayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientChannelWire {
@@ -31,12 +33,19 @@ pub enum ClientChannelWire {
     Other,
 }
 
-/// Whether any client answer is recorded for a question. No answer recorded
-/// is never an answer, an agreement or an acceptance.
+/// Where a kept question stands, from the relay records alone. Every status
+/// but `answer_recorded` is "unconfirmed by client"; no answer recorded, a
+/// relay and a recorded no response are never an answer, an agreement or an
+/// acceptance, and an answer recorded is not one either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientQuestionStatusWire {
+    /// Kept: no client answer and no relay recorded.
     NoAnswerRecorded,
+    /// No client answer; the latest relay has no recorded no response.
+    Relayed,
+    /// No client answer; the latest relay has a recorded no response.
+    NoResponseRecorded,
     AnswerRecorded,
 }
 
@@ -143,6 +152,32 @@ pub struct SupersedeClientStatementWire {
     pub changes: Vec<ClientContextMarkWire>,
 }
 
+/// Request to record that the signed-in member relayed a kept question to
+/// the client. `relayed_on_micros` is UTC midnight of the day it was relayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordClientQuestionRelayedWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub question: u64,
+    pub channel: ClientChannelWire,
+    pub relayed_on_micros: i64,
+}
+
+/// Request to record that the client has not responded to the latest relay
+/// of a question (`relay`, the one on screen), with why.
+/// `checked_on_micros` is UTC midnight of the day the member checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordClientNoResponseWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub question: u64,
+    pub relay: u64,
+    pub checked_on_micros: i64,
+    pub reason: String,
+}
+
 /// Result of a client relay command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayResultWire {
@@ -194,6 +229,24 @@ pub struct ClientSupersessionResultWire {
     /// the context nor is cited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_topic_version: Option<u64>,
+}
+
+/// Result of recording a relay of a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientQuestionRelayedResultWire {
+    pub question: u64,
+    /// The recorded relay's number.
+    pub relay: u64,
+    pub cursor: String,
+}
+
+/// Result of recording a no response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNoResponseResultWire {
+    pub question: u64,
+    /// The recorded no response's number.
+    pub no_response: u64,
+    pub cursor: String,
 }
 
 /// The S-11 client relay screen.
@@ -290,10 +343,47 @@ pub struct ClientQuestionWire {
     /// The topic version the question was kept at.
     pub topic_version: u64,
     pub posed_at_micros: i64,
-    /// `answer_recorded` exactly when `answers` is not empty.
+    /// From the relay records alone: `answer_recorded` exactly when `answers`
+    /// is not empty, else by the latest relay and its no response.
     pub status: ClientQuestionStatusWire,
     /// Ascending statement number.
     pub answers: Vec<ClientAnswerWire>,
+    /// Ascending relay number; omitted when the question was never relayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<ClientQuestionRelayWire>,
+    /// Ascending no-response number; omitted when none is recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_responses: Vec<ClientNoResponseWire>,
+}
+
+/// One recorded relay of a question to the client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientQuestionRelayWire {
+    pub relay: u64,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the question was relayed.
+    pub relayed_on_micros: i64,
+    /// The relaying member's handle.
+    pub relayer: String,
+    /// The topic version the relay was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+}
+
+/// One recorded no response: not an answer, an agreement or an acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNoResponseWire {
+    pub no_response: u64,
+    /// The relay this no response is about.
+    pub relay: u64,
+    /// UTC midnight of the day the member checked for a response.
+    pub checked_on_micros: i64,
+    pub reason: String,
+    /// The recording member's handle.
+    pub recorder: String,
+    /// The topic version the no response was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

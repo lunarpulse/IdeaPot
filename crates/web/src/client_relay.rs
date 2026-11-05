@@ -16,15 +16,22 @@
 //! the client later superseded stays listed, linked both ways with the
 //! statement that supersedes it.
 //!
+//! A question carries the team's records of relaying it to the client and of
+//! the client not responding to a relay, oldest first. Until a client answer
+//! is recorded for it, a question is shown as unconfirmed by client, at the
+//! stage those records alone put it in; no date, elapsed time, team
+//! agreement or officialization changes that.
+//!
 //! The question and opinion commands' retained requests belong to the
 //! records component, which stays mounted inside the reflected read while
-//! the forms come and go; each answer command's belongs to its question's
-//! item, keyed by the question number (questions are never removed), and
-//! each correction and later-statement command's to its statement's item,
-//! keyed by the statement number (statements are never removed). A live
-//! update, a reload or a lost form never drops a request whose outcome is
-//! unknown, and only sending that exact request again confirms it, including
-//! the records it marked as changed by the client's words.
+//! the forms come and go; each question's answer, relay and no-response
+//! commands belong to its question's item, keyed by the question number
+//! (questions are never removed), and each correction and later-statement
+//! command's to its statement's item, keyed by the statement number
+//! (statements are never removed). A live update, a reload or a lost form
+//! never drops a request whose outcome is unknown, and only sending that
+//! exact request again confirms it, including the records it marked as
+//! changed by the client's words.
 use crate::command::{
     check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
 };
@@ -125,6 +132,28 @@ fn supersession_result_wire(
         supersedes: receipt.supersedes,
         cursor: receipt.cursor,
         context_topic_version: receipt.context_topic_version,
+    }
+}
+
+#[cfg(feature = "server")]
+fn relayed_result_wire(
+    receipt: ideapot_application::ClientQuestionRelayedReceipt,
+) -> ClientQuestionRelayedResultWire {
+    ClientQuestionRelayedResultWire {
+        question: receipt.question,
+        relay: receipt.relay,
+        cursor: receipt.cursor,
+    }
+}
+
+#[cfg(feature = "server")]
+fn no_response_result_wire(
+    receipt: ideapot_application::ClientNoResponseReceipt,
+) -> ClientNoResponseResultWire {
+    ClientNoResponseResultWire {
+        question: receipt.question,
+        no_response: receipt.no_response,
+        cursor: receipt.cursor,
     }
 }
 
@@ -289,6 +318,53 @@ pub async fn supersede_client_statement(
     Ok(supersession_result_wire(receipt))
 }
 
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn record_client_question_relayed(
+    request: RecordClientQuestionRelayedWire,
+) -> Result<ClientQuestionRelayedResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::record_client_question_relayed(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordClientQuestionRelayedRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            question: request.question,
+            channel: client_channel(request.channel),
+            relayed_on_micros: request.relayed_on_micros,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(relayed_result_wire(receipt))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn record_client_no_response(
+    request: RecordClientNoResponseWire,
+) -> Result<ClientNoResponseResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::record_client_no_response(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordClientNoResponseRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            question: request.question,
+            relay: request.relay,
+            checked_on_micros: request.checked_on_micros,
+            reason: request.reason,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(no_response_result_wire(receipt))
+}
+
 /// Unreflected read for server tests.
 #[cfg(feature = "server")]
 pub async fn read_client_relay(topic_id: String) -> Result<ClientRelayWire, ServerFnError> {
@@ -443,6 +519,58 @@ fn later_help(statement: u64) -> String {
     format!("Record what the client said later that differs from statement {statement}. It becomes a new client statement that supersedes statement {statement}; statement {statement} stays visible as what the client said earlier. Any topic member can record it.")
 }
 
+const UNCONFIRMED_HELP: &str = "A question stays unconfirmed by client until a client answer is recorded for it. Relaying it, a recorded no response, time passing, team agreement and officialization never confirm it.";
+const UNCONFIRMED: &str = "Unconfirmed by client";
+const STAGE_KEPT: &str = "Not relayed to the client yet.";
+const STAGE_RELAYED: &str = "Relayed to the client; no client answer recorded yet.";
+const STAGE_NO_RESPONSE: &str = "No response recorded for the latest relay. A recorded no response is not an answer, an agreement or an acceptance.";
+const RELAYED_KIND: &str = "Relayed to the client (recorded by the team)";
+const NO_RESPONSE_KIND: &str = "No response recorded (not an answer, agreement or acceptance)";
+
+const RELAY_HELP: &str = "Record only that a topic member passed this question to the client, how and on which day. Nothing is sent from here. Relaying is not an answer: the question stays unconfirmed by client until a client answer is recorded. Your handle is shown as the member who relayed it.";
+const RELAYED_ON: &str = "Relayed on (UTC date)";
+const RELAY_DATE_FORMAT: &str = "Enter the date the question was relayed as YYYY-MM-DD.";
+const NO_RESPONSE_REASON: &str = "Reason for recording no response";
+const NO_RESPONSE_REASON_WORDING: Wording = [
+    "Enter why you are recording no response.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+const CHECKED_ON: &str = "Checked on (UTC date)";
+const CHECK_DATE_FORMAT: &str = "Enter the date you checked for a response as YYYY-MM-DD.";
+
+const RELAY_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record relay again to confirm sends your earlier request unchanged; it cannot record a second relay.",
+    label: "Record relay again to confirm",
+    busy: "Confirming relay…",
+};
+const NO_RESPONSE_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record no response again to confirm sends your earlier request unchanged; it cannot record a second no response.",
+    label: "Record no response again to confirm",
+    busy: "Confirming no response…",
+};
+
+/// What a no response is and which relay it is for: the latest one on screen.
+fn no_response_help(relay: u64) -> String {
+    format!("Record only that the client has not responded to the latest relay of this question (relay {relay}). Nothing records this on its own: no deadline or elapsed time does. A recorded no response is not an answer, an agreement or an acceptance, and a later client answer can still be recorded. Your handle is shown as the recorder, and the record is visible to every topic member.")
+}
+
+fn relay_form(question: u64) -> String {
+    format!("Record that question {question} was relayed to the client")
+}
+
+fn no_response_form(question: u64) -> String {
+    format!("Record that the client did not respond to question {question}")
+}
+
+fn relay_scope(question: u64) -> String {
+    format!("client-question-{question}-relay")
+}
+
+fn no_response_scope(question: u64) -> String {
+    format!("client-question-{question}-no-response")
+}
+
 const CHANNELS: [ClientChannelWire; 5] = [
     ClientChannelWire::Meeting,
     ClientChannelWire::Call,
@@ -475,7 +603,20 @@ pub(crate) fn channel_text(channel: &ClientChannelWire) -> &'static str {
 fn status_attr(status: &ClientQuestionStatusWire) -> &'static str {
     match status {
         ClientQuestionStatusWire::NoAnswerRecorded => "no_answer_recorded",
+        ClientQuestionStatusWire::Relayed => "relayed",
+        ClientQuestionStatusWire::NoResponseRecorded => "no_response_recorded",
         ClientQuestionStatusWire::AnswerRecorded => "answer_recorded",
+    }
+}
+
+/// The stage line of a question no client answer is recorded for, from its
+/// relay records alone; an answered question has none.
+fn stage_text(status: &ClientQuestionStatusWire) -> Option<&'static str> {
+    match status {
+        ClientQuestionStatusWire::NoAnswerRecorded => Some(STAGE_KEPT),
+        ClientQuestionStatusWire::Relayed => Some(STAGE_RELAYED),
+        ClientQuestionStatusWire::NoResponseRecorded => Some(STAGE_NO_RESPONSE),
+        ClientQuestionStatusWire::AnswerRecorded => None,
     }
 }
 
@@ -619,6 +760,21 @@ fn later_text(result: &ClientSupersessionResultWire) -> String {
             result.statement, result.supersedes
         ),
         result.context_topic_version,
+    )
+}
+
+fn relayed_text(result: &ClientQuestionRelayedResultWire) -> String {
+    format!(
+        "Relay {} recorded for question {}.",
+        result.relay, result.question
+    )
+}
+
+/// A recorded no response, after the relay its request named.
+fn no_response_text(result: &ClientNoResponseResultWire, relay: u64) -> String {
+    format!(
+        "No response recorded for question {} after relay {relay}. It is not an answer, an agreement or an acceptance.",
+        result.question
     )
 }
 
@@ -842,6 +998,63 @@ fn validate_correction(
     }
 }
 
+/// A relay's input: how and on which day a member passed the question on.
+#[derive(Debug, Clone, PartialEq)]
+struct RelayInput {
+    channel: ClientChannelWire,
+    relayed_on_micros: i64,
+}
+
+fn validate_relay(fields: &Fields) -> Result<RelayInput, Fields> {
+    let mut errors = Fields::new();
+    let channel = channel_of(&text(fields, CHANNEL));
+    if channel.is_none() {
+        errors.insert(CHANNEL.into(), CHOOSE_CHANNEL.into());
+    }
+    let relayed_on_micros = said_on(&text(fields, RELAYED_ON));
+    if relayed_on_micros.is_none() {
+        errors.insert(RELAYED_ON.into(), RELAY_DATE_FORMAT.into());
+    }
+    match (channel, relayed_on_micros) {
+        (Some(channel), Some(relayed_on_micros)) => Ok(RelayInput {
+            channel,
+            relayed_on_micros,
+        }),
+        _ => Err(errors),
+    }
+}
+
+/// A no response's input: why, checked in the original text before any
+/// trimming, and the day the member checked for a response.
+#[derive(Debug, Clone, PartialEq)]
+struct NoResponseInput {
+    reason: String,
+    checked_on_micros: i64,
+}
+
+fn validate_no_response(fields: &Fields) -> Result<NoResponseInput, Fields> {
+    let mut errors = Fields::new();
+    let reason = check_original(
+        &mut errors,
+        NO_RESPONSE_REASON,
+        &text(fields, NO_RESPONSE_REASON),
+        REASON_MAX,
+        true,
+        NO_RESPONSE_REASON_WORDING,
+    );
+    let checked_on_micros = said_on(&text(fields, CHECKED_ON));
+    if checked_on_micros.is_none() {
+        errors.insert(CHECKED_ON.into(), CHECK_DATE_FORMAT.into());
+    }
+    match (reason, checked_on_micros) {
+        (Some(reason), Some(checked_on_micros)) => Ok(NoResponseInput {
+            reason,
+            checked_on_micros,
+        }),
+        _ => Err(errors),
+    }
+}
+
 impl Command for PoseClientQuestionWire {
     fn command_id(&self) -> Uuid {
         self.command_id
@@ -887,6 +1100,24 @@ impl Command for SupersedeClientStatementWire {
     }
 }
 
+impl Command for RecordClientQuestionRelayedWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
+impl Command for RecordClientNoResponseWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
 /// A client relay request and the result its server function returns.
 trait RelayCommand: Command {
     type Result;
@@ -910,6 +1141,14 @@ impl RelayCommand for CorrectClientStatementWire {
 
 impl RelayCommand for SupersedeClientStatementWire {
     type Result = ClientSupersessionResultWire;
+}
+
+impl RelayCommand for RecordClientQuestionRelayedWire {
+    type Result = ClientQuestionRelayedResultWire;
+}
+
+impl RelayCommand for RecordClientNoResponseWire {
+    type Result = ClientNoResponseResultWire;
 }
 
 // ── Controllers ────────────────────────────────────────────────────────────
@@ -1178,6 +1417,7 @@ fn RecordsBody(
         p { id: "client-relay-context-boundary", "The no-change rule above applies to answers with no records marked as changed. Marking a record changes the existing context and can open reconsideration of official content." }
         section { id: "client-questions", "aria-labelledby": "client-questions-heading", class: "mt-5 rounded border border-rule p-5",
             h2 { id: "client-questions-heading", class: "text-doc-h3", "Client questions and answers" }
+            p { id: "client-questions-unconfirmed-help", "{UNCONFIRMED_HELP}" }
             PoseCommand { topic_id, controller: pose, onpose, onrecover }
             if data.questions.is_empty() {
                 p { id: "client-questions-none", "{NO_QUESTIONS}" }
@@ -1261,9 +1501,10 @@ fn PoseCommand(
     }
 }
 
-/// One listed question. It owns the question's answer command, so a request
-/// in flight still reports its result and an unknown outcome keeps its
-/// recovery through live updates and reloads.
+/// One listed question. It owns the question's answer, relay and
+/// no-response commands, so a request in flight still reports its result
+/// and an unknown outcome keeps its recovery through live updates, reloads
+/// and the no-response form going away when the question's stage changes.
 #[component]
 fn QuestionItem(
     topic_id: Uuid,
@@ -1273,6 +1514,8 @@ fn QuestionItem(
     oncommitted: EventHandler<String>,
 ) -> Element {
     let answer = use_controller::<RecordClientAnswerWire>(reload_generation);
+    let relay = use_controller::<RecordClientQuestionRelayedWire>(reload_generation);
+    let no_response = use_controller::<RecordClientNoResponseWire>(reload_generation);
     let send = move |request: RecordClientAnswerWire| {
         answer.sending();
         spawn(async move {
@@ -1282,11 +1525,47 @@ fn QuestionItem(
             }
         });
     };
+    let send_relay = move |request: RecordClientQuestionRelayedWire| {
+        relay.sending();
+        spawn(async move {
+            if let Some(result) = relay.settle(record_client_question_relayed(request).await) {
+                relay.report(true, relayed_text(&result));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
+    let send_no_response = move |request: RecordClientNoResponseWire| {
+        no_response.sending();
+        // The result names the relay the request was for.
+        let after = request.relay;
+        spawn(async move {
+            if let Some(result) = no_response.settle(record_client_no_response(request).await) {
+                no_response.report(true, no_response_text(&result, after));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
     rsx! {
-        QuestionRecord { topic_id, question, targets, reload_generation, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } }, oncommitted }
+        QuestionRecord { topic_id, question, targets, reload_generation, answer, onanswer: send, onrecover: move |_| { if let Some(request) = answer.recover() { send(request); } },
+            relay, onrelay: send_relay, onrecoverrelay: move |_| { if let Some(request) = relay.recover() { send_relay(request); } },
+            no_response, onnoresponse: send_no_response, onrecovernoresponse: move |_| { if let Some(request) = no_response.recover() { send_no_response(request); } },
+            oncommitted
+        }
     }
 }
 
+/// Whether a command's request is in flight, and whether its outcome is
+/// unknown.
+fn progress<T: 'static>(controller: Controller<T>) -> (bool, bool) {
+    let retry = controller.retry.read();
+    (retry.pending, retry.unknown)
+}
+
+/// The question's lines: the team's question, its relay and no-response
+/// records, whether it is unconfirmed by client and at which stage, the
+/// client's answers, then its commands. While any of its three commands has
+/// an unknown outcome, the question offers no form at all, only that
+/// command's recovery; the answer's lines always come last.
 #[component]
 fn QuestionRecord(
     topic_id: Uuid,
@@ -1296,14 +1575,30 @@ fn QuestionRecord(
     answer: Controller<RecordClientAnswerWire>,
     onanswer: EventHandler<RecordClientAnswerWire>,
     onrecover: EventHandler<()>,
+    relay: Controller<RecordClientQuestionRelayedWire>,
+    onrelay: EventHandler<RecordClientQuestionRelayedWire>,
+    onrecoverrelay: EventHandler<()>,
+    no_response: Controller<RecordClientNoResponseWire>,
+    onnoresponse: EventHandler<RecordClientNoResponseWire>,
+    onrecovernoresponse: EventHandler<()>,
     oncommitted: EventHandler<String>,
 ) -> Element {
     let n = question.question;
     let id = format!("client-question-{n}");
     let scope = answer_scope(n);
-    let (pending, unknown) = {
-        let retry = answer.retry.read();
-        (retry.pending, retry.unknown)
+    let relay_id = relay_scope(n);
+    let no_response_id = no_response_scope(n);
+    let (pending, answer_unknown) = progress(answer);
+    let (relay_pending, relay_unknown) = progress(relay);
+    let (no_response_pending, no_response_unknown) = progress(no_response);
+    let unknown = answer_unknown || relay_unknown || no_response_unknown;
+    // A no response is for the latest relay of a question at the relayed
+    // stage, as read; no form is offered while any outcome is unknown.
+    let no_response_relay = match question.status {
+        ClientQuestionStatusWire::Relayed if !unknown => {
+            question.relays.last().map(|relayed| relayed.relay)
+        }
+        _ => None,
     };
     rsx! {
         li { id: "{id}", "data-question-status": status_attr(&question.status), class: "rounded border border-rule p-4",
@@ -1311,23 +1606,219 @@ fn QuestionRecord(
             h3 { class: "font-semibold", "Question {n}" }
             p { id: "{id}-text", class: "whitespace-pre-wrap", "{question.text}" }
             p { id: "{id}-by", "Written by {question.author} at Topic v{question.topic_version} · {utc(question.posed_at_micros)}" }
-            if matches!(question.status, ClientQuestionStatusWire::NoAnswerRecorded) {
+            if !question.relays.is_empty() {
+                ul { id: "{id}-relays", class: "mt-3 flex flex-col gap-2",
+                    for relayed in question.relays.iter() {
+                        QuestionRelayItem { key: "{relayed.relay}", relayed: relayed.clone() }
+                    }
+                }
+            }
+            if !question.no_responses.is_empty() {
+                ul { id: "{id}-no-responses", class: "mt-3 flex flex-col gap-2",
+                    for recorded in question.no_responses.iter() {
+                        NoResponseItem { key: "{recorded.no_response}", recorded: recorded.clone() }
+                    }
+                }
+            }
+            if question.answers.is_empty() {
                 p { id: "{id}-status", "data-record-kind": "no_answer_recorded", "{NO_ANSWER}" }
+                if let Some(stage) = stage_text(&question.status) {
+                    p { id: "{id}-unconfirmed", "data-record-kind": "client_unconfirmed", "{UNCONFIRMED}" }
+                    p { id: "{id}-stage", "{stage}" }
+                }
             }
             if !question.answers.is_empty() {
                 ul { id: "{id}-answers", class: "mt-3 flex flex-col gap-3",
                     for statement in question.answers.iter() {
-                        StatementItem { key: "{statement.statement}", topic_id, said: Statement::answer(statement), targets: targets.clone(), reload_generation, oncommitted }
+                        StatementItem { key: "{statement.statement}", topic_id, said: Statement::answer(statement), targets: targets.clone(), reload_generation, oncommitted, hide_forms: unknown }
                     }
                 }
             }
             if !unknown {
+                RelayForm { topic_id, question: n, controller: relay, onrelay }
+            }
+            if let Some(latest) = no_response_relay {
+                NoResponseForm { topic_id, question: n, relay: latest, controller: no_response, onnoresponse }
+            }
+            if relay_unknown {
+                Recovery { id: relay_id.clone(), wording: RELAY_RECOVERY, pending: relay_pending, onretry: move |_| onrecoverrelay.call(()) }
+            }
+            OutcomeLine { id: relay_id, slot: relay.outcome }
+            if no_response_unknown {
+                Recovery { id: no_response_id.clone(), wording: NO_RESPONSE_RECOVERY, pending: no_response_pending, onretry: move |_| onrecovernoresponse.call(()) }
+            }
+            OutcomeLine { id: no_response_id, slot: no_response.outcome }
+            if !unknown {
                 AnswerForm { topic_id, question: n, targets, controller: answer, onanswer }
             }
-            if unknown {
+            if answer_unknown {
                 Recovery { id: scope.clone(), wording: ANSWER_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
             }
             OutcomeLine { id: scope.clone(), slot: answer.outcome }
+        }
+    }
+}
+
+/// One relay of a question to the client, as a member recorded it.
+#[component]
+fn QuestionRelayItem(relayed: ClientQuestionRelayWire) -> Element {
+    let r = relayed.relay;
+    let item = format!("client-question-relay-{r}");
+    rsx! {
+        li { id: "{item}", "data-record-kind": "question_relayed", class: "rounded border border-rule p-3",
+            p { id: "{item}-kind", "{RELAYED_KIND}" }
+            p { id: "{item}-source", "Relay {r}: relayed by {relayed.relayer} · {channel_text(&relayed.channel)} · relayed on {utc_date(relayed.relayed_on_micros)}" }
+            p { id: "{item}-recorded", "Recorded at Topic v{relayed.topic_version} · {utc(relayed.recorded_at_micros)}" }
+        }
+    }
+}
+
+/// One recorded no response, with why and for which relay; it stays listed
+/// after a later relay or a later client answer.
+#[component]
+fn NoResponseItem(recorded: ClientNoResponseWire) -> Element {
+    let item = format!("client-question-no-response-{}", recorded.no_response);
+    rsx! {
+        li { id: "{item}", "data-record-kind": "no_response_recorded", class: "rounded border border-rule p-3",
+            p { id: "{item}-kind", "{NO_RESPONSE_KIND}" }
+            p { id: "{item}-reason", class: "whitespace-pre-wrap", "{recorded.reason}" }
+            p { id: "{item}-source", "Checked on {utc_date(recorded.checked_on_micros)} for relay {recorded.relay} · recorded by {recorded.recorder} at Topic v{recorded.topic_version} · {utc(recorded.recorded_at_micros)}" }
+        }
+    }
+}
+
+/// The relay form of every question.
+#[component]
+fn RelayForm(
+    topic_id: Uuid,
+    question: u64,
+    controller: Controller<RecordClientQuestionRelayedWire>,
+    onrelay: EventHandler<RecordClientQuestionRelayedWire>,
+) -> Element {
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let scope = relay_scope(question);
+    let help = format!("{scope}-help");
+    let form_name = relay_form(question);
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{form_name}" }
+            p { id: "{help}", "{RELAY_HELP}" }
+            form { "aria-label": "{form_name}", "aria-describedby": "{help}",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let input = match validate_relay(&fields.read()) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    // A relay has no version of its own: the request is fixed
+                    // by its input.
+                    let request = retry.write().submit(0, |_| RecordClientQuestionRelayedWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        question,
+                        channel: input.channel,
+                        relayed_on_micros: input.relayed_on_micros,
+                    });
+                    if let Some(request) = request { onrelay.call(request); }
+                },
+                fieldset { disabled: pending,
+                    Choice { name: CHANNEL, options: channel_options(), fields, errors, scope: scope.clone() }
+                    TextField { name: RELAYED_ON, fields, errors, scope: scope.clone() }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record relay" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The first edit pins the relay a no response is drafted for, so a later
+/// relay that a live update or a reload shows meanwhile cannot silently
+/// retarget the draft; the server refuses the pinned relay once it is no
+/// longer the latest, and only a reload after that conflict drafts anew.
+fn pin_no_response_relay(mut retry: Signal<Retry<RecordClientNoResponseWire>>, relay: u64) {
+    if retry.peek().draft.is_none() {
+        retry.write().drafting(relay);
+    }
+}
+
+/// A no-response submission: the relay the draft is pinned to (the latest
+/// relay on screen when nothing pinned it yet), and the retained request
+/// for unchanged input; none while a request is in flight or unknown.
+fn submit_no_response(
+    mut retry: Signal<Retry<RecordClientNoResponseWire>>,
+    topic_id: Uuid,
+    question: u64,
+    latest_relay: u64,
+    input: NoResponseInput,
+) -> Option<RecordClientNoResponseWire> {
+    retry
+        .write()
+        .submit(latest_relay, |relay| RecordClientNoResponseWire {
+            command_id: Uuid::nil(),
+            topic_id,
+            question,
+            relay,
+            checked_on_micros: input.checked_on_micros,
+            reason: input.reason,
+        })
+}
+
+/// The no-response form of a question at the relayed stage. Its help names
+/// the latest relay on screen; a submission sends the relay the draft is
+/// pinned to, else that latest relay.
+#[component]
+fn NoResponseForm(
+    topic_id: Uuid,
+    question: u64,
+    relay: u64,
+    controller: Controller<RecordClientNoResponseWire>,
+    onnoresponse: EventHandler<RecordClientNoResponseWire>,
+) -> Element {
+    let Controller {
+        retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let scope = no_response_scope(question);
+    let help = format!("{scope}-help");
+    let form_name = no_response_form(question);
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{form_name}" }
+            p { id: "{help}", "{no_response_help(relay)}" }
+            form { "aria-label": "{form_name}", "aria-describedby": "{help}",
+                oninput: move |_| pin_no_response_relay(retry, relay),
+                onchange: move |_| pin_no_response_relay(retry, relay),
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let input = match validate_no_response(&fields.read()) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    if let Some(request) = submit_no_response(retry, topic_id, question, relay, input) {
+                        onnoresponse.call(request);
+                    }
+                },
+                fieldset { disabled: pending,
+                    TextField { name: NO_RESPONSE_REASON, fields, errors, scope: scope.clone(), multiline: true }
+                    TextField { name: CHECKED_ON, fields, errors, scope: scope.clone() }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record no response" }
+                    }
+                }
+            }
         }
     }
 }
@@ -1497,7 +1988,9 @@ fn settle_correction(
 /// commands, keyed by the statement number (statements are never removed,
 /// a superseded one stays listed), so a request in flight still reports its
 /// result and an unknown outcome keeps its recovery through live updates,
-/// reloads and the statement becoming superseded.
+/// reloads and the statement becoming superseded. `hide_forms` withholds
+/// its forms (never its controllers, recoveries or result lines) while a
+/// command of the question it answers has an unknown outcome.
 #[component]
 fn StatementItem(
     topic_id: Uuid,
@@ -1505,6 +1998,7 @@ fn StatementItem(
     targets: ClientContextCandidatesWire,
     reload_generation: u64,
     oncommitted: EventHandler<String>,
+    #[props(default)] hide_forms: bool,
 ) -> Element {
     let correct = use_controller::<CorrectClientStatementWire>(reload_generation);
     let later = use_controller::<SupersedeClientStatementWire>(reload_generation);
@@ -1531,7 +2025,8 @@ fn StatementItem(
     rsx! {
         StatementRecord { topic_id, said, targets, correct, baseline,
             oncorrect: send_correct, onrecovercorrect: move |_| { if let Some(request) = correct.recover() { send_correct(request); } },
-            later, onlater: send_later, onrecoverlater: move |_| { if let Some(request) = later.recover() { send_later(request); } }
+            later, onlater: send_later, onrecoverlater: move |_| { if let Some(request) = later.recover() { send_later(request); } },
+            hide_forms
         }
     }
 }
@@ -1552,6 +2047,7 @@ fn StatementRecord(
     later: Controller<SupersedeClientStatementWire>,
     onlater: EventHandler<SupersedeClientStatementWire>,
     onrecoverlater: EventHandler<()>,
+    #[props(default)] hide_forms: bool,
 ) -> Element {
     let s = said.statement;
     let id = format!("client-statement-{s}");
@@ -1611,8 +2107,8 @@ fn StatementRecord(
                 },
             }
             Interpretations { topic_id, statement: s, version: said.version, interpretations: said.interpretations.clone() }
-            CorrectCommand { topic_id, said: said.clone(), controller: correct, baseline, oncorrect, onrecover: onrecovercorrect }
-            LaterCommand { topic_id, statement: s, superseded: said.superseded_by.is_some(), targets, controller: later, onlater, onrecover: onrecoverlater }
+            CorrectCommand { topic_id, said: said.clone(), controller: correct, baseline, oncorrect, onrecover: onrecovercorrect, hide_forms }
+            LaterCommand { topic_id, statement: s, superseded: said.superseded_by.is_some(), targets, controller: later, onlater, onrecover: onrecoverlater, hide_forms }
         }
     }
 }
@@ -1666,6 +2162,7 @@ fn CorrectCommand(
     baseline: Signal<Option<ClientWordingWire>>,
     oncorrect: EventHandler<CorrectClientStatementWire>,
     onrecover: EventHandler<()>,
+    #[props(default)] hide_forms: bool,
 ) -> Element {
     let scope = correct_scope(said.statement);
     let (pending, unknown) = {
@@ -1673,7 +2170,7 @@ fn CorrectCommand(
         (retry.pending, retry.unknown)
     };
     rsx! {
-        if !unknown {
+        if !unknown && !hide_forms {
             CorrectForm { topic_id, said, controller, baseline, oncorrect }
         }
         if unknown {
@@ -1763,6 +2260,7 @@ fn LaterCommand(
     controller: Controller<SupersedeClientStatementWire>,
     onlater: EventHandler<SupersedeClientStatementWire>,
     onrecover: EventHandler<()>,
+    #[props(default)] hide_forms: bool,
 ) -> Element {
     let scope = later_scope(statement);
     let (pending, unknown) = {
@@ -1770,7 +2268,7 @@ fn LaterCommand(
         (retry.pending, retry.unknown)
     };
     rsx! {
-        if !unknown && !superseded {
+        if !unknown && !superseded && !hide_forms {
             LaterForm { topic_id, statement, targets, controller, onlater }
         }
         if unknown {
@@ -2177,6 +2675,8 @@ mod tests {
                 ClientQuestionStatusWire::AnswerRecorded
             },
             answers,
+            relays: vec![],
+            no_responses: vec![],
         }
     }
 
@@ -2330,9 +2830,14 @@ mod tests {
         live_relay: Signal<Option<ClientRelayWire>>,
         /// A live re-read of the harness statement.
         live_statement: Signal<Option<Statement>>,
+        /// Whether the harness statement withholds its forms, as while a
+        /// command of its question has an unknown outcome.
+        hide_forms: Signal<bool>,
         correct: Signal<Option<Controller<CorrectClientStatementWire>>>,
         later: Signal<Option<Controller<SupersedeClientStatementWire>>>,
         baseline: Signal<Option<Signal<Option<ClientWordingWire>>>>,
+        relay: Signal<Option<Controller<RecordClientQuestionRelayedWire>>>,
+        no_response: Signal<Option<Controller<RecordClientNoResponseWire>>>,
     }
 
     /// The records with question and opinion controllers the test can
@@ -2354,8 +2859,8 @@ mod tests {
         }
     }
 
-    /// One question whose answer controller outlives its form and its
-    /// live re-reads, as in `QuestionItem`.
+    /// One question whose answer, relay and no-response controllers outlive
+    /// its forms and its live re-reads, as in `QuestionItem`.
     #[component]
     fn QuestionHarness(
         question: ClientQuestionWire,
@@ -2364,11 +2869,19 @@ mod tests {
         let mut probe = use_context::<Probe>();
         let reload_generation = (probe.reload)();
         let answer = use_controller::<RecordClientAnswerWire>(reload_generation);
+        let relay = use_controller::<RecordClientQuestionRelayedWire>(reload_generation);
+        let no_response = use_controller::<RecordClientNoResponseWire>(reload_generation);
         use_effect(move || probe.answer.set(Some(answer)));
+        use_effect(move || probe.relay.set(Some(relay)));
+        use_effect(move || probe.no_response.set(Some(no_response)));
         let question = (probe.live)().unwrap_or(question);
         let targets = (probe.live_targets)().unwrap_or(targets);
         rsx! {
-            ol { QuestionRecord { topic_id: topic(), question, targets, reload_generation, answer, onanswer: move |_| {}, onrecover: move |_| {}, oncommitted: move |_| {} } }
+            ol { QuestionRecord { topic_id: topic(), question, targets, reload_generation, answer, onanswer: move |_| {}, onrecover: move |_| {},
+                relay, onrelay: move |_| {}, onrecoverrelay: move |_| {},
+                no_response, onnoresponse: move |_| {}, onrecovernoresponse: move |_| {},
+                oncommitted: move |_| {}
+            } }
         }
     }
 
@@ -2388,7 +2901,8 @@ mod tests {
         rsx! {
             ul { StatementRecord { topic_id: topic(), said, targets, correct, baseline,
                 oncorrect: move |_| {}, onrecovercorrect: move |_| {},
-                later, onlater: move |_| {}, onrecoverlater: move |_| {}
+                later, onlater: move |_| {}, onrecoverlater: move |_| {},
+                hide_forms: (probe.hide_forms)()
             } }
         }
     }
@@ -2409,9 +2923,12 @@ mod tests {
             opinion: Signal::new(None),
             live_relay: Signal::new(None),
             live_statement: Signal::new(None),
+            hide_forms: Signal::new(false),
             correct: Signal::new(None),
             later: Signal::new(None),
             baseline: Signal::new(None),
+            relay: Signal::new(None),
+            no_response: Signal::new(None),
         });
         dom.provide_root_context(probe);
         dom.rebuild_in_place();
@@ -2937,7 +3454,7 @@ mod tests {
                 "</li></ol>",
             ],
         );
-        // The answer form; the statement keeps its own commands.
+        // The answer form, and meanwhile the statement's forms too.
         for absent in ["client-question-1-answer-help", "client-answer-1-changes"] {
             assert!(
                 !html.contains(absent),
@@ -4678,5 +5195,1093 @@ mod tests {
                 "<p id=\"client-statement-2-later-help\">Record what the client said later that differs from statement 2.",
             ],
         );
+    }
+
+    // ── Relays, no responses and the unconfirmed-by-client stage ──────────
+
+    const DAY: i64 = 86_400_000_000;
+
+    fn relayed_record(relay: u64, day: i64, relayer: &str) -> ClientQuestionRelayWire {
+        ClientQuestionRelayWire {
+            relay,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros: day * DAY,
+            relayer: relayer.into(),
+            topic_version: 4,
+            recorded_at_micros: 6_000_000,
+        }
+    }
+
+    fn no_response_record(
+        no_response: u64,
+        relay: u64,
+        day: i64,
+        recorder: &str,
+    ) -> ClientNoResponseWire {
+        ClientNoResponseWire {
+            no_response,
+            relay,
+            checked_on_micros: day * DAY,
+            reason: format!("No reply to relay {relay}.\nChased once by email."),
+            recorder: recorder.into(),
+            topic_version: 4,
+            recorded_at_micros: 7_000_000,
+        }
+    }
+
+    /// Question `n` with these records and the status the server derives
+    /// from them alone.
+    fn staged_question(
+        n: u64,
+        relays: Vec<ClientQuestionRelayWire>,
+        no_responses: Vec<ClientNoResponseWire>,
+        answers: Vec<ClientAnswerWire>,
+    ) -> ClientQuestionWire {
+        let latest = relays.last().map(|relayed| relayed.relay);
+        let status = if !answers.is_empty() {
+            ClientQuestionStatusWire::AnswerRecorded
+        } else if latest.is_none() {
+            ClientQuestionStatusWire::NoAnswerRecorded
+        } else if no_responses
+            .iter()
+            .any(|recorded| Some(recorded.relay) == latest)
+        {
+            ClientQuestionStatusWire::NoResponseRecorded
+        } else {
+            ClientQuestionStatusWire::Relayed
+        };
+        let mut question = question(n, answers);
+        question.status = status;
+        question.relays = relays;
+        question.no_responses = no_responses;
+        question
+    }
+
+    fn relay_request(question: u64) -> RecordClientQuestionRelayedWire {
+        RecordClientQuestionRelayedWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            question,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros: DAY,
+        }
+    }
+
+    fn no_response_request(relay: u64) -> RecordClientNoResponseWire {
+        RecordClientNoResponseWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            question: 1,
+            relay,
+            checked_on_micros: 2 * DAY,
+            reason: "No reply after two emails.".into(),
+        }
+    }
+
+    fn relayed_result(question: u64, relay: u64) -> ClientQuestionRelayedResultWire {
+        ClientQuestionRelayedResultWire {
+            question,
+            relay,
+            cursor: "c".into(),
+        }
+    }
+
+    fn no_response_result(question: u64, no_response: u64) -> ClientNoResponseResultWire {
+        ClientNoResponseResultWire {
+            question,
+            no_response,
+            cursor: "c".into(),
+        }
+    }
+
+    /// The question's own item, up to the end of its list.
+    fn question_item(html: &str, n: u64) -> &str {
+        let start = html
+            .find(&format!("<li id=\"client-question-{n}\""))
+            .unwrap_or_else(|| panic!("question {n}: {html}"));
+        let rest = &html[start..];
+        &rest[..rest.find("</li></ol>").expect("the question list ends") + "</li>".len()]
+    }
+
+    fn unconfirmed_lines(n: u64, stage: &str) -> String {
+        format!("<p id=\"client-question-{n}-status\" data-record-kind=\"no_answer_recorded\">No client answer recorded</p><p id=\"client-question-{n}-unconfirmed\" data-record-kind=\"client_unconfirmed\">Unconfirmed by client</p><p id=\"client-question-{n}-stage\">{stage}</p>")
+    }
+
+    #[test]
+    fn the_questions_section_says_only_a_recorded_client_answer_confirms_a_question() {
+        let html = render_records(relay(vec![]));
+        assert!(
+            html.contains(&format!("<h2 id=\"client-questions-heading\" class=\"text-doc-h3\">Client questions and answers</h2><p id=\"client-questions-unconfirmed-help\">{UNCONFIRMED_HELP}</p>")),
+            "{html}"
+        );
+        assert_eq!(
+            UNCONFIRMED_HELP,
+            "A question stays unconfirmed by client until a client answer is recorded for it. Relaying it, a recorded no response, time passing, team agreement and officialization never confirm it."
+        );
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn each_stage_shows_its_status_and_stage_lines_and_an_answered_question_shows_neither() {
+        let kept = render_question(staged_question(1, vec![], vec![], vec![]));
+        let relayed = render_question(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let no_response = render_question(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![no_response_record(1, 1, 2, "observer")],
+            vec![],
+        ));
+        let late_answer = render_question(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![no_response_record(1, 1, 2, "observer")],
+            vec![answer(1)],
+        ));
+        for (html, status, stage) in [
+            (&kept, "no_answer_recorded", STAGE_KEPT),
+            (&relayed, "relayed", STAGE_RELAYED),
+            (&no_response, "no_response_recorded", STAGE_NO_RESPONSE),
+        ] {
+            assert_in_order(
+                html,
+                &[
+                    &format!("<li id=\"client-question-1\" data-question-status=\"{status}\""),
+                    "<p id=\"client-question-1-by\">",
+                    &unconfirmed_lines(1, stage),
+                    // The relay form is always offered, the answer form last.
+                    "<summary>Record that question 1 was relayed to the client</summary>",
+                    &format!("<summary>{}</summary>", esc(&answer_form(1))),
+                    "</details></li>",
+                ],
+            );
+            assert_quiet(html);
+        }
+        assert_eq!(STAGE_KEPT, "Not relayed to the client yet.");
+        assert_eq!(
+            STAGE_RELAYED,
+            "Relayed to the client; no client answer recorded yet."
+        );
+        assert_eq!(
+            STAGE_NO_RESPONSE,
+            "No response recorded for the latest relay. A recorded no response is not an answer, an agreement or an acceptance."
+        );
+        assert_eq!(UNCONFIRMED, "Unconfirmed by client");
+        for absent in ["client-question-1-relays", "client-question-1-no-responses"] {
+            assert!(!kept.contains(absent), "{absent}: {kept}");
+        }
+        // The no-response form only at the relayed stage.
+        let no_response_form =
+            "<summary>Record that the client did not respond to question 1</summary>";
+        assert!(relayed.contains(no_response_form), "{relayed}");
+        for html in [&kept, &no_response, &late_answer] {
+            assert!(!html.contains(no_response_form), "{html}");
+        }
+        // A client answer recorded after a no response: answered, no
+        // unconfirmed or stage line, the relay and no-response records kept.
+        assert_in_order(
+            &late_answer,
+            &[
+                "<li id=\"client-question-1\" data-question-status=\"answer_recorded\"",
+                "<li id=\"client-question-relay-1\" data-record-kind=\"question_relayed\"",
+                "<li id=\"client-question-no-response-1\" data-record-kind=\"no_response_recorded\"",
+                &format!("<p id=\"client-question-no-response-1-kind\">{NO_RESPONSE_KIND}</p>"),
+                "<ul id=\"client-question-1-answers\"",
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\"",
+                "<summary>Record that question 1 was relayed to the client</summary>",
+            ],
+        );
+        for absent in [
+            "client-question-1-status",
+            "client-question-1-unconfirmed",
+            "client-question-1-stage",
+            "client_unconfirmed",
+            UNCONFIRMED,
+        ] {
+            assert!(!late_answer.contains(absent), "{absent}: {late_answer}");
+        }
+        assert_quiet(&late_answer);
+        // No word for a confirmed, accepted or agreed question exists.
+        for html in [&kept, &relayed, &no_response, &late_answer] {
+            for absent in [
+                "Confirmed by client",
+                "confirmed by the client",
+                "accepted",
+                "overdue",
+                " ago",
+            ] {
+                assert!(!html.contains(absent), "{absent}: {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn relay_and_no_response_records_come_before_the_answers_and_the_new_forms_before_the_answer_form(
+    ) {
+        let html = render_question(staged_question(
+            1,
+            vec![
+                relayed_record(1, 1, "owner"),
+                relayed_record(3, 4, "a former member"),
+            ],
+            vec![no_response_record(2, 1, 3, "observer")],
+            vec![],
+        ));
+        let id = "client-question-1";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{id}\" data-question-status=\"relayed\""),
+                &format!("<p id=\"{id}-by\">"),
+                &format!("<ul id=\"{id}-relays\" class=\"mt-3 flex flex-col gap-2\">"),
+                "<li id=\"client-question-relay-1\" data-record-kind=\"question_relayed\" class=\"rounded border border-rule p-3\">",
+                "<p id=\"client-question-relay-1-kind\">Relayed to the client (recorded by the team)</p>",
+                "<p id=\"client-question-relay-1-source\">Relay 1: relayed by owner · Email · relayed on 1970-01-02 UTC</p>",
+                "<p id=\"client-question-relay-1-recorded\">Recorded at Topic v4 · 1970-01-01 00:00:06 UTC</p></li>",
+                // Relays in recording order, as read.
+                "<li id=\"client-question-relay-3\" data-record-kind=\"question_relayed\"",
+                "<p id=\"client-question-relay-3-source\">Relay 3: relayed by a former member · Email · relayed on 1970-01-05 UTC</p>",
+                "</li></ul>",
+                &format!("<ul id=\"{id}-no-responses\" class=\"mt-3 flex flex-col gap-2\">"),
+                "<li id=\"client-question-no-response-2\" data-record-kind=\"no_response_recorded\" class=\"rounded border border-rule p-3\">",
+                "<p id=\"client-question-no-response-2-kind\">No response recorded (not an answer, agreement or acceptance)</p>",
+                "<p id=\"client-question-no-response-2-reason\" class=\"whitespace-pre-wrap\">No reply to relay 1.\nChased once by email.</p>",
+                "<p id=\"client-question-no-response-2-source\">Checked on 1970-01-04 UTC for relay 1 · recorded by observer at Topic v4 · 1970-01-01 00:00:07 UTC</p></li></ul>",
+                &unconfirmed_lines(1, STAGE_RELAYED),
+                // The relay form.
+                "<details class=\"mt-4 rounded border border-rule p-4\"><summary>Record that question 1 was relayed to the client</summary>",
+                &format!("<p id=\"{id}-relay-help\">{RELAY_HELP}</p>"),
+                &format!("<form aria-label=\"Record that question 1 was relayed to the client\" aria-describedby=\"{id}-relay-help\""),
+                "Channel<select",
+                "Choose explicitly</option>",
+                "Other channel</option>",
+                "Relayed on (UTC date)<input",
+                "<button type=\"submit\"",
+                "Record relay</button>",
+                "</details>",
+                // The no-response form, for the latest relay on screen.
+                "<details class=\"mt-4 rounded border border-rule p-4\"><summary>Record that the client did not respond to question 1</summary>",
+                &format!("<p id=\"{id}-no-response-help\">{}</p>", esc(&no_response_help(3))),
+                &format!("<form aria-label=\"Record that the client did not respond to question 1\" aria-describedby=\"{id}-no-response-help\""),
+                "Reason for recording no response<textarea",
+                "Checked on (UTC date)<input",
+                "<button type=\"submit\"",
+                "Record no response</button>",
+                "</details>",
+                // The answer form stays last.
+                &format!("<summary>{}</summary>", esc(&answer_form(1))),
+                "Record answer</button>",
+                "</details></li>",
+            ],
+        );
+        assert_quiet(&html);
+        assert_eq!(
+            RELAY_HELP,
+            "Record only that a topic member passed this question to the client, how and on which day. Nothing is sent from here. Relaying is not an answer: the question stays unconfirmed by client until a client answer is recorded. Your handle is shown as the member who relayed it."
+        );
+        assert_eq!(
+            no_response_help(3),
+            "Record only that the client has not responded to the latest relay of this question (relay 3). Nothing records this on its own: no deadline or elapsed time does. A recorded no response is not an answer, an agreement or an acceptance, and a later client answer can still be recorded. Your handle is shown as the recorder, and the record is visible to every topic member."
+        );
+        assert_eq!(RELAYED_KIND, "Relayed to the client (recorded by the team)");
+        assert_eq!(
+            NO_RESPONSE_KIND,
+            "No response recorded (not an answer, agreement or acceptance)"
+        );
+        for (channel, text) in [
+            (ClientChannelWire::Meeting, "Meeting"),
+            (ClientChannelWire::Call, "Phone or video call"),
+            (ClientChannelWire::Email, "Email"),
+            (ClientChannelWire::Message, "Chat or message"),
+            (ClientChannelWire::Other, "Other channel"),
+        ] {
+            let mut relayed = relayed_record(1, 1, "owner");
+            relayed.channel = channel;
+            let html = render_question(staged_question(1, vec![relayed], vec![], vec![]));
+            assert!(
+                html.contains(&format!(
+                    "Relay 1: relayed by owner · {text} · relayed on 1970-01-02 UTC</p>"
+                )),
+                "{text}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_renders_the_same_whatever_the_read_time() {
+        let questions = vec![
+            staged_question(3, vec![], vec![], vec![]),
+            staged_question(2, vec![relayed_record(1, -400, "owner")], vec![], vec![]),
+            staged_question(
+                1,
+                vec![relayed_record(2, 1, "consultant")],
+                vec![no_response_record(1, 2, 2, "observer")],
+                vec![],
+            ),
+        ];
+        let list = |read_at_micros: i64| {
+            let mut data = relay(questions.clone());
+            data.read_at_micros = read_at_micros;
+            let html = render_records(data);
+            let start = html
+                .find("<ol id=\"client-questions-list\"")
+                .expect("the questions are listed");
+            let end = start + html[start..].find("</ol>").expect("the list ends");
+            html[start..end].to_owned()
+        };
+        let now = list(5_000_000);
+        assert_eq!(list(5_000_000 + 400 * DAY), now);
+        assert_eq!(list(5_000_000 + 3_650 * DAY), now);
+        // The 400-day-old relay is still only relayed and unconfirmed.
+        assert_in_order(
+            &now,
+            &[
+                "<li id=\"client-question-2\" data-question-status=\"relayed\"",
+                "relayed on 1968-11-27 UTC</p>",
+                &unconfirmed_lines(2, STAGE_RELAYED),
+            ],
+        );
+    }
+
+    #[test]
+    fn relay_and_no_response_results_say_what_was_recorded_and_failures_follow_the_shared_rules() {
+        assert_eq!(
+            relayed_text(&relayed_result(2, 1)),
+            "Relay 1 recorded for question 2."
+        );
+        assert_eq!(
+            no_response_text(&no_response_result(1, 1), 2),
+            "No response recorded for question 1 after relay 2. It is not an answer, an agreement or an acceptance."
+        );
+        for message in [
+            "Record that this question was relayed to the client before recording no response.",
+            "A client answer to this question is already recorded; record no response only for an unanswered question.",
+            "No response is already recorded for the latest relay of this question. Record a new relay first.",
+            "There is no such relay of this question.",
+            "The date you checked for a response cannot be earlier than the date of the latest relay.",
+            "The date the question was relayed cannot be later than today.",
+            "The date you checked for a response cannot be later than today.",
+        ] {
+            assert_eq!(
+                failure_text(&failure(&ServerFnError::new(message))).as_deref(),
+                Some(message),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            RELAY_RECOVERY,
+            RecoveryWording {
+                reason: "Record relay again to confirm sends your earlier request unchanged; it cannot record a second relay.",
+                label: "Record relay again to confirm",
+                busy: "Confirming relay…",
+            }
+        );
+        assert_eq!(
+            NO_RESPONSE_RECOVERY,
+            RecoveryWording {
+                reason: "Record no response again to confirm sends your earlier request unchanged; it cannot record a second no response.",
+                label: "Record no response again to confirm",
+                busy: "Confirming no response…",
+            }
+        );
+    }
+
+    #[test]
+    fn relay_and_no_response_result_lines_come_before_the_answer_form_and_only_after_an_action() {
+        let mut dom = question_dom(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let probe = probe(&mut dom);
+        let relay = dom.in_runtime(|| *probe.relay.peek()).expect("mounted");
+        let no_response = dom
+            .in_runtime(|| *probe.no_response.peek())
+            .expect("mounted");
+        assert_quiet(&dioxus_ssr::render(&dom));
+        dom.in_runtime(|| relay.report(true, relayed_text(&relayed_result(1, 1))));
+        dom.in_runtime(|| {
+            no_response.sending();
+            let rejected = "There is no such relay of this question.";
+            assert_eq!(no_response.settle(Err(ServerFnError::new(rejected))), None);
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                "Record no response</button>",
+                "<p id=\"client-question-1-relay-result\" role=\"status\" tabindex=\"-1\">Relay 1 recorded for question 1.</p>",
+                "<p id=\"client-question-1-no-response-error\" role=\"alert\">There is no such relay of this question.</p>",
+                &format!("<summary>{}</summary>", esc(&answer_form(1))),
+                "</details></li>",
+            ],
+        );
+        assert!(
+            !html.contains("-recovery"),
+            "a rejection has no recovery: {html}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_relay_hides_every_form_of_its_question_through_a_live_update_and_a_reload() {
+        let mut dom = question_dom(question(1, vec![]));
+        let probe = probe(&mut dom);
+        let relay = dom.in_runtime(|| *probe.relay.peek()).expect("mounted");
+        let sent = dom.in_runtime(|| {
+            let mut retry = relay.retry;
+            let sent = retry.write().submit(0, |_| relay_request(1));
+            relay.sending();
+            assert_eq!(relay.settle(Err(offline())), None);
+            // The lost request was committed: a live re-read shows the relay
+            // and the relayed stage, then the viewer reloads.
+            let mut live = probe.live;
+            live.set(Some(staged_question(
+                1,
+                vec![relayed_record(1, 1, "owner")],
+                vec![],
+                vec![],
+            )));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        assert_in_order(
+            item,
+            &[
+                "<li id=\"client-question-1\" data-question-status=\"relayed\"",
+                "<li id=\"client-question-relay-1\" data-record-kind=\"question_relayed\"",
+                &unconfirmed_lines(1, STAGE_RELAYED),
+                &format!("<p id=\"client-question-1-relay-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                &format!("<p id=\"client-question-1-relay-recovery-reason\">{}</p>", RELAY_RECOVERY.reason),
+                "<button id=\"client-question-1-relay-recovery\" type=\"button\"",
+                "aria-describedby=\"client-question-1-relay-recovery-reason\"",
+                "Record relay again to confirm</button></li>",
+            ],
+        );
+        // No relay, no-response or answer form meanwhile, though the
+        // question is at the relayed stage.
+        for absent in [
+            "<form",
+            "<details",
+            "-help\"",
+            "client-answer-1-recovery",
+            "no-response-recovery",
+        ] {
+            assert!(!item.contains(absent), "{absent}: {html}");
+        }
+        dom.in_runtime(|| {
+            assert_eq!(
+                relay.retry.read().request,
+                Some(sent.clone()),
+                "a live update and a reload keep the exact request"
+            );
+            assert_eq!(
+                relay.recover(),
+                Some(sent.clone()),
+                "the exact retained request"
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Confirming relay…</button>"), "{html}");
+        assert!(!question_item(&html, 1).contains("<form"), "{html}");
+        dom.in_runtime(|| {
+            let confirmed = relay.settle(Ok(relayed_result(1, 1))).expect("confirmed");
+            relay.report(true, relayed_text(&confirmed));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert_in_order(
+            &html,
+            &[
+                "<summary>Record that question 1 was relayed to the client</summary>",
+                "<summary>Record that the client did not respond to question 1</summary>",
+                "<p id=\"client-question-1-relay-result\" role=\"status\" tabindex=\"-1\">Relay 1 recorded for question 1.</p>",
+                &format!("<summary>{}</summary>", esc(&answer_form(1))),
+                "</details></li>",
+            ],
+        );
+        dom.in_runtime(|| assert_eq!(relay.retry.read().request, None));
+    }
+
+    #[test]
+    fn an_unknown_no_response_keeps_its_recovery_when_its_form_condition_turns_false() {
+        let mut dom = question_dom(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let probe = probe(&mut dom);
+        let no_response = dom
+            .in_runtime(|| *probe.no_response.peek())
+            .expect("mounted");
+        assert!(dioxus_ssr::render(&dom)
+            .contains("<summary>Record that the client did not respond to question 1</summary>"));
+        let sent = dom.in_runtime(|| {
+            let mut retry = no_response.retry;
+            let sent = retry.write().submit(1, no_response_request);
+            no_response.sending();
+            assert_eq!(no_response.settle(Err(offline())), None);
+            // It was committed: the live re-read moves the question to the
+            // no-response stage, where no no-response form is offered.
+            let mut live = probe.live;
+            live.set(Some(staged_question(
+                1,
+                vec![relayed_record(1, 1, "owner")],
+                vec![no_response_record(1, 1, 2, "consultant")],
+                vec![],
+            )));
+            sent
+        });
+        let sent = sent.expect("sent");
+        assert_eq!(sent.relay, 1);
+        let check = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            let item = question_item(&html, 1).to_owned();
+            assert_in_order(
+                &item,
+                &[
+                    "<li id=\"client-question-1\" data-question-status=\"no_response_recorded\"",
+                    "<li id=\"client-question-no-response-1\" data-record-kind=\"no_response_recorded\"",
+                    &unconfirmed_lines(1, STAGE_NO_RESPONSE),
+                    &format!("<p id=\"client-question-1-no-response-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                    &format!("<p id=\"client-question-1-no-response-recovery-reason\">{}</p>", NO_RESPONSE_RECOVERY.reason),
+                    "<button id=\"client-question-1-no-response-recovery\" type=\"button\"",
+                    "Record no response again to confirm</button></li>",
+                ],
+            );
+            for absent in ["<form", "<details", "client-question-1-relay-recovery"] {
+                assert!(!item.contains(absent), "{absent}: {item}");
+            }
+        };
+        settle_dom(&mut dom);
+        check(&dom);
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        check(&dom);
+        dom.in_runtime(|| {
+            assert_eq!(
+                no_response.retry.read().request,
+                Some(sent.clone()),
+                "the form going away, a live update and a reload keep the exact request"
+            );
+            assert_eq!(no_response.recover(), Some(sent.clone()));
+        });
+        settle_dom(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains("Confirming no response…</button>"));
+        dom.in_runtime(|| {
+            let confirmed = no_response
+                .settle(Ok(no_response_result(1, 1)))
+                .expect("confirmed");
+            no_response.report(true, no_response_text(&confirmed, sent.relay));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        assert!(!item.contains("-recovery"), "{item}");
+        assert!(
+            !item.contains("Record that the client did not respond"),
+            "{item}"
+        );
+        assert_in_order(
+            item,
+            &[
+                "<summary>Record that question 1 was relayed to the client</summary>",
+                "<p id=\"client-question-1-no-response-result\" role=\"status\" tabindex=\"-1\">No response recorded for question 1 after relay 1. It is not an answer, an agreement or an acceptance.</p>",
+                &format!("<summary>{}</summary>", esc(&answer_form(1))),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unknown_answer_hides_the_relay_and_no_response_forms_too() {
+        let mut dom = question_dom(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let probe = probe(&mut dom);
+        let answer_controller = dom.in_runtime(|| *probe.answer.peek()).expect("mounted");
+        dom.in_runtime(|| {
+            let mut retry = answer_controller.retry;
+            assert!(retry.write().submit(0, |_| answer_request("Yes")).is_some());
+            assert_eq!(answer_controller.settle(Err(offline())), None);
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        for absent in [
+            "<form",
+            "<details",
+            "client-question-1-relay-",
+            "client-question-1-no-response-",
+        ] {
+            assert!(!item.contains(absent), "{absent}: {item}");
+        }
+        assert!(
+            item.ends_with("Record answer again to confirm</button></li>"),
+            "{item}"
+        );
+    }
+
+    #[test]
+    fn only_a_reload_after_a_conflict_starts_new_relay_and_no_response_commands() {
+        let mut dom = question_dom(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let probe = probe(&mut dom);
+        let relay = dom.in_runtime(|| *probe.relay.peek()).expect("mounted");
+        let no_response = dom
+            .in_runtime(|| *probe.no_response.peek())
+            .expect("mounted");
+        let (first_relay, first_no_response) = dom.in_runtime(|| {
+            let (mut relay_retry, mut no_response_retry) = (relay.retry, no_response.retry);
+            let first_relay = relay_retry
+                .write()
+                .submit(0, |_| relay_request(1))
+                .expect("sent");
+            assert_eq!(relay.settle(Err(offline())), None);
+            // While the outcome is unknown no other relay can be sent.
+            assert_eq!(relay_retry.write().submit(0, |_| relay_request(2)), None);
+            let first_no_response = no_response_retry
+                .write()
+                .submit(1, no_response_request)
+                .expect("sent");
+            assert_eq!(
+                no_response.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            // Without a reload the same input keeps its command id and the
+            // relay it was drafted for, whatever relay is now on screen.
+            let again = no_response_retry
+                .write()
+                .submit(2, no_response_request)
+                .expect("sent");
+            assert_eq!(again, first_no_response);
+            assert_eq!(
+                no_response.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            let mut reload = probe.reload;
+            reload += 1;
+            (first_relay, first_no_response)
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            // The reload keeps the unknown relay and forgets the conflicted
+            // no response.
+            assert_eq!(relay.retry.read().request, Some(first_relay.clone()));
+            assert_eq!(relay.recover(), Some(first_relay.clone()));
+            assert_eq!(
+                relay.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            let mut no_response_retry = no_response.retry;
+            assert_eq!(no_response_retry.read().request, None);
+            let fresh = no_response_retry
+                .write()
+                .submit(2, no_response_request)
+                .expect("sent");
+            assert_ne!(fresh.command_id, first_no_response.command_id);
+            assert_eq!(fresh.relay, 2, "the relay now on screen");
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            let mut retry = relay.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted relay"
+            );
+            let fresh = retry.write().submit(0, |_| relay_request(1)).expect("sent");
+            assert_ne!(fresh.command_id, first_relay.command_id);
+        });
+    }
+
+    #[test]
+    fn relay_and_no_response_validation_uses_the_server_limits_and_wording() {
+        let relay_input = |channel: Option<&str>, date: &str| {
+            let mut fields = Fields::from([(RELAYED_ON.into(), date.into())]);
+            if let Some(channel) = channel {
+                fields.insert(CHANNEL.into(), channel.into());
+            }
+            validate_relay(&fields)
+        };
+        assert_eq!(
+            relay_input(Some("email"), " 2025-11-03 "),
+            Ok(RelayInput {
+                channel: ClientChannelWire::Email,
+                relayed_on_micros: 1_762_128_000_000_000,
+            })
+        );
+        assert_eq!(
+            relay_input(None, "2025-1-3"),
+            Err(Fields::from([
+                (CHANNEL.into(), "Choose the channel.".into()),
+                (
+                    RELAYED_ON.into(),
+                    "Enter the date the question was relayed as YYYY-MM-DD.".into()
+                ),
+            ]))
+        );
+        for date in ["", "2025-02-30", "10000-01-01", "2025-11-03junk"] {
+            assert_eq!(
+                relay_input(Some("fax"), date),
+                Err(Fields::from([
+                    (CHANNEL.into(), CHOOSE_CHANNEL.into()),
+                    (RELAYED_ON.into(), RELAY_DATE_FORMAT.into()),
+                ])),
+                "{date:?}"
+            );
+        }
+
+        let no_response = |reason: &str, date: &str| {
+            validate_no_response(&Fields::from([
+                (NO_RESPONSE_REASON.into(), reason.into()),
+                (CHECKED_ON.into(), date.into()),
+            ]))
+        };
+        assert_eq!(
+            no_response("  No reply\nafter two emails ", "2025-11-10"),
+            Ok(NoResponseInput {
+                reason: "No reply\nafter two emails".into(),
+                checked_on_micros: 1_762_732_800_000_000,
+            })
+        );
+        let reason_error = |message: &str| -> Result<NoResponseInput, Fields> {
+            Err(Fields::from([(
+                NO_RESPONSE_REASON.into(),
+                message.to_owned(),
+            )]))
+        };
+        let long = "x".repeat(1001);
+        for (reason, message) in [
+            ("", "Enter why you are recording no response."),
+            ("   ", "Enter why you are recording no response."),
+            (
+                "Line\u{7}bell",
+                "Remove control characters from the reason.",
+            ),
+            (
+                long.as_str(),
+                "Keep the reason to 1000 characters or fewer.",
+            ),
+        ] {
+            assert_eq!(
+                no_response(reason, "2025-11-10"),
+                reason_error(message),
+                "{reason:?}"
+            );
+        }
+        // Controls at either end are refused before trimming could drop them.
+        for control in ['\t', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{7}'] {
+            for reason in [format!("{control}No reply"), format!("No reply{control}")] {
+                assert_eq!(
+                    no_response(&reason, "2025-11-10"),
+                    reason_error("Remove control characters from the reason."),
+                    "{reason:?}"
+                );
+            }
+        }
+        assert!(no_response(&"x".repeat(1000), "2025-11-10").is_ok());
+        assert_eq!(
+            no_response("", "2025-1-3"),
+            Err(Fields::from([
+                (
+                    NO_RESPONSE_REASON.into(),
+                    "Enter why you are recording no response.".into()
+                ),
+                (
+                    CHECKED_ON.into(),
+                    "Enter the date you checked for a response as YYYY-MM-DD.".into()
+                ),
+            ]))
+        );
+        assert_eq!(
+            no_response("No reply", "2025-11-10T00:00"),
+            Err(Fields::from([(
+                CHECKED_ON.into(),
+                CHECK_DATE_FORMAT.into()
+            )]))
+        );
+    }
+
+    #[test]
+    fn an_unknown_relay_on_an_answered_question_withholds_its_statements_forms_too() {
+        let mut dom = question_dom(staged_question(1, vec![], vec![], vec![answer(1)]));
+        let probe = probe(&mut dom);
+        let relay = dom.in_runtime(|| *probe.relay.peek()).expect("mounted");
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        for present in [
+            "<summary>Correct this record</summary>",
+            "<summary>Record what the client said later</summary>",
+            "<summary>Record that question 1 was relayed to the client</summary>",
+            "<summary>Record the client",
+        ] {
+            assert!(item.contains(present), "{present}: {item}");
+        }
+        let sent = dom.in_runtime(|| {
+            let mut retry = relay.retry;
+            let sent = retry.write().submit(0, |_| relay_request(1));
+            relay.sending();
+            assert_eq!(relay.settle(Err(offline())), None);
+            // Relaying an answered question keeps it answered; the lost
+            // relay was committed and a live re-read shows it, then the
+            // viewer reloads.
+            let mut live = probe.live;
+            live.set(Some(staged_question(
+                1,
+                vec![relayed_record(1, 1, "owner")],
+                vec![],
+                vec![answer(1)],
+            )));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        assert_in_order(
+            item,
+            &[
+                "<li id=\"client-question-1\" data-question-status=\"answer_recorded\"",
+                "<li id=\"client-question-relay-1\" data-record-kind=\"question_relayed\"",
+                "<li id=\"client-statement-1\" data-record-kind=\"client_answer\"",
+                &no_interpretation(1),
+                "</li></ul>",
+                &format!("<p id=\"client-question-1-relay-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                "Record relay again to confirm</button></li>",
+            ],
+        );
+        // No form anywhere in the question, the statement's included.
+        assert_eq!(item.matches("<form").count(), 0, "{item}");
+        assert_eq!(item.matches("<details").count(), 0, "{item}");
+        dom.in_runtime(|| {
+            assert_eq!(relay.retry.read().request, Some(sent.clone()));
+            assert_eq!(
+                relay.recover(),
+                Some(sent.clone()),
+                "the exact retained request"
+            );
+            let confirmed = relay.settle(Ok(relayed_result(1, 1))).expect("confirmed");
+            relay.report(true, relayed_text(&confirmed));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let item = question_item(&html, 1);
+        // Confirmed: every form is offered again, the statement's included.
+        for present in [
+            "<summary>Correct this record</summary>",
+            "<summary>Record what the client said later</summary>",
+            "<summary>Record that question 1 was relayed to the client</summary>",
+            "<summary>Record the client",
+            "<p id=\"client-question-1-relay-result\" role=\"status\" tabindex=\"-1\">Relay 1 recorded for question 1.</p>",
+        ] {
+            assert!(item.contains(present), "{present}: {item}");
+        }
+        assert!(!item.contains("-recovery"), "{item}");
+    }
+
+    #[test]
+    fn a_statement_withholding_its_forms_keeps_its_drafts_recoveries_and_result_lines() {
+        let mut dom = statement_dom(
+            Statement::answer(&answer(1)),
+            ClientContextCandidatesWire::default(),
+        );
+        let probe = probe(&mut dom);
+        let correct = dom.in_runtime(|| *probe.correct.peek()).expect("mounted");
+        let later = dom.in_runtime(|| *probe.later.peek()).expect("mounted");
+        let sent = dom.in_runtime(|| {
+            let mut fields = correct.fields;
+            fields
+                .write()
+                .insert(REASON.into(), "The date was mistyped.".into());
+            correct.report(false, NOTHING_TO_CORRECT.into());
+            let mut retry = later.retry;
+            let sent = retry
+                .write()
+                .submit(0, |_| later_request("Weekly after all."));
+            later.sending();
+            assert_eq!(later.settle(Err(offline())), None);
+            let mut hide = probe.hide_forms;
+            hide.set(true);
+            sent
+        });
+        let sent = sent.expect("sent");
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        for absent in ["<form", "<details", "client-statement-1-correct-help"] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_in_order(
+            &html,
+            &[
+                &no_interpretation(1),
+                &format!("<p id=\"client-statement-1-correct-error\" role=\"alert\">{}</p>", esc(NOTHING_TO_CORRECT)),
+                &format!("<p id=\"client-statement-1-later-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                "<button id=\"client-statement-1-later-recovery\" type=\"button\"",
+                "Record later statement again to confirm</button>",
+            ],
+        );
+        dom.in_runtime(|| {
+            assert_eq!(later.retry.read().request, Some(sent.clone()));
+            assert_eq!(
+                correct.fields.read().get(REASON).map(String::as_str),
+                Some("The date was mistyped."),
+                "the correction draft is kept while its form is withheld"
+            );
+            let mut hide = probe.hide_forms;
+            hide.set(false);
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        // The correction form is offered again; the later statement still
+        // awaits confirmation, so only its recovery shows.
+        assert!(
+            html.contains("<summary>Correct this record</summary>"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<summary>Record what the client said later</summary>"),
+            "{html}"
+        );
+        assert!(html.contains("client-statement-1-later-recovery"), "{html}");
+        dom.in_runtime(|| {
+            assert_eq!(
+                correct.fields.read().get(REASON).map(String::as_str),
+                Some("The date was mistyped.")
+            );
+            assert_eq!(later.recover(), Some(sent.clone()));
+        });
+    }
+
+    #[test]
+    fn the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_and_a_reload() {
+        let mut dom = question_dom(staged_question(
+            1,
+            vec![relayed_record(1, 1, "owner")],
+            vec![],
+            vec![],
+        ));
+        let probe = probe(&mut dom);
+        let no_response = dom
+            .in_runtime(|| *probe.no_response.peek())
+            .expect("mounted");
+        let input = || NoResponseInput {
+            reason: "No reply after two emails.".into(),
+            checked_on_micros: 2 * DAY,
+        };
+        let help = |relay: u64| {
+            format!(
+                "<p id=\"client-question-1-no-response-help\">{}</p>",
+                esc(&no_response_help(relay))
+            )
+        };
+        dom.in_runtime(|| {
+            // The form's input handler, on the first edit with relay 1 on
+            // screen, before anything is submitted.
+            pin_no_response_relay(no_response.retry, 1);
+            assert_eq!(no_response.retry.read().draft, Some(1));
+            assert_eq!(no_response.retry.read().request, None);
+            // Another member relays the question again: a live update shows
+            // relay 2, then the viewer reloads; neither is a conflict.
+            let mut live = probe.live;
+            live.set(Some(staged_question(
+                1,
+                vec![
+                    relayed_record(1, 1, "owner"),
+                    relayed_record(2, 2, "observer"),
+                ],
+                vec![],
+                vec![],
+            )));
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("<li id=\"client-question-relay-2\""),
+            "{html}"
+        );
+        // The help names the latest relay on screen, while the draft stays
+        // pinned to the relay it was started for.
+        assert!(html.contains(&help(2)), "{html}");
+        assert!(!html.contains(&help(1)), "{html}");
+        dom.in_runtime(|| assert_eq!(no_response.retry.read().draft, Some(1)));
+        let sent = dom.in_runtime(|| {
+            // A later edit, with relay 2 on screen, keeps relay 1.
+            pin_no_response_relay(no_response.retry, 2);
+            assert_eq!(no_response.retry.read().draft, Some(1));
+            let sent = submit_no_response(no_response.retry, topic(), 1, 2, input()).expect("sent");
+            assert_eq!(
+                sent.relay, 1,
+                "the relay the draft was pinned to, not the one now on screen"
+            );
+            no_response.sending();
+            // The server refuses relay 1 as no longer the latest.
+            assert_eq!(
+                no_response.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            sent
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&format!(
+                "<p id=\"client-question-1-no-response-error\" role=\"alert\">{CONFLICT_TEXT}</p>"
+            )),
+            "{html}"
+        );
+        assert!(html.contains(&help(2)), "{html}");
+        dom.in_runtime(|| {
+            let retry = no_response.retry.read();
+            assert_eq!(retry.draft, Some(1), "until a reload");
+            assert_eq!(retry.request.as_ref().map(|request| request.relay), Some(1));
+        });
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&help(2)),
+            "the reload after the conflict: {html}"
+        );
+        dom.in_runtime(|| {
+            assert_eq!(no_response.retry.read().draft, None);
+            assert_eq!(no_response.retry.read().request, None);
+            pin_no_response_relay(no_response.retry, 2);
+            let fresh =
+                submit_no_response(no_response.retry, topic(), 1, 2, input()).expect("sent");
+            assert_eq!(fresh.relay, 2, "a new draft for the latest relay");
+            assert_ne!(fresh.command_id, sent.command_id);
+        });
     }
 }
