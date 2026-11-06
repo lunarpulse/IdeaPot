@@ -714,8 +714,10 @@ There are three fixed categories:
   that was saved but not sent.
 - **Changes that affect you** (`Normal`): your understanding check or decision
   statement is no longer current, evidence cited by your claim was revised,
-  withdrawn or became unavailable, and another member's objection to your claim
-  is under review.
+  withdrawn or became unavailable, another member's objection to your claim
+  is under review, a client statement changed the context for a related member,
+  a response sets the current official version's client review for a related
+  member, or another member recorded the client's answer to your question.
 - **Dissent and conditional premises** (`Important`), for every current member:
   an unresolved objection, a dispute between claims, another member's dissent
   from the current decision wording, a changed conditional premise of a
@@ -724,6 +726,16 @@ There are three fixed categories:
 Importance is `Important` exactly for the third category. It only orders and
 labels the list; it is never an input to understanding, stance, agreement,
 access or AI context.
+
+Client-relay items contain only numbers, versions and member handles, never the
+client's words, conditions or recording reasons. Context-changing statements
+and marked review responses end after your understanding check or decision
+statement at that context version (or a later one); supersession, a new official
+version and loss of related membership clear the applicable items too. An answer
+to your question stays while the answer exists, like an expert answer; marking
+it read does not remove it. Kept or unanswered questions, no-response records,
+unanswered result relays, an official version not yet relayed, and elapsed time
+never create attention items, reminders or daily-summary entries.
 
 Your notification settings choose, for the first two categories only, how a
 new item is announced. **Immediately**: an open S-01 or S-02 announces it in one
@@ -854,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 47 spec files and 122 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 48 spec files and 125 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -890,6 +902,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-record.spec.ts` (three S-11 scenarios: kept, relayed and explicitly recorded no-response questions remain **Unconfirmed by client**, including a relay dated 400 days ago with no time-driven notification; team agreement and officialization leave their histories unchanged, while a later client answer changes only the question's answer status; invalid dates, raw control characters, duplicate or stale relay numbers, nonmembers and removed-member replays write nothing; lost relay and no-response responses recover byte-identical requests even after live updates and Reload hide the original form),
 `client-relay-result-review.spec.ts` (three S-11 scenarios: a member who is not related previewing only official version 1's wording, conditions, uncertainty, versions and standing with **Internal agreement and client acceptance are separate.** and recording its relay with the exact request and result keys, shown live on S-11 and the S-02 official view as relayed with **No client response recorded** while the topic version and the team agreement lines stay; a client answer marking the decision invalidating the open preview, marking the relay as recorded before reconsideration 1 and conflicting its stale request, a second relay recorded as under reconsideration, and after official version 2 both relays reading **Relayed official version v1; current is v2.**; a topic without official content offering no preview, browser and server refusals of channel, dates, stale or forged previews and changed retries writing nothing, nonmembers answered like an unknown topic and a removed member's replay `not found`; a lost relay response recovered with its byte-identical request after a live update and Reload),
 `client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
+`client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -898,7 +911,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 46 baseline specifications first;
+The `existing` Playwright project runs the 47 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1109,8 +1122,15 @@ The existing private AI panel remains below the workbench and uses the current
 purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
-The topic header links to **Sharing settings**, **Impact review (S-09)** and
-**Client relay (S-11)**.
+The topic header links to **Sharing settings** and **Impact review (S-09)**.
+Below it, **Client relay summary** links to **Client relay (S-11)** and shows
+the kept questions, questions unconfirmed by the client, explicit no-response
+records and current client statements. When official content exists, a separate
+client-review line uses the same wording as the official view; internal agreement
+and client acceptance remain separate. Every current member sees the same
+summary, without client words or member identifiers. Its read takes one snapshot
+and one access recheck, without fetching content; content-free `client_relay` and
+`agreement` updates refresh it after a 300 ms debounce.
 
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview
@@ -2067,7 +2087,7 @@ creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
 ### S-11 client relay
 
 **Client relay** is a screen at `/topics/<topic-uuid>/client-relay`, linked as
-**Client relay (S-11)** from the topic after **Impact review (S-09)**. Any
+**Client relay (S-11)** from the topic's **Client relay summary** section. Any
 current topic member, related or not, keeps a question the team wants to
 confirm with the client (**Add a question for the client**) and records what
 the client said in answer to any question (**Record the client's answer to
@@ -2285,10 +2305,11 @@ all its forms are hidden and its recovery remains on the stable question item,
 even when the new state removes the no-response form. Content-free `client_relay` notifications go to current
 members only and, with topic, claim and agreement notifications, refresh an open
 S-11 (batched for 300 ms); a first visit with a statement anchor scrolls to it
-once. S-02 reads client statements only as numbered citation candidates (number,
+once. S-02 reads client statements as numbered citation candidates (number,
 current wording version, kind, question number, date, recorder and the statement
-that superseded it) and attention only for the cause sentence of a marked,
-corrected or superseding statement, never their words.
+that superseded it), plus the content-free client-relay summary. Attention links
+to the context-changing statement, the current official version's client review,
+or the answer to your question on S-11, never exposing their words.
 
 `client-relay.spec.ts` is a configured Playwright specification. Each of its two
 scenarios seeds its own topic with `tracer_owner` (the topic owner, related) and

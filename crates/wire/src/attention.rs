@@ -72,7 +72,8 @@ pub struct AttentionPremiseWire {
 }
 
 /// `anchor` is an element id on the link's `screen`: the viewer's own topic
-/// screen (S-02) by default, else the topic's impact review (S-09).
+/// screen (S-02) by default, else the topic's impact review (S-09) or its
+/// client relay (S-11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttentionLinkWire {
     pub label: String,
@@ -91,6 +92,10 @@ pub enum AttentionScreenWire {
     Topic,
     /// The topic's impact review (S-09).
     Impact,
+    /// The topic's client relay (S-11): a client statement
+    /// (`client-statement-{s}`) or a client review response
+    /// (`client-review-{n}`).
+    ClientRelay,
 }
 
 impl AttentionScreenWire {
@@ -203,5 +208,29 @@ mod tests {
             serde_json::from_value::<AttentionItemWire>(value).unwrap(),
             item
         );
+    }
+
+    #[test]
+    fn a_client_relay_link_names_its_screen_and_a_topic_link_omits_it() {
+        let relay = AttentionLinkWire {
+            label: "Open the client statement (S-11)".into(),
+            anchor: "client-statement-1".into(),
+            screen: AttentionScreenWire::ClientRelay,
+        };
+        assert!(!AttentionScreenWire::ClientRelay.is_topic());
+        let json = serde_json::to_string(&relay).unwrap();
+        assert_eq!(
+            json,
+            r#"{"label":"Open the client statement (S-11)","anchor":"client-statement-1","screen":"client_relay"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<AttentionLinkWire>(&json).unwrap(),
+            relay
+        );
+        let topic = AttentionLinkWire {
+            screen: AttentionScreenWire::Topic,
+            ..relay
+        };
+        assert!(!serde_json::to_string(&topic).unwrap().contains("screen"));
     }
 }

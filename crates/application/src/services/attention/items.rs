@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ideapot_domain::{
     claim::{ClientStatementCitation, EpistemicState, ObjectionStatus, RelationKind},
-    client_relay::{client_relay_stream_id, ClientRelayEvent},
+    client_relay::{
+        client_relay_stream_id, ClientRelayEvent, ClientRelayState, ClientReviewOutcome,
+    },
     expert_exchange::ExpertExchangeStatus,
     notification::{AttentionCategory, AttentionItemKey},
 };
@@ -19,6 +21,7 @@ use super::AttentionError;
 use crate::services::{
     access::AccessService,
     context_reason, impact,
+    official::CurrentOfficial,
     workbench::{handle, objection_models, state_label, Fold},
 };
 use crate::{AccessReadPort, ContentStorePort, DomainEvent, Uuid, WorkbenchSnapshot};
@@ -1166,6 +1169,295 @@ pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, 
         items.push(item);
     }
     Ok(items)
+}
+
+// ── Client relay (S-11) ──────────────────────────────────────────────────────
+
+/// A link to an element of the topic's client relay (S-11).
+fn client_relay_link(label: &str, anchor: String) -> AttentionLinkWire {
+    AttentionLinkWire {
+        label: label.into(),
+        anchor,
+        screen: AttentionScreenWire::ClientRelay,
+    }
+}
+
+/// Whether the viewer, at Topic v`since` or later, checked their
+/// understanding, stated a position on the decision or confirmed that an
+/// open reconsideration needs no change: the step a context change asks of
+/// a related member. Topic versions only; never a clock.
+fn acted_since(read: &TopicRead<'_>, since: u64) -> bool {
+    use ideapot_domain::agreement::reconsideration::ReconsiderationEvent;
+
+    read.s0.events.iter().any(|record| match &record.event {
+        DomainEvent::AlignmentRecorded(event) => {
+            event.member == read.viewer
+                && event.topic_id == read.topic_id
+                && event.topic_version >= since
+        }
+        DomainEvent::DecisionStatementRecorded(event) => {
+            event.member == read.viewer
+                && event.topic_id == read.topic_id
+                && event.topic_version >= since
+        }
+        DomainEvent::Reconsideration(ReconsiderationEvent::NoChangeConfirmed(event)) => {
+            event.member == read.viewer
+                && event.topic_id == read.topic_id
+                && event.topic_version >= since
+        }
+        _ => false,
+    })
+}
+
+/// Items from the client relay records of `s0`, folded once by the caller:
+/// a client statement that changed the existing context (K1) and the client
+/// review of the current official version (K2) for current related members,
+/// and the client's answer to the viewer's own question (K3). Every item
+/// comes from a recorded statement or response; a kept, relayed or
+/// unanswered question, a recorded no response, a result relay without a
+/// response and time passing never make one. No clock is an input.
+///
+/// The relay causes read here are `ClientStatementRecorded` (K1) and
+/// `ClientReviewRecorded` (K2's topic version); a new relay cause kind needs
+/// its own arm in both.
+pub(super) fn client_relay_items(
+    read: &TopicRead<'_>,
+    state: &ClientRelayState,
+    official: Option<&CurrentOfficial>,
+) -> Vec<Draft> {
+    let facts = &read.s0.access.facts;
+    if !facts.members.contains(&read.viewer) {
+        return Vec::new();
+    }
+    let related = facts.related.contains(&read.viewer);
+    let causes = if related {
+        context_reason::causes_since(read.viewer, read.s0, read.premise_changes, 0, None)
+    } else {
+        Vec::new()
+    };
+    let mut items = Vec::new();
+    if related {
+        items.extend(changed_context_items(read, state, &causes));
+        items.extend(official.and_then(|official| review_item(read, state, official, &causes)));
+    }
+    items.extend(answer_items(read, state));
+    items
+}
+
+/// K1: per statement, its latest verified cause (recording, superseding
+/// recording or correction), for a related member who did not make it and
+/// has not acted at or after its topic version.
+fn changed_context_items(
+    read: &TopicRead<'_>,
+    state: &ClientRelayState,
+    causes: &[context_reason::ContextCause],
+) -> Vec<Draft> {
+    let mut latest: BTreeMap<Uuid, &context_reason::ContextCause> = BTreeMap::new();
+    for cause in causes {
+        if !cause.valid() || cause.cause().kind != crate::ChangeCauseKind::ClientStatementRecorded {
+            continue;
+        }
+        let crate::ChangeTarget::ClientStatement { id } = cause.cause().target else {
+            continue;
+        };
+        // Causes are in ledger order: a later one replaces an earlier one.
+        latest.insert(id, cause);
+    }
+    let current = read.s0.access.facts.version;
+    let mut items = Vec::new();
+    for (statement_id, cause) in latest {
+        let Some(statement) = state.statement_by_id(statement_id) else {
+            continue;
+        };
+        if statement.superseded_by.is_some() {
+            continue;
+        }
+        let Some(source) =
+            context_reason::client_statement_source(read.viewer, read.s0, cause.cause())
+        else {
+            continue;
+        };
+        let (number, actor) = match &source {
+            context_reason::ClientStatementSource::Recorded { recorded, .. }
+            | context_reason::ClientStatementSource::Superseding { recorded, .. } => {
+                (recorded.statement, recorded.recorder)
+            }
+            context_reason::ClientStatementSource::Corrected { corrected, .. } => {
+                (corrected.statement, corrected.corrected_by)
+            }
+        };
+        let t = cause.topic_version;
+        if actor == read.viewer || acted_since(read, t) {
+            continue;
+        }
+        let record = source.record();
+        let mut item = read.draft(
+            "client_statement_changed_context",
+            AttentionCategory::ChangesAffectingMe,
+            statement_id,
+            record.header.event_id,
+            record.header.recorded_at,
+            [
+                context_reason::client_statement_sentence(read.s0, &source, t),
+                format!("You are a related member. Understanding checks and decision statements from before Topic v{t} are no longer current."),
+                format!("Read what the client said, then check your understanding or state your position again at Topic v{current}."),
+            ],
+        );
+        item.links = vec![
+            client_relay_link(
+                "Open the client statement (S-11)",
+                format!("client-statement-{number}"),
+            ),
+            impact_link(read, Some(record.header.event_id)),
+        ];
+        items.push(item);
+    }
+    items
+}
+
+/// K2: the response that decides the client review of the current official
+/// version, for a related member who did not record it. A response marked as
+/// changing the context also ends once the member acted at or after its
+/// topic version. Responses to earlier official versions make no item.
+fn review_item(
+    read: &TopicRead<'_>,
+    state: &ClientRelayState,
+    official: &CurrentOfficial,
+    causes: &[context_reason::ContextCause],
+) -> Option<Draft> {
+    let official_version = official.record.official_version;
+    let review = state.version_review(official_version)?;
+    let recorded = &review.recorded;
+    if recorded.recorder == read.viewer {
+        return None;
+    }
+    let marked = match recorded.changes {
+        Some(_) => Some(
+            causes
+                .iter()
+                .find(|cause| {
+                    cause.event_id() == review.event_id
+                        && cause.cause().kind
+                            == ideapot_domain::cause::ChangeCauseKind::ClientReviewRecorded
+                        && cause.valid()
+                })?
+                .topic_version,
+        ),
+        None => None,
+    };
+    if marked.is_some_and(|t| acted_since(read, t)) {
+        return None;
+    }
+    let since = read.event_time(review.event_id)?;
+    let recorder = crate::services::member_name(read.s0, recorded.recorder);
+    let (n, k, v) = (recorded.review, recorded.result_relay, official_version);
+    let (what, qualifier) = match &recorded.outcome {
+        ClientReviewOutcome::Accepted => ("accepted", ""),
+        ClientReviewOutcome::ConditionallyAccepted { .. } => ("accepted", " with conditions"),
+        ClientReviewOutcome::NotAccepted => ("did not accept", ""),
+        ClientReviewOutcome::ChangeRequested => ("requested changes to", ""),
+    };
+    let impact = match (&recorded.outcome, marked) {
+        (ClientReviewOutcome::Accepted, _) => format!("The client's acceptance is recorded only for official version {v}. It does not change the team's agreement or the official content."),
+        (ClientReviewOutcome::ConditionallyAccepted { .. }, _) => {
+            format!("The client's acceptance is recorded only for official version {v}. It does not change the team's agreement or the official content. The client's conditions are in the client relay (S-11).")
+        }
+        (_, Some(t)) => format!("It changed the existing context at Topic v{t}. Understanding checks and decision statements from before it are no longer current."),
+        (_, None) => "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged.".into(),
+    };
+    let action = match marked {
+        Some(_) => format!(
+            "Read the client's response, then check your understanding or state your position again at Topic v{}.",
+            read.s0.access.facts.version
+        ),
+        None => "Read the client's response.".into(),
+    };
+    let mut item = read.draft(
+        "client_review_recorded",
+        AttentionCategory::ChangesAffectingMe,
+        recorded.review_id,
+        review.event_id,
+        since,
+        [
+            format!("{recorder} recorded that the client {what} official version {v}{qualifier} (client review response {n} to relay {k})."),
+            impact,
+            action,
+        ],
+    );
+    item.links = vec![client_relay_link(
+        "Open the client response (S-11)",
+        format!("client-review-{n}"),
+    )];
+    if marked.is_some() {
+        item.links.push(impact_link(read, Some(review.event_id)));
+    }
+    Some(item)
+}
+
+/// K3: per question the viewer kept, the client's answer with the highest
+/// number that nothing superseded, keyed by its latest fact (the recording
+/// or its last correction), unless the viewer made that fact. It stays while
+/// the answer does; reading it only marks it read.
+fn answer_items(read: &TopicRead<'_>, state: &ClientRelayState) -> Vec<Draft> {
+    let mut items = Vec::new();
+    for question in &state.questions {
+        let posed = &question.posed;
+        if posed.author != read.viewer {
+            continue;
+        }
+        let Some(answer) = state
+            .answers_to(posed.question)
+            .filter(|answer| answer.superseded_by.is_none())
+            .max_by_key(|answer| answer.recorded.statement)
+        else {
+            continue;
+        };
+        let q = posed.question;
+        let s = answer.recorded.statement;
+        let (event_id, actor, reason) = match answer.corrections.last() {
+            Some(correction) => (
+                correction.event_id,
+                correction.corrected.corrected_by,
+                format!(
+                    "{} corrected the record of the client's answer to your question {q} (client statement {s}, wording v{}).",
+                    crate::services::member_name(read.s0, correction.corrected.corrected_by),
+                    correction.corrected.version
+                ),
+            ),
+            None => {
+                let recorder = crate::services::member_name(read.s0, answer.recorded.recorder);
+                let reason = match answer.recorded.supersedes {
+                    Some(p) => format!("{recorder} recorded what the client said later in answer to your question {q} as client statement {s}; it supersedes client statement {p}."),
+                    None => format!("{recorder} recorded the client's answer to your question {q} as client statement {s}."),
+                };
+                (answer.event_id, answer.recorded.recorder, reason)
+            }
+        };
+        if actor == read.viewer {
+            continue;
+        }
+        let Some(since) = read.event_time(event_id) else {
+            continue;
+        };
+        let mut item = read.draft(
+            "client_answer_to_your_question",
+            AttentionCategory::ChangesAffectingMe,
+            question.event_id,
+            event_id,
+            since,
+            [
+                reason,
+                "It is the client's answer in their own words, recorded by the team; it is not a team interpretation or the team's agreement.".into(),
+                "Read the client's answer.".into(),
+            ],
+        );
+        item.links = vec![client_relay_link(
+            "Open the client's answer (S-11)",
+            format!("client-statement-{s}"),
+        )];
+        items.push(item);
+    }
+    items
 }
 
 /// D4: a conclusion depends on a conditional premise that a later review

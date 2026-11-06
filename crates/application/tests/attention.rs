@@ -587,6 +587,18 @@ fn kind(item: &AttentionItemWire) -> &'static str {
         "Read the other judgments; state your judgment again if your view changed." => "S2",
         "Check your understanding and state your position on the decision." => "S3 accepted",
         "Read the judgments and their reasons." => "S3 rejected",
+        action
+            if action.starts_with("Read what the client said, then check your understanding") =>
+        {
+            "K1"
+        }
+        "Read the client's response." => "K2",
+        action
+            if action.starts_with("Read the client's response, then check your understanding") =>
+        {
+            "K2"
+        }
+        "Read the client's answer." => "K3",
         other => panic!("unknown item action {other:?}"),
     }
 }

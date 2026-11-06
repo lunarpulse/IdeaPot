@@ -40,6 +40,11 @@ export async function settledTopicText(page: Page, scope: Locator = page.locator
     await expect(reconsideration.locator("#decision-reconsideration-causes > li").first()).toBeVisible();
     await expect(reconsideration.locator("#decision-no-change-tally")).toBeVisible();
   }
+  const summary = relaySummary(page);
+  if (await summary.count()) {
+    await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
+    await expect(summary).not.toContainText("Loading client relay summary…");
+  }
   return scope.innerText();
 }
 
@@ -1197,6 +1202,30 @@ export type ClientRelayCommand<P, R = ClientRelayResult> = { payload: { request:
 
 /** The failure line of a question or answer whose response was lost. */
 export const clientRelayUnknown = "Outcome unknown. Reload the client relay before trying again.";
+// S-02 client relay summary and attention (6.9).
+export const relaySummary = (page: Page) => page.locator('section[data-component="client-relay-summary"]');
+export async function relaySummaryRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_client_relay_summary_reflected", accept, timeout);
+}
+export const noRelayRecords = "No client questions or client statements are recorded yet.";
+export const relayCounts = (q: number, u: number, r: number, s: number) =>
+  `Client questions: ${q} kept · ${u} unconfirmed by client · ${r} with no response recorded (not an answer, agreement or acceptance). Client statements recorded: ${s}.`;
+export type AttentionLink = { label: string; anchor: string; screen?: "impact" | "client_relay" };
+export const statementChangedImpact = (t: number) => `You are a related member. Understanding checks and decision statements from before Topic v${t} are no longer current.`;
+export const recheckAction = (t: number) => `Read what the client said, then check your understanding or state your position again at Topic v${t}.`;
+export const answerReason = (actor: string, q: number, s: number) => `${actor} recorded the client's answer to your question ${q} as client statement ${s}.`;
+export const answerImpact = "It is the client's answer in their own words, recorded by the team; it is not a team interpretation or the team's agreement.";
+export const readAnswer = "Read the client's answer.";
+export const reviewReason = (outcome: ClientReviewOutcome, recorder: string, n: number, k: number, v: number) => {
+  const verb = { accepted: "accepted", conditionally_accepted: "accepted", not_accepted: "did not accept", change_requested: "requested changes to" }[outcome];
+  return `${recorder} recorded that the client ${verb} official version ${v}${outcome === "conditionally_accepted" ? " with conditions" : ""} (client review response ${n} to relay ${k}).`;
+};
+export const acceptanceImpact = (v: number, conditional = false) =>
+  `The client's acceptance is recorded only for official version ${v}. It does not change the team's agreement or the official content.${conditional ? " The client's conditions are in the client relay (S-11)." : ""}`;
+export const unmarkedReviewImpact = "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged.";
+export const markedReviewImpact = (t: number) => `It changed the existing context at Topic v${t}. Understanding checks and decision statements from before it are no longer current.`;
+export const readResponse = "Read the client's response.";
+
 export const clientRelay = (page: Page) => page.locator('section[data-component="client-relay"]');
 /** Client question `number` in the open S-11's question list. */
 export const clientQuestion = (page: Page, number: number) => clientRelay(page).locator(`ol#client-questions-list > li#client-question-${number}`);

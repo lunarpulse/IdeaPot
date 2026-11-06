@@ -27,7 +27,7 @@
 //! entity id: only an evidence candidate names its material by the
 //! `material_id` every member already reads on S-02, and only for a
 //! material every topic member can see.
-use crate::agreement::OfficialAgreementStateWire;
+use crate::agreement::{OfficialAgreementStateWire, OfficialClientRelayWire};
 use crate::workbench::MaterialCitationWire;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
@@ -517,6 +517,39 @@ pub struct LatestClientReviewWire {
     pub outcome: ClientReviewOutcomeWire,
     pub source_time_micros: i64,
     pub currency: ResultRelayCurrencyWire,
+}
+
+/// The S-02 client relay summary: how many questions are kept, how many of
+/// them the client has not confirmed (no answer recorded) and how many have
+/// a recorded no response (a subset of the unconfirmed; never an answer, an
+/// agreement or an acceptance), how many client statements are current (not
+/// superseded; answers and opinions, a correction being the same
+/// statement), and the client review status of the current official
+/// version. Counted from the relay records alone, the same for every current
+/// member: no per-viewer field, name, body, deadline or elapsed time, and no
+/// id. Every key always serializes (`official` as `null` without official
+/// content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRelaySummaryWire {
+    pub schema_version: u16,
+    pub topic_version: u64,
+    pub read_at_micros: i64,
+    pub questions: u64,
+    pub unconfirmed_questions: u64,
+    pub no_response_questions: u64,
+    pub statements: u64,
+    pub official: Option<ClientRelaySummaryOfficialWire>,
+}
+
+/// The client review status of the current official version as the S-02
+/// official view shows it: the latest result relay and the client review
+/// response for the current official version, each `null` when none is
+/// recorded. Never inferred from silence, agreement or officialization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRelaySummaryOfficialWire {
+    pub official_version: u64,
+    pub latest_client_relay: Option<OfficialClientRelayWire>,
+    pub latest_client_review: Option<LatestClientReviewWire>,
 }
 
 /// A material a review response may cite: every topic member can see it.

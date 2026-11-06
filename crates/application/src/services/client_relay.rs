@@ -54,6 +54,12 @@
 //! officialization and reconsideration. Only a non-acceptance or change
 //! request whose recorder marks what it changes advances the topic context
 //! and adds the reconsideration reaction, like a marked statement.
+//!
+//! The S-02 summary counts the kept, client-unconfirmed and no-response
+//! questions and the current statements from the relay records alone, with
+//! the client review lines of the current official version by the official
+//! view's definition, on one snapshot and one access recheck, reading no
+//! body; no count reads a clock, a deadline or elapsed time.
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
 use super::official::{agreement_wire, current_official, official_record, CurrentOfficial};
@@ -95,11 +101,12 @@ use ideapot_wire::{
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
     ClientDecisionCandidateWire, ClientInterpretationWire, ClientInvariantCandidateWire,
     ClientNoResponseWire, ClientOpinionWire, ClientQuestionRelayWire, ClientQuestionStatusWire,
-    ClientQuestionWire, ClientRelayOfficialWire, ClientRelayWire,
-    ClientReviewEvidenceCandidateWire, ClientReviewEvidenceWire, ClientReviewOutcomeWire,
-    ClientReviewReplacedByWire, ClientReviewReplacementKindWire, ClientReviewReplacesWire,
-    ClientReviewWire, LatestClientReviewWire, OfficialAgreementStateWire, ResultRelayCurrencyWire,
-    ResultRelayWire,
+    ClientQuestionWire, ClientRelayOfficialWire, ClientRelaySummaryOfficialWire,
+    ClientRelaySummaryWire, ClientRelayWire, ClientReviewEvidenceCandidateWire,
+    ClientReviewEvidenceWire, ClientReviewOutcomeWire, ClientReviewReplacedByWire,
+    ClientReviewReplacementKindWire, ClientReviewReplacesWire, ClientReviewWire,
+    LatestClientReviewWire, OfficialAgreementStateWire, OfficialClientRelayWire,
+    ResultRelayCurrencyWire, ResultRelayWire,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -674,9 +681,7 @@ fn standing_of(agreement: &OfficialAgreementState) -> RelayedOfficialStanding {
 
 /// The wire form of a relayed standing, the official read's agreement
 /// state: `None` while current.
-pub(crate) fn standing_wire(
-    standing: RelayedOfficialStanding,
-) -> Option<OfficialAgreementStateWire> {
+fn standing_wire(standing: RelayedOfficialStanding) -> Option<OfficialAgreementStateWire> {
     match standing {
         RelayedOfficialStanding::Current => None,
         RelayedOfficialStanding::UnderReconsideration {
@@ -694,7 +699,7 @@ pub(crate) fn standing_wire(
     }
 }
 
-pub(crate) fn currency_wire(currency: ResultRelayCurrency) -> ResultRelayCurrencyWire {
+fn currency_wire(currency: ResultRelayCurrency) -> ResultRelayCurrencyWire {
     match currency {
         ResultRelayCurrency::Current => ResultRelayCurrencyWire::Current,
         ResultRelayCurrency::ReconsideredSince {
@@ -715,7 +720,7 @@ pub(crate) fn currency_wire(currency: ResultRelayCurrency) -> ResultRelayCurrenc
 /// The facts a result relay is judged and its currency computed against:
 /// the current official record's header event id and versions, the UTC
 /// midnight of the day it was officialized, and its standing.
-pub(crate) fn current_official_facts(
+fn current_official_facts(
     current: &CurrentOfficial,
 ) -> Result<CurrentOfficialFacts, WorkbenchError> {
     Ok(CurrentOfficialFacts {
@@ -752,30 +757,55 @@ fn replacement_kind(replaces: &ClientReviewReplaces) -> ClientReviewReplacementK
     }
 }
 
-/// The client review status of the current official version as S-11 and
-/// the S-02 official view show it: `client_review_for` of the current
-/// official version, with the currency of the relay the response binds to.
-/// `None` without a recorded response, whatever was relayed, agreed or
-/// officialized.
-pub(crate) fn latest_client_review(
+/// The client review lines of the current official version, the one
+/// definition the S-02 official view, the S-11 read and the S-02 summary
+/// share: the topic's latest result relay (the relayed official version,
+/// the day, the standing it was relayed with and its currency against
+/// `current`) and the response `client_review_for` the current official
+/// version names, with the currency of the relay it binds to. Both `None`
+/// without any result relay, and the review `None` without a recorded
+/// response, whatever was relayed, agreed or officialized. Pure: reads the
+/// relay state and `current` alone, no body and no clock.
+pub(crate) fn official_client_review(
     state: &ClientRelayState,
-    current: &CurrentOfficialFacts,
-) -> Result<Option<LatestClientReviewWire>, WorkbenchError> {
-    let Some(record) = state.client_review_for(current.official_version) else {
-        return Ok(None);
+    current: &CurrentOfficial,
+) -> Result<
+    (
+        Option<OfficialClientRelayWire>,
+        Option<LatestClientReviewWire>,
+    ),
+    WorkbenchError,
+> {
+    let Some(latest) = state.latest_result_relay() else {
+        return Ok((None, None));
     };
-    let recorded = &record.recorded;
-    let relay = state
-        .result_relay(recorded.result_relay)
-        .ok_or(WorkbenchError::Unavailable)?;
-    Ok(Some(LatestClientReviewWire {
-        review: recorded.review,
-        result_relay: recorded.result_relay,
-        official_version: recorded.official_version,
-        outcome: outcome_wire(&recorded.outcome),
-        source_time_micros: recorded.source_time_micros,
-        currency: currency_wire(result_relay_currency(&relay.relayed, current)),
-    }))
+    let current = current_official_facts(current)?;
+    let relayed = &latest.relayed;
+    let latest_client_relay = OfficialClientRelayWire {
+        result_relay: relayed.result_relay,
+        official_version: relayed.official_version,
+        relayed_on_micros: relayed.relayed_on_micros,
+        agreement: standing_wire(relayed.standing),
+        currency: currency_wire(result_relay_currency(relayed, &current)),
+    };
+    let latest_client_review = match state.client_review_for(current.official_version) {
+        Some(record) => {
+            let recorded = &record.recorded;
+            let relay = state
+                .result_relay(recorded.result_relay)
+                .ok_or(WorkbenchError::Unavailable)?;
+            Some(LatestClientReviewWire {
+                review: recorded.review,
+                result_relay: recorded.result_relay,
+                official_version: recorded.official_version,
+                outcome: outcome_wire(&recorded.outcome),
+                source_time_micros: recorded.source_time_micros,
+                currency: currency_wire(result_relay_currency(&relay.relayed, &current)),
+            })
+        }
+        None => None,
+    };
+    Ok((Some(latest_client_relay), latest_client_review))
 }
 
 /// The materials a review response may cite, from one snapshot's fold:
@@ -3043,6 +3073,85 @@ impl ClientRelayService {
             snapshot.access.authorization_position,
         ))
     }
+
+    /// The S-02 client relay summary, the same for every current member:
+    /// how many questions are kept, how many the client has not confirmed
+    /// (`client_unconfirmed`) and how many have a recorded no response (a
+    /// subset), how many statements are not superseded (answers and
+    /// opinions; a correction is the same statement), and, with official
+    /// content, the client review lines of the current official version by
+    /// the official view's own definition (`official_client_review`).
+    ///
+    /// Order: one snapshot, authorized (`not found` for a non-member or a
+    /// missing topic alike); the relay state and the current official
+    /// version folded from it; the counts, from the relay records alone (no
+    /// body is read); one light access recheck at the snapshot's topic
+    /// version; the clock read once, for `read_at_micros` alone, so no count
+    /// or line depends on time, a deadline or whether anything was read.
+    /// Carries no name, body or id.
+    pub async fn summary_reflected(
+        &self,
+        viewer: Uuid,
+        topic_id: Uuid,
+    ) -> Result<(ClientRelaySummaryWire, LedgerPosition), WorkbenchError> {
+        let snapshot = self
+            .reads
+            .workbench_snapshot(topic_id)
+            .await?
+            .ok_or(WorkbenchError::NotFound)?;
+        if !AccessService::<dyn AccessReadPort>::topic_decision(viewer, &snapshot.access).allowed {
+            return Err(WorkbenchError::NotFound);
+        }
+        let state = fold_client_relay(&snapshot)?;
+        let official = match current_official(&snapshot)? {
+            Some(current) => {
+                let (latest_client_relay, latest_client_review) =
+                    official_client_review(&state, &current)?;
+                Some(ClientRelaySummaryOfficialWire {
+                    official_version: current.record.official_version,
+                    latest_client_relay,
+                    latest_client_review,
+                })
+            }
+            // A result relay is only ever recorded against an official
+            // record, and official records are never removed.
+            None if !state.result_relays.is_empty() => return Err(WorkbenchError::Unavailable),
+            None => None,
+        };
+        let (mut questions, mut unconfirmed_questions, mut no_response_questions) = (0, 0, 0);
+        for record in &state.questions {
+            let status = state
+                .question_status(record.posed.question)
+                .ok_or(WorkbenchError::Unavailable)?;
+            questions += 1;
+            if status.client_unconfirmed() {
+                unconfirmed_questions += 1;
+            }
+            if status == ClientQuestionStatus::NoResponseRecorded {
+                no_response_questions += 1;
+            }
+        }
+        let statements = state
+            .statements
+            .iter()
+            .filter(|statement| statement.superseded_by.is_none())
+            .count() as u64;
+        let topic_version = snapshot.access.facts.version;
+        recheck_topic_access(&self.access, viewer, topic_id, topic_version).await?;
+        Ok((
+            ClientRelaySummaryWire {
+                schema_version: 1,
+                topic_version,
+                read_at_micros: self.clock.now_micros(),
+                questions,
+                unconfirmed_questions,
+                no_response_questions,
+                statements,
+                official,
+            },
+            snapshot.access.authorization_position,
+        ))
+    }
 }
 
 /// The S-11 result review, from the read's one snapshot.
@@ -3094,11 +3203,9 @@ async fn result_review_wire(
     }
     // A result relay is only ever recorded against an official record, and
     // official records are never removed.
-    let current = current
-        .as_ref()
-        .map(current_official_facts)
-        .transpose()?
-        .ok_or(WorkbenchError::Unavailable)?;
+    let current = current.as_ref().ok_or(WorkbenchError::Unavailable)?;
+    let (_, latest_client_review) = official_client_review(state, current)?;
+    let current = current_official_facts(current)?;
     let fold = Fold::from_snapshot(snapshot);
     let mut result_relays = Vec::with_capacity(state.result_relays.len());
     for record in state.result_relays.iter().rev() {
@@ -3159,7 +3266,7 @@ async fn result_review_wire(
     Ok(ResultReview {
         official,
         result_relays,
-        latest_client_review: latest_client_review(state, &current)?,
+        latest_client_review,
         review_evidence_candidates,
     })
 }

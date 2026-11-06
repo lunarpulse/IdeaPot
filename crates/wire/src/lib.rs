@@ -461,8 +461,9 @@ pub enum ChangeKind {
     Execution,
     /// Participation objections of one topic; wakes only S-09 and attention.
     ParticipationScope,
-    /// Client relay records of one topic; wakes S-11 and S-02 (its citable
-    /// client statements).
+    /// Client relay records of one topic; wakes S-11, the S-02 client relay
+    /// summary, the S-02 official view (its client review line), the S-02
+    /// workbench (its citable client statements) and attention.
     ClientRelay,
     #[serde(other)]
     Unknown,

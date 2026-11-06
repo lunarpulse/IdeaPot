@@ -33,6 +33,10 @@ const ATTENTION_KINDS: &[ChangeKind] = &[
     // A participation objection, its judgments and its decision create and
     // end the judgment-request, unresolved and result items.
     ChangeKind::ParticipationScope,
+    // An unmarked client answer or review response, and a correction or later
+    // statement that does not advance the context, change only the client
+    // relay records; marked ones also change `Topic` and `Agreement`.
+    ChangeKind::ClientRelay,
 ];
 
 #[cfg(feature = "server")]
@@ -215,12 +219,18 @@ fn conditions_line(conditions: &str) -> String {
 }
 
 /// S-01 links open the item's topic screen; S-02 links stay on it. Impact
-/// links open that topic's S-09 row from either list.
+/// and client relay links open that topic's S-09 row or S-11 record from
+/// either list.
 fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
     match link.screen {
         AttentionScreenWire::Impact => {
             format!("{}#{}", crate::impact::impact_href(topic_id), link.anchor)
         }
+        AttentionScreenWire::ClientRelay => format!(
+            "{}#{}",
+            crate::client_relay::client_relay_href(topic_id),
+            link.anchor
+        ),
         AttentionScreenWire::Topic if home => format!("/topic/{topic_id}#{}", link.anchor),
         AttentionScreenWire::Topic => format!("#{}", link.anchor),
     }
@@ -1134,5 +1144,61 @@ mod tests {
     #[test]
     fn a_participation_objection_refreshes_the_list() {
         assert!(ATTENTION_KINDS.contains(&ChangeKind::ParticipationScope));
+    }
+
+    #[test]
+    fn client_relay_links_open_the_s11_record_from_both_lists() {
+        let mut answer = item("k", AttentionCategoryWire::ChangesAffectingMe, 3);
+        answer.links = vec![
+            AttentionLinkWire {
+                label: "Open the client statement (S-11)".into(),
+                anchor: "client-statement-1".into(),
+                screen: AttentionScreenWire::ClientRelay,
+            },
+            AttentionLinkWire {
+                label: "Review the impact (S-09)".into(),
+                anchor: "impact-change-v4".into(),
+                screen: AttentionScreenWire::Impact,
+            },
+        ];
+        let mut review = item("r", AttentionCategoryWire::ChangesAffectingMe, 2);
+        review.links = vec![AttentionLinkWire {
+            label: "Open the client response (S-11)".into(),
+            anchor: "client-review-2".into(),
+            screen: AttentionScreenWire::ClientRelay,
+        }];
+        let relay = "/topics/00000000-0000-0000-0000-000000000007/client-relay";
+        let scope = Uuid::from_u128(7);
+        for (home, scope) in [(true, None), (false, Some(scope))] {
+            let html = render_section(
+                home,
+                list(scope, immediate(), vec![answer.clone(), review.clone()]),
+            );
+            assert_in_order(
+                &html,
+                &[
+                    &format!("href=\"{relay}#client-statement-1\""),
+                    ">Open the client statement (S-11)</a>",
+                    "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v4\"",
+                    ">Review the impact (S-09)</a>",
+                    &format!("href=\"{relay}#client-review-2\""),
+                    ">Open the client response (S-11)</a>",
+                ],
+            );
+            for absent in [
+                "href=\"#client-",
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#client-",
+                ">Client relay (S-11)</a>",
+            ] {
+                assert!(!html.contains(absent), "{absent}: {html}");
+            }
+            assert_quiet(&html);
+        }
+    }
+
+    #[test]
+    fn a_client_relay_change_refreshes_the_list() {
+        // An unmarked answer or response changes only the relay records.
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::ClientRelay));
     }
 }

@@ -454,6 +454,41 @@ pub(crate) fn client_review_source<'a>(
     }
 }
 
+/// The reason sentence of a verified client-statement cause that changed the
+/// context at `topic_version`: statement numbers, wording versions and
+/// handles only. The quote and a correction's reason stay on S-11/S-09; a
+/// reason sentence never carries them. Context reasons and the attention
+/// list's client-statement item share it.
+pub(crate) fn client_statement_sentence(
+    snapshot: &WorkbenchSnapshot,
+    source: &ClientStatementSource<'_>,
+    topic_version: u64,
+) -> String {
+    match source {
+        ClientStatementSource::Recorded { recorded, .. } => format!(
+            "Client statement {} recorded by {} changed the existing context at Topic v{topic_version}.",
+            recorded.statement,
+            super::member_name(snapshot, recorded.recorder),
+        ),
+        ClientStatementSource::Superseding {
+            recorded,
+            superseded,
+            ..
+        } => format!(
+            "Client statement {} recorded by {}, which supersedes client statement {}, changed the existing context at Topic v{topic_version}.",
+            recorded.statement,
+            super::member_name(snapshot, recorded.recorder),
+            superseded.recorded.statement,
+        ),
+        ClientStatementSource::Corrected { corrected, .. } => format!(
+            "Client statement {} corrected by {} to wording v{} changed the existing context at Topic v{topic_version}.",
+            corrected.statement,
+            super::member_name(snapshot, corrected.corrected_by),
+            corrected.version,
+        ),
+    }
+}
+
 /// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
 /// folded once per read by the caller.
 pub(crate) fn valid_cause(
@@ -719,37 +754,8 @@ async fn resolve(
             )))
         }
         ChangeCauseKind::ClientStatementRecorded => {
-            let Some(source) = client_statement_source(viewer, snapshot, cause) else {
-                return Ok(None);
-            };
-            // The quote and a correction's reason stay on S-11/S-09; a reason
-            // sentence never carries them.
-            Ok(Some(match source {
-                ClientStatementSource::Recorded { recorded, .. } => format!(
-                    "Client statement {} recorded by {} changed the existing context at Topic v{}.",
-                    recorded.statement,
-                    super::member_name(snapshot, recorded.recorder),
-                    context.topic_version
-                ),
-                ClientStatementSource::Superseding {
-                    recorded,
-                    superseded,
-                    ..
-                } => format!(
-                    "Client statement {} recorded by {}, which supersedes client statement {}, changed the existing context at Topic v{}.",
-                    recorded.statement,
-                    super::member_name(snapshot, recorded.recorder),
-                    superseded.recorded.statement,
-                    context.topic_version
-                ),
-                ClientStatementSource::Corrected { corrected, .. } => format!(
-                    "Client statement {} corrected by {} to wording v{} changed the existing context at Topic v{}.",
-                    corrected.statement,
-                    super::member_name(snapshot, corrected.corrected_by),
-                    corrected.version,
-                    context.topic_version
-                ),
-            }))
+            Ok(client_statement_source(viewer, snapshot, cause)
+                .map(|source| client_statement_sentence(snapshot, &source, context.topic_version)))
         }
         ChangeCauseKind::ClientReviewRecorded => {
             let Some((recorded, _)) = client_review_source(viewer, snapshot, cause) else {

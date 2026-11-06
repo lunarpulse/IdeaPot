@@ -2035,12 +2035,6 @@ fn Topic(id: String) -> Element {
                             class: "ml-4 text-ui text-ink-soft underline",
                             "Impact review (S-09)"
                         }
-                        Link {
-                            to: Route::ClientRelay { topic_id: id.clone() },
-                            id: "client-relay-link",
-                            class: "ml-4 text-ui text-ink-soft underline",
-                            "Client relay (S-11)"
-                        }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",
                                 "Topic updates could not be loaded. Your current view has been kept."
@@ -2052,6 +2046,7 @@ fn Topic(id: String) -> Element {
                                 "Retry topic refresh"
                             }
                         }
+                        crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
                         crate::attention::AttentionList { key: "attention-{id}", topic_id: Some(id.clone()) }
                         crate::workbench::TopicWorkbench {
                             key: "{id}", topic_id: id.clone(), detail_request: perspective_target,

@@ -6117,3 +6117,54 @@ fn a_client_review_row_adds_only_its_key_to_an_impact_change() {
         target
     );
 }
+
+#[test]
+fn client_relay_summary_has_fixed_keys_and_null_options() {
+    use ideapot_wire::{ClientRelaySummaryOfficialWire, ClientRelaySummaryWire};
+    let mut summary = ClientRelaySummaryWire {
+        schema_version: 1,
+        topic_version: 4,
+        read_at_micros: 5,
+        questions: 2,
+        unconfirmed_questions: 2,
+        no_response_questions: 1,
+        statements: 0,
+        official: None,
+    };
+    let text = serde_json::to_string(&summary).unwrap();
+    assert_eq!(
+        text,
+        r#"{"schema_version":1,"topic_version":4,"read_at_micros":5,"questions":2,"unconfirmed_questions":2,"no_response_questions":1,"statements":0,"official":null}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientRelaySummaryWire>(&text).unwrap(),
+        summary
+    );
+    summary.official = Some(ClientRelaySummaryOfficialWire {
+        official_version: 1,
+        latest_client_relay: None,
+        latest_client_review: None,
+    });
+    let text = serde_json::to_string(&summary).unwrap();
+    assert!(text.ends_with(
+        r#""official":{"official_version":1,"latest_client_relay":null,"latest_client_review":null}}"#
+    ));
+    assert_eq!(
+        serde_json::from_str::<ClientRelaySummaryWire>(&text).unwrap(),
+        summary
+    );
+}
+
+#[test]
+fn client_relay_attention_screen_round_trips_without_being_a_topic_anchor() {
+    use ideapot_wire::AttentionScreenWire;
+    assert!(!AttentionScreenWire::ClientRelay.is_topic());
+    assert_eq!(
+        serde_json::to_string(&AttentionScreenWire::ClientRelay).unwrap(),
+        r#""client_relay""#
+    );
+    assert_eq!(
+        serde_json::from_str::<AttentionScreenWire>(r#""client_relay""#).unwrap(),
+        AttentionScreenWire::ClientRelay
+    );
+}

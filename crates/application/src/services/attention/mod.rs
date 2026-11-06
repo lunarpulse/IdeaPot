@@ -602,6 +602,19 @@ impl AttentionService<'_> {
         items.extend(premise_items(&read, ports.content.as_ref()).await?);
         items.extend(execution_request_items(&read)?);
         items.extend(scope_objection_items(&read)?);
+        if s0
+            .events
+            .iter()
+            .any(|record| matches!(record.event, DomainEvent::ClientRelay(_)))
+        {
+            let state = super::client_relay::fold_client_relay(&s0)?;
+            let official = if state.reviews.is_empty() {
+                None
+            } else {
+                super::official::current_official(&s0)?
+            };
+            items.extend(items::client_relay_items(&read, &state, official.as_ref()));
+        }
         Ok(TopicResult { items, position })
     }
 }

@@ -3,13 +3,13 @@ title: 'S-02 고객 중계 요약과 attention·알림'
 type: 'feature'
 ticket: '9'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'f1fc5a03c25063238bbbb0d2d9154088ec867709'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -201,9 +201,34 @@ deferred: []
 
 ## Implementation Notes
 
+- 요약은 `ClientRelayService::summary_reflected`에서 권한 판정한 하나의 snapshot을 순수 fold하고, 사안 버전으로 접근을 한 번 재확인한 뒤 읽기 시각만 기록한다. 본문 저장소 읽기·하위 read 호출·고객 침묵에서의 상태 추론은 추가하지 않았다.
+- `official_client_review`를 공식 뷰·S-11·요약이 공유하고, 고객 진술 원인 문장도 `client_statement_sentence`를 공유한다. 기존 이벤트·canonical/golden·저장소 schema·SSE 전달 결정은 변경하지 않는다.
+- S-02의 기존 `#client-relay-link`는 같은 접근 이름·href를 유지한 채 요약 절로 옮긴다. 요약은 적용된 값을 refresh 오류에도 보존하며, 첫 읽기는 즉시, `ClientRelay`·`Agreement` live 읽기는 300ms debounce한다. 기존 workbench·S-07·S-08의 구독 종류는 바꾸지 않는다.
+- 새 application 계약 테스트 13개, 서버 접근 테스트 1개, wire 고정 키/화면 왕복 테스트 2개, 요약 SSR/구독 테스트 4개와 attention 링크/구독 테스트를 추가했다. 기존 `attention.rs` 32개·알림 결정 테스트·기존 중계 테스트도 통과했다. memory persistence conformance 및 PG conformance 1개·Turso conformance 7개가 모두 통과했다.
+- 최종 검증: workspace all-targets check, workspace clippy `-D warnings`, wasm web clippy `-D warnings`, `cargo fmt --check`, domain/wire/application/web(server)/adapters(pg,turso) 테스트, 서버 접근 3개와 SSE 31개가 exit 0이다. command별 명령·exit·경과 시간·전체 로그는 `/tmp/ideapot-entry69-20261106/commands.json` 및 같은 디렉터리의 `.log`에 남겼다.
+- PG compose 이미지를 빌드한 뒤 요청된 20개 spec을 각각 별도 invocation으로 실행하여 54개 테스트가 모두 통과했다(새 spec 3개 포함). 엔트리 1 spec은 수정 없이 2개 모두 통과했다. 빌드 398.81초와 브라우저 실행 시간은 로그에 구분되어 있다. 등록 목록은 `Total: 125 tests in 48 files`였으며 existing은 47 spec이다. 종료 후 `docker compose --profile e2e down -v`도 exit 0이다.
+- 기존 golden diff는 비었고 새 golden·이벤트·migration·의존성은 없다. 저장소 루트 `target/`는 계속 없으며 모든 cargo subprocess에 지정된 외부 target/sccache 환경을 명시했다. 전체 PG/Turso compose suite 및 저장소 전체 최종 gate는 오케스트레이터가 실행할 범위로 남긴다. plan 상태·baseline·frozen intent는 보존했다.
+- 독립 리뷰의 e2e patch 2건을 반영했다. 재공식화 직전에 공식 v1의 표시 없는 미수용 응답 3을 기록하여 O·R의 같은 K2 key가 실제 DOM에 보임을 확인하고, v2 공식화 전에 시작한 attention 읽기에서 그 정확한 key가 사라짐을 검증한다. 과거 중계 응답은 응답 4로 이동했으며 기존 검토 문장 단정은 번호를 따라 유지했다.
+- 답·검토 응답·무응답 이유를 여러 줄 sentinel로 기록한다. decoded attention·요약·알림은 `containsJsonString`으로, 입력하지 않은 S-02의 DOM·접근성 surface는 양성 reflected 상태 뒤 `noLeaks`로 전체 sentinel과 각 줄을 검사한다. 입력 중인 actor 탭이나 원문을 합법적으로 보여 주는 S-11은 스캔하지 않는다.
+- 리뷰 patch 검증: TypeScript `tsc --noEmit` 통과, compose 이미지 rebuild 1회(554.35초), PG `client-relay-attention --repeat-each=2` 6개 통과(브라우저 1.3분), 변경 없는 `client-relay` 2개 통과(12.9초), `down -v` exit 0이다. 첫 반복 실행에서 새 검토 문장 단정이 기존 reconsideration 문장을 빠뜨려 실패했으며 기존 `reviewLine(..., {r:1,s:t})` helper 입력을 정확히 고친 후 통과했다. 명령·exit·경과 시간·로그는 `/tmp/ideapot-entry69-review-20261106/commands.json`에 기록했다.
+
 ## Plan Change Log
 
+- 2026-11-06: 구현 시점 README의 실제 기준은 47 spec / existing 46 / stack당 122 test였다. 엔트리 9의 +1/+1/+3을 적용해 48/47/125로 갱신했다.
+- 2026-11-06: 사전 캡처 검색에서 `client-relay.spec.ts:87/209`의 `settledTopicText(owner, decisionPanel(owner))`가 중계 기록 전후를 비교함을 확인했다. 오케스트레이터가 S-08 패널은 새 요약 절을 포함하지 않으므로 중단 대상이 아니라고 명시했다. 기존 단정은 유지했다. 전체 페이지·`main`·기본 `settledTopicText(page)` 캡처도 검색했으며, 중계 기록 변경을 가로질러 새 요약을 포함하는 비교나 검토 줄의 page-wide `getByText` 단정은 발견되지 않았다.
+- 2026-11-06: 엔트리 8의 실제 웹 공용 검토 문장 함수는 `client_review_status(official_version, latest_client_relay, latest_client_review)`였다. `client_review_line`은 응답이 없는 경우의 기존 하위 함수다. 문구·기존 테스트·호출 규약을 보존하기 위해 요약도 `client_review_status`를 재사용하며 사본이나 이름 변경을 만들지 않았다.
+- 2026-11-06: 실제 도메인의 `question_status`는 질문 번호를 받고 `Option<ClientQuestionStatus>`를 반환한다. 구현은 `record.posed.question`으로 조회한다. `official_client_review`는 기존 `current_official_facts`의 날짜 산술 및 검토의 중계 참조 검증 오류를 보존하기 위해 계획의 순수 tuple 대신 `Result<(Option<OfficialClientRelayWire>, Option<LatestClientReviewWire>), WorkbenchError>`를 반환한다. 외부 I/O·시계 입력은 추가하지 않았다.
+- 2026-11-06: 엔트리 1·3·8의 알림 결정 테스트에 이미 세 원본 batch가 있었다. fixture를 중복하지 않고 해당 테스트 안에 답 1행·표시 답 2행·검토 응답 1행의 명시적 결정 단정을 추가했다. 기존 비구성원·다른 사안·제거 후 replay 단정과 배치 전체 단정은 그대로 유지한다.
+- 2026-11-06: 실제 결정 표명 명령은 현재 맥락의 이해 확인을 선행 조건으로 요구한다(`decide_record_decision_statement`). 브라우저 시나리오 1의 소유자 재표명 전에 현재 버전의 이해 확인을 추가하고, K1 해소 대기는 그 확인 전에 시작한다. K3의 Read 유지 단정은 그대로 둔다.
+- 2026-11-06: 실제 구성원 명령에는 독립적인 관련 해제 동작이 없다(`MembershipAction`: Admit/Remove/Relate). 관련 해제 회귀는 실제 Remove 후 Admit으로 현재 구성원이면서 관련 집합에서 빠진 상태를 만들어 검증한다. 새 명령·이벤트·테스트 전용 production API는 추가하지 않는다.
+- 2026-11-06: 기존 application `attention.rs`의 테스트 전용 `kind()`는 알려지지 않은 action 문장에 panic하므로 새 K1 항목이 있는 기존 fixture 두 개가 실패했다. K1/K2/K3의 정확한 action 분류 arm만 추가했고 기존 항목 판정·기대 집합 단정은 변경하지 않았다. 새 application 해소 테스트의 결정 표명은 이해 확인과 별개로 해당 branch를 검증하도록 `Hold`를 사용한다(Agree는 현재 이해 확인이 선행되어야 함).
+- 2026-11-06: 독립 리뷰의 재공식화 해소 증명 부족을 수정하기 위해 합의 재확인 후 표시 없는 미수용 응답 3을 추가한다. 그 K2의 존재·정확한 key를 먼저 확인한 뒤 재공식화만으로 사라지게 하며, 이후 과거 응답은 4로 기록한다. 단정 삭제·완화나 production 변경은 없다.
+- 2026-11-06: 독립 리뷰의 프라이버시 검증 범위 부족을 수정했다. 여러 줄 답·응답·이유와 decoded JSON 문자열 검사를 추가하고 K2의 최초·표시 대체·표시 없는 후속·과거 버전 읽기 및 S-02 DOM/접근성 surface까지 누출 검사를 넓혔다.
+
 ## Review Triage Log
+
+- [low][patch][해결] `e2e/client-relay-attention.spec.ts`의 기존 재공식화 경로는 이해 확인으로 K2가 이미 사라진 뒤 빈 집합을 검사했다. 표시 없는 현재 공식 응답의 K2를 O·R에게 실제 표시한 다음 공식화 v2 전 waiter를 설치하고 같은 key의 해소를 확인하도록 수정했다. PG 반복 2회 모두 통과했다.
+- [low][patch][해결] 같은 spec의 기존 프라이버시 단정은 첫 시나리오의 단일 줄 원문과 직렬화 텍스트에 치우쳤다. 여러 줄 sentinel, `containsJsonString`의 decoded attention·요약 검사, 양성 reflected 상태 이후 비작성 S-02 DOM/접근성 검사(K2 포함)를 추가했다. 입력 actor/S-11은 제외했으며 PG 반복 2회 모두 통과했다.
 
 ## Design Notes
 
@@ -374,3 +399,11 @@ deferred: []
 18. golden — 기본값: 없음(새 이벤트 없음). 대안: 없음.
 19. conformance — 기본값: 새 `client_relay_attention` 모듈로 요약·항목 parity. 대안: memory application 테스트만.
 20. e2e 범위 — 기본값: 3개 시나리오(맥락 바꾼 답·작성자 항목·해소 / 검토 응답·재공식화 / 침묵·프라이버시·요약·링크), 3개 계정 + 바깥 사안 1개. 엔트리 8 반영 뒤 수 +1 spec·`existing` +1·stack당 +3 test(예상 48·47·125). 대안: 2개 시나리오(+2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-08.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 2166 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 125 passed, e2e_turso 125 passed.
+- e2e_pg 첫 실행(34분, 호스트 부하)에서 서로 무관한 5건(consensus, facilitation-mode 2건, officialization 외)이 타임아웃으로 실패했고 같은 stage 재실행에서 전부 통과했다.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, low 2건(재공식화 시 K2 해소 e2e 미검증, 다중 줄 누출 검사)을 모두 패치했다. 운영 코드 결함 없음.
+- 새 golden·이벤트 없음, 마이그레이션·의존성 없음. 구현 중 coder 슬라이스가 provider 429로 중단되어 task 워커가 이어받았다(리뷰가 잔여물 없음 확인).

@@ -1362,6 +1362,15 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
         );
         assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
     }
+    // Entry 9's author-specific attention item does not narrow this row:
+    // the answer's recorder (owner) and question author (consultant) differ.
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page[1..]).await.unwrap(),
+            vec![Some((N::ClientRelay, topic))],
+            "answer recorded by another member: {member}"
+        );
+    }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
         vec![None; 2]
@@ -1645,6 +1654,15 @@ async fn client_reviews_notify_current_members_and_a_marked_batch_every_changed_
             "{member}"
         );
         assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    // A review-status attention item is related-member-only, but this
+    // transport row still reaches every current member, including its recorder.
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page[..1]).await.unwrap(),
+            vec![Some((N::ClientRelay, topic))],
+            "client review response: {member}"
+        );
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1957,6 +1975,14 @@ async fn a_marked_client_statement_batch_notifies_current_members_with_every_cha
             "{member}"
         );
         assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    // K1/K3 eligibility never filters the marked answer's content-free row.
+    for member in [owner, related, consultant] {
+        assert_eq!(
+            access.notifications(member, &page[..2]).await.unwrap(),
+            vec![Some((N::ClientRelay, topic)), Some((N::Topic, topic))],
+            "marked client answer: {member}"
+        );
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
